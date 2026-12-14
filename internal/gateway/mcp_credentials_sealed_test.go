@@ -316,7 +316,7 @@ func TestVaultRefreshLostProviderResponseCannotBeRecoveredFromLocalState(t *test
 		attempts        int32
 	}{
 		{"known auth style", oauth2.AuthStyleInParams, "token endpoint unreachable", mcpStatusConnected, 1},
-		{"auto auth style retries", oauth2.AuthStyleAutoDetect, "needs login", mcpStatusNeedsLogin, 2},
+		{"auto auth style keeps a lost response ambiguous", oauth2.AuthStyleAutoDetect, "token endpoint unreachable", mcpStatusConnected, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -614,5 +614,109 @@ func TestMCPSealedOAuthDeletionRevokesReplicatedSnapshot(t *testing.T) {
 	localCall(t, sourceHome, http.MethodGet, "/api/mcp/credentials", nil, &list)
 	if replacement, err := source.loadMCPCredential(ctx, replacementID); err != nil || !replacement.sealed || replacement.State.Token == nil || replacement.State.Token.RefreshToken != newToken || len(list.Credentials) != 1 || list.Credentials[0].ID != replacementID {
 		t.Fatalf("failed provider revocation disturbed the replacement: %v", err)
+	}
+}
+
+func TestLegacyMCPRefreshProviderAndPeerParity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lost     bool
+		rejected bool
+		replaced bool
+	}{
+		{name: "rotated"},
+		{name: "lost response", lost: true},
+		{name: "terminal rejection", rejected: true},
+		{name: "new login wins", replaced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			g, _ := startCredentialGateway(t)
+			peer, peerHome := startCredentialGateway(t)
+			provider := newFakeMCPAuthServer(t)
+			const beforeToken = "fake-legacy-before-refresh"
+			const replacementToken = "fake-legacy-new-login"
+			const clientSecret = "fake-legacy-client-secret"
+			credential := mcpCredential{
+				Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake legacy parity",
+				Client: mcpOAuthClient{ClientID: "fixture", ClientSecret: clientSecret, TokenURL: provider.URL + "/token"},
+				State: mcpCredentialState{Generation: 3, Status: mcpStatusConnected,
+					Token: &mcpToken{RefreshToken: beforeToken, AccessToken: "old-access"}},
+			}
+			id, err := g.saveMCPCredential(ctx, credential)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.mu.Lock()
+			provider.refresh = beforeToken
+			provider.dropRefreshResponse = tc.lost
+			if tc.rejected {
+				provider.refresh = "another-grant"
+			}
+			if tc.replaced {
+				provider.onRefresh = func() {
+					replacement := credential
+					replacement.State.Token = &mcpToken{RefreshToken: replacementToken, AccessToken: "new-login-access"}
+					if got, err := g.saveMCPCredential(ctx, replacement); err != nil || got != id {
+						t.Errorf("replacement login did not update the row: %v", err)
+					}
+				}
+			}
+			provider.mu.Unlock()
+
+			before, err := g.store.Credentials().MCP(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cursor int64
+			relayVaultFixture(t, g, peer, &cursor, "mcp_credentials", func(state.Change) {})
+			err = g.refreshMCPToken(ctx, id, 3)
+			switch {
+			case tc.lost:
+				if err == nil || err.Error() != "MCP token refresh failed: token endpoint unreachable" {
+					t.Fatalf("lost response did not stay ambiguous: %v", err)
+				}
+			case tc.rejected:
+				if !errors.Is(err, errMCPNeedsLogin) {
+					t.Fatalf("terminal rejection did not require a login: %v", err)
+				}
+			case err != nil:
+				t.Fatal(err)
+			}
+			if provider.refreshAttempts.Load() != 1 {
+				t.Fatalf("provider dispatches = %d, want one", provider.refreshAttempts.Load())
+			}
+			after, err := g.store.Credentials().MCP(ctx, id)
+			if err != nil || after.Sealed || after.Client != before.Client || tc.lost && after.State != before.State {
+				t.Fatalf("legacy row representation or ambiguous state changed: %v", err)
+			}
+			relayVaultFixture(t, g, peer, &cursor, "mcp_credentials", func(state.Change) {})
+			peerRow, err := peer.store.Credentials().MCP(ctx, id)
+			if err != nil || peerRow.Sealed || peerRow.Client != after.Client || peerRow.State != after.State {
+				t.Fatalf("peer did not receive the exact legacy row: %v", err)
+			}
+			// The original full legacy reader can still open the refreshed state.
+			oldReader, err := peer.loadMCPCredential(ctx, id)
+			wantGeneration, wantStatus, wantToken, wantAccess := int64(4), mcpStatusConnected, "rt-1", "at-1"
+			switch {
+			case tc.lost:
+				wantGeneration, wantToken, wantAccess = 3, beforeToken, "old-access"
+			case tc.rejected:
+				wantGeneration, wantStatus, wantToken, wantAccess = 3, mcpStatusNeedsLogin, beforeToken, "old-access"
+			case tc.replaced:
+				wantToken, wantAccess = replacementToken, "new-login-access"
+			}
+			if err != nil || oldReader.State.Generation != wantGeneration || oldReader.State.Status != wantStatus || oldReader.State.Token == nil || oldReader.State.Token.RefreshToken != wantToken {
+				t.Fatalf("legacy reader lost the winning generation or grant: %v", err)
+			}
+			data, err := NodeRequest(ctx, peerHome, http.MethodGet, "/api/mcp/credentials/"+id+"/secret")
+			var bridge mcpBridgeSecret
+			if err != nil || json.Unmarshal(data, &bridge) != nil || bridge.Generation != wantGeneration || bridge.Status != wantStatus || bridge.Headers["Authorization"] != "Bearer "+wantAccess {
+				t.Fatalf("peer bridge did not deliver the expected access token: %v", err)
+			}
+			if bytes.Contains(data, []byte(wantToken)) || bytes.Contains(data, []byte(clientSecret)) || provider.refreshAttempts.Load() != 1 {
+				t.Fatal("peer bridge disclosed a provider credential or contacted the provider")
+			}
+		})
 	}
 }

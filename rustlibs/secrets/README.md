@@ -46,7 +46,7 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials_oauth.go` receives login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns single OAuth removal and fenced refresh. Sealed bridge delivery projects the access token without the refresh token or OAuth client secret. |
+| MCP OAuth | `mcp_credentials_oauth.go` receives login results. `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns single OAuth removal and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
 | Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
@@ -74,8 +74,19 @@ response or a discarded stale result leaves the dispatch unresolved for
 provider reconciliation. A lost finish after a successful commit is still
 recoverable with the local receipt. The envelope,
 replication policy, and Go codec rollback are the same as for other sealed
-MCP writes. Legacy refresh, OAuth login, and bulk revocation still handle
-provider credentials in the gateway.
+MCP writes.
+
+For legacy refresh, Secrets writes the existing JSON format through the
+generation-checked persistence callback so older gateways can still read it.
+Missing refresh tokens and terminal provider rejections mark the row for
+login without advancing past the last known generation. A lost provider
+response leaves the row as it was.
+The adapter tries another client authentication style only after explicit
+`invalid_client` rejection. Legacy storage has no durable dispatch journal,
+so a later independent refresh can reuse the last stored refresh token.
+OAuth login and bulk revocation still handle provider credentials in the
+gateway. The staged authority blocks interactive OAuth login until it has a
+recovery protocol for the provider exchange.
 
 ## MCP storage and peer integration
 

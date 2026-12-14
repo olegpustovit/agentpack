@@ -131,29 +131,34 @@ func sealedOAuthRefreshSnapshot(codec vaultCodec, row state.MCPCredential, cell 
 	if err != nil {
 		return mcpCredential{}, native.OAuthRefreshSnapshot{}, err
 	}
-	metadata := mcpCredentialFromRow(row)
-	metadata.State = mcpCredentialState{Generation: cell.Generation, Renewer: snapshot.Renewer, Status: snapshot.Status,
-		Token: &mcpToken{IssuedAt: snapshot.IssuedAt, Expiry: snapshot.Expiry}}
-	return metadata, snapshot, nil
+	return mcpRefreshMetadata(row, snapshot), snapshot, nil
 }
 
-func (g *Gateway) mcpRenewalSnapshot(row state.MCPCredential) (mcpCredential, bool, error) {
+func mcpRefreshMetadata(row state.MCPCredential, snapshot native.OAuthRefreshSnapshot) mcpCredential {
+	metadata := mcpCredentialFromRow(row)
+	metadata.State = mcpCredentialState{Generation: snapshot.Generation, Renewer: snapshot.Renewer, Status: snapshot.Status,
+		Token: &mcpToken{IssuedAt: snapshot.IssuedAt, Expiry: snapshot.Expiry}}
+	return metadata
+}
+
+func (g *Gateway) mcpRenewalSnapshot(row state.MCPCredential) (mcpCredential, native.OAuthRefreshSnapshot, error) {
 	if !row.Sealed {
-		credential, err := g.decodeMCPCredential(row)
-		return credential, credential.State.Token != nil && credential.State.Token.RefreshToken != "", err
+		snapshot, err := native.PrepareLegacyOAuthRefresh(row.Client, row.State)
+		return mcpRefreshMetadata(row, snapshot), snapshot, err
 	}
 	cell, err := readMCPSealedCell(row)
 	if err != nil {
-		return mcpCredential{}, false, err
+		return mcpCredential{}, native.OAuthRefreshSnapshot{}, err
 	}
 	var metadata mcpCredential
-	var renewable bool
+	var snapshot native.OAuthRefreshSnapshot
 	err = g.withVaultReader(func(codec vaultCodec) error {
-		credential, snapshot, err := sealedOAuthRefreshSnapshot(codec, row, cell)
-		metadata, renewable = credential, snapshot.Renewable
+		var err error
+		metadata, snapshot, err = sealedOAuthRefreshSnapshot(codec, row, cell)
+		snapshot.PrepareRotation = nil // The authenticated rotation operation needs the key held by this reader.
 		return err
 	})
-	return metadata, renewable, err
+	return metadata, snapshot, err
 }
 
 func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredential, error) {
@@ -161,26 +166,35 @@ func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredentia
 	if err != nil {
 		return mcpCredential{}, err
 	}
-	if !row.Sealed || row.Kind != mcp.CredentialOAuth {
+	if row.Kind != mcp.CredentialOAuth {
 		return g.decodeMCPCredential(row)
 	}
-	cell, err := readMCPSealedCell(row)
+	var view native.OAuthDelivery
+	if !row.Sealed {
+		view, err = native.LegacyOAuthDelivery(row.State)
+	} else {
+		cell, err := readMCPSealedCell(row)
+		if err != nil {
+			return mcpCredential{}, err
+		}
+		err = g.withVaultReader(func(codec vaultCodec) error {
+			record := mcpSealRecord(row)
+			record.Revision = cell.Revision
+			var err error
+			view, err = codec.codec.SealedOAuthDelivery(record, codec.key, cell.Payload, cell.Generation)
+			return err
+		})
+		if err != nil {
+			return mcpCredential{}, err
+		}
+	}
 	if err != nil {
 		return mcpCredential{}, err
 	}
 	credential := mcpCredentialFromRow(row)
-	err = g.withVaultReader(func(codec vaultCodec) error {
-		record := mcpSealRecord(row)
-		record.Revision = cell.Revision
-		view, err := codec.codec.SealedOAuthDelivery(record, codec.key, cell.Payload, cell.Generation)
-		if err != nil {
-			return err
-		}
-		credential.State = mcpCredentialState{Generation: view.Generation, Status: view.Status, Renewer: view.Renewer, Headers: view.Headers, Env: view.Env}
-		if token := view.Token; token != nil {
-			credential.State.Token = &mcpToken{AccessToken: token.Access, TokenType: token.Type, IssuedAt: token.IssuedAt, Expiry: token.Expiry}
-		}
-		return nil
-	})
-	return credential, err
+	credential.State = mcpCredentialState{Generation: view.Generation, Status: view.Status, Renewer: view.Renewer, Headers: view.Headers, Env: view.Env}
+	if token := view.Token; token != nil {
+		credential.State.Token = &mcpToken{AccessToken: token.Access, TokenType: token.Type, IssuedAt: token.IssuedAt, Expiry: token.Expiry}
+	}
+	return credential, nil
 }

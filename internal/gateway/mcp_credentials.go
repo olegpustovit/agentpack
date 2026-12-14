@@ -31,7 +31,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
-	"golang.org/x/oauth2"
 )
 
 // MCP credentials are stored once in the replicated mcp_credentials table and
@@ -448,32 +447,29 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 	if row.Sealed && (authority != nil || authorityErr != nil) {
 		return g.rotateMCPWithAuthority(ctx, authority, authorityErr, row, failedGeneration)
 	}
-	credential, err := g.decodeMCPCredential(row)
+	metadata, snapshot, err := g.mcpRenewalSnapshot(row)
 	if err != nil {
 		return err
 	}
-	if proceed, err := g.shouldRefreshMCP(ctx, credential, failedGeneration); !proceed {
+	if proceed, err := g.shouldRefreshMCP(ctx, metadata, failedGeneration); !proceed {
 		return err
 	}
-	// Rotation can invalidate the saved refresh token before the DB writes.
-	// Hold the same fence from before the provider call through the commit.
-	ctx = context.WithoutCancel(ctx)
 	if authorityErr != nil {
 		return authorityErr
 	}
 	if authority != nil {
 		return errors.New("staged MCP rotation requires a sealed renewable credential")
 	}
-	if !credential.sealed {
-		_, err = g.rotateMCPToken(ctx, credential, nil)
-		return err
+	// A disconnected bridge must not interrupt publication of the rotated token.
+	ctx = context.WithoutCancel(ctx)
+	if !row.Sealed {
+		return g.refreshLegacyMCP(ctx, id, snapshot, nil)
 	}
 	return g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
 		if seal == nil {
 			return errors.New("sealed MCP renewal requires a mesh write fence")
 		}
-		_, err := g.rotateMCPToken(ctx, credential, seal)
-		return err
+		return g.refreshLegacyMCP(ctx, id, snapshot, seal)
 	})
 }
 
@@ -491,75 +487,41 @@ func (g *Gateway) shouldRefreshMCP(ctx context.Context, credential mcpCredential
 	return true, nil
 }
 
-func (g *Gateway) rotateMCPToken(ctx context.Context, credential mcpCredential, seal state.MCPSeal) (mcpCredential, error) {
-	id := credential.ID
-	// This node now writes its own state: count past a token the refresher handed out, and stop serving that copy.
+func (g *Gateway) refreshLegacyMCP(ctx context.Context, id string, snapshot native.OAuthRefreshSnapshot, seal state.MCPSeal) error {
+	// Count past any token handed out by a previous refresher and stop serving that copy.
 	g.mcpBroker.mu.Lock()
-	if fresh, ok := g.mcpBroker.fresh[id]; ok {
-		credential.State.Generation = max(credential.State.Generation, fresh.Generation)
-		delete(g.mcpBroker.fresh, id)
-	}
+	floor := max(snapshot.Generation, g.mcpBroker.fresh[id].Generation)
+	delete(g.mcpBroker.fresh, id)
 	g.mcpBroker.mu.Unlock()
-	token := credential.State.Token
-	if token == nil || token.RefreshToken == "" {
-		return g.markNeedsLogin(ctx, credential, seal)
-	}
-	refreshed, err := requestMCPRotation(ctx, credential)
+	node, err := g.store.NodeID(ctx)
 	if err != nil {
-		var retrieve *oauth2.RetrieveError
-		if !errors.As(err, &retrieve) || retrieve.Response == nil || retrieve.Response.StatusCode >= 500 {
-			// Never pass the token endpoint's body on: it may echo credentials.
-			return credential, errors.New("MCP token refresh failed: token endpoint unreachable")
-		}
-		return g.markNeedsLogin(ctx, credential, seal)
+		return err
 	}
-	nextState, err := g.mcpRotatedState(ctx, credential, refreshed)
-	if err != nil {
-		return credential, err
-	}
-	if err := g.persistMCPState(ctx, id, nextState, seal); err != nil {
-		return credential, err
-	}
-	// A login saved during the refresh outranks it.
-	return g.loadMCPCredential(ctx, id)
-}
-
-func requestMCPRotation(ctx context.Context, credential mcpCredential) (*oauth2.Token, error) {
-	config := oauth2.Config{ClientID: credential.Client.ClientID, ClientSecret: credential.Client.ClientSecret, Scopes: credential.Client.Scopes, RedirectURL: credential.Client.RedirectURL,
-		Endpoint: oauth2.Endpoint{AuthURL: credential.Client.AuthURL, TokenURL: credential.Client.TokenURL, AuthStyle: oauth2.AuthStyle(credential.Client.AuthStyle)}}
 	client := mcpOutboundClient()
 	defer client.CloseIdleConnections()
-	return native.RequestOAuthRefresh(ctx, client, &config, credential.State.Token.RefreshToken)
-}
-
-func (g *Gateway) mcpRotatedState(ctx context.Context, credential mcpCredential, refreshed *oauth2.Token) (mcpCredentialState, error) {
-	nextState := credential.State
-	nextState.Generation++
-	nextState.Status = mcpStatusConnected
-	next := mcpToken{AccessToken: refreshed.AccessToken, TokenType: refreshed.TokenType, RefreshToken: refreshed.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: refreshed.Expiry.UTC()}
-	if next.RefreshToken == "" {
-		next.RefreshToken = credential.State.Token.RefreshToken
-	}
-	nextState.Token = &next
-	// The machine that renews becomes the renewer, as with agent sign-ins.
-	renewer, err := g.store.NodeID(ctx)
-	nextState.Renewer = renewer
-	return nextState, err
-}
-
-func (g *Gateway) markNeedsLogin(ctx context.Context, credential mcpCredential, seal state.MCPSeal) (mcpCredential, error) {
-	credential.State.Status = mcpStatusNeedsLogin
-	if err := g.persistMCPState(ctx, credential.ID, credential.State, seal); err != nil {
-		return credential, err
-	}
-	current, err := g.loadMCPCredential(ctx, credential.ID)
+	needsLogin, err := snapshot.RefreshLegacy(ctx, client, node, floor, func(generation int64, encodedState string) error {
+		changed, err := g.store.Credentials().SetMCPState(ctx, id, encodedState, &generation, seal)
+		if changed {
+			g.credentialsChanged()
+		}
+		return err
+	})
 	if err != nil {
-		return credential, err
+		return err
 	}
-	if current.State.Status != mcpStatusNeedsLogin {
-		return current, nil
+	// A newer login saved while the provider was working takes precedence.
+	if !needsLogin {
+		_, err := g.loadMCPRow(ctx, id)
+		return err
 	}
-	return current, errMCPNeedsLogin
+	current, err := g.loadMCPForBridge(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.State.Status == mcpStatusNeedsLogin {
+		return errMCPNeedsLogin
+	}
+	return nil
 }
 
 func (g *Gateway) remoteMCPRefresh(ctx context.Context, node string, credential mcpCredential, failedGeneration int64) (mcpBridgeSecret, error) {
@@ -622,35 +584,22 @@ func credentialAccount(r *http.Request) (session.Actor, string, bool) {
 	return actor, "", false
 }
 
-func (g *Gateway) ownedMCPRow(w http.ResponseWriter, r *http.Request) (state.MCPCredential, session.Actor, bool) {
+func (g *Gateway) ownedMCPConnection(w http.ResponseWriter, r *http.Request) (mcpCredential, session.Actor, bool) {
 	actor, account, ok := credentialAccount(r)
 	if !ok {
 		http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
-		return state.MCPCredential{}, actor, false
+		return mcpCredential{}, actor, false
 	}
 	row, err := g.store.Credentials().MCP(r.Context(), r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Account != account {
 		http.Error(w, "MCP credential not found", http.StatusNotFound)
-		return state.MCPCredential{}, actor, false
-	}
-	if err != nil {
-		credentialFailure(w, r, err)
-		return state.MCPCredential{}, actor, false
-	}
-	return row, actor, true
-}
-
-func (g *Gateway) ownedMCPCredential(w http.ResponseWriter, r *http.Request) (mcpCredential, session.Actor, bool) {
-	row, actor, ok := g.ownedMCPRow(w, r)
-	if !ok {
 		return mcpCredential{}, actor, false
 	}
-	credential, err := g.decodeMCPCredential(row)
 	if err != nil {
 		credentialFailure(w, r, err)
 		return mcpCredential{}, actor, false
 	}
-	return credential, actor, true
+	return mcpCredentialFromRow(row), actor, true
 }
 
 // agentEnvName reports whether a variable may reach an agent from a shared secret: nothing that
@@ -1060,7 +1009,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	mux.HandleFunc("DELETE /api/mcp/credentials/{id}/approvals", g.serveMCPApproval)
 	// The secret itself goes only to this machine's CLI (the bridge) acting for the owning account.
 	mux.HandleFunc("GET /api/mcp/credentials/{id}/secret", func(w http.ResponseWriter, r *http.Request) {
-		row, actor, ok := g.ownedMCPRow(w, r)
+		row, actor, ok := g.ownedMCPConnection(w, r)
 		if !ok {
 			return
 		}
@@ -1096,7 +1045,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	})
 	// A bridge whose token was rejected, or a peer asking the refresher (Main), asks for a newer one.
 	mux.HandleFunc("POST /api/mcp/credentials/{id}/refresh", func(w http.ResponseWriter, r *http.Request) {
-		row, actor, ok := g.ownedMCPRow(w, r)
+		row, actor, ok := g.ownedMCPConnection(w, r)
 		if !ok {
 			return
 		}
@@ -1155,12 +1104,17 @@ func (g *Gateway) serveMCPApproval(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if input.Module == mcp.AgentsModule {
-			credential, _, ok := g.ownedMCPCredential(w, r)
+			connection, _, ok := g.ownedMCPConnection(w, r)
 			if !ok {
 				return
 			}
-			if credential.Kind != mcp.CredentialEnv {
+			if connection.Kind != mcp.CredentialEnv {
 				http.Error(w, "only an env credential can be given to agents", http.StatusBadRequest)
+				return
+			}
+			credential, err := g.loadMCPCredential(r.Context(), connection.ID)
+			if err != nil {
+				credentialFailure(w, r, err)
 				return
 			}
 			if err := reservedForAgents(credential.State.Env); err != nil {
@@ -1327,7 +1281,7 @@ func (g *Gateway) renewMCPTokens(ctx context.Context) {
 	var due []mcpCredential
 	now := g.wallNow()
 	for _, row := range rows {
-		credential, renewable, err := g.mcpRenewalSnapshot(row)
+		credential, snapshot, err := g.mcpRenewalSnapshot(row)
 		if err != nil {
 			_, event := obs.Start(ctx, "mcp.credentials", "read credential for renewal")
 			event.Set("credential", row.ID)
@@ -1336,7 +1290,7 @@ func (g *Gateway) renewMCPTokens(ctx context.Context) {
 			continue
 		}
 		token := credential.State.Token
-		if !renewable || token.Expiry.IsZero() || credential.State.Status == mcpStatusNeedsLogin {
+		if !snapshot.Renewable || token.Expiry.IsZero() || credential.State.Status == mcpStatusNeedsLogin {
 			continue
 		}
 		if now.After(mcpDue(token)) {

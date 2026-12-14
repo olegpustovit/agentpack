@@ -81,3 +81,44 @@ func checkSealedOAuthRefresh(t *testing.T, writer, reader SecretCodec) {
 		t.Fatalf("rotation lost the old refresh token or untouched fields: %v", err)
 	}
 }
+
+func TestLegacyOAuthRefreshTriesAlternateAuthAfterExplicitRejection(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || r.Form.Get("refresh_token") != "fixture-refresh" {
+			t.Error("provider did not receive the fixture refresh grant")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if attempts.Add(1) == 1 {
+			if user, secret, ok := r.BasicAuth(); !ok || user != "fixture-client" || secret != "fixture-secret" {
+				t.Error("provider did not first receive Basic client credentials")
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"invalid_client"}`)
+			return
+		}
+		if r.Form.Get("client_id") != "fixture-client" || r.Form.Get("client_secret") != "fixture-secret" {
+			t.Error("provider did not receive client parameters after rejecting Basic authentication")
+		}
+		fmt.Fprint(w, `{"access_token":"fixture-access","token_type":"Bearer"}`)
+	}))
+	defer server.Close()
+	clientJSON := fmt.Sprintf(`{"client_id":"fixture-client","client_secret":"fixture-secret","token_url":%q}`, server.URL)
+	snapshot, err := PrepareLegacyOAuthRefresh(clientJSON, `{"generation":3,"token":{"refresh_token":"fixture-refresh"},"future":"untouched"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needsLogin, err := snapshot.RefreshLegacy(t.Context(), server.Client(), "node-a", 8, func(expected int64, body string) error {
+		if expected != 8 || !strings.Contains(body, `"future":"untouched"`) || !strings.Contains(body, `"refresh_token":"fixture-refresh"`) {
+			t.Error("storage callback lost its CAS generation, old refresh token, or future state")
+		}
+		view, err := LegacyOAuthDelivery(body)
+		if err != nil || view.Generation != 9 || view.Renewer != "node-a" || view.Token == nil || view.Token.Access != "fixture-access" {
+			t.Errorf("legacy result could not be read: %v", err)
+		}
+		return nil
+	})
+	if err != nil || needsLogin || attempts.Load() != 2 {
+		t.Fatalf("explicit authentication fallback failed: %v", err)
+	}
+}
