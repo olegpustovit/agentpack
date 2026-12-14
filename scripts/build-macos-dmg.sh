@@ -83,11 +83,12 @@ xcrun lipo -create "$work/amd64/ap" "$work/arm64/ap" -output "$app/Contents/MacO
 chmod 755 "$app/Contents/MacOS/ap"
 cmp "$work/amd64/release-manifest.json" "$work/arm64/release-manifest.json"
 cmp "$work/amd64/ui.current" "$work/arm64/ui.current"
-pm="agentpack-libs/pm/$(cat "$root/scripts/release-pm-version")/libap_pm.dylib"
-mkdir -p "$app/Contents/${pm%/*}"
-xcrun lipo -create "$work/amd64/$pm" "$work/arm64/$pm" -output "$app/Contents/$pm"
-cp "$work/arm64/release-manifest.json" "$work/arm64/ui.current" "$app/Contents/"
-cp -R "$work/arm64/ui" "$app/Contents/ui"
+archive_pm="agentpack-libs/pm/$(cat "$root/scripts/release-pm-version")/libap_pm.dylib"
+pm=Frameworks/libap_pm.dylib
+resources=$app/Contents/Resources
+xcrun lipo -create "$work/amd64/$archive_pm" "$work/arm64/$archive_pm" -output "$app/Contents/$pm"
+cp "$work/arm64/release-manifest.json" "$work/arm64/ui.current" "$resources/"
+cp -R "$work/arm64/ui" "$resources/ui"
 ln -s /Applications "$work/image/Applications"
 
 if [[ $mode == --release ]]; then
@@ -104,6 +105,7 @@ if [[ $mode == --release ]]; then
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/Updater.app"
     codesign "${signing[@]}" --force --options runtime "$framework"
     codesign "${signing[@]}" --force --options runtime "$app"
+    codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
 fi
 
 dmg=$work/agentpack_${version}_darwin_universal.dmg
@@ -154,7 +156,7 @@ case $(uname -m) in
     arm64) pm_arch=arm64 ;;
     x86_64) pm_arch=amd64 ;;
 esac
-python3 "$root/scripts/release-native.py" smoke "$app/Contents" "darwin/$pm_arch"
+python3 "$root/scripts/release-native.py" smoke-macos-bundle "$app/Contents" "darwin/$pm_arch"
 [[ $("$app/Contents/MacOS/ap" state-selfcheck) == ok ]] || fail 'The bundled CLI failed its state smoke test.'
 export AGENTPACK_HOME="$work/gateway"
 unset AGENTPACK_PUBLIC_URL

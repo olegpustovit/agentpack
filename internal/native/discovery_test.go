@@ -11,6 +11,43 @@ import (
 	"testing"
 )
 
+func TestDiscoverMacAppLibrary(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS app bundle")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := filepath.Join(base, "Agentpack.app", "Contents")
+	exe := filepath.Join(contents, "MacOS", "ap")
+	library := filepath.Join(contents, "Frameworks", "libap_pm.dylib")
+	payload := []byte("library fixture")
+	manifest, err := json.Marshal(releaseManifest{ABIMajor: 1, Libraries: []releaseLibrary{{
+		Name: "pm", Version: "1.2.3", SHA256: map[string]string{runtime.GOOS + "/" + runtime.GOARCH: fmt.Sprintf("%x", sha256.Sum256(payload))},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{library: payload, filepath.Join(contents, "Resources", "release-manifest.json"): manifest} {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !findInstalledLibrary(exe, "pm", 1, func(path string) bool { return path == library }) {
+		t.Fatal("bundled library was not found")
+	}
+	if err := os.WriteFile(library, []byte("tampered"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if findInstalledLibrary(exe, "pm", 1, func(string) bool { t.Fatal("opened tampered library"); return true }) {
+		t.Fatal("accepted tampered library")
+	}
+}
+
 func TestDiscoverInstalledLibraries(t *testing.T) {
 	for _, name := range []string{"db", "harness_agy"} {
 		t.Run(name, func(t *testing.T) {
