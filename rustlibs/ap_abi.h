@@ -161,6 +161,12 @@ typedef struct {
    ROLLBACK on the same handle. It is safe after an automatic rollback and
    leaves transactions started outside op 45 alone. While using op 45,
    use its actions exclusively for the outer transaction.
+   DB ABI 1.8 capability bit 18 advertises op 46 in a writer transaction.
+   Pass an empty buffer, typed peer ID (or NULL for collection without an
+   acknowledgement), origin blob, and sequence. The operation monotonically
+   advances the acknowledgement when provided and collects acknowledged
+   tombstone clocks and obsolete archive bodies. Immutable delete log entries
+   are retained. It returns one error output. Roll back on any error.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

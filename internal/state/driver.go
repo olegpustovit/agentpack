@@ -63,7 +63,7 @@ type dbLibrary struct {
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
 	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
-	pageTransaction                                                         bool
+	pageTransaction, collectTombstones                                      bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -139,6 +139,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.batchPersist = info.minor >= 5 && info.caps&32768 != 0
 	lib.pageFinish = info.minor >= 6 && info.caps&65536 != 0
 	lib.pageTransaction = lib.pageFinish && info.minor >= 7 && info.caps&131072 != 0
+	lib.collectTombstones = info.minor >= 8 && info.caps&262144 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -207,6 +208,7 @@ const (
 	dbApplyPersistBatch   = 43
 	dbApplyFinishPage     = 44
 	dbApplyPageTx         = 45
+	dbCollectTombstones   = 46
 )
 
 type dbConnector struct {
@@ -441,7 +443,8 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		return dbResultFrom(data, err)
 	}
 	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay ||
-		op == dbReconcileReplay && c.lib.deferredReplay || op == dbApplyPersistBatch && c.lib.batchPersist || op == dbApplyFinishPage && c.lib.pageFinish {
+		op == dbReconcileReplay && c.lib.deferredReplay || op == dbApplyPersistBatch && c.lib.batchPersist ||
+		op == dbApplyFinishPage && c.lib.pageFinish || op == dbCollectTombstones && c.lib.collectTombstones {
 		input, err := dbParameters([][]byte{nil}, args)
 		if err != nil {
 			return nil, err

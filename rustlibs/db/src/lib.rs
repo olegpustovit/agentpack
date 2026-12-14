@@ -25,6 +25,7 @@
 //! Capability bit 15 adds persistence for a reserved incoming batch (op 43).
 //! Capability bit 16 adds replication page finalization (op 44).
 //! Capability bit 17 adds replication page transaction control (op 45).
+//! Capability bit 18 adds peer acknowledgement and tombstone collection (op 46).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -187,8 +188,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 7;
-    (*out).caps = 0x3ffff;
+    (*out).abi_minor = 8;
+    (*out).caps = 0x7ffff;
     ERR_OK
 }
 
@@ -219,7 +220,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=45) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=46) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -288,6 +289,9 @@ pub unsafe extern "C" fn ap_db_call(
         }
         (45, Some(action)) if !db.is_null() && nin == 1 && nout == 1 => {
             (*handle).page.control(db, action)
+        }
+        (46, Some([])) if !db.is_null() && nout == 1 => {
+            replication::collect_tombstones(db, &input[1..])
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {

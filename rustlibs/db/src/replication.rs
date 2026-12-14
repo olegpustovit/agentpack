@@ -269,6 +269,70 @@ pub(super) unsafe fn finish_page(
     Ok(())
 }
 
+macro_rules! acknowledged {
+    ($prefix:expr $(,$suffix:expr)*) => {
+        concat!($prefix, "f.origin=?1 AND f.deleted AND EXISTS(SELECT 1 FROM sync_batches b
+            WHERE b.id=f.version AND b.seq<=?2 AND NOT EXISTS(SELECT 1 FROM registry_peers p
+            LEFT JOIN sync_peer_acks a ON a.peer=p.node_id AND a.origin=b.origin
+            LEFT JOIN mesh_nodes m ON m.node_id=p.node_id AND m.site_id=b.origin
+            WHERE p.mesh=1 AND p.removed=0 AND m.node_id IS NULL AND coalesce(a.seq,0)<b.seq))",
+            $($suffix),*).as_bytes()
+    };
+}
+
+macro_rules! obsolete_bodies {
+    ($clock:literal, $predicate:literal, $table:literal) => {
+        acknowledged!(
+            concat!("WITH eligible AS MATERIALIZED (SELECT f.pk,f.hlc,f.node FROM ", $clock, " f WHERE "),
+            $predicate, r#") DELETE FROM sync_log AS l WHERE l."table"='"#, $table,
+            "' AND l.pk IN (SELECT pk FROM eligible) AND l.op IN ('seed','insert','update')
+             AND EXISTS(SELECT 1 FROM eligible f WHERE l.pk=f.pk AND (l.hlc,l.node)<=(f.hlc,f.node))"
+        )
+    };
+}
+
+pub(super) unsafe fn collect_tombstones(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"tombstone collection requires a transaction".to_vec());
+    }
+    let [peer, origin, seq] = args else {
+        return Err(b"invalid tombstone collection arguments".to_vec());
+    };
+    if !matches!(buf_bytes(origin), Some([SQLITE_NULL] | [SQLITE_BLOB, ..]))
+        || integer(seq).is_none()
+    {
+        return Err(b"invalid tombstone collection position".to_vec());
+    }
+    match buf_bytes(peer) {
+        Some([SQLITE_NULL]) => (),
+        Some([SQLITE_TEXT, ..]) => run(
+            db,
+            b"INSERT INTO sync_peer_acks(peer,origin,seq) VALUES (?,?,?)
+            ON CONFLICT(peer,origin) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq",
+            args,
+            None,
+        )?,
+        _ => return Err(b"invalid acknowledging peer".to_vec()),
+    }
+    let position = [origin, seq].map(|arg| ApBuf {
+        ptr: arg.ptr,
+        len: arg.len,
+    });
+    for sql in [
+        obsolete_bodies!("event_clock", "", "conversation_events"),
+        obsolete_bodies!(
+            "field_clock",
+            r#" AND f."table"='archive_edits' AND f."column"='-1'"#,
+            "archive_edits"
+        ),
+        acknowledged!("DELETE FROM event_clock AS f WHERE "),
+        acknowledged!(r#"DELETE FROM field_clock AS f WHERE f."column"='-1' AND "#),
+    ] {
+        run(db, sql, &position, None)?;
+    }
+    Ok(())
+}
+
 unsafe fn append_log(db: *mut Db, batch: &ApBuf, rows: &[ApBuf]) -> Result<(), Vec<u8>> {
     if rows.is_empty() {
         return Ok(());

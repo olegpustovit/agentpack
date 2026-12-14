@@ -153,6 +153,19 @@ capture restoration, and commit. It also covers SQLite rolling back the
 outer transaction itself. Retry preserves the exact relay bytes and legacy
 library pins keep the existing transaction path.
 
+## Phase 2 tombstone collection (2026-12-14)
+
+DB ABI 1.8 capability bit 18 adds op 46. Peer acknowledgement and standalone
+archive pruning use the same collector inside the existing writer transaction.
+It keeps immutable deletes for future peers and removes obsolete archive
+bodies and clocks once all eligible peers have acknowledged the delete. Older
+pins keep their existing paths. Schema and mesh wire versions stay the same.
+
+The rollback fixture fails the final clock deletion after the acknowledgement,
+the two body sweeps, and the event clock sweep. Retry keeps the exact wire bytes
+of retained entries. An origin's own peer and removed peers do not delay
+collection, and standalone pruning retains both its prune record and proof.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert
