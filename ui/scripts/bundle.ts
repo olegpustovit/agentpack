@@ -1,10 +1,12 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { gzipSync } from "node:zlib"
 
-const [, , source, output] = process.argv
-if (!source || !output) throw new Error("usage: bun ui/scripts/bundle.ts <vite-dist> <output-root>")
+const [, , source, output, option] = process.argv
+if (!source || !output || (option && option !== "--activate")) {
+  throw new Error("usage: bun ui/scripts/bundle.ts <vite-dist> <output-root> [--activate]")
+}
 
 const dist = resolve(source)
 const bundles = resolve(output, "ui")
@@ -33,6 +35,15 @@ try {
     await rename(staging, join(bundles, digest))
   } catch (error) {
     if (!(error instanceof Error) || !("code" in error) || !["ENOTEMPTY", "EEXIST"].includes(String(error.code))) throw error
+  }
+  if (option === "--activate") {
+    const pointer = resolve(output, ".ui.current-" + randomUUID())
+    try {
+      await writeFile(pointer, digest + "\n", { flag: "wx" })
+      await rename(pointer, resolve(output, "ui.current"))
+    } finally {
+      await rm(pointer, { force: true })
+    }
   }
   console.log("ui/" + digest)
 } finally {

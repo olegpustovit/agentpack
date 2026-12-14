@@ -9,7 +9,7 @@ RELEASE_BRANCH ?= dev
 export CGO_ENABLED := 0
 VERSION := $(shell sh scripts/build-version.sh)
 
-.PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release public-smoke
+.PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e artifact dev-deploy local-release public-smoke
 
 .PHONY: deadcode db-qualification
 
@@ -35,6 +35,7 @@ help:
 	@echo "  hooks           install tracked git hooks"
 	@echo ""
 	@echo "Gateway UI (Bun; not part of build, test or ci):"
+	@echo "  ui-bundle       build versioned UI assets in UI_BUNDLE_DIR, without building the host"
 	@echo "  ui-stage        build ui/ and publish it to internal/gateway/webdist"
 	@echo "  artifact        ui-stage, build, then smoke-test the gateway"
 	@echo ""
@@ -103,6 +104,11 @@ ui-test: ui-install
 
 ui-build: ui-install
 	cd ui && bun run build
+
+UI_BUNDLE_DIR ?= .build/ui-payload
+
+ui-bundle: ui-build
+	bun ui/scripts/bundle.ts ui/dist "$(UI_BUNDLE_DIR)" --activate
 
 ui-stage: ui-build
 	cd ui && bun scripts/stage.ts

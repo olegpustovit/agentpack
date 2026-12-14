@@ -9,5 +9,4 @@ if [ -n "${AGENTPACK_SMOKED_DIR:-}" ]; then
 fi
 rm -rf "$payload"
 python3 scripts/release-pm.py stage "${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}" "$payload"
-bundle=$(bun ui/scripts/bundle.ts ui/dist "$payload")
-printf '%s\n' "${bundle#ui/}" > "$payload/ui.current"
+un ui/scripts/bundle.ts ui/dist "$payload" --activate

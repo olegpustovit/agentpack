@@ -1,7 +1,7 @@
 # Gateway UI
 
-Static frontend embedded by the Go gateway. The Vite build in `ui/dist` is staged into
-`internal/gateway/webdist` by `make ui-stage` and served at `/`. Its look is the Galley kit
+The gateway serves the selected static bundle at `/`, with embedded files as a fallback.
+Its look is the Galley kit
 ([DESIGN.md](DESIGN.md)): Source Sans 3 (bundled), square, flat, light/dark.
 Terminal bytes are rendered by locally bundled MIT-licensed xterm.js; the terminal grid stays
 at the remote host dimensions while fit changes the font size. It never uses a CSS transform.
@@ -12,7 +12,11 @@ persists to IndexedDB per UI build (`src/lib/persist.ts`); a restore evicts othe
 expired entries, and sign-out clears it with per-account memory and drafts. No external
 script, CDN, remote font, analytics, localStorage credentials, or runtime Node server.
 
-Build with `bun install --frozen-lockfile && bun run build`; `make ui-stage` publishes it.
+Run `make ui-bundle` to build a standalone payload in `.build/ui-payload`. Set
+`UI_BUNDLE_DIR` to select another output directory. To update an existing release,
+copy the complete `ui/<hash>/` directory beside the executable, then atomically replace
+`ui.current` with the payload pointer and restart the gateway to select the bundle.
+`make ui-stage` stages the Vite build for embedding.
 Install browsers with `bunx playwright install chromium webkit`, then run `make ui-e2e` from the repository root. This also prepares the Go test fixture that verifies browser errors reach SQLite. Direct `bun run e2e` skips that integration case unless `AGENTPACK_TELEMETRY_TEST_BINARY` points to the compiled fixture. The test budgets are in the repository `AGENTS.md`.
 The gateway should set a same-origin CSP (scripts/styles from self, WebSocket connect
 from self; xterm dynamically sets style attributes) and disable HTTP caching for APIs.
