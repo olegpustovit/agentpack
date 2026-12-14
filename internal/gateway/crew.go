@@ -7,57 +7,51 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"slices"
-	"strings"
 
-	"github.com/olegpustovit/agentpack/internal/acp"
-	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
+	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-var _ crew.Host = (*Gateway)(nil)
+type crewHost struct {
+	*Gateway
+	crew.ChatRuntime
+}
+
+var _ crew.Host = crewHost{}
+
+func (g *Gateway) crewRuntime() crew.ChatRuntime {
+	return crew.ChatRuntime{
+		Store: g.store, Home: g.options.Home, StartTimeout: sessionStartTimeout,
+		Start: func(ctx context.Context, actor session.Actor, info session.SessionInfo) (session.SessionInfo, error) {
+			tools := true
+			if err := g.applyAgentDefaults(ctx, &info, &tools); err != nil {
+				return info, err
+			}
+			info.CodeMode, info.ReplaceShell = true, true
+			return g.startSession(ctx, actor, info, "")
+		},
+		Resume: g.resumeSession, StopAndWait: g.stopAndWait, WorkerRecord: g.workerRecord,
+		SupportsCodeMode: network.SupportsCodeMode,
+		MachineNames: func(ctx context.Context) (string, string) {
+			self := g.selfIdentity(ctx)
+			return self.displayName(), self.DNS
+		},
+	}
+}
 
 func (g *Gateway) registerCrew(mux routeMux) {
 	g.crewInit.Do(func() {
-		g.crewService = crew.New(g.store, g, g.startCrewBuild).WithHome(g.options.Home)
+		g.crewService = crew.New(g.store, crewHost{g, g.crewRuntime()}, g.startCrewBuild).WithHome(g.options.Home)
 		g.crewWakes = g.crewWakeScheduler()
 	})
 	g.crewService.Register(mux, g.crewWakes)
 }
 
 func (g *Gateway) CrewCaughtUp() bool { return g.stateCaughtUp(false) }
-
-// promptMentions resolves the Crew agents a person's own prompt names with @Name. Agents' messages,
-// Crew turn chats and other accounts get none: only the owner's words let a chat tell_agent.
-func (g *Gateway) promptMentions(ctx context.Context, actor session.Actor, info session.SessionInfo, text string) []acp.PromptMention {
-	owner := info.StartedBy
-	if !strings.Contains(text, "@") || !actor.CanStartNewFolder() || network.PromptFromContext(ctx) != nil || owner == nil ||
-		!owner.HasAccount() || !actor.SameAccount(*owner) || info.Transport != "acp" || info.CrewLink != nil {
-		return nil
-	}
-	if isOwner, err := g.store.CrewOwner(ctx, actor.Incarnation); err != nil || !isOwner {
-		return nil
-	}
-	agents, err := g.store.CrewAgents(ctx, actor.Incarnation)
-	if err != nil {
-		obs.From(ctx).Fail(err)
-		return nil
-	}
-	agents = slices.DeleteFunc(agents, func(agent state.CrewAgent) bool { return agent.RetiredAt != 0 })
-	names := make([]string, len(agents))
-	for i, agent := range agents {
-		names[i] = agent.Name
-	}
-	var out []acp.PromptMention
-	for _, i := range runtimecrew.Mentioned(text, names) {
-		out = append(out, acp.PromptMention{ID: agents[i].ID, Name: agents[i].Name})
-	}
-	return out
-}
 
 func (g *Gateway) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
 	g.tailnet.Proxy(&crewForwardResponse{ResponseWriter: w}, r, g.store, g, node)
@@ -106,12 +100,11 @@ func (g *Gateway) CallCrewSessionTool(ctx context.Context, actor session.Actor, 
 	return out, nil
 }
 
-func (g *Gateway) BindCrewSessionTurn(ctx context.Context, actor session.Actor, link session.CrewLink) (context.Context, runtimecrew.Binding, func(), error) {
-	return g.crewService.BindSessionTurn(ctx, actor, link)
-}
-
-func (g *Gateway) ValidateCrewTurn(ctx context.Context, binding runtimecrew.Binding) bool {
-	return g.crewService.ValidateCrewTurn(ctx, binding)
+func (g *Gateway) CrewTurns() mcp.CrewTurns {
+	if g.crewService == nil {
+		return nil
+	}
+	return g.crewService
 }
 
 // Recognize an owner's agent workspace before it has launched its first chat.

@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,68 +118,6 @@ func gitLineEnv(ctx context.Context, dir string, env []string, args ...string) (
 func gitAvailable() bool {
 	_, err := paths.LookPathForBackground("git")
 	return err == nil
-}
-
-// A linked worktree's .git lives inside its main repository. Check the targets
-// before asking Git to resolve them or walk the workspace.
-func backgroundGitDeferred(dir string) bool {
-	if runtime.GOOS != "darwin" {
-		return false
-	}
-	if paths.RequiresUserAccess(dir) {
-		return true
-	}
-	for {
-		marker := filepath.Join(dir, ".git")
-		if paths.RequiresUserAccess(marker) {
-			return true
-		}
-		info, err := os.Stat(marker)
-		if err == nil {
-			gitDir := marker
-			if !info.IsDir() {
-				var ok bool
-				gitDir, ok = gitMetadataPath(marker, "gitdir: ")
-				if !ok || paths.RequiresUserAccess(gitDir) {
-					return true
-				}
-			}
-			common := filepath.Join(gitDir, "commondir")
-			if paths.RequiresUserAccess(common) {
-				return true
-			}
-			target, ok := gitMetadataPath(common, "")
-			return !ok || paths.RequiresUserAccess(target)
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return true
-		}
-		parent := filepath.Dir(dir)
-		if dir == parent {
-			return false
-		}
-		dir = parent
-	}
-}
-
-func gitMetadataPath(file, prefix string) (string, bool) {
-	info, err := os.Stat(file)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", prefix == ""
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
-		return "", false
-	}
-	data, err := os.ReadFile(file)
-	path, ok := strings.CutPrefix(strings.TrimSpace(string(data)), prefix)
-	if err != nil || !ok || path == "" {
-		return "", false
-	}
-	if !filepath.IsAbs(path) {
-		// Preserve .. until the privacy check has resolved any preceding symlink.
-		path = filepath.Dir(file) + "/" + path
-	}
-	return path, true
 }
 
 func worktreesRoot(home string) string { return filepath.Join(home, "worktrees") }

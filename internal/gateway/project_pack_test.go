@@ -296,7 +296,7 @@ func TestPackDiscoveryPreservesUserBinding(t *testing.T) {
 	if err := environment.SaveBinding(environment.Binding{DefinitionRoot: userRoot, WorkspaceRoot: checkout}); err != nil {
 		t.Fatal(err)
 	}
-	if err := bindPackCheckout(home, key, checkout); err != nil {
+	if err := network.BindFoldedPackCheckout(home, key, checkout); err != nil {
 		t.Fatal(err)
 	}
 	if bound, found, err := environment.LoadBinding(checkout); err != nil || !found || bound.DefinitionRoot != userRoot {

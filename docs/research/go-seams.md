@@ -83,3 +83,26 @@ on the same Linux amd64 host. Medians in milliseconds follow.
 The ARM64 reference host was outside this comparison. The gateway import count
 still includes the composition edges for agent launch, state, replication,
 project packs, and authenticated routes.
+
+## Gateway route and runtime ownership
+
+Measured on Linux amd64 from integrated revision 240178e5 through bafdde8c.
+
+| Phase 0 measure | Integrated baseline | After | Exit target |
+| --- | ---: | ---: | ---: |
+| Direct internal gateway import groups | 20 | 16 | ≤12 |
+| Test binaries transitively depending on lockfile | 15 | 15 | ≤15 |
+
+Crew owns linked chat execution, reply relay, and mention resolution. Network
+owns ACP prompt handoff and transcript persistence. The gateway still authorizes
+the HTTP requests and coordinates session launch and resume. Network also owns
+managed checkout bindings and background project read policy. Paths owns the
+macOS Git metadata checks that policy uses. Agent credential reconciliation
+receives each harness's authentication capability without depending on its
+registry entry, and the worker's harness selection resolves code-mode support.
+
+Remaining direct dependencies include the app and project pack operations
+(manifest and sync), the MCP configuration and Vault bridge (MCP and native),
+and harness administration (harness and OMP). Any further cuts have to move the
+relevant behavior and preserve those boundaries, including project definition
+mutations and account policy.

@@ -132,13 +132,13 @@ func TestMacOSWorktreeChecksGitdirBeforeGit(t *testing.T) {
 	if err := os.WriteFile(common, []byte("../..\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if backgroundGitDeferred(worktree) {
+	if paths.GitMetadataRequiresUserAccess(worktree) {
 		t.Fatal("ordinary worktree was deferred")
 	}
 	if err := os.WriteFile(common, []byte("../../../../Documents/repo/.git\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !backgroundGitDeferred(worktree) {
+	if !paths.GitMetadataRequiresUserAccess(worktree) {
 		t.Fatal("worktree would use Git metadata inside Documents")
 	}
 }

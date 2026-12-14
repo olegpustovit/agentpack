@@ -56,7 +56,7 @@ func countedRenewal(t *testing.T, g *Gateway, node string) func() int {
 	round := func() int {
 		t.Helper()
 		before := asked
-		if _, err := g.syncAgentCredential(t.Context(), agent, path, node, false); err != nil {
+		if _, err := g.syncAgentCredential(t.Context(), agent.Target, agent.Login, path, node, false); err != nil {
 			t.Fatal(err)
 		}
 		return asked - before

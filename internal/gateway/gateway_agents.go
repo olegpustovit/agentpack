@@ -208,7 +208,7 @@ func (g *Gateway) registerAgents(mux routeRegistrar) {
 		if event := obs.From(r.Context()); event != nil {
 			event.Set("harness", name)
 		}
-		err := g.stopSharingAgentCredential(r.Context(), agent, agent.Login.Logout)
+		err := g.stopSharingAgentCredential(r.Context(), agent.Target, agent.Login, agent.Login.Logout)
 		g.agents.forget()
 		if err != nil {
 			fail(w, r, err)
@@ -275,7 +275,7 @@ func (g *Gateway) sharedSignIns(ctx context.Context) ([]sharedSignIn, error) {
 		if path == "" {
 			continue
 		}
-		key := agentCredentialKey(agent, path)
+		key := agentCredentialKey(agent.Target, path)
 		var expiry func([]byte) time.Time
 		if agent.Login.FreshnessExpires {
 			expiry = agent.Login.Freshness
@@ -389,7 +389,7 @@ func (g *Gateway) reloadSignedOutChats(ctx context.Context, harness string, sign
 			if errors.Is(err, errResumeConflict) || errors.Is(err, errNotResumable) {
 				err = nil // started by hand meanwhile, or not a chat this machine can resume
 			}
-		} else if info.State = states[info.ID]; info.State.Running && !sessionFilesDeferred(info) {
+		} else if info.State = states[info.ID]; info.State.Running && !network.SessionFilesDeferred(info) {
 			_, err = network.RestartWorkerWhenIdle(ctx, g.options.Home, info.ID, rand.Text())
 		}
 		if err != nil {

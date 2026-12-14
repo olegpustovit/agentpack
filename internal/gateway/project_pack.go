@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -164,40 +163,12 @@ func (g *Gateway) projectPackState(ctx context.Context, key, directory string) P
 	}
 	result, err := packState(ctx, g.options.Library.Store, g.options.Home, key, directory)
 	if err == nil && result.Location != "none" && (result.Location != "agentpack" || result.DefinitionRoot != "") {
-		err = bindPackCheckout(g.options.Home, key, directory)
+		err = network.BindFoldedPackCheckout(g.options.Home, key, directory)
 	}
 	if err != nil {
 		recordPackError(ctx, "read pack", err)
 	}
 	return result
-}
-
-func bindPackCheckout(home, key, directory string) error {
-	root := paths.FoldedPackRoot(home, key)
-	if !paths.IsRegularFile(paths.ManifestPath(root)) {
-		return nil
-	}
-	if checkout, _ := paths.CheckoutDefinition(directory); checkout != "" {
-		directory = checkout
-	}
-	current, found, err := environment.LoadBinding(directory)
-	if err != nil {
-		return err
-	}
-	if found {
-		relative, err := filepath.Rel(filepath.Join(home, "environments"), current.DefinitionRoot)
-		if err != nil || !filepath.IsLocal(relative) || relative == "." || current.FolderID == "" {
-			return nil
-		}
-	}
-	id, err := network.FolderIdentity(directory)
-	if err != nil {
-		return err
-	}
-	if found && current.DefinitionRoot == root && current.FolderID == id {
-		return nil
-	}
-	return environment.SaveBinding(environment.Binding{Environment: filepath.Base(root), DefinitionRoot: root, WorkspaceRoot: directory, FolderID: id})
 }
 
 func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []string {
@@ -238,7 +209,7 @@ func (g *Gateway) packCheckouts(ctx context.Context, key, directory string) []st
 func (g *Gateway) bindPackCheckouts(ctx context.Context, key, directory string) error {
 	var errs []error
 	for _, folder := range g.packCheckouts(ctx, key, directory) {
-		if err := bindPackCheckout(g.options.Home, key, folder); err != nil {
+		if err := network.BindFoldedPackCheckout(g.options.Home, key, folder); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -819,5 +790,5 @@ func (g *Gateway) publishArtifactPack(ctx context.Context, row state.ProjectPack
 	if err := g.store.PutProjectPack(ctx, row); err != nil {
 		return err
 	}
-	return bindPackCheckout(g.options.Home, row.Key, checkout)
+	return network.BindFoldedPackCheckout(g.options.Home, row.Key, checkout)
 }

@@ -686,7 +686,7 @@ func TestGitHubClonePassesHeaderAndRedactsTokenOnFailure(t *testing.T) {
 	id := "session-" + network.RandomToken()[:32]
 	image := []byte("first attachment")
 	start := chatStartRequest{ID: id, Harness: "claude", Transport: "acp", FirstMessage: "keep this",
-		FirstImages: []firstImage{{Name: "attachment.png", Data: image}},
+		FirstImages: []network.FirstPromptImage{{Name: "attachment.png", Data: image}},
 		GitHub:      &gitHubSessionStart{Account: ghIdent.ID, Owner: "octo-dev", Name: "private-repo"}}
 	handler := g.Handler()
 	response := make(chan *httptest.ResponseRecorder, 1)

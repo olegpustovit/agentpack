@@ -254,7 +254,7 @@ func (g *Gateway) serveWorktrees(w http.ResponseWriter, r *http.Request) {
 				entries, _ := os.ReadDir(parent)
 				for _, entry := range entries {
 					path := filepath.Join(parent, entry.Name())
-					if entry.IsDir() && !backgroundGitDeferred(path) && !seen[path] {
+					if entry.IsDir() && !paths.GitMetadataRequiresUserAccess(path) && !seen[path] {
 						directories = append(directories, path)
 						seen[path] = true
 					}
@@ -938,7 +938,7 @@ func (g *Gateway) serveSessionGit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if r.URL.Query().Get("inspect") != "1" && (paths.RequiresUserAccess(info.WorktreeOf) || backgroundGitDeferred(info.Directory)) {
+	if r.URL.Query().Get("inspect") != "1" && (paths.RequiresUserAccess(info.WorktreeOf) || paths.GitMetadataRequiresUserAccess(info.Directory)) {
 		network.WriteJSON(w, sessionGit{Deferred: true})
 		return
 	}
@@ -1214,7 +1214,7 @@ func (g *Gateway) serveSessionMerge(w http.ResponseWriter, r *http.Request) {
 // merged pull request.
 func (g *Gateway) removeClosedWorktree(ctx context.Context, info session.SessionInfo) {
 	folder, ok := g.workspaceFor(ctx, info.Directory)
-	if !ok || paths.RequiresUserAccess(info.WorktreeOf) || backgroundGitDeferred(info.Directory) {
+	if !ok || paths.RequiresUserAccess(info.WorktreeOf) || paths.GitMetadataRequiresUserAccess(info.Directory) {
 		return
 	}
 	ctx, event := obs.Start(ctx, "gateway", "worktree_auto_remove")

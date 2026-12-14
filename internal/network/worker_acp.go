@@ -706,6 +706,16 @@ func HarnessTarget(name string) (base.Target, error) {
 	return base.ParseTarget(name)
 }
 
+// SupportsCodeMode reports whether the harness can replace its native shell and file tools.
+func SupportsCodeMode(name string) bool {
+	target, err := HarnessTarget(name)
+	if err != nil {
+		return false
+	}
+	h, err := registry.ByTarget(target)
+	return err == nil && h.CodeMode
+}
+
 func workerLaunchContext(launch WorkerLaunch) (base.LaunchContext, error) {
 	workspace := launch.Session.Directory
 	if workspace == "" {

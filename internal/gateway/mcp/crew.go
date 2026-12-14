@@ -24,8 +24,9 @@ type CrewHost interface {
 	CallCrewSessionTool(context.Context, session.Actor, session.CrewLink, string, json.RawMessage) (json.RawMessage, error)
 }
 
-type crewTurnHost interface {
-	BindCrewSessionTurn(context.Context, session.Actor, session.CrewLink) (context.Context, crew.Binding, func(), error)
+// CrewTurns supplies the lifetime and validation of a linked chat turn.
+type CrewTurns interface {
+	BindSessionTurn(context.Context, session.Actor, session.CrewLink) (context.Context, crew.Binding, func(), error)
 	ValidateCrewTurn(context.Context, crew.Binding) bool
 }
 

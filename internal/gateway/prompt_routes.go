@@ -1,18 +1,15 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -26,27 +23,21 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/images") {
 		suffix = "/prompt/images"
 	}
-	readPrompt := func(info session.SessionInfo) (acp.PromptInput, bool, bool) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return acp.PromptInput{}, false, false
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		prompt, steer, ok := network.ReadPromptRequest(w, r)
-		r.Body = io.NopCloser(bytes.NewReader(body))
+	readPrompt := func(info session.SessionInfo) (network.QueuedPrompt, bool) {
+		item, ok := network.ReadForwardablePrompt(w, r)
 		if actor, found := session.ActorFrom(ctx); ok && found {
-			g.noteNamedSecrets(ctx, actor, info, prompt.Text)
+			g.noteNamedSecrets(ctx, actor, info, item.Input.Text)
 			// The worker proxy reads them from the request; a prompt queued here carries them itself.
-			if prompt.Mentions = g.promptMentions(ctx, actor, info, prompt.Text); len(prompt.Mentions) > 0 {
-				r = r.WithContext(network.WithPromptMentions(r.Context(), prompt.Mentions))
+			if item.Input.Mentions = crew.PromptMentions(ctx, g.store, actor, info, item.Input.Text); len(item.Input.Mentions) > 0 {
+				r = r.WithContext(network.WithPromptMentions(r.Context(), item.Input.Mentions))
 			}
 		}
-		return prompt, steer, ok
+		return item, ok
 	}
+
 	if record, err := g.workerRecord(ctx, id); err == nil {
 		if session.AuthorizeWrite(w, r, record.Session) {
-			if _, _, ok := readPrompt(record.Session); ok {
+			if _, ok := readPrompt(record.Session); ok {
 				network.ProxyWorkerConversation(w, r, record, suffix)
 			}
 		}
@@ -64,11 +55,11 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
 	}
-	prompt, steer, ok := readPrompt(info)
+	item, ok := readPrompt(info)
 	if !ok {
 		return
 	}
-	prompt.From = network.PromptFromContext(ctx)
+	item.Input.From = network.PromptFromContext(ctx)
 	directory := filepath.Join(g.options.Home, "network", "sessions", id)
 	if err := paths.EnsurePrivateDirectory(directory); err != nil {
 		promptQueueError(w, r, err)
@@ -87,17 +78,18 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lock.Close()
-	if prompt.QueueID == "" {
-		prompt.QueueID = rand.Text()
+	if item.ID == "" {
+		item.ID = rand.Text()
+		item.Input.QueueID = item.ID
 	}
 	store := g.store
-	seen, err := network.StoredPromptID(ctx, store, id, prompt.QueueID)
+	seen, err := network.StoredPromptID(ctx, store, id, item.ID)
 	if err != nil {
 		promptQueueError(w, r, err)
 		return
 	}
 	if seen {
-		network.WritePromptAccepted(w, prompt.QueueID)
+		network.WritePromptAccepted(w, item.ID)
 		return
 	}
 	if !info.EndedAt.IsZero() {
@@ -112,9 +104,8 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	item := network.QueuedPrompt{ID: prompt.QueueID, Input: prompt, Steer: steer}
 	err = state.Transaction(ctx, store.DB, func(tx *sql.Tx) error {
-		return appendStartingPrompt(ctx, tx, id, item)
+		return network.AppendStartingPrompt(ctx, tx, id, item)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "session unavailable", http.StatusConflict)
@@ -125,21 +116,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	network.WritePromptAccepted(w, prompt.QueueID)
-}
-
-func appendStartingPrompt(ctx context.Context, tx *sql.Tx, id string, item network.QueuedPrompt) error {
-	now := time.Now()
-	entry := acp.LogEntry{TS: now.UnixMilli(), Kind: "queued_prompt", Payload: network.QueuedPromptPayload(item)}
-	err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,
-		title=CASE WHEN title='' THEN ? ELSE title END
-		WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`,
-		now.UnixNano(), network.TitleFromPrompt(item.Input.Text), id).Scan(&entry.Seq)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", id, entry.Seq, string(network.MustRawJSON(entry)))
-	return err
+	network.WritePromptAccepted(w, item.ID)
 }
 
 // RemoveStartingPrompt drops a prompt queued while its chat was still starting, as the worker
@@ -159,15 +136,7 @@ func (g *Gateway) RemoveStartingPrompt(ctx context.Context, id, queueID string) 
 		return false, nil
 	}
 	err = state.Transaction(ctx, g.store.DB, func(tx *sql.Tx) error {
-		now := time.Now()
-		entry := acp.LogEntry{TS: now.UnixMilli(), Kind: "dequeued_prompt", Payload: network.MustRawJSON(map[string]string{"queueId": queueID, "reason": "removed"})}
-		err := tx.QueryRowContext(ctx, `UPDATE sessions SET last_seq=last_seq+1,last_event_at=?
-			WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0 AND node_id=`+state.LocalNodeSQL+` RETURNING last_seq`, now.UnixNano(), id).Scan(&entry.Seq)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", id, entry.Seq, string(network.MustRawJSON(entry)))
-		return err
+		return network.AppendRemovedStartingPrompt(ctx, tx, id, queueID)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

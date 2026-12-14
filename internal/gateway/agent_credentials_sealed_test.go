@@ -82,7 +82,7 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 	saved := network.Agents
 	network.Agents = []registry.Entry{agent, legacyAgent}
 	t.Cleanup(func() { network.Agents = saved })
-	sealedID, legacyID := agentCredentialKey(agent, local), agentCredentialKey(legacyAgent, local)
+	sealedID, legacyID := agentCredentialKey(agent.Target, local), agentCredentialKey(legacyAgent.Target, local)
 	self, err := source.store.NodeID(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -148,23 +148,23 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 		t.Fatal("existing legacy sign-in did not round-trip")
 	}
 	provisionVaultFixture(t, peerHome, key)
-	if installed, err := peer.syncAgentCredential(ctx, agent, remote, "peer", false); err != nil || !installed {
+	if installed, err := peer.syncAgentCredential(ctx, agent.Target, agent.Login, remote, "peer", false); err != nil || !installed {
 		t.Fatal("sealed sign-in was not installed", err)
 	}
 	check(os.WriteFile(local, first, 0600))
 	source.vault.writeFence = nil
-	if _, err := source.syncAgentCredential(ctx, agent, local, self, false); !errors.Is(err, errVaultWriteFence) || renewals != 0 {
+	if _, err := source.syncAgentCredential(ctx, agent.Target, agent.Login, local, self, false); !errors.Is(err, errVaultWriteFence) || renewals != 0 {
 		t.Fatal("unfenced renewal reached provider", err)
 	}
 	loggedOut := false
-	if err := source.stopSharingAgentCredential(ctx, agent, func(context.Context) error { loggedOut = true; return nil }); !errors.Is(err, errVaultWriteFence) || loggedOut {
+	if err := source.stopSharingAgentCredential(ctx, agent.Target, agent.Login, func(context.Context) error { loggedOut = true; return nil }); !errors.Is(err, errVaultWriteFence) || loggedOut {
 		t.Fatal("unfenced logout performed a provider action", err)
 	}
 	if err := source.publishAgentCredential(ctx, sealedID, sharedAgentCredential{Data: resumed, Rev: 2}); err == nil {
 		t.Fatal("legacy writer replaced a sealed sign-in")
 	}
 	source.vault.writeFence = fence
-	if installed, err := source.syncAgentCredential(ctx, agent, local, self, false); err != nil || !installed || renewals != 1 {
+	if installed, err := source.syncAgentCredential(ctx, agent.Target, agent.Login, local, self, false); err != nil || !installed || renewals != 1 {
 		t.Fatal("expected one fenced renewal", err)
 	}
 	next := raw(source, 2, 2, true)
@@ -176,7 +176,7 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 	check(peer.publishAgentCredential(ctx, sealedID, sharedAgentCredential{Data: resumed, Rev: 1, Node: "peer"}))
 	relayVaultFixture(t, peer, source, &peerCursor, "agent_credentials", inspect)
 	raw(source, 2, 2, true)
-	check(source.stopSharingAgentCredential(ctx, agent, nil))
+	check(source.stopSharingAgentCredential(ctx, agent.Target, agent.Login, nil))
 	relayVaultFixture(t, source, peer, &sourceCursor, "agent_credentials", inspect)
 	raw(peer, 3, 3, false)
 	rows, err = peer.sharedSignIns(ctx)
@@ -184,7 +184,7 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 	if rows[0].State != "stopped" || !rows[0].ExpiresAt.IsZero() {
 		t.Fatal("sealed sign-out was not reflected in metadata")
 	}
-	if installed, err := peer.syncAgentCredential(ctx, agent, remote, "peer", false); err != nil || installed {
+	if installed, err := peer.syncAgentCredential(ctx, agent.Target, agent.Login, remote, "peer", false); err != nil || installed {
 		t.Fatal("signed-out peer installed or republished an old file", err)
 	}
 	raw(peer, 3, 3, false)
@@ -194,7 +194,7 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 		t.Fatal("sign-out deleted or replaced the peer's existing file")
 	}
 	check(os.WriteFile(remote, resumed, 0600))
-	_, err = peer.syncAgentCredential(ctx, agent, remote, "peer", true)
+	_, err = peer.syncAgentCredential(ctx, agent.Target, agent.Login, remote, "peer", true)
 	check(err)
 	relayVaultFixture(t, peer, source, &peerCursor, "agent_credentials", inspect)
 	raw(source, 4, 4, true)

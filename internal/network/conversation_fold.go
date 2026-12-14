@@ -79,3 +79,20 @@ func sessionJSON[T any](items []T) string {
 	}
 	return string(MustRawJSON(items))
 }
+
+// WaitingOpen reports whether a session's waiting column holds an item that has not expired.
+func WaitingOpen(raw string, now int64) bool {
+	if raw == "" {
+		return false
+	}
+	var items []acp.WaitItem
+	if json.Unmarshal([]byte(raw), &items) != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.Until == 0 || item.Until > now {
+			return true
+		}
+	}
+	return false
+}

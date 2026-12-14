@@ -274,7 +274,9 @@ type computerHost struct {
 	turns map[string]context.Context
 }
 
-func (h *computerHost) BindCrewSessionTurn(ctx context.Context, actor session.Actor, link session.CrewLink) (context.Context, crew.Binding, func(), error) {
+func (h *computerHost) CrewTurns() CrewTurns { return h }
+
+func (h *computerHost) BindSessionTurn(ctx context.Context, actor session.Actor, link session.CrewLink) (context.Context, crew.Binding, func(), error) {
 	turn := h.turns[actor.Chat]
 	if turn == nil || turn.Err() != nil {
 		return nil, crew.Binding{}, nil, context.Canceled
