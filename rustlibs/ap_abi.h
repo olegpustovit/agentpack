@@ -18,6 +18,8 @@ typedef struct {
    void ap_<name>_close(void *h);
    uint64_t ap_<name>_alloc_count(void);
    abi_major is 1. Return 0 ok, 1 unsupported, 2 failed.
+   PM outputs are valid after close and can be freed on another thread.
+   Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
    PM libraries with abi_minor 0 and caps 0. Ops 4–12 introduced minor
    revisions 1–9 respectively. Op 10 is advertised only on Linux.

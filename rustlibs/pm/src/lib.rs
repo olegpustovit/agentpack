@@ -1,4 +1,5 @@
 mod archive;
+mod digest_output;
 mod lock;
 mod normalize;
 mod resolve;
@@ -251,7 +252,11 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_CACHE_MISMATCH
         };
     }
-    unsafe { write_output(out, Box::new(digest)) };
+    if let Some(buf) = digest_output::take(digest) {
+        unsafe { out.write(buf) };
+    } else {
+        unsafe { write_output(out, Box::new(digest)) };
+    }
     ERR_OK
 }
 
@@ -275,7 +280,7 @@ unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
 /// buf must be an outstanding output from ap_pm_call, or an empty buffer.
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
-    if !buf.ptr.is_null() {
+    if !buf.ptr.is_null() && !unsafe { digest_output::release(&buf) } {
         drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) });
     }
 }

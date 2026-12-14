@@ -1314,3 +1314,24 @@ has the same startup and PM sources as the integrated base `d3b59da2`.
 | CodexSetup/cold | 19.709 ms | 18.941 ms | <20 ms |
 | CodexSetup/warm | 0.363 ms | 0.373 ms | <1 ms |
 | CodexSetup/warm-packages | 17.054 ms | 17.513 ms | — |
+
+### Owned live digest results
+
+On Linux amd64 and ARM64, a second ABI digest of the 128-file live fixture
+allocates zero Rust bytes with a free output slot. The ABI test keeps eight
+results outstanding, checks that the ninth uses one 79-byte heap allocation,
+and verifies reuse after a cross-thread free. It also checks concurrent result
+addresses and re-walks after link and file-content changes. Output lifetime
+extends through handle close and ends at ap_pm_free.
+
+Five alternating ARM64 runs used one Go sync test executable from 44a0c1e3,
+the prior Linux library from 2d4a86bf, and the pooled-output library. The Linux
+digest path in the prior library is equivalent to the integrated base. The
+runs used two scheduler threads, 20 iterations, and the 32 MiB history fixture.
+
+| Benchmark | Prior library | Pooled outputs | Budget |
+| --- | ---: | ---: | ---: |
+| MaterializationHome | 0.645 ms | 0.648 ms | <1 ms |
+| CodexSetup/cold | 19.514 ms | 19.165 ms | <20 ms |
+| CodexSetup/warm | 0.454 ms | 0.379 ms | <1 ms |
+| CodexSetup/warm-packages | 17.273 ms | 17.258 ms | — |

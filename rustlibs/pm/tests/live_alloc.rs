@@ -60,7 +60,7 @@ fn warm_live_digest_rewalks_and_bounds_allocations() {
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        assert_eq!((allocations, allocated_bytes), (1, 79));
+        assert_eq!((allocations, allocated_bytes), (0, 0));
         let expected = std::slice::from_raw_parts(first.ptr, first.len);
         assert_ne!(first.ptr, second.ptr);
         assert_eq!(expected, std::slice::from_raw_parts(second.ptr, second.len));
@@ -138,9 +138,91 @@ fn warm_live_digest_rewalks_and_bounds_allocations() {
             ),
             ERR_OK
         );
-        ap_pm_close(handle);
         assert_eq!(expected.len(), 79);
         assert!(expected.starts_with(b"sha256-tree-v2:"));
-        ap_pm_free(first);
+        let original: [u8; 79] = expected.try_into().unwrap();
+        let transferred = first.ptr.expose_provenance();
+        let len = first.len;
+        let mut outstanding: [ApBuf; 8] = std::array::from_fn(|_| input(expected));
+        for (index, output) in outstanding.iter_mut().enumerate().skip(1) {
+            assert_eq!(
+                ap_pm_call(handle, OP_PM_DIGEST, &empty[0], 1, output, 1),
+                ERR_OK
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(output.ptr, output.len),
+                empty_digest
+            );
+            assert_ne!(output.ptr, first.ptr, "overwrote result at index {index}");
+        }
+        for (i, output) in outstanding.iter().enumerate() {
+            assert!(outstanding[..i].iter().all(|other| other.ptr != output.ptr));
+        }
+        let mut second = input(&[]);
+        ap_mem::reset();
+        let status = ap_pm_call(handle, OP_PM_DIGEST, &empty[0], 1, &mut second, 1);
+        let heap = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK);
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        assert_eq!(heap, (1, 79));
+        assert!(outstanding.iter().all(|output| output.ptr != second.ptr));
+        assert_eq!(
+            std::slice::from_raw_parts(second.ptr, second.len),
+            empty_digest
+        );
+        assert_eq!(std::slice::from_raw_parts(first.ptr, first.len), original);
+        ap_pm_free(second);
+
+        std::thread::spawn(move || {
+            ap_pm_free(ApBuf {
+                ptr: ptr::with_exposed_provenance_mut(transferred),
+                len,
+            })
+        })
+        .join()
+        .unwrap();
+        let mut second = input(&[]);
+        ap_mem::reset();
+        let status = ap_pm_call(handle, OP_PM_DIGEST, &empty[0], 1, &mut second, 1);
+        let reuse = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK);
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        assert_eq!(reuse, (0, 0));
+        assert_eq!(second.ptr, first.ptr);
+        ap_pm_free(second);
+        ap_pm_close(handle);
+        for output in outstanding.into_iter().skip(1) {
+            ap_pm_free(output);
+        }
     }
+
+    let barrier = std::sync::Barrier::new(2);
+    let path = &fixture.0;
+    std::thread::scope(|scope| {
+        let workers = [(); 2].map(|()| {
+            scope.spawn(|| {
+                let root = input(path.as_os_str().as_encoded_bytes());
+                let mut handle = ptr::null_mut();
+                let mut output = input(&[]);
+                unsafe {
+                    assert_eq!(ap_pm_open(&mut handle), ERR_OK);
+                    let status = ap_pm_call(handle, OP_PM_DIGEST, &root, 1, &mut output, 1);
+                    ap_pm_close(handle);
+                    barrier.wait();
+                    assert_eq!(status, ERR_OK);
+                    let address = output.ptr.addr();
+                    ap_pm_free(output);
+                    address
+                }
+            })
+        });
+        let [first, second] = workers.map(|worker| worker.join().unwrap());
+        assert_ne!(first, second);
+    });
 }
