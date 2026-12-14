@@ -205,7 +205,7 @@ fn page(
     span: &Page,
     (last_seq, recorded_loss): (i64, bool),
 ) -> Result<Reply, Failure> {
-    let (mut output, truncated, _, _) = render_page(db, id, span, (last_seq, recorded_loss))?;
+    let (mut output, truncated, _, _) = render_page(db, id, span, (last_seq, recorded_loss), None)?;
     if span.stream && truncated {
         output.extend(b"event: truncated\n\n");
     }
@@ -226,18 +226,20 @@ pub(super) fn live_page(
     db: &mut Handle,
     id: &str,
     since: i64,
+    multiplexed: bool,
 ) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
-    let id = text_param(id);
-    let metadata = conversation_metadata(db, &id)?;
+    let parameter = text_param(id);
+    let metadata = conversation_metadata(db, &parameter)?;
     render_page(
         db,
-        &id,
+        &parameter,
         &Page {
             since,
             before: 0,
             stream: true,
         },
         metadata,
+        multiplexed.then_some(id),
     )
 }
 
@@ -246,6 +248,7 @@ fn render_page(
     id: &[u8],
     span: &Page,
     (last_seq, recorded_loss): (i64, bool),
+    event_session: Option<&str>,
 ) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
     let Page {
         since,
@@ -295,7 +298,9 @@ fn render_page(
     let cursor = lines.first().map_or(since, |(seq, _)| *seq);
     let mut output = Vec::with_capacity(used);
     for (seq, line) in lines.into_iter().rev() {
-        if stream {
+        if let Some(session) = event_session {
+            output.extend(format!("id: {session}:{seq}\nevent: conversation\ndata: ").bytes());
+        } else if stream {
             output.extend(format!("id: {seq}\ndata: ").bytes());
         }
         output.extend(line.bytes());

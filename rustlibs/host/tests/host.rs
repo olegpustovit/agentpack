@@ -322,7 +322,7 @@ fn standalone_ui_selects_and_serves_the_installed_build() {
     let config: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         config,
-        json!({"ui_build_id":"Entry_12","conversation_events":true,"conversation_config_log":true,"debug_chat_timings":true})
+        json!({"ui_build_id":"Entry_12","conversation_events":true,"partial_gateway_events":true,"conversation_config_log":true,"debug_chat_timings":true})
     );
     let (_, body) = server.request("GET", "/api/config", "X-Forwarded-Host: example.test\r\n");
     assert!(serde_json::from_str::<Value>(&body)

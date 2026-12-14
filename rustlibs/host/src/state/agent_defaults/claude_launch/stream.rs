@@ -5,38 +5,52 @@ use std::time::Duration;
 
 const MAX_STREAMS: usize = 8;
 const HEARTBEAT: Duration = Duration::from_secs(10);
+const STATE: &[u8] = b"data: {\"topic\":\"state\",\"node\":\"\",\"tables\":[\"sessions\",\"conversation_events\"]}\n\n";
 const STREAM_UNAVAILABLE: Failure = (409, "prepared Claude stream unavailable");
+
+#[derive(Clone, Copy, Default)]
+struct Stamp {
+    events: u64,
+    state: u64,
+    closed: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Events {
-    current: Mutex<(u64, bool)>,
+    current: Mutex<Stamp>,
     changed: Condvar,
 }
 
 impl Events {
-    pub(super) fn publish(&self) {
+    pub(super) fn publish(&self, refresh_sessions: bool) {
         let mut current = self.current.lock().unwrap();
-        current.0 = current.0.wrapping_add(1);
+        current.events = current.events.wrapping_add(1);
+        if refresh_sessions {
+            current.state = current.state.wrapping_add(1);
+        }
         self.changed.notify_all();
     }
 
     pub(super) fn close(&self) {
-        self.current.lock().unwrap().1 = true;
+        self.current.lock().unwrap().closed = true;
         self.changed.notify_all();
     }
 
-    fn snapshot(&self) -> (u64, bool) {
+    fn snapshot(&self) -> Stamp {
         *self.current.lock().unwrap()
     }
 
-    fn wait(&self, stamp: u64) -> bool {
+    fn wait(&self, stamp: Stamp, state_only: bool) -> bool {
         let (_guard, timeout) = self
             .changed
-            .wait_timeout_while(
-                self.current.lock().unwrap(),
-                HEARTBEAT,
-                |(current, closed)| *current == stamp && !*closed,
-            )
+            .wait_timeout_while(self.current.lock().unwrap(), HEARTBEAT, |current| {
+                !current.closed
+                    && if state_only {
+                        current.state == stamp.state
+                    } else {
+                        current.events == stamp.events
+                    }
+            })
             .unwrap();
         timeout.timed_out()
     }
@@ -60,34 +74,54 @@ pub(super) fn respond(
     db: &mut Handle,
     request: Request,
     home: &Path,
-    id: String,
+    id: Option<String>,
     events: Arc<Events>,
     slots: &Arc<()>,
 ) {
     let prepared = (|| {
+        if request.method() != &Method::Get {
+            return Err((405, "method not allowed"));
+        }
+        let browser = id.is_none();
+        let mut id = id.unwrap_or_default();
         let hash = browser_auth::request_session(db, &request, None, false, false)?.ok_or(LOGIN)?;
         let mut node = None;
         let mut since = None;
         for (key, value) in arguments(&request) {
             match key.as_ref() {
-                "node" if node.is_none() => node = Some(value.into_owned()),
+                "session" if browser && id.is_empty() && valid_session_id(&value) => {
+                    id = value.into_owned()
+                }
+                "owner" if browser && node.is_none() => node = Some(value.into_owned()),
+                "node" if !browser && node.is_none() => node = Some(value.into_owned()),
                 "since" if since.is_none() => since = Some(conversation::cursor(&value)),
                 _ => {}
             }
         }
         let last =
             unique_header(&request, "Last-Event-ID").map_err(|_| (400, "invalid Last-Event-ID"))?;
+        let last = last.unwrap_or_default();
+        let last = if browser {
+            last.split_once(':')
+                .filter(|(session, _)| *session == id)
+                .map_or("", |(_, seq)| seq)
+        } else {
+            last
+        };
         let since = since
             .unwrap_or_default()
-            .max(conversation::cursor(last.unwrap_or_default()))
+            .max(conversation::cursor(last))
             .min(i64::MAX - 1);
         let access = Subscription {
             hash,
+            browser,
             node,
             id,
             home: home.into(),
         };
-        transaction(db, false, |db| access.check(db))?;
+        if !browser {
+            transaction(db, false, |db| access.check(db))?;
+        }
         if *request.http_version() <= (1, 0) {
             return Err((505, "Claude streaming requires HTTP/1.1"));
         }
@@ -99,7 +133,11 @@ pub(super) fn respond(
     let (access, since) = match prepared {
         Ok(value) => value,
         Err((status, message)) => {
-            let _ = request.respond(secure_headers(error(status, message), true));
+            let mut reply = error(status, message);
+            if status == 405 {
+                reply = add(reply, "Allow", "GET");
+            }
+            let _ = request.respond(secure_headers(reply, true));
             return;
         }
     };
@@ -119,6 +157,7 @@ pub(super) fn respond(
 
 struct Subscription {
     hash: [u8; 33],
+    browser: bool,
     node: Option<String>,
     id: String,
     home: PathBuf,
@@ -127,11 +166,9 @@ struct Subscription {
 impl Subscription {
     fn check(&self, db: &mut Handle) -> Result<(), Failure> {
         let row = conversation::readable_session(db, &self.hash, &self.id)?;
-        if self
-            .node
-            .as_ref()
-            .is_some_and(|node| !node.is_empty() && *node != row.node_id)
-        {
+        if self.node.as_ref().is_some_and(|node| {
+            !node.is_empty() && !(self.browser && node == "local") && *node != row.node_id
+        }) {
             return Err((400, "session belongs to another node"));
         }
         if row.harness != "claude"
@@ -160,15 +197,34 @@ impl Subscription {
         Ok(())
     }
 
-    fn page(&self, db: &mut Handle, since: i64) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
+    fn page(&mut self, db: &mut Handle, since: i64) -> Result<(Vec<u8>, bool, i64, bool), Failure> {
         transaction(db, false, |db| {
-            self.check(db)?;
-            conversation::live_page(db, &self.id, since)
+            if self.browser {
+                browser_auth::authenticate(db, &self.hash, now_ms()?)
+                    .map_err(|_| LOGIN)?
+                    .ok_or(LOGIN)?;
+                if self.id.is_empty() {
+                    return Ok((Vec::new(), false, since, false));
+                }
+            }
+            if let Err(failure) = self.check(db) {
+                if self.browser && matches!(failure.0, 400 | 404 | 409) {
+                    self.id.clear();
+                    return Ok((
+                        b"event: conversation_fallback\ndata: {}\n\n".to_vec(),
+                        false,
+                        since,
+                        false,
+                    ));
+                }
+                return Err(failure);
+            }
+            conversation::live_page(db, &self.id, since, self.browser)
         })
     }
 }
 
-fn follow(access: Subscription, mut since: i64, request: Request, events: &Events) {
+fn follow(mut access: Subscription, mut since: i64, request: Request, events: &Events) {
     let initialized = (|| {
         let library = libraries::load_pinned("db").map_err(|_| stream_failure())?;
         let mut db = super::super::super::bootstrap::open(&access.home, &library)
@@ -202,28 +258,45 @@ fn follow(access: Subscription, mut since: i64, request: Request, events: &Event
     {
         return;
     }
+    let mut state_seen = seen.state;
     let mut truncated = false;
     let mut ping = false;
     loop {
         let (data, loss, last, budget_cut) = page;
-        if since > 0 && budget_cut && chunk(&mut out, b"event: gap\n\n").is_err() {
+        if access.browser && seen.state != state_seen {
+            if chunk(&mut out, STATE).is_err() {
+                return;
+            }
+            state_seen = seen.state;
+        }
+        let gap: &[u8] = if access.browser {
+            b"event: conversation_gap\ndata: {}\n\n"
+        } else {
+            b"event: gap\n\n"
+        };
+        let truncated_event: &[u8] = if access.browser {
+            b"event: conversation_truncated\ndata: {}\n\n"
+        } else {
+            b"event: truncated\n\n"
+        };
+        if since > 0 && budget_cut && chunk(&mut out, gap).is_err() {
             return;
         }
         if !data.is_empty() && chunk(&mut out, &data).is_err() {
             return;
         }
-        if loss && !truncated && chunk(&mut out, b"event: truncated\n\n").is_err() {
+        if loss && !truncated && chunk(&mut out, truncated_event).is_err() {
             return;
         }
         truncated |= loss;
         since = last;
-        if seen.1 {
+        if seen.closed {
             break;
         }
         if ping && chunk(&mut out, b": ping\n\n").is_err() {
             return;
         }
-        ping = events.wait(seen.0);
+        ping = events.wait(seen, access.browser && access.id.is_empty());
         // Observe the signal before querying so appends during the query cannot be lost.
         seen = events.snapshot();
         match access.page(&mut db, since) {

@@ -164,6 +164,11 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                     Err((status, message)) => error(status, message),
                 },
                 #[cfg(target_os = "linux")]
+                "/api/events" if managed => {
+                    claude_launches.browser_events(&mut db, request, &home);
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
                 path if managed
                     && let Some(id) =
                         claude_launch::session_id(path, "/conversation/native-prompt") =>

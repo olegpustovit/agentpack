@@ -25,7 +25,18 @@ const MAX_PROMPT_BODY: u64 = 64 << 10;
 const MAX_ACTIVE_PROMPTS: usize = 8;
 
 #[derive(Default)]
-pub(super) struct Launches(HashMap<String, Running>, Arc<()>);
+pub(super) struct Launches {
+    running: HashMap<String, Running>,
+    slots: Arc<()>,
+    browser_events: Arc<stream::Events>,
+}
+
+impl Drop for Launches {
+    fn drop(&mut self) {
+        self.running.clear();
+        self.browser_events.close();
+    }
+}
 
 struct Running {
     admission: Admission,
@@ -58,12 +69,15 @@ pub(super) fn session_id(path: &str, action: &str) -> Option<String> {
     let id = percent_encoding::percent_decode_str(encoded)
         .decode_utf8()
         .ok()?;
-    (id.starts_with("session-")
+    valid_session_id(&id).then(|| id.into_owned())
+}
+
+fn valid_session_id(id: &str) -> bool {
+    id.starts_with("session-")
         && id.len() <= 128
         && id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
-    .then(|| id.into_owned())
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 impl Launches {
@@ -92,8 +106,8 @@ impl Launches {
         if transaction(db, false, |db| access.check(db))? != admitted {
             return Err(PREPARE);
         }
-        self.0.retain(|_, entry| entry.refresh());
-        if let Some(entry) = self.0.get(id) {
+        self.running.retain(|_, entry| entry.refresh());
+        if let Some(entry) = self.running.get(id) {
             if entry.admission != admitted {
                 return Err(BUSY);
             }
@@ -121,7 +135,7 @@ impl Launches {
             return Err(START_FAILED);
         }
         let reply = launch_reply(&adapter.native_id);
-        self.0.insert(
+        self.running.insert(
             id.into(),
             Running {
                 admission: admitted,
@@ -137,7 +151,7 @@ impl Launches {
     }
 
     pub(super) fn stream(&self, db: &mut Handle, id: &str, request: &Request) -> bool {
-        self.0.contains_key(id)
+        self.running.contains_key(id)
             && stream::requested(request)
             && integer_query(
                 db,
@@ -148,9 +162,20 @@ impl Launches {
     }
 
     pub(super) fn follow(&self, db: &mut Handle, request: Request, home: &Path, id: String) {
-        let entry = &self.0[&id];
+        let entry = &self.running[&id];
         let events = Arc::clone(&entry.events);
-        stream::respond(db, request, home, id, events, &self.1);
+        stream::respond(db, request, home, Some(id), events, &self.slots);
+    }
+
+    pub(super) fn browser_events(&self, db: &mut Handle, request: Request, home: &Path) {
+        stream::respond(
+            db,
+            request,
+            home,
+            None,
+            Arc::clone(&self.browser_events),
+            &self.slots,
+        );
     }
 
     pub(super) fn prompt(
@@ -173,13 +198,13 @@ impl Launches {
             if transaction(db, false, |db| access.check(db))? != admitted {
                 return Err(PREPARE);
             }
-            self.0.retain(|_, entry| entry.refresh());
+            self.running.retain(|_, entry| entry.refresh());
             let active = self
-                .0
+                .running
                 .values()
                 .filter(|entry| entry.prompt.is_some())
                 .count();
-            let entry = self.0.get(id).ok_or(PREPARE)?;
+            let entry = self.running.get(id).ok_or(PREPARE)?;
             if entry.admission != admitted {
                 return Err(BUSY);
             }
@@ -198,14 +223,22 @@ impl Launches {
                 return;
             }
         };
-        let entry = self.0.get_mut(id).unwrap();
+        let entry = self.running.get_mut(id).unwrap();
         let mut adapter = entry.adapter.take().unwrap();
         let events = Arc::clone(&entry.events);
+        let browser_events = Arc::clone(&self.browser_events);
         let (completed, finished) = mpsc::sync_channel(1);
         entry.prompt = thread::Builder::new()
             .name("claude-prompt".into())
             .spawn(move || {
-                let result = deliver_prompt(&access, &admitted, &mut adapter, &text, &events);
+                let result = deliver_prompt(
+                    &access,
+                    &admitted,
+                    &mut adapter,
+                    &text,
+                    &events,
+                    &browser_events,
+                );
                 let (reply, keep) = match result {
                     Ok(stop_reason) => {
                         admitted.native_id.clone_from(&adapter.native_id);
@@ -328,6 +361,7 @@ fn deliver_prompt(
     adapter: &mut Adapter,
     text: &str,
     events: &stream::Events,
+    browser_events: &stream::Events,
 ) -> Result<&'static str, Failure> {
     let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
     let mut db = super::super::bootstrap::open(&access.home, &library)
@@ -340,7 +374,8 @@ fn deliver_prompt(
             }
             append_event(db, &access.id, native_id, kind, payload)
         })?;
-        events.publish();
+        events.publish(false);
+        browser_events.publish(kind != "agent_message_chunk");
         Ok::<(), Failure>(())
     };
     append("prompt", json!({"text":{"text":text}}), "")?;

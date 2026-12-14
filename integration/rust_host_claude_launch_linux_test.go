@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/tmaxmax/go-sse"
 )
 
 func TestRustGatewayClaudeLaunch(t *testing.T) {
@@ -284,6 +286,41 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		}
 		return res, bufio.NewReader(res.Body)
 	}
+	const browserChat = "/api/events?session=session-claude-load&owner=local&since=3"
+	check(request(http.MethodGet, "/api/events", "", "local", ""), 401)
+	check(request(http.MethodGet, "/api/events", "owner", "https://elsewhere.invalid", ""), 403)
+	check(request(http.MethodPost, "/api/events", "owner", "local", ""), 405)
+	browserStream := func(req *http.Request) (func(string, string) sse.Event, func()) {
+		t.Helper()
+		res, stream := openStream(req)
+		next, stop := iter.Pull2(sse.Read(stream, nil))
+		close := func() { _ = res.Body.Close(); stop() }
+		t.Cleanup(close)
+		return func(kind, id string) sse.Event {
+			t.Helper()
+			event, err, ok := next()
+			if !ok || err != nil || string(event.Type) != kind || (id != "" && event.LastEventID != id) {
+				t.Fatalf("wanted browser event %q %q, got %+v (%v)", kind, id, event, err)
+			}
+			return event
+		}, close
+	}
+	stateFrame := func(event sse.Event) {
+		t.Helper()
+		var message struct {
+			Topic, Node string
+			Tables      []string
+		}
+		if err := json.Unmarshal([]byte(event.Data), &message); err != nil || message.Topic != "state" || message.Node != "" || strings.Join(message.Tables, ",") != "sessions,conversation_events" {
+			t.Fatalf("invalid state message %q (%v)", event.Data, err)
+		}
+	}
+	plain, closePlain := browserStream(request(http.MethodGet, "/api/events", "owner", "", ""))
+	browser, closeBrowser := browserStream(request(http.MethodGet, browserChat, "owner", "", ""))
+	member, closeMember := browserStream(request(http.MethodGet, browserChat, "member", "", ""))
+	if event := member("conversation_fallback", ""); event.Data != "{}" {
+		t.Fatalf("unexpected private-session fallback data %q", event.Data)
+	}
 	original, live := openStream(request(http.MethodGet, conversation("load")+"?since=3", "owner", "local", ""))
 	pending := make(chan error, 1)
 	req := request(http.MethodPost, conversation("load")+"/native-prompt", "owner", "local", text)
@@ -304,6 +341,18 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if !strings.Contains(string(firstChunk.Payload), "fixture reply: ") {
 		t.Fatalf("first live chunk was %s", firstChunk.Payload)
 	}
+	stateFrame(plain("", ""))
+	stateFrame(browser("", ""))
+	stateFrame(member("", ""))
+	for _, entry := range []acp.LogEntry{promptEvent, firstChunk} {
+		frame := browser("conversation", fmt.Sprintf("session-claude-load:%d", entry.Seq))
+		var wire acp.LogEntry
+		if err := json.Unmarshal([]byte(frame.Data), &wire); err != nil || wire.Seq != entry.Seq || wire.Kind != entry.Kind || string(wire.Payload) != string(entry.Payload) {
+			t.Fatalf("browser SSE and session SSE disagree at seq %d", entry.Seq)
+		}
+	}
+	closeBrowser()
+	closeMember()
 	select {
 	case err := <-pending:
 		t.Fatalf("prompt returned before release: %v", err)
@@ -314,6 +363,14 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if err := <-pending; err != nil {
 		t.Fatal(err)
 	}
+	stateFrame(plain("", ""))
+	closePlain()
+	browserResume := request(http.MethodGet, browserChat, "owner", "", "")
+	browserResume.Header.Set("Last-Event-ID", "session-claude-load:5")
+	browser, closeBrowser = browserStream(browserResume)
+	browser("conversation", "session-claude-load:6")
+	browser("conversation", "session-claude-load:7")
+	closeBrowser()
 	reconnect := request(http.MethodGet, conversation("load")+"?stream=1&since=4", "owner", "local", "")
 	reconnect.Header.Set("Last-Event-ID", "5")
 	resumed, replay := openStream(reconnect)
