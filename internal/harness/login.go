@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 // LoginFlow is how an agent signs in from the web UI: the agent's own login command, run in a
@@ -157,6 +159,16 @@ type BorrowedToken struct {
 	Access           string
 	Expires          time.Time
 	AccountID, Email string
+}
+
+// LendLocalSignIn projects the borrowed access token from the harness file.
+func (l *LoginSpec) LendLocalSignIn(path string) (provider string, token BorrowedToken, ok bool) {
+	local, readable, err := native.ReadAgentSignIn(path)
+	if err != nil || !readable || !local.Valid(l.ValidCredential) {
+		return "", BorrowedToken{}, false
+	}
+	local.Inspect(func(data []byte) { provider, token, ok = l.Lend(data) })
+	return provider, token, ok
 }
 
 // JWTClaims decodes a JWT's payload into claims without verifying it; false for any other token.

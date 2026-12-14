@@ -37,7 +37,7 @@ func TestVaultHistoryServing(t *testing.T) {
 	capability := native.MeshSecretCapability(&key, true)
 	wrongKey := native.MeshSecretCapability(&[32]byte{44, 5}, true)
 	legacy := []byte("{\"rev\":1}")
-	if err := source.Credentials().PublishAgent(ctx, "legacy", legacy, nil); err != nil {
+	if err := source.Credentials().PublishAgentSignIn(ctx, "legacy", native.AgentSignIn{Rev: 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before, err := source.Replicator().Position(ctx, site)
@@ -58,7 +58,7 @@ func TestVaultHistoryServing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := source.Credentials().PublishAgent(ctx, id, legacy, func([]byte) ([]byte, error) { return body, nil }); err != nil {
+		if err := source.Credentials().PublishAgentSignIn(ctx, id, native.AgentSignIn{Rev: 1}, func([]byte) ([]byte, error) { return body, nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

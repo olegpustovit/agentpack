@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -24,44 +25,51 @@ func agentSealRecord(key string) native.SecretRecord {
 	return native.SecretRecord{Table: "agent_credentials", Account: "mesh", Row: key}
 }
 
-func openSealedAgent(codec vaultCodec, key string, value []byte) (sealedAgentCell, sharedAgentCredential, error) {
+func openSealedAgent(codec vaultCodec, key string, value []byte) (sealedAgentCell, native.AgentSignIn, error) {
 	var cell sealedAgentCell
-	var shared sharedAgentCredential
-	if json.Unmarshal(value, &cell) != nil {
-		return cell, shared, errors.New("invalid sealed agent sign-in")
+	if json.Unmarshal(value, &cell) != nil || cell.Format != vaultSealFormat || cell.Revision == 0 {
+		return cell, native.AgentSignIn{}, errors.New("invalid sealed agent sign-in")
 	}
-	if err := codec.open(agentSealRecord(key), cell.vaultEnvelope, &shared); err != nil {
-		return cell, sharedAgentCredential{}, err
+	record := agentSealRecord(key)
+	record.Revision = cell.Revision
+	shared, err := codec.codec.OpenAgentSignIn(record, codec.key, cell.Payload)
+	if err != nil {
+		return cell, native.AgentSignIn{}, err
 	}
-	if shared.Rev != cell.Rev || shared.Modified != cell.Modified || shared.Node != cell.Node || (shared.Data != nil) != cell.SignedIn {
-		return cell, sharedAgentCredential{}, errors.New("sealed agent sign-in metadata mismatch")
+	if shared.Rev != cell.Rev || shared.Modified != cell.Modified || shared.Node != cell.Node || shared.Present() != cell.SignedIn {
+		return cell, native.AgentSignIn{}, errors.New("sealed agent sign-in metadata mismatch")
 	}
-	shared.sealed = true
 	return cell, shared, nil
 }
 
-func sealAgent(codec vaultCodec, key string, previous []byte, shared sharedAgentCredential) ([]byte, error) {
+func sealAgent(codec vaultCodec, key string, previous []byte, shared native.AgentSignIn) ([]byte, error) {
 	var revision uint64
 	if previous != nil {
 		cell, _, err := openSealedAgent(codec, key, previous)
 		if err != nil {
 			return nil, err
 		}
-		if cell.Rev > shared.Rev || cell.Rev == shared.Rev && !cell.SignedIn && shared.Data != nil {
+		if cell.Rev > shared.Rev || cell.Rev == shared.Rev && !cell.SignedIn && shared.Present() {
 			return nil, errors.New("agent sign-in revision changed before publish")
 		}
 		revision = cell.Revision
 	}
-	name, _, _ := strings.Cut(key, "/")
-	cell := sealedAgentCell{Rev: shared.Rev, Modified: shared.Modified, Node: shared.Node, SignedIn: len(shared.Data) != 0}
-	if agent, ok := network.AgentEntry(name); ok && shared.Data != nil && agent.Login != nil && agent.Login.FreshnessExpires && agent.Login.Freshness != nil {
-		cell.ExpiresAt = agent.Login.Freshness(shared.Data)
+	if revision == math.MaxUint64 {
+		return nil, errors.New("sealed credential revision exhausted")
 	}
-	envelope, err := codec.seal(agentSealRecord(key), revision, shared)
+	name, _, _ := strings.Cut(key, "/")
+	cell := sealedAgentCell{Rev: shared.Rev, Modified: shared.Modified, Node: shared.Node}
+	if agent, ok := network.AgentEntry(name); ok && agent.Login != nil && agent.Login.FreshnessExpires {
+		cell.ExpiresAt = shared.Freshness(agent.Login.Freshness)
+	}
+	record := agentSealRecord(key)
+	record.Revision = revision + 1
+	payload, signedIn, err := codec.codec.SealAgentSignIn(record, codec.key, shared)
 	if err != nil {
 		return nil, err
 	}
-	cell.vaultEnvelope = envelope
+	cell.SignedIn = signedIn
+	cell.vaultEnvelope = vaultEnvelope{Format: vaultSealFormat, Revision: record.Revision, Payload: payload}
 	return json.Marshal(cell)
 }
 
@@ -77,13 +85,11 @@ func (g *Gateway) sharedAgentMetadata(ctx context.Context, key string, expiry fu
 		}
 		return cell, nil
 	}
-	var legacy sharedAgentCredential
-	if err := json.Unmarshal(value, &legacy); err != nil {
+	defer clear(value)
+	legacy, err := native.DecodeAgentSignIn(value)
+	if err != nil {
 		return cell, err
 	}
-	cell = sealedAgentCell{Rev: legacy.Rev, Modified: legacy.Modified, Node: legacy.Node, SignedIn: legacy.Data != nil}
-	if cell.SignedIn && expiry != nil {
-		cell.ExpiresAt = expiry(legacy.Data)
-	}
+	cell = sealedAgentCell{Rev: legacy.Rev, Modified: legacy.Modified, Node: legacy.Node, SignedIn: legacy.Present(), ExpiresAt: legacy.Freshness(expiry)}
 	return cell, nil
 }

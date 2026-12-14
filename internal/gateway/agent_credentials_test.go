@@ -5,16 +5,58 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/registry"
-	"github.com/olegpustovit/agentpack/internal/network"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
+	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/network"
 )
+
+// The original row type also supplies fixtures for the pre-existing wire format.
+type sharedAgentCredential struct {
+	Data     []byte `json:"data,omitempty"`
+	Rev      int64  `json:"rev,omitempty"`
+	Modified int64  `json:"modified"`
+	Node     string `json:"node,omitempty"`
+	sealed   bool
+}
+
+func (c sharedAgentCredential) signIn() (native.AgentSignIn, error) {
+	value, err := json.Marshal(c)
+	if err != nil {
+		return native.AgentSignIn{}, err
+	}
+	return native.DecodeAgentSignIn(value)
+}
+
+func (g *Gateway) sharedAgentCredential(ctx context.Context, key string) (sharedAgentCredential, error) {
+	signIn, sealed, err := g.sharedAgentSignIn(ctx, key)
+	fixture := sharedAgentCredential{Rev: signIn.Rev, Modified: signIn.Modified, Node: signIn.Node, sealed: sealed}
+	signIn.Inspect(func(value []byte) { fixture.Data = value })
+	return fixture, err
+}
+
+func (g *Gateway) publishAgentCredential(ctx context.Context, key string, fixture sharedAgentCredential) error {
+	signIn, err := fixture.signIn()
+	if err != nil {
+		return err
+	}
+	return g.publishAgentSignIn(ctx, key, signIn)
+}
+
+func (g *Gateway) recordAgentCredential(ctx context.Context, key string, fixture sharedAgentCredential) error {
+	signIn, err := fixture.signIn()
+	if err != nil {
+		return err
+	}
+	return g.recordAgentSignIn(ctx, key, signIn)
+}
 
 // The newest sign-in file wins across nodes, and a web UI sign-out stops sharing without deleting files.
 func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {

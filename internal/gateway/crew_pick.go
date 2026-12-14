@@ -10,6 +10,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -65,13 +66,11 @@ func (g *Gateway) PickCrewHarness(ctx context.Context, agent state.CrewAgent, th
 		}
 		if !signedIn && entry.Login.Credential != nil {
 			if path := entry.Login.Credential(); path != "" && !paths.RequiresUserAccess(path) {
-				if data, _, _ := readAgentCredential(path); data != nil {
-					if entry.Login.ValidCredential != nil {
-						signedIn = entry.Login.ValidCredential(data)
-					} else {
-						var credential map[string]json.RawMessage
-						signedIn = json.Unmarshal(data, &credential) == nil && len(credential) > 0
-					}
+				local, _, _ := native.ReadAgentSignIn(path)
+				if entry.Login.ValidCredential == nil {
+					signedIn = local.HasFields()
+				} else {
+					signedIn = local.Valid(entry.Login.ValidCredential)
 				}
 			}
 		}

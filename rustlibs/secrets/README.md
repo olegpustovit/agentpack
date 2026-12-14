@@ -48,7 +48,7 @@ copy those Keychain entries into Vault.
 | --- | --- |
 | MCP OAuth | `mcp_credentials.go` builds local bridge and enrolled-refresher responses and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns both login paths, OAuth removal and bulk revocation, and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
 | Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
-| Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
+| Agent sign-ins | Secrets holds the file and replicated sign-in bytes, applies harness validation and refresh callbacks, and installs the chosen credential. The gateway compares revisions and digests, selects the renewer, and receives borrowed access tokens for cross-harness lending. Browser status and shared-sign-in listings use metadata. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
 
 Single OAuth removal gives the Secrets Go adapter the exact row selected by
@@ -122,7 +122,11 @@ Sealed reads work through Go rollback. Metadata listing opens neither the key
 nor sealed payload. Sign-out writes a newer authenticated empty sign-in, leaving
 other nodes' local files in place and requiring explicit sign-in to share again.
 Provider refresh and logout on a sealed row require the write fence before the
-provider call. Existing legacy rows keep their representation.
+provider call. A staged authority still blocks provider actions without a
+recovery protocol. Delivering an already replicated credential to the local
+harness can proceed during an authority partition. Secrets checks the local
+file snapshot before replacement, so a harness update can win the race.
+Existing legacy rows keep their representation.
 
 ## Git identity storage
 
