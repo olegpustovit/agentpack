@@ -3,6 +3,9 @@ mod browser_auth;
 mod claude_launch;
 mod conversation;
 mod crew_threads;
+// The dispatcher must supply a live attempt before the Crew MCP route can use this guard.
+#[cfg(all(test, target_os = "linux"))]
+mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;

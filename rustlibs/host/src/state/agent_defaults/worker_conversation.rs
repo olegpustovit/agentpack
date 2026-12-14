@@ -340,37 +340,7 @@ struct WorkerRecord {
 
 impl WorkerRecord {
     fn load(home: &Path, id: &str) -> Result<Self, Failure> {
-        if !id.starts_with("session-")
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(MISSING);
-        }
-        let mut directory = home.to_path_buf();
-        for component in [None, Some("network"), Some("sessions"), Some(id)] {
-            if let Some(component) = component {
-                directory.push(component);
-            }
-            let metadata = directory.symlink_metadata().map_err(|_| MISSING)?;
-            if !metadata.is_dir() || !private_path(&metadata) {
-                return Err(MISSING);
-            }
-        }
-        let path = directory.join("worker.json");
-        let metadata = path.symlink_metadata().map_err(|_| MISSING)?;
-        if !metadata.is_file() || !private_path(&metadata) {
-            return Err(MISSING);
-        }
-        let mut data = Vec::new();
-        File::open(path)
-            .map_err(|_| MISSING)?
-            .take(4097)
-            .read_to_end(&mut data)
-            .map_err(|_| MISSING)?;
-        if data.len() > 4096 {
-            return Err(MISSING);
-        }
+        let data = read_private_session_file(home, id, "worker.json")?;
         let record: Self = serde_json::from_slice(&data).map_err(|_| MISSING)?;
         if record.id != id
             || record.address.ip() != Ipv4Addr::LOCALHOST
@@ -498,6 +468,79 @@ pub(super) fn cancel_crew_attempt(
             _ => return Err(WORKER_FAILED),
         }
     }
+}
+
+pub(super) fn read_private_session_file(
+    home: &Path,
+    id: &str,
+    name: &str,
+) -> Result<Vec<u8>, Failure> {
+    if !id.starts_with("session-")
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(MISSING);
+    }
+    let mut data = Vec::new();
+    open_private_session_file(home, id, name)?
+        .take(4097)
+        .read_to_end(&mut data)
+        .map_err(|_| MISSING)?;
+    if data.len() > 4096 {
+        return Err(MISSING);
+    }
+    Ok(data)
+}
+
+#[cfg(target_os = "linux")]
+fn open_private_session_file(home: &Path, id: &str, name: &str) -> Result<File, Failure> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let directories = flags | OFlags::DIRECTORY;
+    let mut directory = File::from(open(home, directories, Mode::empty()).map_err(|_| MISSING)?);
+    let uid = rustix::process::geteuid().as_raw();
+    let check = |file: &File| {
+        let metadata = file.metadata().map_err(|_| MISSING)?;
+        if !private_path(&metadata) || metadata.uid() != uid {
+            return Err(MISSING);
+        }
+        Ok(metadata)
+    };
+    check(&directory)?;
+    for component in ["network", "sessions", id] {
+        directory = File::from(
+            openat(&directory, component, directories, Mode::empty()).map_err(|_| MISSING)?,
+        );
+        check(&directory)?;
+    }
+    let file = File::from(openat(&directory, name, flags, Mode::empty()).map_err(|_| MISSING)?);
+    if !check(&file)?.is_file() {
+        return Err(MISSING);
+    }
+    Ok(file)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_private_session_file(home: &Path, id: &str, name: &str) -> Result<File, Failure> {
+    let mut directory = home.to_path_buf();
+    for component in [None, Some("network"), Some("sessions"), Some(id)] {
+        if let Some(component) = component {
+            directory.push(component);
+        }
+        let metadata = directory.symlink_metadata().map_err(|_| MISSING)?;
+        if !metadata.is_dir() || !private_path(&metadata) {
+            return Err(MISSING);
+        }
+    }
+    let path = directory.join(name);
+    let metadata = path.symlink_metadata().map_err(|_| MISSING)?;
+    if !metadata.is_file() || !private_path(&metadata) {
+        return Err(MISSING);
+    }
+    File::open(path).map_err(|_| MISSING)
 }
 
 #[cfg(unix)]
