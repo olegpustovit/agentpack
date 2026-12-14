@@ -10,15 +10,38 @@ import (
 const sessionSteeringMethod = "_session/steering"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"acp"}
-	if ctx.CodeMode {
-		ctx.Arguments = append(ctx.Arguments, "--tools="+strings.Join(codeModeTools(ctx), ","))
+	plan := nativePlan(3)
+	if len(plan) == 3 {
+		ctx.Arguments = []string{plan[0]}
+		if ctx.CodeMode {
+			tools := plan[1]
+			if !ctx.ReplaceSubagents {
+				tools = plan[2]
+			}
+			ctx.Arguments = append(ctx.Arguments, tools)
+		}
+	} else {
+		ctx.Arguments = []string{"acp"}
+		if ctx.CodeMode {
+			ctx.Arguments = append(ctx.Arguments, "--tools="+strings.Join(codeModeTools(ctx), ","))
+		}
 	}
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, Rewrite: rewriteClientLine}, nil
+	return base.ACPLaunch{Cmd: command, Finish: finish, Rewrite: rewriteNativeClientLine}, nil
+}
+
+func rewriteNativeClientLine(line []byte) []byte {
+	result := nativePlan(4, string(line))
+	if len(result) != 1 {
+		return rewriteClientLine(line)
+	}
+	if result[0] == "unchanged" {
+		return line
+	}
+	return []byte(result[0])
 }
 
 func rewriteClientLine(line []byte) []byte {

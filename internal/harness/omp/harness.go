@@ -79,6 +79,8 @@ func verify(ctx base.StageContext) error {
 	return nil
 }
 
+var nativePlan = base.NativePlanFor(base.OMP)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	root, err := stagedRoot(base.StageContext{ProjectRoot: ctx.ProjectRoot, Mode: ctx.Mode})
 	if err != nil {
@@ -88,15 +90,19 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	args := []string{"--plugin-dir", root}
+	flags := nativePlan(1)
+	if len(flags) != 3 {
+		flags = []string{"--plugin-dir", "--config", "--yolo"}
+	}
+	args := []string{flags[0], root}
 	// Before the caller's arguments: --config is repeatable and later overlays win.
 	if overlay, err := OverlayPath(); err == nil && !slices.Contains(ctx.Arguments, overlay) {
 		if _, err := os.Stat(overlay); err == nil {
-			args = append(args, "--config", overlay)
+			args = append(args, flags[1], overlay)
 		}
 	}
 	if ctx.Yolo {
-		args = append(args, "--yolo")
+		args = append(args, flags[2])
 	}
 	args = append(args, ctx.Arguments...)
 	return exec.Command(binary, args...), base.Done, nil

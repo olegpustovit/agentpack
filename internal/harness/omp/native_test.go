@@ -1,121 +1,81 @@
-package omp_test
+//go:build (linux || darwin || windows) && (amd64 || arm64)
+
+package omp
 
 import (
-	"bufio"
-	"context"
 	"encoding/json"
-	"os"
+	"fmt"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"reflect"
+	"slices"
 	"testing"
-	"time"
 
-	"github.com/olegpustovit/agentpack/internal/artifacts"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/omp"
 )
 
-func TestNativeDiscovery(t *testing.T) {
-	binary := os.Getenv("AGENTPACK_TEST_OMP")
-	if binary == "" {
-		t.Skip("set AGENTPACK_TEST_OMP to a released OMP binary")
-	}
-	home, workspace := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	for _, kind := range []string{"CONFIG", "DATA", "STATE", "CACHE"} {
-		t.Setenv("XDG_"+kind+"_HOME", filepath.Join(home, kind))
-	}
-	t.Setenv("PI_CONFIG_FILES", "")
-	t.Setenv("PI_CONFIG_DIR", ".omp")
-	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".omp", "agent"))
-	t.Setenv("OMP_PROFILE", "")
-	t.Setenv("PI_PROFILE", "")
-	t.Setenv("OPENAI_API_KEY", "diagnostic-no-model-calls")
-	t.Setenv("OMP_PATH", binary)
-	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	stage := base.StageContext{ProjectRoot: workspace}
-	if err := omp.New().Setup(stage); err != nil {
-		t.Fatal(err)
-	}
-	root, err := omp.New().Root(stage)
+func TestNativePlansMatchGo(t *testing.T) {
+	cargo, err := exec.LookPath("cargo")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("cargo is unavailable")
 	}
-	for path, source := range map[string]string{
-		"skills/omp-smoke/SKILL.md": "---\nname: omp-smoke\ndescription: Verify pack skills\n---\nOMP_SKILL_BODY\n",
-		"rules/smoke.mdc":           "---\nalwaysApply: true\n---\nOMP_RULE_MARKER\n",
-		"commands/smoke.md":         "---\ndescription: Verify pack commands\n---\nOMP_COMMAND_MARKER $ARGUMENTS\n",
-		"agents/omp-smoke-agent.md": "---\nname: omp-smoke-agent\ndescription: Verify pack agents\n---\nOMP_AGENT_MARKER\n",
+	version, err := exec.Command(cargo, "--version").Output()
+	var major, minor int
+	if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
+		t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
+	}
+	target := t.TempDir()
+	build := exec.Command(cargo, "build", "--manifest-path", "../../../rustlibs/Cargo.toml", "-p", "ap_harness_omp", "--locked", "--offline", "--target-dir", target)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build OMP dylib: %v\n%s", err, output)
+	}
+	path := filepath.Join(target, "debug", base.NativeLibraryName(base.OMP))
+	call, unload := base.LoadNativePlan(base.OMP, path)
+	if call == nil {
+		t.Fatalf("could not load OMP dylib at %s", path)
+	}
+	t.Cleanup(unload)
+	if got := call(1); !slices.Equal(got, []string{"--plugin-dir", "--config", "--yolo"}) {
+		t.Fatalf("launch flags = %q", got)
+	}
+	for _, method := range LoginMethods {
+		if got := call(2, method.ID); !slices.Equal(got, []string{"login", "url"}) {
+			t.Fatalf("login %s = %q", method.ID, got)
+		}
+	}
+	if got := call(2, "unsupported"); !slices.Equal(got, []string{"invalid"}) {
+		t.Fatalf("unsupported login = %q", got)
+	}
+	if got := call(3); !slices.Equal(got, []string{"acp", "--tools=todo,web_search", "--tools=todo,web_search,task"}) {
+		t.Fatalf("ACP flags = %q", got)
+	}
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"_session/steering","params":{"sessionId":"s","text":"next","_meta":{"steering":true,"keep":true}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"old"}],"_meta":{"steering":{"message":"next"}}}}`,
+		`{"method":"_session/steering","params":{"prompt":[]}}`,
+		`{"method":"session/prompt","params":{}}`,
+		`{"method":"_session/steering","params":{"text":""}}`,
+		"broken",
 	} {
-		parsed, err := artifacts.Parse(path, source, "")
-		if err != nil {
-			t.Fatal(err)
+		got := call(4, line)
+		if len(got) != 1 {
+			t.Fatalf("rewrite %s = %q", line, got)
 		}
-		rendered := parsed.Render(omp.New().Artifacts)
-		destination := filepath.Join(root, rendered.RelativePath)
-		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(destination, []byte(rendered.Contents), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	launchCmd, _, err := omp.New().Launch(base.LaunchContext{ProjectRoot: workspace, Arguments: []string{"--mode", "rpc", "--no-session", "--no-pty"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, launchCmd.Path, launchCmd.Args[1:]...)
-	cmd.Dir = workspace
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { input.Close(); cmd.Process.Kill(); cmd.Wait() }()
-	if _, err := input.Write([]byte("{\"id\":\"state\",\"type\":\"get_state\"}\n{\"id\":\"commands\",\"type\":\"get_available_commands\"}\n")); err != nil {
-		t.Fatal(err)
-	}
-	scanner := bufio.NewScanner(output)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
-	replies := map[string]string{}
-	for scanner.Scan() {
-		line := scanner.Text()
-		var reply struct {
-			ID      string `json:"id"`
-			Success bool   `json:"success"`
-		}
-		if json.Unmarshal([]byte(line), &reply) != nil || (reply.ID != "state" && reply.ID != "commands") {
+		want := rewriteClientLine([]byte(line))
+		if got[0] == "unchanged" {
+			if string(want) != line {
+				t.Fatalf("native left %s unchanged, Go returned %s", line, want)
+			}
 			continue
 		}
-		if !reply.Success {
-			t.Fatalf("native RPC failed: %s", line)
-		}
-		replies[reply.ID] = line
-		if len(replies) == 2 {
-			break
+		var actual, expected any
+		if json.Unmarshal([]byte(got[0]), &actual) != nil || json.Unmarshal(want, &expected) != nil || !reflect.DeepEqual(actual, expected) {
+			t.Fatalf("rewrite %s = %s, want %s", line, got[0], want)
 		}
 	}
-	if len(replies) != 2 {
-		t.Fatalf("native startup: replies=%v error=%v stderr=%s", replies, scanner.Err(), stderr.String())
-	}
-	for _, marker := range []string{"omp-smoke", "omp-smoke-agent", "OMP_RULE_MARKER", "Attribution policy"} {
-		if !strings.Contains(replies["state"], marker) {
-			t.Errorf("native system prompt missing %s", marker)
-		}
-	}
-	if !strings.Contains(replies["commands"], "smoke") {
-		t.Error("native command absent")
+	t.Setenv("AGENTPACK_IMPL_HARNESS_OMP", "go")
+	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", path)
+	if got := base.NativePlanFor(base.OMP)(1); got != nil {
+		t.Fatalf("Go rollback returned %q", got)
 	}
 }
