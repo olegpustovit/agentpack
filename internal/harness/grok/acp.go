@@ -13,7 +13,11 @@ import (
 
 // Grok's ACP agent needs an existing login; the worker authenticates with the advertised "grok.com" method.
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"agent", "stdio"}
+	args := nativePlan(3)
+	if len(args) != 3 {
+		args = []string{"agent", "stdio", "grok.com"}
+	}
+	ctx.Arguments = args[:2]
 	home, err := StagingHome(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -29,9 +33,9 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: "grok.com"}
+	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptNativeAgentLine, AuthenticateMethodID: args[2]}
 	if ctx.CodeMode {
-		launch.Rewrite, launch.Refuse = withCodeModeProfile, refuseOtherMCP
+		launch.Rewrite, launch.Refuse = withNativeCodeModeProfile, refuseOtherMCP
 	}
 	return launch, nil
 }
@@ -127,6 +131,32 @@ func grokACPCredentialsAvailable(home string) (bool, error) {
 		return false, err
 	}
 	return info.Mode().IsRegular() && info.Size() > 0, nil
+}
+
+func adaptNativeAgentLine(line []byte) base.AgentAdaptResult {
+	result := nativePlan(4, string(line))
+	if len(result) != 1 {
+		return adaptAgentLine(line)
+	}
+	switch result[0] {
+	case "unchanged":
+		return base.AgentAdaptResult{}
+	case "drop":
+		return base.AgentAdaptResult{Forward: []byte{}}
+	default:
+		return base.AgentAdaptResult{Forward: []byte(result[0])}
+	}
+}
+
+func withNativeCodeModeProfile(line []byte) []byte {
+	result := nativePlan(5, string(line))
+	if len(result) != 1 {
+		return withCodeModeProfile(line)
+	}
+	if result[0] == "unchanged" {
+		return line
+	}
+	return []byte(result[0])
 }
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {

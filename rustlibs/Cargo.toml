@@ -8,6 +8,7 @@ members = [
   "secrets",
   "harness_agy",
   "harness_omp",
+  "harness_grok",
   "codemode",
   "host",
   "tools/t",

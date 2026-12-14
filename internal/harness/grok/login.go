@@ -77,7 +77,11 @@ func Login(string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	command := exec.Command(exe, "login", "--device-auth")
+	args := nativePlan(2)
+	if len(args) != 2 {
+		args = []string{"login", "--device-auth"}
+	}
+	command := exec.Command(exe, args...)
 	command.Env = append(os.Environ(), "GROK_HOME="+home, "GROK_LOGIN_DEVICE_FLOW=true")
 	return base.LoginFlow{
 		Command: command,
