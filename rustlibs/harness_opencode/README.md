@@ -52,3 +52,26 @@ on the two-core host. The cold medians exceeded the 20 ms budget on both builds.
 | Home materialization | 0.868 ms | 0.777 ms | 1 ms |
 | Codex cold setup | 28.847 ms | 27.105 ms | 20 ms |
 | Codex warm setup | 0.693 ms | 0.859 ms | 1 ms |
+
+A focused repeat after the competing CPU work subsided measured home
+materialization at 0.649 → 0.652 ms, cold Codex setup at 21.254 → 22.771 ms,
+and warm Codex setup at 0.355 → 0.376 ms. The cold budget remains open for both
+revisions on this host.
+
+## macOS and Windows qualification
+
+On December 14, 2026, the Mac mini and Windows runner built port revision
+`a84a1955ba0923c3a91f3698e886b208814ee4c2` with Rust 1.99.1 in an offline
+workspace limited to the harness, ABI crate, and allocator. It kept the source
+release profile and regenerated the subset lockfile. Source archive SHA-256
+`8b7008698ef35239a2732b422d731833e2e41109aac47852268c5ee01d19ae1a`.
+
+| Target | Candidate SHA-256 | Result |
+| --- | --- | --- |
+| macOS ARM64 | `18d6b8248ced32e90fb38ef86b97c909e10b2acadf96e36bc5b8c8ed5ecb15a3` | Rust release tests and native Go parity passed. Strict local signature verification passed. |
+| macOS AMD64 | `04a5729c6aca4f7c50dfa6456f31bb4098f15450bf6a3b965b765bc32a0aa0fe` | Cross-built on Apple Silicon. Runtime remains open. |
+| Windows AMD64 | `3c35d327a6388882d9412e1fdd9eaedae0d32e63171c07545f239ed97c7091b4` | MSVC Rust release tests and native Go parity passed. The shell executable fixture runs on Unix. |
+
+Both native Go suites passed parity with the checksum-verified published ABI
+1.0 artifacts and forced Go. Windows had 23.09 GiB free at handoff. Developer ID
+signing, notarization, macOS AMD64 runtime, and product release remain open.
