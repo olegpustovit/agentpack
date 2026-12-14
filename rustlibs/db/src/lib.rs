@@ -24,6 +24,7 @@
 //! Capability bit 14 adds deferred replay queue and relay reconciliation (ops 41–42).
 //! Capability bit 15 adds persistence for a reserved incoming batch (op 43).
 //! Capability bit 16 adds replication page finalization (op 44).
+//! Capability bit 17 adds replication page transaction control (op 45).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -143,6 +144,7 @@ struct Handle {
     canceled: AtomicBool,
     field_reset_sql: Vec<u8>,
     statements: Vec<Option<Statement>>,
+    page: replication::PageTransaction,
 }
 
 #[no_mangle]
@@ -185,8 +187,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 6;
-    (*out).caps = 0x1ffff;
+    (*out).abi_minor = 7;
+    (*out).caps = 0x3ffff;
     ERR_OK
 }
 
@@ -201,6 +203,7 @@ pub unsafe extern "C" fn ap_db_open(out: *mut *mut c_void) -> i32 {
         canceled: AtomicBool::new(false),
         field_reset_sql: Vec::new(),
         statements: Vec::new(),
+        page: replication::PageTransaction::Idle,
     }))
     .cast();
     ERR_OK
@@ -216,7 +219,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=44) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=45) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -280,7 +283,12 @@ pub unsafe extern "C" fn ap_db_call(
             replication::reconcile_replay(db, &input[1..])
         }
         (43, Some([])) if !db.is_null() && nout == 1 => replication::persist_batch(db, &input[1..]),
-        (44, Some([])) if !db.is_null() && nout == 1 => replication::finish_page(db, &input[1..]),
+        (44, Some([])) if !db.is_null() && nout == 1 => {
+            replication::finish_page(db, &mut (*handle).page, &input[1..])
+        }
+        (45, Some(action)) if !db.is_null() && nin == 1 && nout == 1 => {
+            (*handle).page.control(db, action)
+        }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())

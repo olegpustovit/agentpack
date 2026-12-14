@@ -180,7 +180,46 @@ pub(crate) unsafe fn persist_batch(db: *mut Db, args: &[ApBuf]) -> Result<(), Ve
     )
 }
 
-pub(crate) unsafe fn finish_page(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
+pub(super) enum PageTransaction {
+    Idle,
+    Applying,
+    Finalized,
+}
+
+impl PageTransaction {
+    pub(super) unsafe fn control(&mut self, db: *mut Db, action: &[u8]) -> Result<(), Vec<u8>> {
+        let active = sqlite3_get_autocommit(db) == 0;
+        match action {
+            b"BEGIN" if !active => {
+                *self = Self::Idle;
+                run(db, b"BEGIN IMMEDIATE", &[], None)?;
+                *self = Self::Applying;
+                run(db, b"UPDATE sync_meta SET applying=1 WHERE id=1", &[], None)
+            }
+            b"BEGIN" => Err(b"replication page requires an idle connection".to_vec()),
+            b"COMMIT" if active && matches!(self, Self::Finalized) => {
+                run(db, b"COMMIT", &[], None)?;
+                *self = Self::Idle;
+                Ok(())
+            }
+            b"COMMIT" => Err(b"replication page must be finalized before commit".to_vec()),
+            b"ROLLBACK" => {
+                if active && !matches!(self, Self::Idle) {
+                    run(db, b"ROLLBACK", &[], None)?;
+                }
+                *self = Self::Idle;
+                Ok(())
+            }
+            _ => Err(b"invalid replication page transaction action".to_vec()),
+        }
+    }
+}
+
+pub(super) unsafe fn finish_page(
+    db: *mut Db,
+    page: &mut PageTransaction,
+    args: &[ApBuf],
+) -> Result<(), Vec<u8>> {
     if sqlite3_get_autocommit(db) != 0 {
         return Err(b"page finalization requires a transaction".to_vec());
     }
@@ -223,7 +262,11 @@ pub(crate) unsafe fn finish_page(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<
         });
         run(db, statement(cursor).unwrap().as_bytes(), &params, None)?;
     }
-    run(db, b"UPDATE sync_meta SET applying=0 WHERE id=1", &[], None)
+    run(db, b"UPDATE sync_meta SET applying=0 WHERE id=1", &[], None)?;
+    if matches!(page, PageTransaction::Applying) {
+        *page = PageTransaction::Finalized;
+    }
+    Ok(())
 }
 
 unsafe fn append_log(db: *mut Db, batch: &ApBuf, rows: &[ApBuf]) -> Result<(), Vec<u8>> {

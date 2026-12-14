@@ -76,19 +76,33 @@ func TestStateCanceledBusyWriterReleasesConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- Transaction(ctx, second.DB, func(*sql.Tx) error { return errors.New("unexpected write lock") })
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("blocked writer: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("blocked writer did not honor cancellation")
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	for _, writer := range []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"generic", func(ctx context.Context) error {
+			return Transaction(ctx, second.DB, func(*sql.Tx) error { return errors.New("unexpected write lock") })
+		}},
+		{"replication page", func(ctx context.Context) error {
+			_, err := second.Replicator().ApplyPage(ctx, nil, nil, 0)
+			return err
+		}},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- writer.run(ctx) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("blocked writer: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("blocked writer did not honor cancellation")
+			}
+		})
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
@@ -98,6 +112,9 @@ func TestStateCanceledBusyWriterReleasesConnection(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := second.Replicator().ApplyPage(t.Context(), nil, nil, 0); err != nil {
+		t.Fatalf("retry page after releasing writer: %v", err)
 	}
 }
 

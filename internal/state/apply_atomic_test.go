@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -24,6 +25,9 @@ func TestApplyPageRollsBackBeforeCursorAndSignal(t *testing.T) {
 	}
 	const future = int64(200_000_000_000_000_000)
 	executeSQL(t, receiver, "UPDATE sync_meta SET hlc=7 WHERE id=1")
+	executeSQL(t, receiver, `PRAGMA foreign_keys=ON;
+		CREATE TABLE test_page_parent(id INTEGER PRIMARY KEY);
+		CREATE TABLE test_page_child(parent INTEGER REFERENCES test_page_parent DEFERRABLE INITIALLY DEFERRED)`)
 	executeSQL(t, source, "UPDATE sync_meta SET hlc=? WHERE id=1", future)
 	executeSQL(t, source, "INSERT INTO mesh_settings VALUES ('atomic','remote')")
 	page, next, err := source.Replicator().Changes(ctx, 0, nil, 1<<20)
@@ -34,20 +38,33 @@ func TestApplyPageRollsBackBeforeCursorAndSignal(t *testing.T) {
 	page = append(page, page[len(page)-1], Change{Table: "mesh_settings", Column: "value", DBVersion: next})
 
 	r := receiver.Replicator()
-	for _, fault := range []struct{ name, trigger string }{
-		{"quarantine", "BEFORE INSERT ON sync_quarantine WHEN (SELECT count(*) FROM sync_log)>0"},
-		{"cursor", "BEFORE INSERT ON sync_source_cursors WHEN (SELECT count(*) FROM sync_quarantine)=2"},
-		{"capture reset", "BEFORE UPDATE OF applying ON sync_meta WHEN OLD.applying=1 AND NEW.applying=0 AND EXISTS(SELECT 1 FROM sync_source_cursors)"},
+	const captureReset = "BEFORE UPDATE OF applying ON sync_meta WHEN OLD.applying=1 AND NEW.applying=0 AND EXISTS(SELECT 1 FROM sync_source_cursors)"
+	for _, fault := range []struct {
+		name, trigger, body string
+		code                sqlite3.ExtendedErrorCode
+	}{
+		{"capture entry", "BEFORE UPDATE OF applying ON sync_meta WHEN OLD.applying=0 AND NEW.applying=1",
+			"INSERT INTO test_page_child VALUES (NULL); SELECT RAISE(FAIL,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
+		{"quarantine", "BEFORE INSERT ON sync_quarantine WHEN (SELECT count(*) FROM sync_log)>0",
+			"SELECT RAISE(ABORT,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
+		{"cursor", "BEFORE INSERT ON sync_source_cursors WHEN (SELECT count(*) FROM sync_quarantine)=2",
+			"SELECT RAISE(ABORT,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
+		{"sqlite rollback", captureReset, "SELECT RAISE(ROLLBACK,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
+		{"capture reset", captureReset, "SELECT RAISE(ABORT,'page fault')", sqlite3.CONSTRAINT_TRIGGER},
+		{"commit", captureReset, "INSERT INTO test_page_child VALUES (1)", sqlite3.CONSTRAINT_FOREIGNKEY},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
-			executeSQL(t, receiver, "CREATE TRIGGER reject_test_finish "+fault.trigger+" BEGIN SELECT RAISE(ABORT,'page fault'); END")
+			executeSQL(t, receiver, "CREATE TRIGGER reject_test_finish "+fault.trigger+" BEGIN "+fault.body+"; END")
 			defer executeSQL(t, receiver, "DROP TRIGGER reject_test_finish")
-			if _, err := r.ApplyPage(ctx, page, site, next); !errors.Is(err, sqlite3.CONSTRAINT) {
-				t.Fatalf("page error = %v", err)
+			if _, err := r.ApplyPage(ctx, page, site, next); !errors.Is(err, fault.code) {
+				t.Fatalf("page error = %v, want %v", err, fault.code)
 			}
-			var rows, log, batches, quarantine, applying, fields int
+			var rows, log, batches, quarantine, applying, fields, triggerRows int
 			var hlc int64
-			if err := receiver.Reader.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM mesh_settings WHERE key='atomic'), (SELECT count(*) FROM sync_log), (SELECT count(*) FROM sync_batches), (SELECT count(*) FROM sync_quarantine), (SELECT count(*) FROM field_clock), applying, hlc FROM sync_meta WHERE id=1").Scan(&rows, &log, &batches, &quarantine, &fields, &applying, &hlc); err != nil {
+			if err := receiver.Reader.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM mesh_settings WHERE key='atomic'),
+				(SELECT count(*) FROM sync_log), (SELECT count(*) FROM sync_batches), (SELECT count(*) FROM sync_quarantine),
+				(SELECT count(*) FROM field_clock), applying, hlc, (SELECT count(*) FROM test_page_child) FROM sync_meta WHERE id=1`).
+				Scan(&rows, &log, &batches, &quarantine, &fields, &applying, &hlc, &triggerRows); err != nil {
 				t.Fatal(err)
 			}
 			origin, err := r.Position(ctx, site)
@@ -58,8 +75,8 @@ func TestApplyPageRollsBackBeforeCursorAndSignal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rows != 0 || log != 0 || batches != 0 || quarantine != 0 || fields != 0 || applying != 0 || hlc != 7 || origin != 0 || cursor != 0 {
-				t.Fatalf("rolled-back state: rows=%d log=%d batches=%d quarantine=%d fields=%d applying=%d HLC=%d origin=%d cursor=%d", rows, log, batches, quarantine, fields, applying, hlc, origin, cursor)
+			if rows != 0 || log != 0 || batches != 0 || quarantine != 0 || fields != 0 || applying != 0 || hlc != 7 || origin != 0 || cursor != 0 || triggerRows != 0 {
+				t.Fatalf("rolled-back state: rows=%d log=%d batches=%d quarantine=%d fields=%d applying=%d HLC=%d origin=%d cursor=%d trigger rows=%d", rows, log, batches, quarantine, fields, applying, hlc, origin, cursor, triggerRows)
 			}
 			select {
 			case <-r.Changed():
@@ -103,6 +120,49 @@ func TestApplyPageRollsBackBeforeCursorAndSignal(t *testing.T) {
 	var hlc int64
 	if err := receiver.Reader.QueryRowContext(ctx, "SELECT hlc FROM sync_meta WHERE id=1").Scan(&hlc); err != nil || hlc != future+2 {
 		t.Fatalf("first local write after retry: HLC=%d want %d err=%v", hlc, future+2, err)
+	}
+}
+
+func TestApplyPageTransactionRequiresFinalization(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.pageTransaction {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_PAGE_TX") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native page transaction control")
+		}
+		t.Skip("native page transaction control unavailable")
+	}
+	ctx := context.WithValue(t.Context(), dbPageTransactionKey{}, true)
+	store := originStore(t, "receiver")
+	tx, err := store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var applying int
+	if err := tx.QueryRowContext(ctx, "SELECT applying FROM sync_meta").Scan(&applying); err != nil || applying != 1 {
+		t.Fatalf("capture during page = %d, want 1: %v", applying, err)
+	}
+	if err := tx.Commit(); err == nil || !strings.Contains(err.Error(), "must be finalized") {
+		t.Fatalf("commit without finalization: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tx, err = store.DB.BeginTx(canceled, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	cancel()
+	if err := tx.Commit(); !errors.Is(err, context.Canceled) && !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("canceled page commit: %v", err)
+	}
+	if err := Transaction(ctx, store.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(withDBOp(ctx, dbApplyFinishPage), "", false, nil, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("retry after canceled transaction: %v", err)
+	}
+	if err := store.DB.QueryRowContext(ctx, "SELECT applying FROM sync_meta").Scan(&applying); err != nil || applying != 0 {
+		t.Fatalf("capture after page = %d, want 0: %v", applying, err)
 	}
 }
 

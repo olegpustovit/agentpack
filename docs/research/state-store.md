@@ -140,6 +140,19 @@ the page leaves no row, clock, relay entry, cursor, or signal, then checks the
 exact relay bytes and deduplicated quarantine on retry. The cursor fixture
 covers empty origin pages, local-origin routing, and untracked applies.
 
+## Phase 2 apply-page transaction lifecycle (2026-12-14)
+
+DB ABI 1.7 capability bit 17 adds op 45. It acquires the immediate writer
+transaction and pauses capture. Commit requires successful op 44 finalization.
+Rollback closes the page on an apply error, a failed commit, or cancellation.
+The host still runs validation and applies the policy in batches on the same
+connection. Go publishes observer notifications after commit succeeds.
+
+The rollback fixture fails capture entry, quarantine, the cursor update,
+capture restoration, and commit. It also covers SQLite rolling back the
+outer transaction itself. Retry preserves the exact relay bytes and legacy
+library pins keep the existing transaction path.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

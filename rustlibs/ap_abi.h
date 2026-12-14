@@ -150,6 +150,13 @@ typedef struct {
    The operation records quarantine, updates the cursor monotonically, and
    clears apply mode in that order. It returns one error output. Roll back
    the page on error.
+   DB ABI 1.7 capability bit 17 advertises op 45. On one writable handle,
+   pass one input (BEGIN, COMMIT or ROLLBACK) and one error output. BEGIN
+   acquires the immediate transaction and pauses capture. Op 44 must succeed
+   before COMMIT. On any failure, including a failed BEGIN or COMMIT, call
+   ROLLBACK on the same handle. It is safe after an automatic rollback and
+   leaves transactions started outside op 45 alone. While using op 45,
+   use its actions exclusively for the outer transaction.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

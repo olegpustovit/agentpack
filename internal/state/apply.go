@@ -140,6 +140,12 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	}
 	page := preparedPage{changes: valid, source: source, local: local, next: next, originPage: originPage}
 	result := appliedPage{rejected: rejected}
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		ctx = context.WithValue(ctx, dbApplyKey{}, true)
+		if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.pageTransaction {
+			ctx = context.WithValue(ctx, dbPageTransactionKey{}, true)
+		}
+	}
 	if err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
 		return r.applyPreparedPage(ctx, tx, page, &result)
 	}); err != nil {
@@ -150,6 +156,7 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 }
 
 type dbApplyKey struct{}
+type dbPageTransactionKey struct{}
 
 func withApplyOp(ctx context.Context, op dbStatementOp) context.Context {
 	if ctx.Value(dbApplyKey{}) == true {
@@ -161,11 +168,10 @@ func withApplyOp(ctx context.Context, op dbStatementOp) context.Context {
 // applyPreparedPage owns the database effects of applying a page. Validation
 // hooks run before the transaction, and observers are notified after commit.
 func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page preparedPage, result *appliedPage) error {
-	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
-		ctx = context.WithValue(ctx, dbApplyKey{}, true)
-	}
-	if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 1); err != nil {
-		return err
+	if ctx.Value(dbPageTransactionKey{}) != true {
+		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 1); err != nil {
+			return err
+		}
 	}
 	blocked, err := r.replayDeferred(ctx, tx, &result.visible)
 	if err != nil {

@@ -63,6 +63,7 @@ type dbLibrary struct {
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
 	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
+	pageTransaction                                                         bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -137,6 +138,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.deferredReplay = info.minor >= 4 && info.caps&16384 != 0
 	lib.batchPersist = info.minor >= 5 && info.caps&32768 != 0
 	lib.pageFinish = info.minor >= 6 && info.caps&65536 != 0
+	lib.pageTransaction = lib.pageFinish && info.minor >= 7 && info.caps&131072 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -204,6 +206,7 @@ const (
 	dbReconcileReplay     = 42
 	dbApplyPersistBatch   = 43
 	dbApplyFinishPage     = 44
+	dbApplyPageTx         = 45
 )
 
 type dbConnector struct {
@@ -240,7 +243,7 @@ func (c dbConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 type dbConn struct {
 	lib                                *dbLibrary
 	handle                             uintptr
-	immediate, queryOnly               bool
+	immediate, queryOnly, pageTx       bool
 	inTx, aborted, resetQueryOnly, bad bool
 }
 
@@ -331,6 +334,14 @@ func (c *dbConn) Begin() (sqldriver.Tx, error) {
 }
 
 func (c *dbConn) BeginTx(ctx context.Context, opts sqldriver.TxOptions) (sqldriver.Tx, error) {
+	if c.lib.pageTransaction && ctx.Value(dbPageTransactionKey{}) == true {
+		c.pageTx = true
+		if err := c.callPageTx(ctx, "BEGIN"); err != nil {
+			return nil, errors.Join(err, c.Rollback())
+		}
+		c.inTx = true
+		return c, nil
+	}
 	begin := "BEGIN DEFERRED"
 	switch sql.IsolationLevel(opts.Isolation) {
 	case sql.LevelDefault:
@@ -376,6 +387,19 @@ func (c *dbConn) finish(sql string) error {
 	c.inTx, c.aborted = false, false
 	ctx := context.Background()
 	var err error
+	if c.pageTx {
+		c.pageTx = false
+		if sql == "COMMIT" && c.autocommit() {
+			err = errors.Join(sqlite3.ABORT_ROLLBACK, c.callPageTx(ctx, "ROLLBACK"))
+		} else {
+			err = c.callPageTx(ctx, sql)
+			if err != nil && sql == "COMMIT" {
+				err = errors.Join(err, c.callPageTx(ctx, "ROLLBACK"))
+			}
+		}
+		c.bad = !c.autocommit()
+		return err
+	}
 	if !c.autocommit() {
 		_, err = c.ExecContext(ctx, sql, nil)
 		if err != nil && sql == "COMMIT" && !c.autocommit() {
@@ -392,6 +416,11 @@ func (c *dbConn) finish(sql string) error {
 		c.bad = c.bad || resetErr != nil
 		err = errors.Join(err, resetErr)
 	}
+	return err
+}
+
+func (c *dbConn) callPageTx(ctx context.Context, action string) error {
+	_, err := c.call(ctx, dbApplyPageTx, [][]byte{[]byte(action)}, false)
 	return err
 }
 
