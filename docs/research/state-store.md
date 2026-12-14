@@ -86,6 +86,20 @@ The Mac mini lacks Rosetta, so Intel macOS execution and Developer ID
 signing remain release gates. The native release matrix requires an op 39
 bootstrap smoke on each DB artifact, including its hosted Intel runner.
 
+## Phase 2 conversation event ownership (2026-12-14)
+
+DB ABI 1.3 capability bit 13 adds op 40. The host supplies the operation
+and event fields. The library owns the conflict query, the event write
+or deletion, and the clock write within the page transaction. Go validates
+the wire and archive proof. ABI 1.2 retains its op 37 path, and the
+published ABI 1.0 uses the existing SQL fallback.
+
+On Linux amd64, both backends replayed deferred events after a delayed
+owner handoff, preserving the BLOB body and byte-identical origin pages.
+The existing clock-write, replay-visibility, and page-cursor rollback
+fixtures passed with opt-in native apply. The focused race run passed,
+and ABI 1.2 and published ABI 1.0 passed the fallback checks.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

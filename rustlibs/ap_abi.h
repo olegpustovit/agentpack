@@ -79,6 +79,12 @@ typedef struct {
    The operation owns the transaction and initializes an empty main database.
    A current schema version is a no-op. Errors use the usual SQLite status
    prefix and leave existing state intact.
+   DB ABI 1.3 capability bit 13 advertises op 40. In a writer transaction,
+   pass put, delete, or prune, then typed event key, HLC, node, origin,
+   ingestion version, session ID, and sequence. Put ends with a typed body.
+   The data output is byte 1 if accepted or 0 if its clock lost. The second
+   output is the usual error frame. The caller verifies archive proofs and
+   rolls back the transaction on error. Op 37 remains available.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

@@ -305,6 +305,70 @@ func TestConversationEventApplyArbitrationAndRollback(t *testing.T) {
 	}
 }
 
+func TestNativeTypedEventReplayWireMatchesGo(t *testing.T) {
+	lib := stateDBLibrary()
+	if lib == nil || !lib.typedEventApply {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_EVENT") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native typed event apply")
+		}
+		t.Skip("native typed event apply unavailable")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	ctx := t.Context()
+	old, next := originStore(t, "old"), originStore(t, "new")
+	executeSQL(t, old, "INSERT INTO sessions(id,node_id) VALUES ('chat','old')")
+	executeSQL(t, old, "UPDATE sessions SET node_id='new' WHERE id='chat'")
+	oldSite, err := old.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rejected := pullLog(t, old, next, oldSite); len(rejected) != 0 {
+		t.Fatalf("handoff rejected: %v", rejected)
+	}
+	executeSQL(t, next, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,'{\"seq\":1}'),('chat',2,'{\"seq\":2}')")
+	executeSQL(t, next, "UPDATE conversation_events SET body=CAST('{\"seq\":1,\"edited\":true}' AS BLOB) WHERE seq=1")
+	executeSQL(t, next, "DELETE FROM conversation_events WHERE seq=2")
+	nextSite, err := next.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := func(t *testing.T, s *Store) string {
+		t.Helper()
+		wire, _, err := s.Replicator().LogPage(ctx, nextSite, 0, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(wire)
+	}
+	wire := page(t, next)
+	for _, mode := range []struct{ name, backend string }{{"native", ""}, {"go", "go"}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_DB", mode.backend)
+			receiver := originStore(t, "receiver")
+			if rejected := pullLog(t, next, receiver, nextSite); len(rejected) != 0 {
+				t.Fatalf("events rejected before handoff: %v", rejected)
+			}
+			var pending int
+			if err := receiver.Reader.QueryRow("SELECT count(*) FROM sync_deferred").Scan(&pending); err != nil || pending == 0 {
+				t.Fatalf("expected deferred events before handoff, count=%d: %v", pending, err)
+			}
+			if rejected := pullLog(t, old, receiver, oldSite); len(rejected) != 0 {
+				t.Fatalf("handoff rejected: %v", rejected)
+			}
+			var body, kind string
+			var count int
+			err := receiver.Reader.QueryRow("SELECT (SELECT count(*) FROM sync_deferred), (SELECT count(*) FROM conversation_events), body, typeof(body) FROM conversation_events WHERE session_id='chat' AND seq=1").Scan(&pending, &count, &body, &kind)
+			if err != nil || pending != 0 || count != 1 || body != "{\"seq\":1,\"edited\":true}" || kind != "blob" {
+				t.Fatalf("after replay pending=%d count=%d body=%q type=%s: %v", pending, count, body, kind, err)
+			}
+			if page(t, receiver) != wire {
+				t.Fatal("replay changed the original wire bytes")
+			}
+		})
+	}
+}
+
 func TestReplicatedFieldMutationRollsBack(t *testing.T) {
 	ctx := t.Context()
 	lib := stateDBLibrary()

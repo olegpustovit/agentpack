@@ -845,12 +845,27 @@ func (r *Replicator) writeEvent(ctx context.Context, tx *sql.Tx, version int64, 
 		query, body = eventApplyPut, []any{c.keys[0], c.keys[1], c.value}
 	}
 	driver, native := r.s.DB.Driver().(dbConnector)
-	if native && driver.lib.eventApply && ctx.Value(dbApplyKey{}) == true {
-		args := make([]any, 0, len(decision)+len(body)+len(clock))
-		args = append(args, decision...)
-		args = append(args, body...)
-		args = append(args, clock...)
-		result, err := tx.ExecContext(withDBOp(ctx, dbApplyEvent), query, args...)
+	if native && (driver.lib.typedEventApply || driver.lib.eventApply) && ctx.Value(dbApplyKey{}) == true {
+		op := dbStatementOp(dbApplyEvent)
+		var args []any
+		if driver.lib.typedEventApply {
+			op = dbApplyTypedEvent
+			switch {
+			case c.Op == "prune":
+				query = "prune"
+			case deleted:
+				query = "delete"
+			default:
+				query = "put"
+			}
+			args = append([]any{c.PK, c.ColVersion, c.Node, c.SiteID, version}, body...)
+		} else {
+			args = make([]any, 0, len(decision)+len(body)+len(clock))
+			args = append(args, decision...)
+			args = append(args, body...)
+			args = append(args, clock...)
+		}
+		result, err := tx.ExecContext(withDBOp(ctx, op), query, args...)
 		if err != nil {
 			return false, err
 		}

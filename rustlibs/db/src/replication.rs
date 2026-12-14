@@ -163,10 +163,86 @@ pub(crate) unsafe fn apply_event(
     let clock = buf_bytes(&input[1]).ok_or_else(|| b"missing event clock SQL".to_vec())?;
     let (decision_args, writes) = input[2..].split_at(5);
     let (body_args, clock_args) = writes.split_at(writes.len() - 6);
-    let accepted = query_integer(db, decision, decision_args)? != 0;
+    apply_event_sql(
+        db,
+        (decision, decision_args),
+        (body, body_args),
+        (clock, clock_args),
+        result,
+    )
+}
+
+// A collected clock still has its immutable delete in the relay log. The
+// caller verifies archive proofs before asking the library to prune a row.
+const EVENT_DECISION: &[u8] = br#"SELECT coalesce(
+    (SELECT (hlc,node)<(?2,?3) OR (hlc,node)=(?2,?3) AND version=?4 FROM event_clock WHERE pk=?1),
+    (SELECT (hlc,node)<(?2,?3) OR (hlc,node)=(?2,?3) AND ?4=0 FROM sync_log
+     WHERE "table"='conversation_events' AND pk=?1 AND op IN ('delete','seed_delete') ORDER BY hlc DESC,node DESC LIMIT 1),
+    (0,'')<(?2,?3) OR (0,'')=(?2,?3) AND ?4=0) OR ?5"#;
+const EVENT_DELETE: &[u8] = b"DELETE FROM conversation_events WHERE session_id=? AND seq=?";
+const EVENT_PUT: &[u8] = b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)
+    ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body";
+const EVENT_CLOCK: &[u8] =
+    b"INSERT INTO event_clock(pk,hlc,node,origin,version,deleted) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
+    version=excluded.version,visibility=0,deleted=excluded.deleted";
+
+pub(crate) unsafe fn apply_typed_event(
+    db: *mut Db,
+    mode: &[u8],
+    input: &[ApBuf],
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"event apply requires a transaction".to_vec());
+    }
+    let [pk, hlc, node, origin, version, _, _, body @ ..] = input else {
+        return Err(b"invalid event apply arguments".to_vec());
+    };
+    let mutation = match (mode, body.len()) {
+        (b"put", 1) => EVENT_PUT,
+        (b"delete" | b"prune", 0) => EVENT_DELETE,
+        _ => return Err(b"invalid event apply mode or body".to_vec()),
+    };
+    let param = |buf: &ApBuf| ApBuf {
+        ptr: buf.ptr,
+        len: buf.len,
+    };
+    let mut prune = [0; 9];
+    prune[..2].copy_from_slice(&[SQLITE_INTEGER, u8::from(mode == b"prune")]);
+    let prune = ApBuf {
+        ptr: prune.as_mut_ptr(),
+        len: prune.len(),
+    };
+    let mut deleted = [0; 9];
+    deleted[..2].copy_from_slice(&[SQLITE_INTEGER, u8::from(mode != b"put")]);
+    let deleted = ApBuf {
+        ptr: deleted.as_mut_ptr(),
+        len: deleted.len(),
+    };
+    apply_event_sql(
+        db,
+        (EVENT_DECISION, &[pk, hlc, node, version, &prune].map(param)),
+        (mutation, &input[5..]),
+        (
+            EVENT_CLOCK,
+            &[pk, hlc, node, origin, version, &deleted].map(param),
+        ),
+        result,
+    )
+}
+
+unsafe fn apply_event_sql(
+    db: *mut Db,
+    decision: (&[u8], &[ApBuf]),
+    body: (&[u8], &[ApBuf]),
+    clock: (&[u8], &[ApBuf]),
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    let accepted = query_integer(db, decision.0, decision.1)? != 0;
     if accepted {
-        run(db, body, body_args, None)?;
-        run(db, clock, clock_args, None)?;
+        run(db, body.0, body.1, None)?;
+        run(db, clock.0, clock.1, None)?;
     }
     result.reserve_exact(1);
     result.push(accepted as u8);

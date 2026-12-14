@@ -62,6 +62,7 @@ type dbLibrary struct {
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
+	typedEventApply                                                         bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -132,6 +133,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.eventApply = info.caps&1024 != 0
 	lib.fieldWrite = info.minor >= 1 && info.caps&2048 != 0
 	lib.freshBootstrap = info.minor >= 2 && info.caps&4096 != 0
+	lib.typedEventApply = info.minor >= 3 && info.caps&8192 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -194,6 +196,7 @@ const (
 	dbApplyEvent          = 37
 	dbApplyField          = 38
 	dbBootstrap           = 39
+	dbApplyTypedEvent     = 40
 )
 
 type dbConnector struct {
@@ -406,13 +409,16 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		_, err = c.call(ctx, dbApplyCompleteReplay, input, false)
 		return dbResult{}, err
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyEvent && c.lib.eventApply {
-		input := make([][]byte, 0, 3+len(args))
-		input, err := dbParameters(append(input, []byte(eventApplyDecision), []byte(query), []byte(eventApplyClock)), args)
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyTypedEvent && c.lib.typedEventApply || op == dbApplyEvent && c.lib.eventApply {
+		input := [][]byte{[]byte(query)}
+		if op == dbApplyEvent {
+			input = [][]byte{[]byte(eventApplyDecision), []byte(query), []byte(eventApplyClock)}
+		}
+		input, err := dbParameters(input, args)
 		if err != nil {
 			return nil, err
 		}
-		data, err := c.call(ctx, dbApplyEvent, input, true)
+		data, err := c.call(ctx, uint32(op), input, true)
 		if err != nil {
 			return nil, err
 		}

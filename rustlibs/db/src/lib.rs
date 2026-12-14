@@ -20,6 +20,7 @@
 //! Capability bit 10 adds conversation event apply (op 37).
 //! Capability bit 11 adds atomic replicated field mutations (op 38).
 //! Capability bit 12 adds fresh bootstrap (op 39) on a writable handle.
+//! Capability bit 13 adds SQL-free conversation event apply (op 40).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -181,8 +182,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 2;
-    (*out).caps = 0x1fff;
+    (*out).abi_minor = 3;
+    (*out).caps = 0x3fff;
     ERR_OK
 }
 
@@ -212,7 +213,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=39) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=40) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -268,6 +269,9 @@ pub unsafe extern "C" fn ap_db_call(
         }
         (39, Some([])) if !db.is_null() && nin == 1 && nout == 1 => {
             migrations::bootstrap(db, migrations::BOOTSTRAP_POLICY)
+        }
+        (40, Some(mode)) if !db.is_null() && nout == 2 => {
+            replication::apply_typed_event(db, mode, &input[1..], &mut result)
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
