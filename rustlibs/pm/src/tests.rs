@@ -104,11 +104,18 @@ fn digest_sorts_raw_paths_across_threads() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt, thread};
 
     let parent = Temp::new();
-    let root = parent.0.join(OsStr::from_bytes(&[255]));
+    // APFS requires valid UTF-8 filenames. Keep raw invalid-byte coverage elsewhere.
+    let (root_name, leaf_name): (&[u8], &[u8]) = if cfg!(target_os = "macos") {
+        ("界".as_bytes(), "雪".as_bytes())
+    } else {
+        (&[255], &[254])
+    };
+    let root = parent.0.join(OsStr::from_bytes(root_name));
     let nested = root.join("a");
     fs::create_dir_all(&nested).unwrap();
-    fs::write(nested.join(OsStr::from_bytes(&[254])), b"nested").unwrap();
+    fs::write(nested.join(OsStr::from_bytes(leaf_name)), b"nested").unwrap();
     fs::write(root.join("a.txt"), b"sibling").unwrap();
+    let nested_path = [b"a/".as_slice(), leaf_name].concat();
     let expected = tree_files_digest(&[
         TreeFile {
             path: b"a.txt",
@@ -116,7 +123,7 @@ fn digest_sorts_raw_paths_across_threads() {
             executable: false,
         },
         TreeFile {
-            path: &[b'a', b'/', 254],
+            path: &nested_path,
             data: b"nested",
             executable: false,
         },
