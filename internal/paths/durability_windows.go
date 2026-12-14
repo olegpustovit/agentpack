@@ -3,8 +3,11 @@
 package paths
 
 import (
-	"golang.org/x/sys/windows"
+	"errors"
 	"os"
+	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 const metadataReadFlags = os.O_RDONLY
@@ -23,4 +26,16 @@ func RenameDurable(source, target string, replace bool) error {
 		flags |= windows.MOVEFILE_REPLACE_EXISTING
 	}
 	return windows.MoveFileEx(from, to, flags)
+}
+
+func replaceAtomic(source, target string) error {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		err := os.Rename(source, target)
+		// Concurrent replacements or open readers can briefly deny a rename.
+		if !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
