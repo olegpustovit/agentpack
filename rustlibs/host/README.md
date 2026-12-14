@@ -393,7 +393,11 @@ The owner of a prepared local Claude ACP session can send an empty
 same-origin `POST /api/sessions/{id}/conversation/launch` with its browser
 session. The gateway takes the workspace, mode, native resume ID, and tool
 settings from the saved session. It leases the current prepared Claude
-staging generation and resolves the local Claude executable. The verified
+staging generation and verifies the Claude entry in its canonical stage
+inventory before starting an adapter. Earlier generations without an inventory
+use the existing ownership and lease checks. Malformed, unsafe, or drifted
+inventories require preparation again. The Go launcher still handles generations
+with project-linked inventory entries. The verified
 Claude ABI and Node adapter cache use the same path as `claude-acp`.
 
 The gateway performs ACP initialization and then opens a new native session
@@ -409,3 +413,9 @@ dispatch remain separate work.
 Set `AGENTPACK_RUST_HOST`, `AGENTPACK_RUST_DB`, and `AGENTPACK_RUST_CLAUDE` to
 run `go test ./integration -run '^TestRustGatewayClaudeLaunch$'` with a local
 Node fixture and Go-published staging generation.
+
+Five local Linux amd64 runs of that fixture before and after the inventory check
+had median cold new-session times of 22.99 and 22.56 ms, and median repeated
+launch requests of 0.51 and 0.46 ms. Resuming the saved session took 22.79 ms
+before the check and 23.53 ms with a verified two-file inventory. These request
+times include Node adapter startup where a process is started.

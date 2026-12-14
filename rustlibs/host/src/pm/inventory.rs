@@ -1,5 +1,10 @@
 use std::{path::Path, process::ExitCode};
 
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_prepared(generation: &Path, owner: u32) -> bool {
+    linux::verify_prepared(generation, owner).is_ok()
+}
+
 pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
@@ -89,6 +94,17 @@ mod linux {
         fail(format!("{}: {error}", path.as_ref().display()))
     }
 
+    pub(super) fn verify_prepared(generation: &Path, owner: u32) -> Result<(), Failure> {
+        let root = openat(CWD, generation, INPUT | OFlags::DIRECTORY, Mode::empty())
+            .map_err(|error| io_failure(generation, error))?;
+        let file = match openat(&root, RECORD, INPUT, Mode::empty()) {
+            Ok(file) => File::from(file),
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(io_failure(RECORD, error)),
+        };
+        verify(&root, generation, load(file, Some(owner))?)
+    }
+
     pub(super) fn inventory(action: &OsStr, generation: &Path) -> Result<(), Failure> {
         let write = match action.to_str() {
             Some("write") => true,
@@ -101,48 +117,15 @@ mod linux {
         };
         let root = openat(CWD, generation, INPUT | OFlags::DIRECTORY, Mode::empty())
             .map_err(|error| io_failure(generation, error))?;
-        let expected = if write { None } else { Some(load(&root)?) };
-        let bundle_path = generation.join(BUNDLE);
-        let bundle = match subdir(&root, "plugins")? {
-            Some(plugins) => subdir(&plugins, "agentpack-bundle")?,
-            None => None,
-        };
-        let Some(bundle) = bundle else {
-            return match expected {
-                Some(entries) if !entries.is_empty() => {
-                    drift(vec!["missing   the staged claude root".into()])
-                }
-                Some(_) => Ok(()),
-                None => Err(fail(format!("missing {}", bundle_path.display()))),
-            };
-        };
-        let actual = snapshot(&bundle, write)?;
-        if let Some(expected) = expected {
-            let mut changes = Vec::new();
-            for (relative, before) in &expected {
-                let label = match actual.get(relative) {
-                    None => "missing  ",
-                    Some(after)
-                        if (before.kind.as_str(), before.size, before.digest.as_str())
-                            != (after.kind.as_str(), after.size, after.digest.as_str()) =>
-                    {
-                        "modified "
-                    }
-                    _ => continue,
-                };
-                changes.push(format!("{label} {}", bundle_path.join(relative).display()));
-            }
-            for relative in actual
-                .keys()
-                .filter(|relative| !expected.contains_key(*relative))
-            {
-                changes.push(format!(
-                    "added     {}",
-                    bundle_path.join(relative).display()
-                ));
-            }
-            return drift(changes);
+        if !write {
+            let file = openat(&root, RECORD, INPUT, Mode::empty())
+                .map(File::from)
+                .map_err(|error| io_failure(RECORD, error))?;
+            return verify(&root, generation, load(file, None)?);
         }
+        let bundle = bundle(&root)?
+            .ok_or_else(|| fail(format!("missing {}", generation.join(BUNDLE).display())))?;
+        let actual = snapshot(&bundle, true)?;
         let json = serde_json::to_string(&BTreeMap::from([("claude", actual)]))
             .map_err(|error| fail(error.to_string()))?;
         let json = json
@@ -178,6 +161,49 @@ mod linux {
         .map_err(|error| io_failure(&path, error))
     }
 
+    fn bundle(root: &OwnedFd) -> Result<Option<OwnedFd>, Failure> {
+        match subdir(root, "plugins")? {
+            Some(plugins) => subdir(&plugins, "agentpack-bundle"),
+            None => Ok(None),
+        }
+    }
+
+    fn verify(root: &OwnedFd, generation: &Path, expected: Entries) -> Result<(), Failure> {
+        let Some(bundle) = bundle(root)? else {
+            return if expected.is_empty() {
+                Ok(())
+            } else {
+                drift(vec!["missing   the staged claude root".into()])
+            };
+        };
+        let actual = snapshot(&bundle, false)?;
+        let bundle_path = generation.join(BUNDLE);
+        let mut changes = Vec::new();
+        for (relative, before) in &expected {
+            let label = match actual.get(relative) {
+                None => "missing  ",
+                Some(after)
+                    if (before.kind.as_str(), before.size, before.digest.as_str())
+                        != (after.kind.as_str(), after.size, after.digest.as_str()) =>
+                {
+                    "modified "
+                }
+                _ => continue,
+            };
+            changes.push(format!("{label} {}", bundle_path.join(relative).display()));
+        }
+        for relative in actual
+            .keys()
+            .filter(|relative| !expected.contains_key(*relative))
+        {
+            changes.push(format!(
+                "added     {}",
+                bundle_path.join(relative).display()
+            ));
+        }
+        drift(changes)
+    }
+
     fn drift(mut changes: Vec<String>) -> Result<(), Failure> {
         if changes.is_empty() {
             return Ok(());
@@ -186,19 +212,16 @@ mod linux {
         Err(fail(format!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "))))
     }
 
-    fn load(root: &OwnedFd) -> Result<Entries, Failure> {
-        let file = openat(root, RECORD, INPUT, Mode::empty())
-            .map(File::from)
-            .map_err(|error| io_failure(RECORD, error))?;
-        if !file
-            .metadata()
-            .map_err(|error| io_failure(RECORD, error))?
-            .is_file()
+    fn load(file: File, owner: Option<u32>) -> Result<Entries, Failure> {
+        let before = rustix::fs::fstat(&file).map_err(|error| io_failure(RECORD, error))?;
+        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
+            || owner.is_some_and(|owner| before.st_uid != owner || before.st_mode & 0o022 != 0)
         {
-            return Err(fail("stage inventory is not a regular file"));
+            return Err(fail("stage inventory is not an owned regular file"));
         }
         let mut bytes = Vec::new();
-        file.take((MAX_RECORD + 1) as u64)
+        (&file)
+            .take((MAX_RECORD + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|error| io_failure(RECORD, error))?;
         if bytes.len() > MAX_RECORD {
@@ -208,7 +231,11 @@ mod linux {
         }
         let mut record: BTreeMap<String, Entries> =
             serde_json::from_slice(&bytes).map_err(|_| fail("invalid stage inventory"))?;
-        if record.len() != 1 || !record.contains_key("claude") {
+        let after = rustix::fs::fstat(&file).map_err(|error| io_failure(RECORD, error))?;
+        if !same_file(&before, &after) {
+            return Err(fail("stage inventory changed during verification"));
+        }
+        if owner.is_none() && record.len() != 1 || !record.contains_key("claude") {
             return Err(unsupported(
                 "stage inventory requires a Claude-only generation",
             ));

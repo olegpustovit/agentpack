@@ -519,6 +519,11 @@ fn staged_plugins(home: &Path, spec: &Admission) -> io::Result<(PathBuf, File)> 
         &plugins.join("agentpack-bundle/agentpack-settings.json"),
         owner,
     )?;
+    drop(guard);
+    if !crate::pm::inventory::verify_prepared(&stage, owner) {
+        eprintln!("ap-host: prepared Claude stage inventory verification failed");
+        return Err(invalid());
+    }
     Ok((plugins, lease))
 }
 

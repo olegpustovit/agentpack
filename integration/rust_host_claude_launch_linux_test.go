@@ -60,8 +60,24 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	t.Cleanup(generation.Abort)
 	plugin := filepath.Join(generation.Root(), "plugins", "agentpack-bundle")
 	settings := filepath.Join(plugin, "agentpack-settings.json")
+	inventory := filepath.Join(generation.Root(), ".staged.json")
+	tracked := filepath.Join(plugin, "skills", "fixture", "SKILL.md")
 	write(settings, "{}")
 	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), "{}")
+	write(tracked, "original")
+	writer := exec.CommandContext(t.Context(), host, "pm", "stage-inventory", "write", generation.Root())
+	if output, err := writer.CombinedOutput(); err != nil {
+		t.Fatalf("record fixture inventory: %s (%v)", output, err)
+	}
+	canonical, err := os.ReadFile(inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Go can publish multiple targets in the same generation. Claude verifies its own bundle.
+	multiTarget := strings.TrimSuffix(string(canonical), "}") + `,"codex":{}}`
+	if err := os.Remove(inventory); err != nil {
+		t.Fatal(err)
+	}
 	if err := generation.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -172,10 +188,36 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	call("other", "owner", "local", "", "", 404)
 	call("archived", "owner", "local", "", "", 409)
 	call("already", "owner", "local", "", "", 409)
+	write(inventory, "{")
+	call("new", "owner", "local", "", "", 409)
+	write(inventory, `{"codex":{}}`)
+	call("new", "owner", "local", "", "", 409)
+	write(inventory, multiTarget)
+	write(tracked, "modified")
+	call("new", "owner", "local", "", "", 409)
+	write(tracked, "original")
+	if err := os.Chmod(inventory, 0666); err != nil {
+		t.Fatal(err)
+	}
+	call("new", "owner", "local", "", "", 409)
+	if err := os.Remove(inventory); err != nil {
+		t.Fatal(err)
+	}
+	failedLease := flock.New(generation.Root() + ".lease")
+	if locked, err := failedLease.TryLock(); err != nil || !locked {
+		t.Fatalf("refused launch retained a generation lease: %v", err)
+	}
+	call("new", "owner", "local", "", "", 409)
+	if err := failedLease.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(capture); !os.IsNotExist(err) {
 		t.Fatalf("a denied request spawned an adapter: %v", err)
 	}
 	for _, test := range []struct{ suffix, id string }{{"new", "new-fixture"}, {"new", "new-fixture"}, {"load", "saved-fixture"}} {
+		if test.suffix == "load" {
+			write(inventory, multiTarget)
+		}
 		started := time.Now()
 		body := call(test.suffix, "owner", "local", "", "", 200)
 		t.Logf("Claude %s launch %d ns", test.suffix, time.Since(started).Nanoseconds())
