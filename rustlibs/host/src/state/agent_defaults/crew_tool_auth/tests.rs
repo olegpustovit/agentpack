@@ -1,3 +1,4 @@
+use super::dispatch::Dispatch;
 use super::*;
 use std::fs;
 use std::io::Write;
@@ -45,9 +46,20 @@ fn trigger(db: &mut Handle, attempt: &Attempt<'_>, seq: i64) -> Result<i64, Fail
     .ok_or(NO_ATTEMPT)
 }
 
-#[test]
-#[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
-fn local_read_is_bound_to_the_exact_crew_attempt() {
+fn publish_token(home: &Path, session: &str) -> (std::path::PathBuf, String) {
+    let directory = home.join("network/sessions").join(session);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let token_path = directory.join("tools.token");
+    let token = format!("{}.{}", session, "a".repeat(64));
+    lifecycle::publish_private(&token_path, token.as_bytes()).unwrap();
+    (token_path, token)
+}
+
+fn fixture() -> (tempfile::TempDir, Handle) {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path();
     fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
@@ -72,7 +84,15 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
             '{"status":"running","attempt":1,"session_id":"session-tools-fixture","receipt":{"harness":"codex"},"rev":3}');
     "#,
     );
-    let revoked = AtomicBool::new(false);
+    (fixture, db)
+}
+
+#[test]
+#[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
+fn local_read_is_bound_to_the_exact_crew_attempt() {
+    let (fixture, mut db) = fixture();
+    let home = fixture.path();
+    let revoked = Arc::new(AtomicBool::new(false));
     let mut active = Attempt {
         session: "session-tools-fixture",
         account: "fixture-account",
@@ -80,17 +100,9 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
         agent: "fixture-agent",
         turn: "fixture-turn",
         attempt: 1,
-        revoked: &revoked,
+        revoked: Arc::clone(&revoked),
     };
-    let directory = home.join("network/sessions").join(active.session);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)
-        .unwrap();
-    let token_path = directory.join("tools.token");
-    let token = format!("{}.{}", active.session, "a".repeat(64));
-    lifecycle::publish_private(&token_path, token.as_bytes()).unwrap();
+    let (token_path, token) = publish_token(home, active.session);
     let bearer = format!("Bearer {token}");
     let good = [("Authorization", bearer.as_str())];
     let read = |db: &mut Handle, binding: &Attempt<'_>| {
@@ -103,7 +115,7 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
     assert_eq!(read(&mut db, &active), Ok(7));
     let other_session = Attempt {
         session: "session-other",
-        ..active
+        ..active.clone()
     };
     assert_eq!(read(&mut db, &other_session), Err(NO_ATTEMPT));
     assert_eq!(
@@ -205,4 +217,167 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
         .unwrap(),
         Some(4)
     );
+}
+
+#[test]
+#[ignore = "requires AGENTPACK_RUST_DB pointing to a locally built libap_db"]
+fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
+    const SESSION: &str = "session-tools-fixture";
+    // These are the Go network.CrewAttemptID values for the same turn and attempts.
+    const FIRST: &str = "crew-09aad01cfa50330b4097985a1d5b43a8008318fc33366423f44abe477339635a";
+    const SECOND: &str = "crew-b52e6980875342396d276b27ed3887e7ceb7f4397bc989e8accaac31f7748819";
+    const THIRD: &str = "crew-1ae4aa4d5393b52d5588cd25cdd4d0de8d911e7775e4148d7ab6d466922da1b7";
+    let (fixture, mut db) = fixture();
+    let home = fixture.path();
+    sql(
+        &mut db,
+        r#"UPDATE crew_turns SET id='route:fixture-item',chain_root='route:fixture-item',chain_depth=1,
+        execution='{"status":"queued","attempt":0,"receipt":null,"rev":1}'"#,
+    );
+    let (token_path, token) = publish_token(home, SESSION);
+    let bearer = format!("Bearer {token}");
+    let good = [("Authorization", bearer.as_str())];
+    let worker = Server::http("127.0.0.1:0").unwrap();
+    let secret = "c".repeat(64);
+    let worker_body = serde_json::json!({"id": SESSION, "address": worker.server_addr().to_string(), "secret": secret});
+    lifecycle::publish_private(
+        &token_path.with_file_name("worker.json"),
+        worker_body.to_string().as_bytes(),
+    )
+    .unwrap();
+    let attempt = |number| Attempt {
+        session: SESSION,
+        account: "fixture-account",
+        thread: "fixture-thread",
+        agent: "fixture-agent",
+        turn: "route:fixture-item",
+        attempt: number,
+        revoked: Arc::new(AtomicBool::new(false)),
+    };
+    let mut receipt = serde_json::Map::new();
+    receipt.insert("harness".into(), "codex".into());
+    receipt.insert("turn_id".into(), "route:fixture-item".into());
+    receipt.insert("agent_id".into(), "fixture-agent".into());
+    let state = |db: &mut Handle| {
+        integer_query(db, br#"SELECT json_extract(execution,'$.rev') FROM crew_turns
+            WHERE json_extract(execution,'$.status')='running' AND json_extract(execution,'$.session_id')='session-tools-fixture'
+            AND json_extract(execution,'$.receipt.harness')='codex'"#, &[]).unwrap()
+    };
+    let proof =
+        |db: &mut Handle, binding: &Attempt| request(&good, |r| binding.read(db, home, r, trigger));
+    sql(&mut db, "UPDATE sessions SET node_id='remote'");
+    assert!(matches!(
+        Dispatch::admit(&mut db, home, attempt(1), &receipt),
+        Err(NO_ATTEMPT)
+    ));
+    assert_eq!(state(&mut db), None);
+    sql(&mut db, "UPDATE sessions SET node_id='fixture-node'");
+    assert!(matches!(
+        Dispatch::admit(&mut db, home, attempt(2), &receipt),
+        Err(NO_ATTEMPT)
+    ));
+    let mut wrong_receipt = receipt.clone();
+    wrong_receipt.insert("agent_id".into(), "remote-agent".into());
+    assert!(matches!(
+        Dispatch::admit(&mut db, home, attempt(1), &wrong_receipt),
+        Err(NO_ATTEMPT)
+    ));
+    let first = Dispatch::admit(&mut db, home, attempt(1), &receipt).unwrap();
+    assert!(matches!(first.capture(FIRST), Err(NO_ATTEMPT)));
+    assert!(matches!(
+        Dispatch::admit(&mut db, home, attempt(1), &receipt),
+        Err(NO_ATTEMPT)
+    ));
+    assert_eq!(state(&mut db), Some(3));
+    assert!(matches!(first.capture(SECOND), Err(NO_ATTEMPT)));
+
+    let worker_request = |method: Method, operation: &str, status: u16| {
+        let mut r = worker
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        let bearer = format!("Bearer {secret}");
+        assert_eq!(
+            unique_header(&r, "Authorization"),
+            Ok(Some(bearer.as_str()))
+        );
+        assert_eq!(r.method(), &method);
+        if method == Method::Post {
+            assert_eq!(r.url(), "/conversation/prompt");
+            assert_eq!(unique_header(&r, "Idempotency-Key"), Ok(Some(operation)));
+            let payload: Value = serde_json::from_reader(r.as_reader()).unwrap();
+            assert_eq!(payload["text"], "fixture prompt");
+        } else {
+            assert_eq!(r.url(), format!("/conversation/crew-attempts/{operation}"));
+        }
+        r.respond(Response::empty(status)).unwrap();
+    };
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| first.submit("fixture prompt"));
+        worker_request(Method::Post, FIRST, 200);
+        assert_eq!(sent.join().unwrap(), Ok(()));
+    });
+    let first_call = first.capture(FIRST).unwrap();
+    assert_eq!(proof(&mut db, &first_call), Ok(7));
+    assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
+    std::thread::scope(|scope| {
+        let drain = scope.spawn(|| {
+            worker_request(Method::Delete, FIRST, 202);
+            worker_request(Method::Delete, FIRST, 204);
+        });
+        assert_eq!(
+            request(&good, |r| first_call.read(
+                &mut db,
+                home,
+                r,
+                |db, attempt, seq| {
+                    first.stop()?;
+                    trigger(db, attempt, seq)
+                }
+            )),
+            Err(NO_ATTEMPT)
+        );
+        drain.join().unwrap();
+    });
+    assert_eq!(state(&mut db), Some(3));
+    assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
+    assert!(matches!(first.capture(FIRST), Err(NO_ATTEMPT)));
+
+    sql(
+        &mut db,
+        "UPDATE crew_turns SET execution=json_set(execution,'$.status','queued','$.rev',4)",
+    );
+    let second = Dispatch::admit(&mut db, home, attempt(2), &receipt).unwrap();
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| second.submit("fixture prompt"));
+        worker_request(Method::Post, SECOND, 200);
+        assert_eq!(sent.join().unwrap(), Ok(()));
+    });
+    let second_call = second.capture(SECOND).unwrap();
+    std::thread::scope(|scope| {
+        let late_stop = scope.spawn(|| first.stop());
+        worker_request(Method::Delete, FIRST, 204);
+        assert_eq!(late_stop.join().unwrap(), Ok(()));
+    });
+    drop(first);
+    assert_eq!(proof(&mut db, &first_call), Err(NO_ATTEMPT));
+    assert!(matches!(second.capture(FIRST), Err(NO_ATTEMPT)));
+    assert_eq!(proof(&mut db, &second_call), Ok(7));
+    drop(second);
+    assert_eq!(proof(&mut db, &second_call), Err(NO_ATTEMPT));
+    assert_eq!(state(&mut db), Some(6));
+
+    sql(
+        &mut db,
+        "UPDATE crew_turns SET execution=json_set(execution,'$.status','queued','$.rev',7)",
+    );
+    let third = Dispatch::admit(&mut db, home, attempt(3), &receipt).unwrap();
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| third.submit("fixture prompt"));
+        worker_request(Method::Post, THIRD, 503);
+        worker_request(Method::Delete, THIRD, 204);
+        assert_eq!(sent.join().unwrap().unwrap_err().0, 502);
+    });
+    assert!(matches!(third.capture(THIRD), Err(NO_ATTEMPT)));
+    assert_eq!(state(&mut db), Some(9));
 }

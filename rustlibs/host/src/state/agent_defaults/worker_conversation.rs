@@ -332,14 +332,14 @@ fn authorize(
 }
 
 #[derive(Deserialize)]
-struct WorkerRecord {
+pub(super) struct WorkerRecord {
     id: String,
     address: SocketAddr,
     secret: String,
 }
 
 impl WorkerRecord {
-    fn load(home: &Path, id: &str) -> Result<Self, Failure> {
+    pub(super) fn load(home: &Path, id: &str) -> Result<Self, Failure> {
         let data = read_private_session_file(home, id, "worker.json")?;
         let record: Self = serde_json::from_slice(&data).map_err(|_| MISSING)?;
         if record.id != id
@@ -440,32 +440,51 @@ pub(super) fn cancel_crew_attempt(
     turn: &str,
     attempt: i64,
 ) -> Result<(), Failure> {
-    use std::time::Instant;
     let record = WorkerRecord::load(home, session)?;
+    record.cancel_crew_prompt(&crew_attempt_id(turn, attempt))
+}
+
+pub(super) fn crew_attempt_id(turn: &str, attempt: i64) -> String {
     let digest: String = Sha256::digest(format!("{turn}:{attempt}"))
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let url = format!(
-        "http://{}/conversation/crew-attempts/crew-{digest}",
-        record.address
-    );
-    let bearer = format!("Bearer {}", record.secret);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+    format!("crew-{digest}")
+}
+
+impl WorkerRecord {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn submit_crew_prompt(&self, operation: &str, body: &[u8]) -> Result<(), Failure> {
+        let response = self.send(Action::Prompt, Some(operation), body)?;
+        if response.status_code() != StatusCode(200) {
             return Err(WORKER_FAILED);
         }
-        let response = lifecycle::local_client(remaining)
-            .delete(&url)
-            .header("Authorization", &bearer)
-            .call()
-            .map_err(|_| WORKER_FAILED)?;
-        match response.status().as_u16() {
-            204 => return Ok(()),
-            202 => std::thread::sleep(remaining.min(Duration::from_millis(100))),
-            _ => return Err(WORKER_FAILED),
+        Ok(())
+    }
+
+    pub(super) fn cancel_crew_prompt(&self, operation: &str) -> Result<(), Failure> {
+        use std::time::Instant;
+        let url = format!(
+            "http://{}/conversation/crew-attempts/{operation}",
+            self.address
+        );
+        let bearer = format!("Bearer {}", self.secret);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(WORKER_FAILED);
+            }
+            let response = lifecycle::local_client(remaining)
+                .delete(&url)
+                .header("Authorization", &bearer)
+                .call()
+                .map_err(|_| WORKER_FAILED)?;
+            match response.status().as_u16() {
+                204 => return Ok(()),
+                202 => std::thread::sleep(remaining.min(Duration::from_millis(100))),
+                _ => return Err(WORKER_FAILED),
+            }
         }
     }
 }

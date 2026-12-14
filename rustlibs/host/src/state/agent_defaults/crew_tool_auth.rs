@@ -4,11 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+mod dispatch;
+
 const INVALID_TOKEN: Failure = (401, "invalid_token");
 const NO_ATTEMPT: Failure = (404, "no active Crew turn");
 
 // Captured by the dispatcher when the attempt is admitted. Never populated from
 // tool arguments or from whichever attempt happens to be running at call time.
+#[derive(Clone)]
 struct Attempt<'a> {
     session: &'a str,
     account: &'a str,
@@ -16,7 +19,7 @@ struct Attempt<'a> {
     agent: &'a str,
     turn: &'a str,
     attempt: i64,
-    revoked: &'a AtomicBool,
+    revoked: Arc<AtomicBool>,
 }
 
 impl Attempt<'_> {
@@ -33,7 +36,20 @@ impl Attempt<'_> {
         }
         // Validate the captured attempt and perform the read on the same snapshot.
         transaction(db, false, |db| {
-            let trigger = integer_query(db, br#"
+            let trigger = self.trigger(db)?;
+            if self.revoked.load(Ordering::Acquire) {
+                return Err(NO_ATTEMPT);
+            }
+            let result = read(db, self, trigger)?;
+            if self.revoked.load(Ordering::Acquire) {
+                return Err(NO_ATTEMPT);
+            }
+            Ok(result)
+        })
+    }
+
+    fn trigger(&self, db: &mut Handle) -> Result<i64, Failure> {
+        integer_query(db, br#"
                 SELECT t.trigger_seq FROM crew_turns t
                 JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
                 JOIN crew_members m ON m.thread_id=t.thread_id AND m.account=t.account AND m.agent_id=t.agent_id
@@ -57,16 +73,7 @@ impl Attempt<'_> {
             "#, &[
                 &text_param(self.session), &text_param(self.account), &text_param(self.thread),
                 &text_param(self.agent), &text_param(self.turn), &integer(self.attempt),
-            ]).map_err(|_| UNAVAILABLE)?.ok_or(NO_ATTEMPT)?;
-            if self.revoked.load(Ordering::Acquire) {
-                return Err(NO_ATTEMPT);
-            }
-            let result = read(db, self, trigger)?;
-            if self.revoked.load(Ordering::Acquire) {
-                return Err(NO_ATTEMPT);
-            }
-            Ok(result)
-        })
+            ]).map_err(|_| UNAVAILABLE)?.ok_or(NO_ATTEMPT)
     }
 }
 
