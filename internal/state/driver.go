@@ -57,12 +57,12 @@ type dbABI struct {
 }
 
 type dbLibrary struct {
-	typedReads, typedApply bool
-	open                   func(*uintptr) int32
-	call                   func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
-	free                   func(dbBuffer)
-	close                  func(uintptr)
-	cancel                 func(uintptr, uint8)
+	typedReads, typedApply, migrationRange bool
+	open                                   func(*uintptr) int32
+	call                                   func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
+	free                                   func(dbBuffer)
+	close                                  func(uintptr)
+	cancel                                 func(uintptr, uint8)
 }
 
 // Supported platforms install their loader at initialization. A validated
@@ -141,6 +141,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	}
 	lib.typedReads = info.caps&2 != 0
 	lib.typedApply = info.caps&4 != 0
+	lib.migrationRange = info.caps&8 != 0
 	return lib
 }
 
@@ -187,6 +188,7 @@ const (
 	dbReset      = 7
 	dbFinalize   = 8
 	dbAutocommit = 9
+	dbMigrate    = 32
 )
 
 type dbConnector struct {
