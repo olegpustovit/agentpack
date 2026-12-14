@@ -19,14 +19,15 @@ import (
 const codexACPPackage = "@agentclientprotocol/codex-acp@2.8.0"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	binary, err := base.EnsureACPAdapterExecutable(context.Background(), codexACPPackage)
+	return acpLaunchWithPlan(ctx, base.EnsureACPAdapterExecutable, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, resolve func(context.Context, string) (string, error), plan planCall) (base.ACPLaunch, error) {
+	bootstrap := acpBootstrapPlan(ctx, plan)
+	binary, err := resolve(context.Background(), bootstrap.packageSpec)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return acpLaunchWithAdapter(ctx, binary, nativePlan)
-}
-
-func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) (base.ACPLaunch, error) {
 	home, release, err := LeaseHome(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -43,7 +44,7 @@ func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) 
 		}
 	}
 	command := base.ACPAdapterCommand(binary)
-	policy := acpPolicy(ctx, plan)
+	policy := bootstrap.policy
 	command.Env = append(os.Environ(), policy[0]+home)
 	overrides := map[string]any{}
 	if policy[2] != "" {
@@ -71,9 +72,8 @@ func acpLaunchWithAdapter(ctx base.LaunchContext, binary string, plan planCall) 
 		command.Env = append(command.Env, policy[1]+config)
 	}
 	keepLease = true
-	// codex-acp serializes session/prompt behind the turn, but its _session/steering joins it.
 	return base.ACPLaunch{
-		Cmd: command, AdaptAgent: adaptAgentLine(home, plan), Steers: true,
+		Cmd: command, AdaptAgent: adaptAgentLine(home, plan), QueuesPrompts: bootstrap.queuesPrompts, Steers: bootstrap.steers,
 		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id, plan) },
 		HistoryFailure: oversizedHistoryFailure,
 		Release:        func() error { return finishLaunch(ctx, home, "", release, plan) },

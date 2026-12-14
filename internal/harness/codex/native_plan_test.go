@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,11 +85,40 @@ func TestNativePlansMatchGo(t *testing.T) {
 	if got := call(opLimits, "false", "codex", "plus", "25", "60", "0", "", "", ""); !slices.Equal(got, []string{"plan", "0", "0", "primary", "1h", "25", "75", "3600", "0"}) {
 		t.Fatalf("typed limits reply = %q", got)
 	}
+	for _, input := range [][]string{nil, {"true"}, {"true", "maybe"}, {"false", "true", "false"}} {
+		if got := call(opACPBootstrap, input...); got != nil {
+			t.Fatalf("ACP bootstrap accepted %q: %q", input, got)
+		}
+	}
+	for flags := range 4 {
+		input := []string{strconv.FormatBool(flags&1 != 0), strconv.FormatBool(flags&2 != 0)}
+		want := append([]string{codexACPPackage, "false", "true"}, call(opACP, input...)...)
+		if len(want) != 9 || !slices.Equal(call(opACPBootstrap, input...), want) {
+			t.Fatalf("ACP bootstrap policy differs from operation 6 for %q", input)
+		}
+	}
+	for index, value := range []string{"@agentclientprotocol/codex-acp@other", "maybe"} {
+		plan := func(op uint32, args ...string) []string {
+			fields := call(op, args...)
+			if op == opACPBootstrap {
+				fields[index] = value
+			}
+			return fields
+		}
+		ctx := base.LaunchContext{CodeMode: true, ReplaceSubagents: true}
+		got := acpBootstrapPlan(ctx, plan)
+		if got.packageSpec != codexACPPackage || got.queuesPrompts || !got.steers || !slices.Equal(got.policy, call(opACP, "true", "true")) {
+			t.Fatalf("invalid ACP bootstrap field %d did not use the legacy policy", index)
+		}
+	}
 	t.Run("release_facade", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 		plan := base.NativePlanFor(base.Codex)
 		checkCodexBoundary(t, func(op uint32, args ...string) []string {
+			if op == opACP {
+				t.Fatal("ACP bootstrap unexpectedly fell back to operation 6")
+			}
 			result := plan(op, args...)
 			if result == nil {
 				t.Fatalf("release library did not implement op %d", op)
@@ -125,11 +155,12 @@ func TestNativePlansMatchGo(t *testing.T) {
 	for _, previous := range []struct {
 		name, env          string
 		oldOp, newOp       uint32
-		oldInput, newInput string
+		oldInput, newInput []string
 	}{
-		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, "false", "logout"},
-		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, "logout", "function_call"},
-		{"abi_1_3_facade", "AGENTPACK_TEST_CODEX_ABI_1_3_LIBRARY", opRolloutRepair, opLimits, "function_call", "null"},
+		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, []string{"false"}, []string{"logout"}},
+		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, []string{"logout"}, []string{"function_call"}},
+		{"abi_1_3_facade", "AGENTPACK_TEST_CODEX_ABI_1_3_LIBRARY", opRolloutRepair, opLimits, []string{"function_call"}, nil},
+		{"abi_1_4_facade", "AGENTPACK_TEST_CODEX_ABI_1_4_LIBRARY", opLimits, opACPBootstrap, nil, []string{"true", "true"}},
 	} {
 		path := os.Getenv(previous.env)
 		if path == "" {
@@ -139,7 +170,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			call := base.NativePlanFor(base.Codex)
-			if call(previous.oldOp, previous.oldInput) == nil || call(previous.newOp, previous.newInput) != nil {
+			if call(previous.oldOp, previous.oldInput...) == nil || call(previous.newOp, previous.newInput...) != nil {
 				t.Fatal("older ABI did not load or accepted a newer operation")
 			}
 			checkCodexBoundary(t, call, false)
@@ -299,20 +330,54 @@ func checkCodexBoundary(t *testing.T, plan planCall, requireNativeLimits bool) {
 	if !bytes.Equal(config(gotLogin), config(wantLogin)) {
 		t.Fatal("device login config differs")
 	}
+	adapter := filepath.Join(t.TempDir(), "codex-acp.cjs")
+	fixture := `const fs = require('node:fs');
+const path = require('node:path');
+const config = JSON.parse(process.env.CODEX_CONFIG);
+const home = process.env.CODEX_HOME;
+fs.accessSync(path.join(home, 'config.toml'));
+fs.accessSync(config.model_catalog_json);
+if (config.model !== 'fixture' || config['agents.enabled'] !== false ||
+    config['mcp_servers.tool.enabled'] !== false) process.exit(1);
+console.log(` + strconv.Quote(capacityRetryLine) + `);
+`
+	if err := os.WriteFile(adapter, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(_ context.Context, spec string) (string, error) {
+		if spec != codexACPPackage {
+			t.Fatalf("unexpected adapter pin %q", spec)
+		}
+		return adapter, nil
+	}
 	for flags := range 4 {
 		ctx.Arguments = nil
 		ctx.ReplaceSubagents, ctx.CodeMode = flags&1 != 0, flags&2 != 0
-		want, err := acpLaunchWithAdapter(ctx, binary, goOnly)
+		want, err := acpLaunchWithPlan(ctx, resolve, goOnly)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := acpLaunchWithAdapter(ctx, binary, plan)
+		got, err := acpLaunchWithPlan(ctx, resolve, plan)
 		if err != nil {
 			_ = want.Release()
 			t.Fatal(err)
 		}
-		if !slices.Equal(got.Cmd.Args, want.Cmd.Args) || !slices.Equal(got.Cmd.Env, want.Cmd.Env) || !got.Steers || got.RepairSession == nil || got.HistoryFailure == nil {
+		if !slices.Equal(got.Cmd.Args, want.Cmd.Args) || !slices.Equal(got.Cmd.Env, want.Cmd.Env) || got.QueuesPrompts || !got.Steers || got.RepairSession == nil || got.HistoryFailure == nil {
 			t.Errorf("ACP launch differs for flags %d", flags)
+		}
+		if ctx.CodeMode && ctx.ReplaceSubagents {
+			t.Run("acp_stdio", func(t *testing.T) {
+				if _, err := exec.LookPath("node"); err != nil {
+					t.Skip("node is unavailable")
+				}
+				line, err := got.Cmd.Output()
+				if err != nil || strings.TrimSpace(string(line)) != capacityRetryLine {
+					t.Fatalf("Codex adapter fixture did not produce the retry frame: %v", err)
+				}
+				if result := got.AdaptAgent(bytes.TrimSpace(line)); len(result.Log) != 1 || result.Later == nil {
+					t.Fatal("Codex adapter retry frame did not reach the host")
+				}
+			})
 		}
 		for _, line := range []string{capacityRetryLine, strings.ReplaceAll(capacityRetryLine, "1/5", "1/x 2/5"), strings.ReplaceAll(capacityRetryLine, "1/5", "１/５"), strings.ReplaceAll(capacityRetryLine, "1/5", "999999999999999999999/2"), strings.ReplaceAll(capacityRetryLine, "1/5", "no retry count"), strings.Replace(capacityRetryLine, "session/update", "unknown", 1), `{"method":`} {
 			native, fallback := got.AdaptAgent([]byte(line)), want.AdaptAgent([]byte(line))

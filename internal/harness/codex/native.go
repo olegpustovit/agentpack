@@ -19,6 +19,7 @@ const (
 	opAuthExit
 	opRolloutRepair
 	opLimits
+	opACPBootstrap
 )
 
 func terminalPlan(ctx base.LaunchContext, plan planCall) (args []string, isolatedLogin bool, homeVariable string) {
@@ -39,16 +40,32 @@ func terminalPlan(ctx base.LaunchContext, plan planCall) (args []string, isolate
 	return args, isCodexLogin(args), "CODEX_HOME="
 }
 
-func acpPolicy(ctx base.LaunchContext, plan planCall) []string {
-	if fields := plan(opACP, strconv.FormatBool(ctx.ReplaceSubagents), strconv.FormatBool(ctx.CodeMode)); len(fields) == 6 {
-		return fields
+type acpBootstrap struct {
+	packageSpec           string
+	queuesPrompts, steers bool
+	policy                []string
+}
+
+func acpBootstrapPlan(ctx base.LaunchContext, plan planCall) acpBootstrap {
+	replace, codeMode := strconv.FormatBool(ctx.ReplaceSubagents), strconv.FormatBool(ctx.CodeMode)
+	// Go preflight verifies the adapter at the registered package pin.
+	if fields := plan(opACPBootstrap, replace, codeMode); len(fields) == 9 && fields[0] == codexACPPackage {
+		queuesPrompts, queueErr := strconv.ParseBool(fields[1])
+		steers, steerErr := strconv.ParseBool(fields[2])
+		if queueErr == nil && steerErr == nil {
+			return acpBootstrap{packageSpec: fields[0], queuesPrompts: queuesPrompts, steers: steers, policy: fields[3:]}
+		}
 	}
-	fields := []string{"CODEX_HOME=", "CODEX_CONFIG=", "", "", "mcp_servers.", ".enabled"}
-	if ctx.ReplaceSubagents {
-		fields[2] = "agents.enabled"
+	policy := plan(opACP, replace, codeMode)
+	if len(policy) != 6 {
+		policy = []string{"CODEX_HOME=", "CODEX_CONFIG=", "", "", "mcp_servers.", ".enabled"}
+		if ctx.ReplaceSubagents {
+			policy[2] = "agents.enabled"
+		}
+		if ctx.CodeMode {
+			policy[3] = "model_catalog_json"
+		}
 	}
-	if ctx.CodeMode {
-		fields[3] = "model_catalog_json"
-	}
-	return fields
+	// codex-acp serializes session/prompt behind the turn and accepts _session/steering during it.
+	return acpBootstrap{packageSpec: codexACPPackage, steers: true, policy: policy}
 }

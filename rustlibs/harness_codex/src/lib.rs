@@ -7,6 +7,8 @@ mod limits;
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+const OP_ACP_BOOTSTRAP: u32 = 12;
+
 /// # Safety
 /// `out` must be null or writable for one ABI record.
 #[no_mangle]
@@ -15,7 +17,8 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
+    info.abi_minor = 5;
+    info.caps = 1 << (OP_ACP_BOOTSTRAP - 1);
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -74,13 +77,12 @@ pub unsafe extern "C" fn libap_harness_codex_call(
             b"status" => b"login\0status",
             _ => return ERR_UNSUPPORTED,
         },
-        (6, [replace, code]) => match unsafe { (input_bytes(replace), input_bytes(code)) } {
-            (b"true", b"true") => b"CODEX_HOME=\0CODEX_CONFIG=\0agents.enabled\0model_catalog_json\0mcp_servers.\0.enabled",
-            (b"true", b"false") => b"CODEX_HOME=\0CODEX_CONFIG=\0agents.enabled\0\0mcp_servers.\0.enabled",
-            (b"false", b"true") => b"CODEX_HOME=\0CODEX_CONFIG=\0\0model_catalog_json\0mcp_servers.\0.enabled",
-            (b"false", b"false") => b"CODEX_HOME=\0CODEX_CONFIG=\0\0\0mcp_servers.\0.enabled",
-            _ => return ERR_UNSUPPORTED,
-        },
+        (6 | OP_ACP_BOOTSTRAP, [replace, code]) => {
+            let Some(policy) = acp_policy(op, unsafe { input_bytes(replace) }, unsafe { input_bytes(code) }) else {
+                return ERR_UNSUPPORTED;
+            };
+            policy
+        }
         (7, [name, capacity, message]) => {
             let title = retry_title(unsafe { input_bytes(name) }, unsafe { input_bytes(capacity) } == b"capacity");
             if message.len > MAX_PLAN {
@@ -135,6 +137,26 @@ pub unsafe extern "C" fn libap_harness_codex_call(
 
 const MAX_PLAN: usize = 1 << 20;
 const YOLO: &[u8] = b"--dangerously-bypass-approvals-and-sandbox";
+
+fn acp_policy(op: u32, replace: &[u8], code: &[u8]) -> Option<&'static [u8]> {
+    macro_rules! fields {
+        ($header:literal) => {
+            match (replace, code) {
+                (b"true", b"true") => concat!($header, "CODEX_HOME=\0CODEX_CONFIG=\0agents.enabled\0model_catalog_json\0mcp_servers.\0.enabled"),
+                (b"true", b"false") => concat!($header, "CODEX_HOME=\0CODEX_CONFIG=\0agents.enabled\0\0mcp_servers.\0.enabled"),
+                (b"false", b"true") => concat!($header, "CODEX_HOME=\0CODEX_CONFIG=\0\0model_catalog_json\0mcp_servers.\0.enabled"),
+                (b"false", b"false") => concat!($header, "CODEX_HOME=\0CODEX_CONFIG=\0\0\0mcp_servers.\0.enabled"),
+                _ => return None,
+            }
+        };
+    }
+    let response = if op == OP_ACP_BOOTSTRAP {
+        fields!("@agentclientprotocol/codex-acp@2.8.0\0false\0true\0")
+    } else {
+        fields!("")
+    };
+    Some(response.as_bytes())
+}
 
 fn rollout_field(kind: &[u8]) -> &'static [u8] {
     match kind {
@@ -340,6 +362,7 @@ fn warm_calls_do_not_allocate() {
         (10, &[input(b"function_call")]),
         (10, &[input(b"custom_tool_call"), input(b"1048576")]),
         (11, &[]),
+        (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
     ] {
         let mut call = || unsafe {
             libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
