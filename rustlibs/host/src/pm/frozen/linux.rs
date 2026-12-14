@@ -1,3 +1,5 @@
+mod plugin;
+
 use super::super::{digest, valid_digest, verify};
 use crate::libraries::{self, Handle};
 use ap_abi::{
@@ -9,7 +11,6 @@ use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::{
@@ -93,7 +94,6 @@ struct ModeDefinition {
 
 struct Input<'a> {
     package: &'a Package,
-    folder: String,
     source: PathBuf,
     files: Vec<PathBuf>,
     stage: bool,
@@ -166,6 +166,7 @@ pub(super) fn sync(project: &Path, destination: &Path) -> Result<serde_json::Val
     let stage = scratch.path().join("stage");
     fs::create_dir(&stage).map_err(|error| io_error(&stage, error))?;
     let mut staged = 0;
+    let mut staged_plugins = 0;
     let mut restored = 0;
     for entry in inputs {
         if !entry.stage && !entry.restore {
@@ -182,8 +183,13 @@ pub(super) fn sync(project: &Path, destination: &Path) -> Result<serde_json::Val
             verify(&mut pm, snapshot.path(), &entry.package.content_hash)?;
         }
         if entry.stage {
-            stage_skill(snapshot.path(), &stage, &entry)?;
-            staged += 1;
+            if entry.package.kind == "plugin" {
+                staged += plugin::stage(&mut pm, snapshot.path(), &stage, &entry.package.module)?;
+                staged_plugins += 1;
+            } else {
+                stage_skill(snapshot.path(), &stage, entry.package)?;
+                staged += 1;
+            }
         }
     }
     if required_document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
@@ -200,6 +206,7 @@ pub(super) fn sync(project: &Path, destination: &Path) -> Result<serde_json::Val
         "lockDigest": format!("sha256:{lock_hex}"),
         "stageDigest": stage_digest,
         "stagedSkills": staged,
+        "stagedPlugins": staged_plugins,
         "localRestores": restored,
     }))
 }
@@ -358,13 +365,11 @@ fn staging_profile(
     if lock.legacy_content_hashes != 0 {
         return Err(unsupported("pack.lock contains legacy content hashes"));
     }
-    if lock
-        .packages
-        .iter()
-        .any(|entry| entry.kind != "skill" || !valid_digest(&entry.content_hash))
-    {
+    if lock.packages.iter().any(|entry| {
+        !matches!(entry.kind.as_str(), "skill" | "plugin") || !valid_digest(&entry.content_hash)
+    }) {
         return Err(unsupported(
-            "frozen staging requires content-hashed bare skill packages",
+            "frozen staging requires content-hashed skill or plugin packages",
         ));
     }
     let Some(mode) = manifest.and_then(|manifest| manifest.modes.get("default")) else {
@@ -387,7 +392,7 @@ fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
     let mut packages = Vec::new();
     let mut disabled = Vec::new();
     for entry in &lock.packages {
-        packages.push(b's');
+        packages.push(if entry.kind == "plugin" { b'p' } else { b's' });
         for field in [
             &entry.cache_key,
             &entry.owner,
@@ -408,9 +413,9 @@ fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
     )?;
     if status != ERR_OK
         || flags.len() != lock.packages.len()
-        || flags.iter().any(|flag| flag & !5 != 0)
+        || flags.iter().any(|flag| flag & !7 != 0)
     {
-        return Err(rejected("invalid native skill overlay decision"));
+        return Err(rejected("invalid native package overlay decision"));
     }
     Ok(flags)
 }
@@ -422,7 +427,6 @@ fn plan_inputs<'a>(
     selections: &[u8],
     mode_all: bool,
 ) -> Result<Vec<Input<'a>>, Error> {
-    let mut names = HashSet::new();
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         if entry.cache_key.len() != 64
@@ -434,10 +438,6 @@ fn plan_inputs<'a>(
             return Err(rejected(format!("invalid cache_key for {}", entry.module)));
         }
         let stage = mode_all && *flags == 0;
-        let folder = skill_folder(entry)?;
-        if stage && !names.insert(folder.clone()) {
-            return Err(unsupported(format!("duplicate skill folder {folder}")));
-        }
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {
@@ -463,12 +463,6 @@ fn plan_inputs<'a>(
         };
         let files = if restore || stage {
             let files = list_files(pm, &source)?;
-            if !files.iter().any(|file| file == Path::new("SKILL.md")) {
-                return Err(unsupported(format!(
-                    "{} has no regular SKILL.md",
-                    entry.module
-                )));
-            }
             if restore
                 && files.iter().any(|path| {
                     path.components().any(|part| {
@@ -483,18 +477,29 @@ fn plan_inputs<'a>(
             }
             files
         } else {
-            let skill = source.join("SKILL.md");
-            if !fs::symlink_metadata(&skill).is_ok_and(|info| info.is_file()) {
-                return Err(unsupported(format!(
-                    "{} has no regular SKILL.md",
-                    entry.module
-                )));
-            }
             Vec::new()
         };
+        let markers: &[&str] = if entry.kind == "plugin" {
+            &plugin::MANIFESTS
+        } else {
+            &["SKILL.md"]
+        };
+        if (!restore || entry.kind == "skill")
+            && !markers.iter().any(|marker| {
+                if stage || restore {
+                    files.iter().any(|file| file == Path::new(marker))
+                } else {
+                    fs::symlink_metadata(source.join(marker)).is_ok_and(|info| info.is_file())
+                }
+            })
+        {
+            return Err(unsupported(format!(
+                "{} has no regular package marker",
+                entry.module
+            )));
+        }
         entries.push(Input {
             package: entry,
-            folder,
             source,
             files,
             stage,
@@ -684,10 +689,11 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
             package.module
         )));
     }
-    if data.first() != Some(&1) {
+    let expected_kind = if package.kind == "plugin" { 2 } else { 1 };
+    if data.first() != Some(&expected_kind) {
         return Err(unsupported(format!(
-            "local package {} is not a bare skill",
-            package.module
+            "local package {} does not match the locked {} kind",
+            package.module, package.kind
         )));
     }
     if data.get(1..) != Some(package.content_hash.as_bytes()) {
@@ -696,21 +702,35 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
     Ok(())
 }
 
-fn stage_skill(snapshot: &Path, stage: &Path, entry: &Input<'_>) -> Result<(), Error> {
+fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
     let skill = snapshot.join("SKILL.md");
-    let data = required_document(&skill)?;
-    let rendered = render_skill(&data)
-        .ok_or_else(|| unsupported(format!("SKILL.md frontmatter for {}", entry.package.module)))?;
-    fs::write(&skill, rendered).map_err(|error| io_error(&skill, error))?;
-    fs::set_permissions(&skill, fs::Permissions::from_mode(0o644))
-        .map_err(|error| io_error(&skill, error))?;
+    render_skill_file(&skill, &entry.module)?;
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
-    let skills = stage.join("skills");
-    fs::create_dir_all(&skills).map_err(|error| io_error(&skills, error))?;
-    let target = skills.join(&entry.folder);
-    fs::rename(snapshot, &target).map_err(|error| io_error(&target, error))?;
-    Ok(())
+    let target = stage.join("skills").join(skill_folder(entry)?);
+    stage_member(snapshot, &target)
+}
+
+fn render_skill_file(skill: &Path, module: &str) -> Result<(), Error> {
+    let data = required_document(skill)?;
+    let rendered = render_skill(&data)
+        .ok_or_else(|| unsupported(format!("SKILL.md frontmatter for {module}")))?;
+    fs::write(skill, rendered).map_err(|error| io_error(skill, error))?;
+    fs::set_permissions(skill, fs::Permissions::from_mode(0o644))
+        .map_err(|error| io_error(skill, error))
+}
+
+fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
+    let parent = target.parent().unwrap();
+    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    match renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::EXIST) => Err(unsupported(format!(
+            "multiple packages own output {}",
+            target.display()
+        ))),
+        Err(error) => Err(io_error(target, error.into())),
+    }
 }
 
 // shortcut: render two plain scalar fields, defer richer skill frontmatter until the YAML renderer moves.

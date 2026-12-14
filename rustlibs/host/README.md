@@ -108,26 +108,31 @@ AGENTPACK_RUST_PM="$PWD/rustlibs/target/debug/libap_pm.so" \
   go test ./integration -run '^TestRust.*GoParity$'
 ```
 
-## Prepare a frozen skill overlay
+## Prepare a frozen package overlay
 
 On Linux, run `ap-host pm frozen-sync PROJECT DESTINATION` with the candidate PM
 pinned. Pass the directory that holds `pack.lock` and an output path whose parent
 already exists. The command checks all lock pins and verifies cached package
 trees before creating scratch. It restores a missing local package into scratch,
-verifies its digest, and publishes the selected bare skills under
-`DESTINATION/skills/` with an atomic rename that refuses an existing destination.
+verifies its digest, and publishes the selected bare skills and Claude plugin
+contents with an atomic rename that refuses an existing destination.
 The JSON receipt includes the raw lock digest, the overlay digest, and counts of
-staged skills and privately restored packages. The lock and shared cache are
+staged skills, staged plugins, and privately restored packages. The lock and shared cache are
 read-only throughout.
 
-The initial profile covers canonical TOML, verified bare skills with regular
-files and simple `name` and `description` frontmatter, and a default mode with no
-selectors. Exit 2 tells a caller to use Go for older libraries or inputs outside
-that profile, including linked trees, remote misses, local Git ignore rules,
-plugins, MCP, and workspace `.agents`. Exit 1 is a refusal or operational error.
+The profile covers canonical TOML, regular files, simple `name` and `description`
+skill frontmatter, and a default mode with no selectors. Plugins with metadata-only
+vendor manifests contribute canonical `skills/` and verbatim contents from
+`core/`, `examples/`, `matchers/`, and `utils/`. The lock's disabled and shadowed
+package decisions apply. Each output skill directory has a single package owner.
+
+Exit 2 tells a caller to use Go for older libraries, overlapping output ownership,
+or inputs outside the profile, including linked trees, remote misses, local Git
+ignore rules, declared or harness-prefixed plugin components, hooks, commands,
+agents, rules, MCP, LSP, and workspace `.agents`. Exit 1 is a refusal or operational error.
 Go still owns the product commands and publication of active harness generations.
 
-The parity command above includes the frozen sync fixture. Set
+The parity command above includes the frozen skill and plugin fixtures. Set
 `AGENTPACK_RUST_PM_LEGACY` to the official Linux PM 0.1.2 library to exercise the
 older capability exit in the same fixture.
 
