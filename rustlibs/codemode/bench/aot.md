@@ -470,8 +470,8 @@ The [Release workflow](../../../.github/workflows/release.yml) accepts the
 owner must initiate the run and any rerun. The job checks out the dispatch SHA
 and uploads an Actions artifact. It uses `windows-2025-vs2026`, Python 3.13,
 and the Go version from `go.mod`. It needs no signing secrets or publish
-permissions. Release must already be manually dispatchable on the default
-branch before using the candidate ref. The equivalent runner command is:
+permissions. Release dispatch on a candidate ref already worked for the DB
+qualification run 49382664401. The equivalent local runner command is:
 
 ```powershell
 ./rustlibs/codemode/bench/hosted-windows.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'codemode-windows-msvc')
