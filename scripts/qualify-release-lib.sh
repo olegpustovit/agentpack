@@ -29,7 +29,11 @@ fi
 export CGO_ENABLED=0
 
 if [[ -n $built_library ]]; then
-    shasum -a 256 "$built_library" | tee "$reports/$library-artifact.sha256"
+    if command -v sha256sum >/dev/null; then
+        sha256sum "$built_library"
+    else
+        shasum -a 256 "$built_library"
+    fi | tee "$reports/$library-artifact.sha256"
 fi
 
 require_tests() {

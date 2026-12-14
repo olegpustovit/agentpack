@@ -10,7 +10,7 @@ on:
         type: choice
         options: [ui-only, host-snapshot, native-qualification]
       native_tag:
-        description: Candidate library and version for native-qualification (e.g. lib/pm/v0.1.3)
+        description: Candidate tag for native-qualification, or published DB, Secrets, or harness tag for host-snapshot installed-pin qualification
         type: string
       ui_run_id:
         description: Successful UI-only run ID for a host snapshot
@@ -307,10 +307,27 @@ jobs:
       actions: read
     outputs:
       ui_sha256: ${{ steps.ui.outputs.ui_sha256 }}
+      installed_native_tag: ${{ steps.installed-native.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the requested installed native pin
+        id: installed-native
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && inputs.native_tag != ''
+        env:
+          INSTALLED_NATIVE_TAG: ${{ inputs.native_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          selection=$(python3 scripts/release-native.py select "$INSTALLED_NATIVE_TAG")
+          if grep -Fxq 'library=pm' <<< "$selection"; then
+            echo 'Host snapshot installed-pin qualification accepts DB, Secrets and harness tags.' >&2
+            exit 1
+          fi
+          gh release view "$INSTALLED_NATIVE_TAG" -R olegpustovit/agentpack --json isDraft --jq '.isDraft' | grep -Fx false
+          printf 'tag=%s\n' "$INSTALLED_NATIVE_TAG" >> "$GITHUB_OUTPUT"
+        shell: bash
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -491,6 +508,25 @@ jobs:
           AGENTPACK_RUST_HOST="$PWD/rustlibs/target/debug/ap-host" \
           AGENTPACK_RUST_DB="$PWD/rustlibs/target/debug/libap_db.so" \
             go test -count=1 ./integration -run '^TestRustStateSelfcheckGoParity$'
+      - name: Qualify the independently installed native pin
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && needs.goreleaser.outputs.installed_native_tag != ''
+        env:
+          INSTALLED_NATIVE_TAG: ${{ needs.goreleaser.outputs.installed_native_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case '${{ matrix.goos }}' in
+            windows) product=smoke/ap.exe ;;
+            *) product=smoke/ap ;;
+          esac
+          mkdir -p .release-assets/installed-pin-evidence
+          ./scripts/qualify-product-native.sh --upgrade "$INSTALLED_NATIVE_TAG" "$product" .release-assets/installed-pin-evidence \
+            2>&1 | tee .release-assets/installed-pin-evidence/run.log
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && needs.goreleaser.outputs.installed_native_tag != ''
+        with:
+          name: installed-pin-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .release-assets/installed-pin-evidence/
+          if-no-files-found: warn
   macos-dmg:
     needs: [goreleaser]
     if: >-

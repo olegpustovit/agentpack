@@ -1,6 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+hash=(shasum -a 256)
+if command -v sha256sum >/dev/null; then
+    hash=(sha256sum)
+fi
+
+if [[ ${1:-} == --upgrade ]]; then
+    if [[ $# != 4 ]]; then
+        echo "usage: $0 --upgrade LIBRARY_TAG PRODUCT_BINARY REPORT_DIRECTORY" >&2
+        exit 2
+    fi
+    selection=$(python3 scripts/release-native.py select "$2")
+    read -r library version <<< "$(awk -F= '{print $2}' <<< "$selection" | paste -sd ' ' -)"
+    if [[ -z $2 || $library == pm ]]; then
+        echo 'Installed-pin qualification requires a published DB, Secrets or harness tag.' >&2
+        exit 2
+    fi
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    home=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_posix())' "$scratch/home")
+    mkdir -p "$home" "$4"
+    "${hash[@]}" "$3" > "$4/product-before-upgrade.sha256"
+    AGENTPACK_HOME="$home" "$3" lib upgrade "$library" "$version"
+    "${hash[@]}" -c "$4/product-before-upgrade.sha256"
+    legacy=()
+    if [[ $library == harness_* ]]; then
+        agent=${library#harness_}
+        target=$(go env GOHOSTOS)_$(go env GOHOSTARCH)
+        gh release download "lib/harness/$agent/v0.1.0" -R olegpustovit/agentpack \
+            --pattern release-manifest.json --pattern "libap_$library-$target.*" --dir "$scratch/legacy"
+        legacy=("$scratch/legacy")
+    fi
+    unset GH_TOKEN
+    "$0" "$2" "$3" "$home" "$4" "${legacy[@]}"
+    exit
+fi
+
 if [[ $# < 4 || $# > 5 ]]; then
     echo "usage: $0 LIBRARY_TAG PRODUCT_BINARY SCRATCH_AGENTPACK_HOME REPORT_DIRECTORY [HARNESS_ABI_1_0_ASSETS]" >&2
     exit 2
@@ -40,11 +76,11 @@ export AGENTPACK_HOME="$home"
 printf '%s
 ' "$build_info" > "$reports/product-build.txt"
 snapshot_hashes() {
-    shasum -a 256 "$product" "$home/libs.lock" "$installed"
+    "${hash[@]}" "$product" "$home/libs.lock" "$installed"
 }
 snapshot_hashes | tee "$reports/product-and-pin.sha256"
 if [[ $library == harness_* ]]; then
-    shasum -a 256 "$fallback" "$5/release-manifest.json" | tee "$reports/legacy-pin.sha256"
+    "${hash[@]}" "$fallback" "$5/release-manifest.json" | tee "$reports/legacy-pin.sha256"
 fi
 python3 scripts/release-native.py smoke-installed-pin "$home" "$target" "$1" | tee "$reports/installed-abi.txt"
 AGENTPACK_TEST_INSTALLED_LIBRARY="$library" AGENTPACK_TEST_INSTALLED_LIBRARY_PATH="$installed" CGO_ENABLED=0 \

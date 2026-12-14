@@ -10,9 +10,8 @@ PM qualification takes the built release library and records its SHA-256. It
 requires overlay planning, lock pin validation, cache-tree preparation, TOML-backed
 package preparation, marketplace provider overlays including linked assets, and
 project lock decoding (ops 16–21 and 23) to dispatch through that library and
-match the forced-Go path. The
-linked fixture also checks that a link leaving the catalog cannot materialize
-the overlay. For example, on Linux amd64:
+match the forced-Go path. The linked fixture also checks that a link leaving the
+catalog cannot materialize the overlay. For example, on Linux amd64:
 
     ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
     ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \
@@ -167,6 +166,14 @@ test processes built from the same product revision. Intermediate harness
 rollback inputs can use the existing `AGENTPACK_TEST_*_ABI_*_LIBRARY` fixture
 variables and should carry their own verified digests. Audit fixture coverage
 against any operations added after the candidate revision above.
+
+For hosted evidence, dispatch `host-snapshot` with the usual pinned UI inputs
+and one published independent `native_tag`. The snapshot's five product smoke
+jobs install that tag with the archived executable and upload `installed-pin-*`
+reports. The `--upgrade` path uses a fresh home, fetches the published harness
+ABI 1.0 rollback asset when needed, and checks the executable digest before and
+after installation. A host snapshot is qualification evidence ahead of a product
+release. Phase 7 still requires evidence for the released product itself.
 
 ## Remaining cutover gates
 

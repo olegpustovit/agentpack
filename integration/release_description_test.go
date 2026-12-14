@@ -349,6 +349,68 @@ func TestReleaseIsolatesSignedMacOSSnapshot(t *testing.T) {
 	}
 }
 
+func TestReleaseQualifiesInstalledPinsOnProductSmokeMatrix(t *testing.T) {
+	contents, err := os.ReadFile("../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		ID, If, Run, Uses string
+		Env, With         map[string]string
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			If       string
+			Needs    []string
+			Outputs  map[string]string
+			Steps    []step
+			Strategy struct {
+				Matrix struct {
+					Include []map[string]string
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	const snapshot = "github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot'"
+	const selection = snapshot + " && inputs.native_tag != ''"
+	const approved = snapshot + " && needs.goreleaser.outputs.installed_native_tag != ''"
+	build := workflow.Jobs["goreleaser"]
+	if build.Outputs["installed_native_tag"] != "${{ steps.installed-native.outputs.tag }}" ||
+		!slices.ContainsFunc(build.Steps, func(s step) bool {
+			return s.ID == "installed-native" && s.If == selection && s.Env["INSTALLED_NATIVE_TAG"] == "${{ inputs.native_tag }}" &&
+				strings.Contains(s.Run, `release-native.py select "$INSTALLED_NATIVE_TAG"`) &&
+				strings.Contains(s.Run, "library=pm") && strings.Contains(s.Run, "--json isDraft")
+		}) {
+		t.Fatal("host snapshots must validate a published independent tag before building the product")
+	}
+	smoke := workflow.Jobs["smoke"]
+	var targets []string
+	for _, target := range smoke.Strategy.Matrix.Include {
+		targets = append(targets, target["goos"]+"/"+target["goarch"])
+	}
+	if !slices.Equal(targets, []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}) ||
+		!slices.ContainsFunc(smoke.Steps, func(s step) bool {
+			return s.If == approved && s.Env["INSTALLED_NATIVE_TAG"] == "${{ needs.goreleaser.outputs.installed_native_tag }}" &&
+				strings.Contains(s.Run, `qualify-product-native.sh --upgrade "$INSTALLED_NATIVE_TAG" "$product"`) &&
+				strings.Contains(s.Run, "smoke/ap.exe")
+		}) {
+		t.Fatal("installed pins must qualify with the archived product on all five smoke runners")
+	}
+	if !slices.ContainsFunc(smoke.Steps, func(s step) bool {
+		return s.If == "always() && "+approved && strings.HasPrefix(s.Uses, "actions/upload-artifact@") &&
+			s.With["name"] == "installed-pin-${{ matrix.goos }}-${{ matrix.goarch }}"
+	}) {
+		t.Fatal("the five installed-pin reports must be retained, including on failure")
+	}
+	if !strings.Contains(workflow.Jobs["publish"].If, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')") ||
+		strings.Contains(workflow.Jobs["native-pin"].If, "workflow_dispatch") {
+		t.Fatal("installed-pin qualification must stay outside the publication paths")
+	}
+}
+
 func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {
 	contents, err := os.ReadFile("../.goreleaser.yaml")
 	if err != nil {
