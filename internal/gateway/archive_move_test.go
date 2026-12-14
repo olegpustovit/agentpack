@@ -899,6 +899,16 @@ func TestArchivePassWakesAfterAChangingPull(t *testing.T) {
 }
 
 func TestArchiveGuardDefersOnlyTheLiveSessionAndReplaysAfterRestart(t *testing.T) {
+	current := os.Getenv("AGENTPACK_IMPL_DB")
+	t.Run("same backend", func(t *testing.T) { testArchiveGuardReplay(t, current, current) })
+	if current != "go" && os.Getenv("AGENTPACK_LIB_DB") != "" && os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		t.Run("replay on native after Go", func(t *testing.T) { testArchiveGuardReplay(t, "go", "") })
+		t.Run("replay on Go after native", func(t *testing.T) { testArchiveGuardReplay(t, "", "go") })
+	}
+}
+
+func testArchiveGuardReplay(t *testing.T, before, after string) {
+	t.Setenv("AGENTPACK_IMPL_DB", before)
 	main, _ := identityGateway(t, t.TempDir(), nil)
 	worker, _ := identityGateway(t, t.TempDir(), nil)
 	if err := main.auth.store.BindNode(t.Context(), "main"); err != nil {
@@ -949,7 +959,11 @@ func TestArchiveGuardDefersOnlyTheLiveSessionAndReplaysAfterRestart(t *testing.T
 		}
 	}
 	expect(worker.auth.store, 1, 0, 2, "")
-	// The deferral is durable: a fresh store over the same database still holds and replays it.
+	// A clean restart can replay the durable queue with either backend.
+	if err := worker.auth.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", after)
 	restarted, err := state.Open(worker.options.Home)
 	if err != nil {
 		t.Fatal(err)
@@ -957,9 +971,17 @@ func TestArchiveGuardDefersOnlyTheLiveSessionAndReplaysAfterRestart(t *testing.T
 	defer restarted.Close()
 	syncArchiveFixture(t, main.auth.store, restarted)
 	expect(restarted, 1, 0, 2, "")
+	beforeWire, beforeCursor, err := restarted.Replicator().LogPage(t.Context(), mainSite, 0, 4<<20)
+	if err != nil || len(beforeWire) == 0 {
+		t.Fatalf("read relay before replay: %v", err)
+	}
 	if err := network.PatchWorkerConversationState(t.Context(), restarted.DB, id, "idle"); err != nil {
 		t.Fatal(err)
 	}
 	syncArchiveFixture(t, main.auth.store, restarted)
 	expect(restarted, 0, 1, 0, "renamed on main")
+	afterWire, afterCursor, err := restarted.Replicator().LogPage(t.Context(), mainSite, 0, 4<<20)
+	if err != nil || beforeCursor != afterCursor || string(beforeWire) != string(afterWire) {
+		t.Fatalf("replay changed the relayed origin page at cursors %d and %d: %v", beforeCursor, afterCursor, err)
+	}
 }

@@ -181,3 +181,55 @@ func TestArchiveJournalAcknowledgementAndRollback(t *testing.T) {
 		t.Fatalf("retained %d rolled-back or acknowledged journal entries: %v", count, err)
 	}
 }
+
+func TestCompleteReplayVisibilityRollback(t *testing.T) {
+	ctx := t.Context()
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		ctx = context.WithValue(ctx, dbApplyKey{}, true)
+		if os.Getenv("AGENTPACK_IMPL_DB") != "go" && os.Getenv("AGENTPACK_LIB_DB") != "" {
+			if lib := stateDBLibrary(); lib == nil || !lib.completeReplay {
+				t.Fatal("qualification library lacks native replay completion")
+			}
+		}
+	}
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	executeSQL(t, s, "INSERT INTO sync_batches(origin,seq) VALUES (zeroblob(16),1)")
+	executeSQL(t, s, "INSERT INTO sync_deferred(id,peer,version,sessions,changes) VALUES (1,zeroblob(16),1,'[]','[]')")
+	const pk = "event"
+	executeSQL(t, s, "INSERT INTO event_clock(pk,hlc,node,origin,version) VALUES (CAST('event' AS BLOB),1,'node',zeroblob(16),1)")
+	executeSQL(t, s, "CREATE TRIGGER reject_visibility BEFORE UPDATE OF visibility ON event_clock BEGIN SELECT RAISE(ABORT,'replay visibility fault'); END")
+	visible := []receivedChange{
+		{Change: Change{Table: "sessions", Column: "title"}},
+		{Change: Change{Table: "sessions", Column: "title"}},
+		{Change: Change{Table: "conversation_events", Column: "body", PK: []byte(pk)}},
+	}
+	check := func(deferred, recorded, sequence, visibility int) {
+		t.Helper()
+		var d, r, v, e int
+		err := s.Reader.QueryRow("SELECT (SELECT count(*) FROM sync_deferred), (SELECT count(*) FROM sync_replayed), (SELECT seq FROM sqlite_sequence WHERE name='sync_batches'), (SELECT visibility FROM event_clock)").Scan(&d, &r, &v, &e)
+		if err != nil || d != deferred || r != recorded || v != sequence || e != visibility {
+			t.Fatalf("replay state deferred=%d recorded=%d sequence=%d visibility=%d: %v", d, r, v, e, err)
+		}
+	}
+	complete := func(visible []receivedChange) error {
+		return Transaction(ctx, s.DB, func(tx *sql.Tx) error { return s.Replicator().completeReplay(ctx, tx, 1, visible) })
+	}
+	if err := complete(visible); err == nil || !strings.Contains(err.Error(), "replay visibility fault") {
+		t.Fatalf("expected injected replay failure: %v", err)
+	}
+	check(1, 0, 1, 0)
+	executeSQL(t, s, "DROP TRIGGER reject_visibility")
+	if err := complete(visible); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2, 2, 2)
+	executeSQL(t, s, "INSERT INTO sync_deferred(id,peer,version,sessions,changes) VALUES (1,zeroblob(16),1,'[]','[]')")
+	if err := complete(nil); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2, 2, 2)
+}

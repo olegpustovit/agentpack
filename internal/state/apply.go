@@ -395,10 +395,7 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 						return nil, err
 					}
 				}
-				if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteDeferred), "DELETE FROM sync_deferred WHERE id=?", p.id); err != nil {
-					return nil, err
-				}
-				if err := noteReplay(ctx, tx, visible); err != nil {
+				if err := r.completeReplay(ctx, tx, p.id, visible); err != nil {
 					return nil, err
 				}
 				for _, c := range visible {
@@ -793,7 +790,24 @@ func (r *Replicator) applyEvent(ctx context.Context, tx *sql.Tx, version int64, 
 
 // A deferred batch has already passed the change watcher. Publish another
 // local notification when its fields become visible.
-func noteReplay(ctx context.Context, tx *sql.Tx, visible []receivedChange) error {
+func (r *Replicator) completeReplay(ctx context.Context, tx *sql.Tx, id int64, visible []receivedChange) error {
+	driver, native := r.s.DB.Driver().(dbConnector)
+	if native && driver.lib.completeReplay && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 1, 1+3*len(visible))
+		args[0] = id
+		for _, change := range visible {
+			var eventKey []byte
+			if change.Table == "conversation_events" {
+				eventKey = change.PK
+			}
+			args = append(args, change.Table, change.Column, eventKey)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbApplyCompleteReplay), "", args...)
+		return err
+	}
+	if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteDeferred), "DELETE FROM sync_deferred WHERE id=?", id); err != nil {
+		return err
+	}
 	if len(visible) == 0 {
 		return nil
 	}

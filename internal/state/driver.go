@@ -61,7 +61,7 @@ type dbLibrary struct {
 	sessionOwner                                                            func(uint32, int64, int64, int64) int32
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
-	archiveJournal                                                          bool
+	archiveJournal, completeReplay                                          bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -128,6 +128,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.captureInstall = info.caps&16 != 0
 	lib.migrationPolicy = info.caps&128 != 0
 	lib.archiveJournal = info.caps&256 != 0
+	lib.completeReplay = info.caps&512 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -186,6 +187,7 @@ const (
 	dbInstallCapture      = 33
 	dbMigrationPolicy     = 34
 	dbApplyArchiveJournal = 35
+	dbApplyCompleteReplay = 36
 )
 
 type dbConnector struct {
@@ -390,6 +392,14 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		data, err := c.call(ctx, dbApplyArchiveJournal, input, true)
 		return dbResultFrom(data, err)
 	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay {
+		input, err := dbParameters([][]byte{nil}, args)
+		if err != nil {
+			return nil, err
+		}
+		_, err = c.call(ctx, dbApplyCompleteReplay, input, false)
+		return dbResult{}, err
+	}
 	if len(args) != 0 {
 		return nil, sqldriver.ErrSkip
 	}
@@ -479,6 +489,14 @@ func (s *dbStmt) bind(ctx context.Context, args []sqldriver.NamedValue, exec boo
 	if exec {
 		input[0] = append(input[0], 1)
 	}
+	input, err := dbParameters(input, args)
+	if err != nil {
+		return nil, err
+	}
+	return s.conn.call(ctx, dbBind, input, exec)
+}
+
+func dbParameters(input [][]byte, args []sqldriver.NamedValue) ([][]byte, error) {
 	for _, arg := range args {
 		if arg.Name != "" {
 			return nil, errors.New("libap_db requires positional SQL parameters")
@@ -510,7 +528,7 @@ func (s *dbStmt) bind(ctx context.Context, args []sqldriver.NamedValue, exec boo
 		}
 		input = append(input, value)
 	}
-	return s.conn.call(ctx, dbBind, input, exec)
+	return input, nil
 }
 
 func (c *dbConn) call(ctx context.Context, op uint32, input [][]byte, data bool) ([]byte, error) {

@@ -42,3 +42,83 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+use super::{
+    buf_bytes, run, sqlite3_column_int64, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_step,
+    sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW,
+};
+use std::ptr::null_mut;
+
+pub(crate) unsafe fn complete_replay(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"replay completion requires a transaction".to_vec());
+    }
+    let (id, fields) = args
+        .split_first()
+        .ok_or_else(|| b"missing deferred ID".to_vec())?;
+    if fields.len() % 3 != 0 {
+        return Err(b"invalid replay fields".to_vec());
+    }
+    run(
+        db,
+        statement(27).unwrap().as_bytes(),
+        std::slice::from_ref(id),
+        None,
+    )?;
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let mut stamp = [SQLITE_INTEGER; 9];
+    stamp[1..].copy_from_slice(&next_replay_version(db)?.to_le_bytes());
+    let version = || ApBuf {
+        ptr: stamp.as_ptr().cast_mut(),
+        len: stamp.len(),
+    };
+    let param = |buf: &ApBuf| ApBuf {
+        ptr: buf.ptr,
+        len: buf.len,
+    };
+    for field in fields.chunks_exact(3) {
+        run(
+            db,
+            statement(30).unwrap().as_bytes(),
+            &[version(), param(&field[0]), param(&field[1])],
+            None,
+        )?;
+        if buf_bytes(&field[2]) != Some(&[SQLITE_NULL]) {
+            run(
+                db,
+                statement(31).unwrap().as_bytes(),
+                &[version(), param(&field[2])],
+                None,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+unsafe fn next_replay_version(db: *mut Db) -> Result<i64, Vec<u8>> {
+    let sql = statement(29).unwrap();
+    let mut stmt = null_mut();
+    if sqlite3_prepare_v2(
+        db,
+        sql.as_ptr().cast(),
+        sql.len() as i32,
+        &mut stmt,
+        null_mut(),
+    ) != 0
+    {
+        return Err(sqlite_error(db));
+    }
+    let stmt = Statement(stmt);
+    match sqlite3_step(stmt.0) {
+        SQLITE_ROW => (),
+        SQLITE_DONE => return Err(b"missing replay sequence".to_vec()),
+        _ => return Err(sqlite_error(db)),
+    }
+    let version = sqlite3_column_int64(stmt.0, 0);
+    if sqlite3_step(stmt.0) != SQLITE_DONE {
+        return Err(sqlite_error(db));
+    }
+    Ok(version)
+}
