@@ -24,35 +24,54 @@ impl<'a> Dispatch<'a> {
         {
             return Err(NO_ATTEMPT);
         }
-        let worker = WorkerRecord::load(home, attempt.session)?;
+        let scheduled = wake::Run::from_turn(attempt.turn)?;
         let receipt = serde_json::to_string(receipt).map_err(|_| UNAVAILABLE)?;
-        transaction(db, true, |db| {
-            // shortcut: direct owner posts only, until native wake and handoff admission land.
+        let worker = transaction(db, true, |db| {
+            let now = now_ms()?;
+            // The scheduler already committed the wake slot and its cursor.
+            let canceled = match &scheduled {
+                Some(run) => !run.ready(db, &attempt, now)?,
+                None => false,
+            };
             // The prepared receipt and running attempt become visible together.
+            // shortcut: root turns only, until native handoff admission lands.
             exec(db, &[br#"
-                UPDATE crew_turns AS t SET execution=json_remove(json_set(execution,
+                UPDATE crew_turns AS t SET execution=CASE WHEN ?10=1 THEN json_set(execution,
+                    '$.status','canceled','$.ended_at',?2,'$.rev',json_extract(execution,'$.rev')+1)
+                ELSE json_remove(json_set(execution,
                     '$.status','running','$.attempt',?1,'$.started_at',?2,'$.ended_at',0,
                     '$.session_id',?3,'$.receipt',json(?4),'$.rev',json_extract(execution,'$.rev')+2),
-                    '$.recalled_memory_ids')
+                    '$.recalled_memory_ids') END
                 WHERE t.account=?5 AND t.thread_id=?6 AND t.agent_id=?7 AND t.id=?8
                     AND json_extract(execution,'$.status')='queued'
                     AND json_type(execution,'$.attempt')='integer' AND json_extract(execution,'$.attempt')=?1-1
                     AND json_type(execution,'$.rev')='integer' AND json_extract(execution,'$.rev') BETWEEN 1 AND 9223372036854775805
                     AND chain_depth=1 AND chain_root=t.id
                     AND EXISTS (SELECT 1 FROM crew_items i WHERE i.account=t.account AND i.thread_id=t.thread_id
-                        AND i.seq=t.trigger_seq AND t.id='route:'||i.id AND i.author_kind='owner' AND i.kind='message')
-                    AND NOT EXISTS (SELECT 1 FROM crew_turns r WHERE r.account=t.account AND r.thread_id=t.thread_id
-                        AND json_extract(r.execution,'$.status')='running')
+                        AND i.seq=t.trigger_seq AND ((?9=0 AND t.id='route:'||i.id AND i.author_kind='owner' AND i.kind='message')
+                            OR (?9=1 AND t.id=i.op_id AND i.author_kind='system' AND i.kind='wake')))
+                    AND CASE WHEN ?10=1 THEN EXISTS (
+                        SELECT 1 FROM crew_threads h JOIN local_node n ON n.id=1 AND n.node_id<>'' AND n.node_id=h.node_id
+                        JOIN users u ON u.incarnation=h.account AND u.role='owner' AND u.disabled=0
+                        WHERE h.id=t.thread_id AND h.account=t.account AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0)
+                    ELSE NOT EXISTS (SELECT 1 FROM crew_turns r WHERE r.account=t.account AND r.thread_id=t.thread_id
+                        AND json_extract(r.execution,'$.status')='running') END
                 "#,
-                &integer(attempt.attempt), &integer(now_ms()?), &text_param(attempt.session), &text_param(&receipt),
+                &integer(attempt.attempt), &integer(now), &text_param(attempt.session), &text_param(&receipt),
                 &text_param(attempt.account), &text_param(attempt.thread), &text_param(attempt.agent), &text_param(attempt.turn),
+                &integer(i64::from(scheduled.is_some())), &integer(i64::from(canceled)),
             ])?;
             if integer_query(db, b"SELECT changes()", &[]).map_err(|_| UNAVAILABLE)? != Some(1) {
                 return Err(NO_ATTEMPT);
             }
+            if let Some(run) = scheduled.as_ref().filter(|_| canceled) {
+                run.finish(db, &attempt, "canceled", false)?;
+                return Ok(None);
+            }
             attempt.trigger(db, true)?;
-            Ok(())
+            WorkerRecord::load(home, attempt.session).map(Some)
         })?;
+        let worker = worker.ok_or(NO_ATTEMPT)?;
         let operation = crew_attempt_id(attempt.turn, attempt.attempt);
         Ok(Self {
             attempt,
@@ -128,6 +147,19 @@ impl<'a> Dispatch<'a> {
             self.revoke();
         }
         self.worker.cancel_crew_prompt(&self.operation)
+    }
+
+    pub(super) fn interrupt(&self, db: &mut Handle) -> Result<(), Failure> {
+        transaction(db, false, |db| self.attempt.trigger(db, false))?;
+        // The worker must acknowledge draining before the slot can be released.
+        self.stop()?;
+        transaction(db, true, |db| {
+            let trigger = self.attempt.trigger(db, false)?;
+            let mut result =
+                outcome::read(db, self.attempt.session, &self.operation)?.unwrap_or_default();
+            result.status = "interrupted";
+            outcome::commit(db, &self.attempt, trigger, result)
+        })
     }
 
     fn revoke(&self) {

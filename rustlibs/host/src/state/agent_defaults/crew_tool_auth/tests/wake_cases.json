@@ -1,0 +1,9 @@
+[
+  {"name":"visible", "outcome":"completed", "reply":true, "failures":2, "silent":8, "want":"completed", "want_enabled":true, "want_failures":0, "want_silent":0},
+  {"name":"silent_limit", "outcome":"completed", "failures":2, "silent":9, "want":"completed", "want_enabled":false, "want_failures":0, "want_silent":10},
+  {"name":"failure_limit", "outcome":"failed", "failures":2, "silent":8, "want":"failed", "want_enabled":false, "want_failures":3, "want_silent":0},
+  {"name":"interrupted", "outcome":"interrupted", "failures":1, "silent":8, "want":"interrupted", "want_enabled":true, "want_failures":2, "want_silent":0},
+  {"name":"once", "outcome":"completed", "once":true, "want":"completed", "want_enabled":false, "want_failures":0, "want_silent":1},
+  {"name":"expired", "outcome":"canceled", "expires":true, "failures":1, "silent":2, "want":"canceled", "want_enabled":true, "want_failures":1, "want_silent":2},
+  {"name":"replaced", "outcome":"failed", "replaced":true, "failures":2, "silent":8, "want":"", "want_enabled":true, "want_failures":0, "want_silent":0}
+]

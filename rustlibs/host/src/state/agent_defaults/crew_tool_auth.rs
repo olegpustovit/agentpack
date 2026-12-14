@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 
 mod dispatch;
 mod outcome;
+mod wake;
 
 const INVALID_TOKEN: Failure = (401, "invalid_token");
 const NO_ATTEMPT: Failure = (404, "no active Crew turn");

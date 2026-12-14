@@ -450,3 +450,4 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
 }
 
 mod terminal;
+mod wake;

@@ -10,9 +10,19 @@ const MAX_EVENT_BYTES: usize = 4 << 20;
 const MAX_TRANSCRIPT_BYTES: usize = 8 << 20;
 
 pub(super) struct Outcome {
-    completed: bool,
+    pub(super) status: &'static str,
     usage: Usage,
     text: Vec<u8>,
+}
+
+impl Default for Outcome {
+    fn default() -> Self {
+        Self {
+            status: "failed",
+            usage: Usage::default(),
+            text: Vec::new(),
+        }
+    }
 }
 
 pub(super) fn read(
@@ -47,17 +57,9 @@ pub(super) fn read(
         let ended = integer_query(db, b"SELECT ended_at FROM sessions WHERE id=?", &[&id])
             .map_err(|_| UNAVAILABLE)?
             .is_some_and(|at| at > 0);
-        return Ok(ended.then(|| Outcome {
-            completed: false,
-            usage: Usage::default(),
-            text: Vec::new(),
-        }));
+        return Ok(ended.then(Outcome::default));
     };
-    let mut result = Outcome {
-        completed: false,
-        usage: Usage::default(),
-        text: Vec::new(),
-    };
+    let mut result = Outcome::default();
     let (mut started, mut ended, mut between, mut bytes) = (false, false, false, 0usize);
     scan_bound_rows(db, DB_PREPARE, br#"
         SELECT kind,length(CAST(body AS BLOB)), CASE WHEN length(CAST(body AS BLOB))<=?1 THEN body ELSE '' END
@@ -85,10 +87,10 @@ pub(super) fn read(
             }
             "dequeued_prompt" if matching => {
                 ended = true;
-                result.completed = false;
+                result.status = "failed";
             }
             "agent_exit" if !ended => ended = true,
-            "turn_end" if started && ended && result.completed => {
+            "turn_end" if started && ended && result.status == "completed" => {
                 return Err("ambiguous Crew transcript end".into());
             }
             _ if !started || ended => {}
@@ -111,7 +113,9 @@ pub(super) fn read(
             "turn_end" => {
                 ended = true;
                 let stop = payload["stopReason"].as_str();
-                result.completed = !failed && matches!(stop, Some("end_turn" | "completed"));
+                if !failed && matches!(stop, Some("end_turn" | "completed")) {
+                    result.status = "completed";
+                }
                 if stop != Some("error") {
                     turn_usage(&mut result.usage, payload);
                 }
@@ -172,7 +176,7 @@ pub(super) fn commit(
     let turn = text_param(attempt.turn);
     let at = integer(now_ms()?);
     let text = String::from_utf8_lossy(&result.text);
-    let visible = result.completed && !text.trim().is_empty();
+    let visible = result.status == "completed" && !text.trim().is_empty();
     if visible {
         let encode = |text: &str| {
             saved_sessions::escape_json(
@@ -202,10 +206,13 @@ pub(super) fn commit(
             AND json_extract(execution,'$.session_id')=?9
             AND json_extract(execution,'$.status')='running' AND json_extract(execution,'$.attempt')=?10
             AND json_type(execution,'$.rev')='integer' AND json_extract(execution,'$.rev') BETWEEN 1 AND 9223372036854775806
-        "#, &text_param(if result.completed { "completed" } else { "failed" }), &at, &text_param(&usage),
+        "#, &text_param(result.status), &at, &text_param(&usage),
         &integer(i64::from(visible)), &turn, &account, &thread, &text_param(attempt.agent), &text_param(attempt.session), &integer(attempt.attempt)])?;
     if integer_query(db, b"SELECT changes()", &[]).map_err(|_| UNAVAILABLE)? != Some(1) {
         return Err(NO_ATTEMPT);
+    }
+    if let Some(run) = wake::Run::from_turn(attempt.turn)? {
+        run.finish(db, attempt, result.status, visible)?;
     }
     Ok(())
 }
