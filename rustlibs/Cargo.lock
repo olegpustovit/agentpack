@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "ap-host"
 version = "0.1.0"
+dependencies = [
+ "ap_abi",
+]
 
 [[package]]
 name = "ap_abi"

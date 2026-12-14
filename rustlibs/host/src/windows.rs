@@ -1,0 +1,49 @@
+use std::ffi::{c_char, c_void, CStr};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+
+type Module = *mut c_void;
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x100;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> Module;
+    fn GetProcAddress(module: Module, name: *const c_char) -> *mut c_void;
+    fn FreeLibrary(module: Module) -> i32;
+}
+
+pub struct Library(Module);
+
+impl Library {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if path.contains(&0) {
+            return Err("DLL path contains a null character".into());
+        }
+        path.push(0);
+        let module = unsafe {
+            LoadLibraryExW(
+                path.as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(Self(module))
+    }
+
+    pub fn symbol(&self, name: &CStr) -> *mut c_void {
+        unsafe { GetProcAddress(self.0, name.as_ptr()) }
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe { FreeLibrary(self.0) };
+    }
+}
