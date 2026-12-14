@@ -12,6 +12,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestInstalledReleasePMParity(t *testing.T) {
@@ -38,6 +39,11 @@ func TestInstalledReleasePMParity(t *testing.T) {
 	skill := filepath.Join(entry, "SKILL.md")
 	const good = "---\nname: demo\ndescription: Parity fixture\n---\n"
 	write(skill, good)
+	script := filepath.Join(entry, "run.sh")
+	write(script, "#!/bin/sh\nexit 0\n")
+	if err := paths.PackageFileMode(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	expected, err := cache.TreeDigest(entry)
 	if err != nil {
 		t.Fatal(err)
@@ -87,18 +93,29 @@ func TestInstalledReleasePMParity(t *testing.T) {
 	run("", "--quiet", false)
 	run("", "--verify-only", false)
 	run("go", "--verify-only", false)
-	write(skill, good+"edited\n")
-	actual, err := cache.TreeDigest(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, implementation := range []string{"", "go"} {
-		output := run(implementation, "--verify-only", true)
-		for _, part := range []string{lock.Packages[0].Module, expected, actual} {
-			if !strings.Contains(output, part) {
-				t.Fatalf("cache mismatch is missing %q in %q mode", part, implementation)
+	checkMismatch := func() {
+		t.Helper()
+		actual, err := cache.TreeDigest(entry)
+		if err != nil || actual == expected {
+			t.Fatalf("Go digest after change = %q, %v; want mismatch with %q", actual, err, expected)
+		}
+		for _, implementation := range []string{"", "go"} {
+			output := run(implementation, "--verify-only", true)
+			for _, part := range []string{lock.Packages[0].Module, expected, actual} {
+				if !strings.Contains(output, part) {
+					t.Fatalf("cache mismatch is missing %q in %q mode", part, implementation)
+				}
 			}
 		}
+		t.Logf("PM and Go agreed on the cache mismatch (expected %s, actual %s)", expected, actual)
 	}
-	t.Logf("PM and Go agreed on the verified tree and the mismatch (expected %s, actual %s)", expected, actual)
+	if err := paths.PackageFileMode(script, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checkMismatch()
+	if err := paths.PackageFileMode(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(skill, good+"edited\n")
+	checkMismatch()
 }

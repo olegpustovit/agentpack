@@ -30,6 +30,44 @@ With verified product downloads in `$dist`, use a scratch directory. The extract
     AGENTPACK_RELEASE_AP="$work/linux/amd64/ap" AGENTPACK_TRACE_PM_LOADER=1 \
       go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
 
+## PM 0.1.2 installed archive and metadata verification
+
+Use the published `release-manifest.json` and target library in a local asset
+directory. The probe copies itself next to the library in the standard
+`agentpack-libs/pm/0.1.2` layout and discovers it through the manifest and hash
+checks. It requires successful native op 12 and 13 results, then requires those
+same calls to decline dispatch with `AGENTPACK_IMPL_PM=go`. The materialization
+fixture runs both ways through the normal cache entry point. Its HTTP transport
+returns the generated tarball in process and accepts exactly one request.
+
+    AGENTPACK_TEST_PM_012_ASSETS="$pm012" \
+      go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+
+The archive has an ancestor marker and a deeper marker in a later header
+batch, adjacent prefixes, a repeated path requiring canonicalization, an
+executable file, and a rejected link with executable fallback. Both lanes
+must resolve the deeper package, preserve the expected contents and execute
+flags, and produce the same pinned digest and package record. Windows also
+requires native file listing, execute-stream verification and mismatch, exact
+staging-plan parity, and junction fallback.
+
+The CLI smoke still runs the supplied product binary through `sync` and
+`sync --verify-only`. It now isolates an execute metadata edit before the
+content edit and checks the same expected and actual cache digests in both
+modes. The archive fixture uses a probe with the published library, while the
+CLI smoke observes the product binary. On glibc the optional loader trace
+checks that the CLI maps the library in default mode.
+
+At `dde3ebca`, both probes passed on Linux amd64, Linux ARM64, and Windows
+amd64 using the official PM 0.1.2 manifest
+`a4443a8288b7f87ad8352cfe7300fccc16c446c751b7378d04d5009273042653`. All
+three matched the archive fixture digest
+`sha256-tree-v2:569086e02924ec7b295bded6da89ddd0c58527fd53db5fb1078879f8510f8122`.
+The host binaries were local builds placed in the installed layout. The
+extended CLI smoke also passed with the published v0.14.33 Linux amd64
+binary and its original PM 0.1.1 pin. Running these probes on a published
+product carrying PM 0.1.2 remains part of the Phase 7 gate.
+
 ## December 14, 2026 measurements
 
 Linux amd64, source revision `3f8ffb210f40821038a54ffb701147a46ec8b4f5`. These are elapsed times with existing local dependency and build caches. The Go source tests were rerun with `-count=1`.
