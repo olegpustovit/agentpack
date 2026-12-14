@@ -11,7 +11,7 @@ import (
 
 func (runner Runner) libCommand() *cobra.Command {
 	root := &cobra.Command{Use: "lib", Short: "Manage optional native libraries"}
-	libraries := []string{"pm", "db"}
+	libraries := []string{"pm", "db", "secrets"}
 	for _, target := range harness.AllTargets() {
 		libraries = append(libraries, "harness_"+string(target))
 	}

@@ -121,7 +121,7 @@ select it. To revert, restore the previous bundle's hash in `ui.current`.
 ## Optional native library upgrades
 
 Use `ap lib upgrade LIBRARY VERSION` when that version has an independent
-release. Library names are `pm`, `db`, and `harness_<agent>`, such as
+release. Library names are `pm`, `db`, `secrets`, and `harness_<agent>`, such as
 `harness_codex`. Supply the version without the leading `v`. The command
 checks the library's SHA-256 and ABI before pinning it in
 `$AGENTPACK_HOME/libs.lock`. New processes use the pin. Upgrade each library

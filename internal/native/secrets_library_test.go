@@ -44,6 +44,9 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := probeLibrary(lib, "secrets"); err != nil {
+		t.Fatalf("upgrade ABI probe: %v", err)
+	}
 	t.Run("native write Go read", func(t *testing.T) { checkSecretCodec(t, native, SecretCodec{}) })
 	t.Run("Go write native read", func(t *testing.T) { checkSecretCodec(t, SecretCodec{}, native) })
 	t.Run("installed pin and Go rollback", func(t *testing.T) {

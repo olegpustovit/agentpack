@@ -28,7 +28,7 @@ const libraryReleases = "https://github.com/olegpustovit/agentpack/releases/down
 func UpgradeLibrary(ctx context.Context, name, version string) error {
 	component := name
 	switch {
-	case name == "pm", name == "db":
+	case name == "pm", name == "db", name == "secrets":
 	default:
 		agent, ok := strings.CutPrefix(name, "harness_")
 		if !ok || agent == "" || strings.Trim(agent, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
@@ -158,7 +158,7 @@ func probeLibrary(path, name string) error {
 	purego.RegisterFunc(&abi, abiAddr)
 	info := abiInfo{size: uint32(unsafe.Sizeof(abiInfo{}))}
 	if abi(&info) != pmOK || info.major != 1 || info.size != uint32(unsafe.Sizeof(info)) ||
-		(name == "db" && info.caps&1 == 0) {
+		((name == "db" || name == "secrets") && info.caps&1 == 0) {
 		return fmt.Errorf("incompatible libap_%s ABI", name)
 	}
 	for _, symbol := range []string{"call", "free"} {
