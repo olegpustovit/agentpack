@@ -46,3 +46,15 @@ type StageFileClass struct {
 	Markdown    bool
 	SupportPath string
 }
+
+const (
+	StagePackageDisabled byte = 1 << iota
+	StagePackageShadowed
+	StagePackageDisabledShort
+)
+
+// StagePackage carries the locked identity used to select overlay packages.
+type StagePackage struct {
+	Kind                           byte // p plugin, s skill, o other
+	Key, Owner, Repo, Commit, Path string
+}

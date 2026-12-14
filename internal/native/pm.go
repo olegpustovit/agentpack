@@ -35,6 +35,7 @@ const (
 	pmOpArchiveHeader         = 13
 	pmOpManifestStubs         = 14
 	pmOpProjectManifestStubs  = 15
+	pmOpStageOverlay          = 16
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
@@ -285,6 +286,48 @@ func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileCl
 		}
 	}
 	return classes, true
+}
+
+// StageOverlay returns the disable and shadow decisions in input order.
+func StageOverlay(count int, packages iter.Seq[StagePackage], disabled []string) ([]byte, bool) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpStageOverlay-1)) == 0 {
+		return nil, false
+	}
+	records := make([]byte, 0, min(count, 1024)*128)
+	var keys []byte
+	for pkg := range packages {
+		records = append(records, pkg.Kind)
+		for _, field := range [...]string{pkg.Key, pkg.Owner, pkg.Repo, pkg.Commit, pkg.Path} {
+			if strings.IndexByte(field, 0) >= 0 {
+				return nil, false
+			}
+			records = append(records, field...)
+			records = append(records, 0)
+		}
+	}
+	for _, key := range disabled {
+		if strings.IndexByte(key, 0) >= 0 {
+			return nil, false
+		}
+		keys = append(keys, key...)
+		keys = append(keys, 0)
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpStageOverlay, &output, records, keys)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != uintptr(count) {
+		return nil, false
+	}
+	flags := unsafe.Slice(output.ptr, output.len)
+	for _, flag := range flags {
+		if flag & ^(StagePackageDisabled|StagePackageShadowed|StagePackageDisabledShort) != 0 {
+			return nil, false
+		}
+	}
+	return bytes.Clone(flags), true
 }
 
 // ResolveCandidate returns the unique highest eligible version's index, or

@@ -101,8 +101,8 @@ func canonicalStrings(values []string) []string {
 	return result
 }
 
-func plannedArtifacts(lock lockfile.PackLock, effective mode.Effective, definitionRoot, workspace string, target *base.Target, cacheReady bool) ([]environment.ArtifactRecord, []hooks.TargetPlan, error) {
-	records, err := plannedPackageArtifacts(lock, effective, target, cacheReady)
+func plannedArtifacts(lock lockfile.PackLock, overlay staging.PackOverlay, effective mode.Effective, definitionRoot, workspace string, target *base.Target, cacheReady bool) ([]environment.ArtifactRecord, []hooks.TargetPlan, error) {
+	records, err := plannedPackageArtifacts(overlay, effective, target, cacheReady)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -132,13 +132,9 @@ func plannedArtifacts(lock lockfile.PackLock, effective mode.Effective, definiti
 	return records, hookPlans, nil
 }
 
-func plannedPackageArtifacts(lock lockfile.PackLock, effective mode.Effective, target *base.Target, cacheReady bool) ([]environment.ArtifactRecord, error) {
+func plannedPackageArtifacts(overlay staging.PackOverlay, effective mode.Effective, target *base.Target, cacheReady bool) ([]environment.ArtifactRecord, error) {
 	var records []environment.ArtifactRecord
-	plugins := lock.Plugins()
-	sort.Slice(plugins, func(i, j int) bool { return plugins[i].CacheKey < plugins[j].CacheKey })
-	skills := lock.Skills()
-	sort.Slice(skills, func(i, j int) bool { return skills[i].CacheKey < skills[j].CacheKey })
-	for _, plugin := range plugins {
+	for _, plugin := range overlay.Ordered(lockfile.PackagePlugin) {
 		if !cacheReady {
 			records = append(records, environment.ArtifactRecord{ID: plugin.Module, Kind: "plugin", Name: plugin.Name, Module: plugin.Module, Winner: "package", Evidence: environment.EvidenceDeclared, Omitted: true, Reason: "locked cache unavailable", Properties: map[string]any{"source_digest": plugin.ContentHash}})
 			continue
@@ -149,23 +145,22 @@ func plannedPackageArtifacts(lock lockfile.PackLock, effective mode.Effective, t
 		}
 		name := plugin.Name
 		if name == "" {
-			name = staging.SkillFolderName(plugin)
+			name = staging.SkillFolderName(plugin.Package)
 		}
 		record := environment.ArtifactRecord{ID: plugin.Module, Kind: "plugin", Name: name, Module: plugin.Module, Winner: "package", Evidence: environment.EvidenceDeclared, Properties: map[string]any{"source_digest": plugin.ContentHash}}
-		disabled := slices.Contains(lock.Config.DisabledPlugins, plugin.CacheKey)
-		if disabled {
+		if plugin.Disabled {
 			record.Omitted = true
 			record.Reason = "disabled by lock"
 		}
 		records = append(records, record)
-		records, err = appendPackageTreeArtifacts(records, root, plugin.Module, "", !disabled, effective, target)
+		records, err = appendPackageTreeArtifacts(records, root, plugin.Module, "", !plugin.Disabled, effective, target)
 		if err != nil {
 			return nil, err
 		}
 	}
-	for _, skill := range skills {
+	for _, skill := range overlay.Ordered(lockfile.PackageSkill) {
 		if !cacheReady {
-			name := staging.SkillFolderName(skill)
+			name := staging.SkillFolderName(skill.Package)
 			records = append(records, environment.ArtifactRecord{ID: skill.Module, Kind: "skill", Name: name, Module: skill.Module, Winner: "package", Evidence: environment.EvidenceDeclared, Omitted: true, Reason: "locked cache unavailable", Properties: map[string]any{"source_digest": skill.ContentHash}})
 			continue
 		}
@@ -173,8 +168,8 @@ func plannedPackageArtifacts(lock lockfile.PackLock, effective mode.Effective, t
 		if err != nil {
 			return nil, err
 		}
-		enabled := !slices.Contains(lock.Config.DisabledPlugins, skill.CacheKey) && !staging.SkillIsShadowed(skill, plugins)
-		records, err = appendPackageTreeArtifacts(records, root, skill.Module, staging.SkillFolderName(skill), enabled, effective, target)
+		enabled := !skill.Disabled && !skill.Shadowed
+		records, err = appendPackageTreeArtifacts(records, root, skill.Module, staging.SkillFolderName(skill.Package), enabled, effective, target)
 		if err != nil {
 			return nil, err
 		}

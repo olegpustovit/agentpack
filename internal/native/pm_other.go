@@ -38,4 +38,6 @@ func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false 
 
 func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, bool) { return nil, false }
 
+func StageOverlay(int, iter.Seq[StagePackage], []string) ([]byte, bool) { return nil, false }
+
 func StageSnapshot(string) (string, []string, bool) { return "", nil, false }

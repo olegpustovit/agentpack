@@ -1,3 +1,107 @@
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OverlayPackageKind {
+    Plugin,
+    Skill,
+    Other,
+}
+
+pub struct OverlayPackage<'a> {
+    pub kind: OverlayPackageKind,
+    pub key: &'a [u8],
+    pub owner: &'a [u8],
+    pub repo: &'a [u8],
+    pub commit: &'a [u8],
+    pub path: &'a [u8],
+}
+
+/// Returns one decision per package in lock order using the stage_overlay flags.
+pub fn overlay_decisions<'a>(
+    packages: &[OverlayPackage<'a>],
+    disabled: impl IntoIterator<Item = &'a [u8]>,
+) -> Vec<u8> {
+    use OverlayPackageKind::{Plugin, Skill};
+
+    let disabled: HashSet<_> = disabled.into_iter().collect();
+    let roots: HashSet<_> = packages
+        .iter()
+        .filter(|pkg| {
+            pkg.kind == Plugin
+                && !pkg.key.is_empty()
+                && !pkg.owner.is_empty()
+                && !pkg.repo.is_empty()
+                && !pkg.commit.is_empty()
+        })
+        .map(|pkg| (pkg.owner, pkg.repo, pkg.commit, trim_slashes(pkg.path)))
+        .collect();
+    packages
+        .iter()
+        .map(|pkg| {
+            let mut decision = if disabled.contains(pkg.key) {
+                1
+            } else if pkg.key.len() > 16 && disabled.contains(&pkg.key[..16]) {
+                4
+            } else {
+                0
+            };
+            if pkg.kind == Skill && !roots.is_empty() {
+                let path = trim_slashes(pkg.path);
+                let contains = |parent| roots.contains(&(pkg.owner, pkg.repo, pkg.commit, parent));
+                if contains(b"")
+                    || contains(path)
+                    || path
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &byte)| byte == b'/' && contains(&path[..i]))
+                {
+                    decision |= 2;
+                }
+            }
+            decision
+        })
+        .collect()
+}
+
+fn trim_slashes(mut path: &[u8]) -> &[u8] {
+    while let Some(prefix) = path.strip_suffix(b"/") {
+        path = prefix;
+    }
+    path
+}
+
+pub(crate) fn overlay_wire(packages: &[u8], disabled: &[u8]) -> Option<Vec<u8>> {
+    let mut records = Vec::new();
+    if !packages.is_empty() {
+        let mut fields = packages.strip_suffix(b"\0")?.split(|&byte| byte == 0);
+        while let Some(first) = fields.next() {
+            let (&kind, key) = first.split_first()?;
+            records.push(OverlayPackage {
+                kind: match kind {
+                    b'p' => OverlayPackageKind::Plugin,
+                    b's' => OverlayPackageKind::Skill,
+                    b'o' => OverlayPackageKind::Other,
+                    _ => return None,
+                },
+                key,
+                owner: fields.next()?,
+                repo: fields.next()?,
+                commit: fields.next()?,
+                path: fields.next()?,
+            });
+        }
+    }
+    let disabled_keys = if disabled.is_empty() {
+        None
+    } else {
+        Some(disabled.strip_suffix(b"\0")?.split(|&byte| byte == 0))
+    };
+    Some(overlay_decisions(
+        &records,
+        disabled_keys.into_iter().flatten(),
+    ))
+}
+
 // Each clean slash-separated virtual path maps to skip (empty), markdown (m),
 // or a verbatim skill support destination (s followed by the path).
 pub(crate) fn classify(paths: &[u8], bare_skill: &[u8]) -> Option<Vec<u8>> {
@@ -43,7 +147,25 @@ fn plugin_support(path: &[u8]) -> Option<&[u8]> {
 
 #[cfg(test)]
 mod tests {
-    use super::classify;
+    use super::{classify, overlay_wire};
+
+    #[test]
+    fn overlay_wire_keeps_raw_identity_and_legacy_disable_match() {
+        let records = concat!(
+            "pplugin\0owner\0repo\0pin\0tree/\0",
+            "s1234567890123456-key\0owner\0repo\0pin\0tree/skill/\0",
+            "sibling\0owner\0repo\0pin\0tree-sibling\0",
+            "sdifferent\0owner\0repo\0other-pin\0tree/skill\0",
+        );
+        assert_eq!(
+            overlay_wire(records.as_bytes(), b"plugin\x001234567890123456\0"),
+            Some(vec![1, 6, 0, 0])
+        );
+        assert_eq!(overlay_wire(b"sk\0\xff\0r\0c\0\0", b""), Some(vec![0]));
+        assert_eq!(overlay_wire(b"skey\0owner\0", b""), None);
+        assert_eq!(overlay_wire(b"?key\0owner\0r\0c\0\0", b""), None);
+        assert_eq!(overlay_wire(b"", b"unterminated"), None);
+    }
 
     #[test]
     fn support_paths_take_precedence_over_markdown() {

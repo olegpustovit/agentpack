@@ -19,6 +19,7 @@ pub const OP_PM_ARCHIVE_PACKAGE_ROOT: u32 = 12;
 pub const OP_PM_ARCHIVE_HEADER: u32 = 13;
 pub const OP_PM_MANIFEST_STUBS: u32 = 14;
 pub const OP_PM_PROJECT_MANIFEST_STUBS: u32 = 15;
+pub const OP_PM_STAGE_OVERLAY: u32 = 16;
 
 #[repr(C)]
 pub struct ApBuf {

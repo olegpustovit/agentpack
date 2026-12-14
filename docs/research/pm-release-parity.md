@@ -190,3 +190,54 @@ the 32 MiB fixture, measured the following Linux amd64 medians in milliseconds.
 
 ARM64 reference startup and macOS and Windows runtime qualification remain open
 for this revision.
+
+## Package selection for staging overlays
+
+The candidate based on `157f46f7` adds PM ABI 1.13, op 16. It determines which
+locked packages are disabled and which skills are shadowed by a plugin in the
+same repository at the same commit. A disabled plugin still shadows its
+contained skills. Separate bits preserve the legacy 16-byte disable key used
+by staging and verification and the exact-key check used by preflight.
+The Go host applies these decisions in its existing cache-key order and
+continues to check the cache, render artifacts, and write files. The Rust host
+can call `overlay_decisions` directly with parsed lock records.
+
+The offline fixture requires op 16 dispatch with a candidate and requires
+fallback with the base ABI 1.12 library or official PM 0.1.2. It checks all
+decision bytes, compares actual staged file bytes with forced Go, and verifies
+that the later cache key wins when two staged plugins publish the same file.
+
+```sh
+AGENTPACK_TEST_PM_STAGE_OVERLAY=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/staging -run '^TestPackOverlayParity$'
+AGENTPACK_TEST_PM_STAGE_OVERLAY=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/staging -run '^TestPackOverlayParity$'
+```
+
+The affected Go suites passed with candidate-native PM, forced Go, and
+official PM 0.1.2. A clean debug build took 0.58 s, a cached check took 0.02 s,
+and the 16-case `cargo t -p ap_pm` run took 2.10 s. The Linux release builds
+had maximum glibc imports of 2.14 on amd64 and 2.17 on ARM64. The amd64
+release build passed the op 16 fixture. ARM64 runtime and reference startup,
+and macOS and Windows candidate qualification, remain open.
+
+Five local Linux amd64 pairs with `GOMAXPROCS=2`, `-test.cpu=2`, and CPU affinity
+`4,6` gave the following medians in milliseconds. Use each revision's release
+library and `internal/sync` test binary with `-test.run '^$'`,
+`-test.bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$'`, and
+`-test.benchtime 40x`. The standard fixture includes 32 MiB of history.
+
+| Benchmark | Base | Candidate |
+| --- | ---: | ---: |
+| MaterializationHome | 0.300 | 0.293 |
+| CodexSetup/cold | 9.697 | 9.958 |
+| CodexSetup/warm | 0.147 | 0.146 |
+| CodexSetup/warm-packages | 6.611 | 6.380 |
+
+The isolated Go facade is slower through the native ABI. Five pairs of
+`BenchmarkPlanPackOverlay` at `-test.benchtime 150ms -test.benchmem` gave
+0.834 µs forced Go and 3.181 µs native for eight packages, and 59.609 µs
+forced Go and 81.427 µs native for 320. At 320 packages, Go allocation bytes
+per call fell from 114,714 to 99,121. These measurements include Go wire
+encoding and decoding and exclude the Rust allocator. The allocation result
+does not qualify op 16 for a zero-allocation requirement.

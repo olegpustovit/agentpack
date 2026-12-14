@@ -86,12 +86,8 @@ func (service Service) Preflight(definitionRoot string, options PreflightOptions
 	report.Mode = effective.Name()
 	report.Skills = lock.SkillCount()
 	report.Plugins = lock.PluginCount()
-	plugins := lock.Plugins()
-	for _, skill := range lock.Skills() {
-		if staging.SkillIsShadowed(skill, plugins) {
-			report.Shadowed++
-		}
-	}
+	overlay := staging.PlanPackOverlay(lock)
+	report.Shadowed = overlay.ShadowedCount()
 	in := Inputs{Lock: file.digest}
 	if in.Content.Source, err = sourceIdentity(definitionRoot, lock); err != nil {
 		return report, fmt.Errorf("identify source: %w", inputError(err))
@@ -102,7 +98,7 @@ func (service Service) Preflight(definitionRoot string, options PreflightOptions
 	}
 	cacheReady := appendCacheFindings(&report, lock)
 	var hookPlans []hooks.TargetPlan
-	report.Artifacts, hookPlans, err = plannedArtifacts(lock, effective, definitionRoot, workspace, options.Target, cacheReady)
+	report.Artifacts, hookPlans, err = plannedArtifacts(lock, overlay, effective, definitionRoot, workspace, options.Target, cacheReady)
 	if err != nil {
 		return report, fmt.Errorf("plan effective artifacts: %w", err)
 	}

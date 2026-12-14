@@ -2,16 +2,20 @@ package staging
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestCopySupportPreservesExecutableScripts(t *testing.T) {
@@ -45,12 +49,141 @@ func TestCopySupportPreservesExecutableScripts(t *testing.T) {
 func TestSkillIsShadowedByContainingPlugin(t *testing.T) {
 	skill := lockfile.Package{Owner: "o", Repo: "r", Commit: "c", Path: "plugin/skills/x"}
 	plugin := lockfile.Package{Kind: lockfile.PackagePlugin, Owner: "o", Repo: "r", Commit: "c", Path: "plugin", CacheKey: "key"}
-	if !SkillIsShadowed(skill, []lockfile.Package{plugin}) {
+	if !skillIsShadowed(skill, []lockfile.Package{plugin}) {
 		t.Fatal("skill should be shadowed")
 	}
 	plugin.Commit = "other"
-	if SkillIsShadowed(skill, []lockfile.Package{plugin}) {
+	if skillIsShadowed(skill, []lockfile.Package{plugin}) {
 		t.Fatal("different commit shadowed")
+	}
+}
+
+func TestPackOverlayParity(t *testing.T) {
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	plugin := func(key, repo, path string) lockfile.Package {
+		return lockfile.Package{Kind: lockfile.PackagePlugin, Module: key, CacheKey: key, Owner: "owner", Repo: repo, Commit: "pin", Path: path}
+	}
+	skill := func(key, repo, path string) lockfile.Package {
+		pkg := plugin(key, repo, path)
+		pkg.Kind = lockfile.PackageSkill
+		return pkg
+	}
+	legacyKey := "1234567890123456-full"
+	lock := lockfile.PackLock{
+		Config: lockfile.Config{DisabledPlugins: []string{"disabled", legacyKey[:16]}},
+		Packages: []lockfile.Package{
+			skill("standalone", "repo", "plugin-sibling/free"),
+			plugin("z-plugin", "elsewhere", ""),
+			skill("nested", "repo", "plugin//nested/"),
+			plugin("disabled", "repo", "plugin/"),
+			skill("disabled", "other", "exact"),
+			skill(legacyKey, "other", "legacy"),
+			plugin("a-plugin", "third", "foo"),
+			skill("equal", "repo", "plugin/"),
+			skill("root-shadow", "elsewhere", "else/child"),
+			plugin("", "other", ""),
+			skill("survivor", "other", "survivor"),
+		},
+	}
+	const disabled, shadowed, short = native.StagePackageDisabled, native.StagePackageShadowed, native.StagePackageDisabledShort
+	want := []byte{0, 0, shadowed, disabled, disabled, short, 0, shadowed, shadowed, 0, 0}
+	flags, dispatched := packOverlayFlags(lock)
+	switch expectation := os.Getenv("AGENTPACK_TEST_PM_STAGE_OVERLAY"); expectation {
+	case "native", "fallback":
+		if dispatched != (expectation == "native") {
+			t.Fatalf("op 16 dispatch = %t, expected %s", dispatched, expectation)
+		}
+	}
+	if dispatched && !bytes.Equal(flags, want) {
+		t.Fatalf("op 16 returned %v, want %v", flags, want)
+	}
+	for _, key := range []string{"standalone", "nested", "equal", "root-shadow", "survivor", legacyKey, "a-plugin", "z-plugin", "disabled"} {
+		root, err := cache.EntryDir(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := "---\ndescription: Fixture skill\n---\n" + key + " body.\n"
+		switch key {
+		case "a-plugin", "z-plugin", "disabled":
+			name := "winner"
+			if key == "disabled" {
+				name = "disabled"
+			}
+			writeTree(t, root, map[string]string{".claude-plugin/plugin.json": "{}", "skills/" + name + "/SKILL.md": body})
+		default:
+			writeTree(t, root, map[string]string{"SKILL.md": body})
+		}
+	}
+	stage := func() (PackOverlay, map[string]string) {
+		t.Helper()
+		plan := PlanPackOverlay(lock)
+		if plan.ShadowedCount() != 3 {
+			t.Fatalf("overlay shadow count = %d, want 3", plan.ShadowedCount())
+		}
+		for i, item := range plan {
+			if item.Package != lock.Packages[i] || item.Disabled != (want[i]&disabled != 0) ||
+				item.DisabledShort != (want[i]&short != 0) || item.Shadowed != (want[i]&shadowed != 0) {
+				t.Fatalf("overlay decision %d = %+v, want flags %d", i, item, want[i])
+			}
+		}
+		root := t.TempDir()
+		plans, err := StagePackOverlay(lock, []HarnessRoot{{harness.Codex, root}}, mode.ImplicitEffective())
+		if err != nil || len(plans) != 4 {
+			t.Fatalf("stage overlay: %d package plans, %v", len(plans), err)
+		}
+		staged := make(map[string]string)
+		err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			staged[filepath.ToSlash(relative)] = string(data)
+			return err
+		})
+		if err != nil || len(staged) != 3 {
+			t.Fatalf("staged files: %v, %v", staged, err)
+		}
+		for name, body := range map[string]string{"winner": "z-plugin body.", "free": "standalone body.", "survivor": "survivor body."} {
+			if got := staged["skills/"+name+"/SKILL.md"]; !strings.Contains(got, body) {
+				t.Fatalf("staged %s = %q, want %q", name, got, body)
+			}
+		}
+		return plan, staged
+	}
+	plan, staged := stage()
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	if _, ok := packOverlayFlags(lock); ok {
+		t.Fatal("op 16 dispatched with Go forced")
+	}
+	goPlan, goStaged := stage()
+	if !reflect.DeepEqual(staged, goStaged) || !reflect.DeepEqual(plan, goPlan) {
+		t.Fatal("overlay decisions or staged bytes differ from forced Go")
+	}
+}
+
+func BenchmarkPlanPackOverlay(b *testing.B) {
+	for _, count := range []int{8, 320} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var lock lockfile.PackLock
+			for i := 0; i < count; i++ {
+				pkg := lockfile.Package{Kind: lockfile.PackageSkill, CacheKey: fmt.Sprintf("%064d", i), Owner: "o", Repo: fmt.Sprint(i / 4), Commit: "pin", Path: "plugin/skills/demo"}
+				if i%4 == 0 {
+					pkg.Kind = lockfile.PackagePlugin
+					pkg.Path = "plugin"
+				}
+				lock.Packages = append(lock.Packages, pkg)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := PlanPackOverlay(lock).ShadowedCount(); got != count*3/4 {
+					b.Fatalf("shadowed count = %d", got)
+				}
+			}
+		})
 	}
 }
 

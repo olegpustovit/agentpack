@@ -21,8 +21,8 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–15 introduced minor
-   revisions 1–12 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–16 introduced minor
+   revisions 1–13 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -58,7 +58,13 @@ typedef struct {
            15 project_manifest_stubs (in[0] resolved project name, in[1] resolved version,
               in[2] description, all UTF-8 bytes. Out[0] has the same two-part framing as
               op 14. The Cursor display name is the project name. Returns 1 for invalid
-              UTF-8 or an empty name or version).
+              UTF-8 or an empty name or version),
+           16 stage_overlay (in[0] zero or more records: kind byte p for plugin,
+              s for skill, o for other, then five NUL-terminated fields: cache key,
+              owner, repo, commit, path. in[1] NUL-terminated disabled cache keys.
+              Out[0] one flag byte per record in input order: 1 disabled by exact key,
+              2 shadowed, 4 disabled only by the legacy first 16 bytes of the key.
+              Disabled plugins still shadow skills in their locked repository tree).
    PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.
