@@ -177,20 +177,24 @@ release. Phase 7 still requires evidence for the released product itself.
 
 ### Claude ABI 1.3 snapshot coverage
 
-At `cb9b06df`, the installed-pin lane gives `TestNativePlansMatchGo` the exact
+The installed-pin lane gives `TestNativePlansMatchGo` the exact
 installed Claude library and verified published ABI 1.0 rollback bytes. The parent
 test requires ops 10 and 11 directly, checks ACP bootstrap with both values of
 the replace-subagents flag, and fails if the native façade falls back during
 launch, terminal lifecycle, ACP command or frame rewriting. Published ABI 1.0
 and forced Go run the same behavior fixture.
 
-The host snapshot gates only the parent test result. Node is not explicitly
-provisioned for this lane and a missing Node skips the stdio subtests without
-failing the parent. The hosted upgrade fetches ABI 1.0 alone. ABI 1.1 and 1.2
-rollback subtests run only with `AGENTPACK_TEST_CLAUDE_ABI_1_1_LIBRARY` and
-`AGENTPACK_TEST_CLAUDE_ABI_1_2_LIBRARY`. Full bootstrap evidence requires both
-verified rollback inputs, Node, and recorded passes for the native, ABI 1.0,
-ABI 1.1, ABI 1.2, and forced-Go stdio subtests. The packaged-host discovery test
+Claude snapshots provision Node 24 and fetch the product checkout's history.
+The installed-pin lane rebuilds ABI 1.1 from
+`f08ac36a39c9071fcd7e197cb2344b1bbdee3d1f` and ABI 1.2 from
+`777d5a21c41fb014673f8f7c86db0ef182adb49c` on the matching runner. These are
+fixed ancestors of the product revision. It verifies the commit in each
+Git source archive, records the source tree and SHA-256, verifies the rebuilt
+library digest and ABI, and keeps those records with the parity report. Local
+Claude qualification requires Node, Cargo and those same ancestors.
+
+Each of the native, published ABI 1.0, rebuilt ABI 1.1, rebuilt ABI 1.2 and
+forced-Go stdio subtests must report a pass. The packaged-host discovery test
 invokes op 1 in the Go test process. Claude's op 10 and 11 evidence also comes
 from test processes built from the same product revision. The archived product
 itself installs the pin.

@@ -6,6 +6,13 @@ if command -v sha256sum >/dev/null; then
     hash=(sha256sum)
 fi
 
+require_claude_node() {
+    if [[ $1 == harness_claude ]] && ! command -v node >/dev/null; then
+        echo 'Claude installed-pin qualification requires Node.js for the stdio parity fixtures.' >&2
+        exit 1
+    fi
+}
+
 if [[ ${1:-} == --upgrade ]]; then
     if [[ $# != 4 ]]; then
         echo "usage: $0 --upgrade LIBRARY_TAG PRODUCT_BINARY REPORT_DIRECTORY" >&2
@@ -17,6 +24,7 @@ if [[ ${1:-} == --upgrade ]]; then
         echo 'Installed-pin qualification requires a published DB, Secrets or harness tag.' >&2
         exit 2
     fi
+    require_claude_node "$library"
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
     home=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_posix())' "$scratch/home")
@@ -44,6 +52,7 @@ fi
 
 selection=$(python3 scripts/release-native.py select "$1")
 library=$(awk -F= '$1 == "library" { print $2 }' <<< "$selection")
+require_claude_node "$library"
 target=$(go env GOHOSTOS)/$(go env GOHOSTARCH)
 product=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 home=$(cd "$3" && pwd)
@@ -82,6 +91,16 @@ snapshot_hashes | tee "$reports/product-and-pin.sha256"
 if [[ $library == harness_* ]]; then
     "${hash[@]}" "$fallback" "$5/release-manifest.json" | tee "$reports/legacy-pin.sha256"
 fi
+if [[ $library == harness_claude ]]; then
+    node --version | tee "$reports/node-version.txt"
+    bash scripts/prepare-claude-rollback.sh "$reports"
+    for minor in 1 2; do
+        report="$reports/claude-abi-1-$minor"
+        "${hash[@]}" -c "$report/library.sha256"
+        path=$(python3 -c 'from pathlib import Path; import sys; path, = Path(sys.argv[1]).glob("libap_harness_claude-*"); print(path.resolve().as_posix())' "$report")
+        export "AGENTPACK_TEST_CLAUDE_ABI_1_${minor}_LIBRARY=$path"
+    done
+fi
 python3 scripts/release-native.py smoke-installed-pin "$home" "$target" "$1" | tee "$reports/installed-abi.txt"
 AGENTPACK_TEST_INSTALLED_LIBRARY="$library" AGENTPACK_TEST_INSTALLED_LIBRARY_PATH="$installed" CGO_ENABLED=0 \
     go test -count=1 -json -run '^TestInstalledReleaseNativePin$' ./integration | tee "$reports/installed-discovery.jsonl"
@@ -110,4 +129,13 @@ if [[ $library == db ]]; then
 fi
 
 ./scripts/qualify-release-lib.sh "$1" "$reports" "$installed"
+if [[ $library == harness_claude ]]; then
+    for lane in release_facade legacy_facade abi_1_1_facade abi_1_2_facade go_rollback; do
+        test="TestNativePlansMatchGo/$lane/stdio"
+        if ! jq -es --arg name "$test" 'any(.[]; .Test == $name and .Action == "pass")' "$reports/harness_claude.jsonl" >/dev/null; then
+            echo "Required parity case did not pass: $test" >&2
+            exit 1
+        fi
+    done
+fi
 snapshot_hashes | diff -u "$reports/product-and-pin.sha256" -
