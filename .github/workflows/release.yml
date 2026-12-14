@@ -8,7 +8,10 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot]
+        options: [ui-only, host-snapshot, native-qualification]
+      native_tag:
+        description: Candidate library and version for native-qualification (e.g. lib/pm/v0.1.3)
+        type: string
       ui_run_id:
         description: Successful UI-only run ID for a host snapshot
         type: string
@@ -49,7 +52,7 @@ permissions:
 
 env:
   CGO_ENABLED: '0'
-  NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+  NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' && inputs.native_tag) || '' }}
 
 jobs:
   ui-only:
@@ -122,8 +125,28 @@ jobs:
             bun run e2e --project=chromium --project=phone --project=webkit --shard="$PART/2" --workers=4
           fi
 
+  native-selection:
+    if: >-
+      github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification')
+    runs-on: ubuntu-24.04
+    outputs:
+      library: ${{ steps.release.outputs.library }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select native library
+        id: release
+        shell: bash
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            : "${NATIVE_RELEASE_TAG:?Set native_tag to a candidate such as lib/pm/v0.1.3}"
+          fi
+          python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
   native-build:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/'))
+    needs: [native-selection]
     strategy:
       fail-fast: false
       matrix:
@@ -139,12 +162,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Select native library
-        id: release
-        run: python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - name: Install Linux cross-linker
         if: matrix.goos == 'linux'
         run: |
@@ -156,11 +178,11 @@ jobs:
           cargo install --locked --version 0.24.1 cargo-zigbuild
       - name: Build native library
         env:
-          LIBRARY: ${{ steps.release.outputs.library }}
-          AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name == 'push' && '1' || '0' }}
+          LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: ./scripts/build-release-lib.sh "$LIBRARY" ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/native-input
       - name: Sign independent macOS library
-        if: github.event_name == 'push' && matrix.goos == 'darwin'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/') && matrix.goos == 'darwin'
         env:
           MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
@@ -171,7 +193,7 @@ jobs:
           scripts/sign-macos-library.sh .release-assets/native-input/libap_*-darwin_${{ matrix.goarch }}.dylib
       - name: Smoke the native ABI
         env:
-          AGENTPACK_REQUIRE_DB_BOOTSTRAP: ${{ steps.release.outputs.library == 'db' && '1' || '0' }}
+          AGENTPACK_REQUIRE_DB_BOOTSTRAP: ${{ needs.native-selection.outputs.library == 'db' && '1' || '0' }}
         run: python3 scripts/release-native.py smoke-asset .release-assets/native-input ${{ matrix.goos }}/${{ matrix.goarch }} "$NATIVE_RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
@@ -181,16 +203,25 @@ jobs:
           if-no-files-found: error
 
   native-qualification:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')
-    runs-on: ubuntu-24.04
+    needs: [native-selection]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification')
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04", "macos-26-intel"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Qualify tagged native library
+      - name: Compare native library and Go behavior
         shell: bash
         run: |
           mkdir -p .release-assets/qualification
@@ -199,14 +230,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qualification-evidence
+          name: ${{ github.event_name == 'workflow_dispatch' && format('qualification-evidence-{0}', matrix.runner) || 'qualification-evidence' }}
           path: .release-assets/qualification/
           include-hidden-files: true
           if-no-files-found: error
 
   native-pin:
     needs: [native-build, native-qualification]
-    if: always() && needs.native-build.result == 'success' && (needs.native-qualification.result == 'success' || (needs.native-qualification.result == 'skipped' && github.event_name == 'pull_request'))
+    if: >-
+      !cancelled() && needs.native-build.result == 'success' &&
+      ((github.event_name == 'push' && needs.native-qualification.result == 'success') ||
+      (github.event_name == 'pull_request' && needs.native-qualification.result == 'skipped'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write

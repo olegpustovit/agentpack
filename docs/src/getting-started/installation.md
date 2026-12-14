@@ -216,13 +216,21 @@ with the current host binary to preserve all pins in that file.
 For the first independent release, use `lib/pm/v0.1.0`, `lib/db/v0.1.0`,
 `lib/secrets/v0.1.0`, and `lib/harness/<agent>/v0.1.0` for each of `agy`,
 `claude`, `codex`, `cursor`, `grok`, `omp`, and `opencode`. Each tag runs the
-selected crate's tests on the five targets. DB and harness tags also run their
-scoped qualification. The Darwin jobs sign and verify each library before CI
-records its hash.
+selected crate's tests on the five targets and its scoped Go qualification on
+Linux. The Darwin jobs sign and verify each library before CI records its hash.
 
 Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
 
 For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY GOOS GOARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
+
+For hosted qualification before tagging, dispatch Release with
+`mode=native-qualification` and the intended `native_tag`, such as
+`lib/db/v0.1.1` or `lib/harness/opencode/v0.1.0`. The workflow builds the
+selected library, runs its Rust tests and ABI smoke on all five targets, and
+compares native and Go behavior on Linux and Intel macOS. Download the unsigned
+libraries from `native-*` and the Go reports from `qualification-evidence-*`.
+The dispatch uses read-only repository access. Signing and release publication
+require a native-library tag push.
 
 Before tagging the product, verify that the PM release exists with its five target
 assets and manifest. The product tag builds the five CLI archives and source-map

@@ -88,12 +88,14 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for job, dependencies := range map[string][]string{
-		"codex-windows": nil,
-		"native-pin":    {"native-build", "native-qualification"},
-		"goreleaser":    {"native-pin"},
-		"smoke":         {"goreleaser"},
-		"macos-dmg":     {"goreleaser"},
-		"publish":       {"smoke", "codex-windows", "macos-dmg"},
+		"codex-windows":        nil,
+		"native-build":         {"native-selection"},
+		"native-qualification": {"native-selection"},
+		"native-pin":           {"native-build", "native-qualification"},
+		"goreleaser":           {"native-pin"},
+		"smoke":                {"goreleaser"},
+		"macos-dmg":            {"goreleaser"},
+		"publish":              {"smoke", "codex-windows", "macos-dmg"},
 	} {
 		config, ok := workflow.Jobs[job]
 		if !ok || !slices.Equal(config.Needs, dependencies) || (job != "goreleaser" && job != "native-pin" && strings.Contains(config.If, "always()")) {
@@ -134,9 +136,8 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 		}
 	}
 	pinGate := workflow.Jobs["native-pin"].If
-	if !strings.Contains(pinGate, "needs.native-qualification.result == 'success'") ||
-		!strings.Contains(pinGate, "needs.native-qualification.result == 'skipped' && github.event_name == 'pull_request'") ||
-		strings.Contains(pinGate, "refs/tags/lib/") {
+	if !strings.Contains(pinGate, "github.event_name == 'push' && needs.native-qualification.result == 'success'") ||
+		!strings.Contains(pinGate, "github.event_name == 'pull_request' && needs.native-qualification.result == 'skipped'") {
 		t.Error("independent library releases require successful qualification; only pull requests can skip it")
 	}
 }
@@ -162,7 +163,7 @@ func TestReleaseSignsDarwinLibrariesBeforePinning(t *testing.T) {
 	signed := false
 	for _, step := range workflow.Jobs["native-build"].Steps {
 		if strings.Contains(step.Run, "scripts/sign-macos-library.sh") {
-			signed = strings.Contains(step.If, "github.event_name == 'push'") && strings.Contains(step.If, "matrix.goos == 'darwin'")
+			signed = step.If == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/') && matrix.goos == 'darwin'"
 		}
 		if strings.HasPrefix(step.With["name"], "native-") && !signed {
 			t.Fatal("Darwin tag artifacts must be signed before upload")
@@ -170,6 +171,80 @@ func TestReleaseSignsDarwinLibrariesBeforePinning(t *testing.T) {
 	}
 	if !signed || !slices.Contains(workflow.Jobs["native-pin"].Needs, "native-build") {
 		t.Fatal("native pinning must wait for signed Darwin tag artifacts")
+	}
+}
+
+func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
+	contents, err := os.ReadFile("../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		If, Run, Uses string
+		Env, With     map[string]string
+	}
+	var workflow struct {
+		Env map[string]string
+		On  struct {
+			Dispatch struct {
+				Inputs map[string]struct {
+					Type    string
+					Options []string
+				}
+			} `yaml:"workflow_dispatch"`
+		}
+		Jobs map[string]struct {
+			If          string
+			Permissions map[string]string
+			Steps       []step
+			Strategy    struct{ Matrix map[string]any }
+		}
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	inputs := workflow.On.Dispatch.Inputs
+	const dispatch = "github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification'"
+	if !slices.Contains(inputs["mode"].Options, "native-qualification") || inputs["native_tag"].Type != "string" ||
+		!strings.Contains(workflow.Env["NATIVE_RELEASE_TAG"], dispatch+" && inputs.native_tag") {
+		t.Fatal("native qualification dispatch must use the explicitly requested candidate tag")
+	}
+	selection := workflow.Jobs["native-selection"]
+	qualify := workflow.Jobs["native-qualification"]
+	if !strings.Contains(selection.If, dispatch) || !strings.Contains(qualify.If, dispatch) {
+		t.Fatal("native qualification must share selection with release builds")
+	}
+	selectsExplicitly := slices.ContainsFunc(selection.Steps, func(s step) bool {
+		return strings.Contains(s.Run, `${NATIVE_RELEASE_TAG:?`) && strings.Contains(s.Run, `release-native.py select "$NATIVE_RELEASE_TAG"`)
+	})
+	if !selectsExplicitly {
+		t.Fatal("native dispatch must validate a nonempty tag before native runners start")
+	}
+	runners, _ := qualify.Strategy.Matrix["runner"].(string)
+	if !strings.Contains(runners, `'["ubuntu-24.04", "macos-26-intel"]'`) || !slices.ContainsFunc(qualify.Steps, func(s step) bool {
+		return strings.Contains(s.Run, `qualify-release-lib.sh "$NATIVE_RELEASE_TAG"`)
+	}) {
+		t.Fatal("dispatch must exercise Go qualification on Linux and Intel macOS")
+	}
+	if !slices.ContainsFunc(workflow.Jobs["native-build"].Steps, func(s step) bool {
+		return strings.Contains(s.Run, "build-release-lib.sh") &&
+			strings.Contains(s.Env["AGENTPACK_TEST_RELEASE_LIB"], "github.event_name != 'pull_request'")
+	}) {
+		t.Fatal("dispatch must exercise the selected crate tests")
+	}
+	for _, name := range []string{"native-selection", "native-build", "native-qualification"} {
+		job := workflow.Jobs[name]
+		if job.Permissions["contents"] == "write" || !slices.ContainsFunc(job.Steps, func(s step) bool {
+			return strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["persist-credentials"] == "false"
+		}) {
+			t.Errorf("%s must qualify with read-only checkout access", name)
+		}
+	}
+	pin := workflow.Jobs["native-pin"]
+	if strings.Contains(pin.If, "workflow_dispatch") || !slices.ContainsFunc(pin.Steps, func(s step) bool {
+		return strings.Contains(s.Run, "gh release create") && s.If == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')"
+	}) {
+		t.Fatal("only an independent library tag may publish with release credentials")
 	}
 }
 
