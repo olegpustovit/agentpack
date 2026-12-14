@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -14,9 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SherClockHolmes/webpush-go"
-
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -31,29 +29,15 @@ import (
 
 const (
 	pushInterval     = 3 * time.Second
-	pushTTL          = 60 * 60 // seconds; a notification older than an hour is noise
 	pushMaxEndpoint  = 2048
-	pushMaxKey       = 256
 	pushSendDeadline = 10 * time.Second
-	// pushContact is the VAPID "sub" claim. Apple refuses anything but an https: or mailto: URL with
-	// HTTP 403 BadJwtToken, so it is never the gateway's loopback origin.
-	pushContact = "https://github.com/olegpustovit/agentpack"
 )
 
 // pushWatch is owned by the runPush goroutine; tests call pushPass directly.
 type pushWatch struct {
 	seen   map[string]string // session → last conversation_state; nil until the first baseline
 	sent   map[string]string // session → kind:seq of the last notification
-	client webpush.HTTPClient
-}
-
-type pushSubscription struct {
-	Endpoint       string `json:"endpoint"`
-	ExpirationTime *int64 `json:"expirationTime"` // sent by every browser; unused
-	Keys           struct {
-		P256dh string `json:"p256dh"`
-		Auth   string `json:"auth"`
-	} `json:"keys"`
+	client *http.Client
 }
 
 type pushAction struct {
@@ -79,7 +63,7 @@ type pushMessage struct {
 
 func (g *Gateway) registerPush(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/push/key", func(w http.ResponseWriter, r *http.Request) {
-		public, _, err := g.pushKeys(r.Context())
+		public, err := g.store.Push().PublicKey(r.Context())
 		if err != nil {
 			authFailure(w, r, "push keys unavailable", err)
 			return
@@ -92,7 +76,7 @@ func (g *Gateway) registerPush(mux routeRegistrar) {
 			http.Error(w, "push notifications need a signed-in browser", http.StatusForbidden)
 			return
 		}
-		var input pushSubscription
+		var input native.PushSubscription
 		if !network.ReadJSON(w, r, &input) {
 			return
 		}
@@ -100,7 +84,7 @@ func (g *Gateway) registerPush(mux routeRegistrar) {
 			http.Error(w, "invalid push subscription", http.StatusBadRequest)
 			return
 		}
-		public, _, err := g.pushKeys(r.Context())
+		public, err := g.store.Push().PublicKey(r.Context())
 		if err != nil {
 			authFailure(w, r, "push keys unavailable", err)
 			return
@@ -111,7 +95,7 @@ func (g *Gateway) registerPush(mux routeRegistrar) {
 			return
 		}
 		// The browser subscribed with the key GET /api/push/key returned: the current one.
-		if err := g.store.Push().Subscribe(r.Context(), state.PushSubscriber{Endpoint: input.Endpoint, Email: email, P256dh: input.Keys.P256dh, Auth: input.Keys.Auth, Public: public, Node: node}); err != nil {
+		if err := g.store.Push().Subscribe(r.Context(), input, email, public, node); err != nil {
 			authFailure(w, r, "push subscription unavailable", err)
 			return
 		}
@@ -179,16 +163,10 @@ func knownPushService(host string) bool {
 	return false
 }
 
-func validPushSubscription(input pushSubscription) bool {
+func validPushSubscription(input native.PushSubscription) bool {
 	endpoint, err := url.Parse(input.Endpoint)
 	return err == nil && endpoint.Scheme == "https" && knownPushService(endpoint.Hostname()) && endpoint.User == nil &&
-		len(input.Endpoint) <= pushMaxEndpoint && input.Keys.P256dh != "" && input.Keys.Auth != "" &&
-		len(input.Keys.P256dh) <= pushMaxKey && len(input.Keys.Auth) <= pushMaxKey
-}
-
-// pushKeys returns the mesh's current VAPID key pair, creating one on first use.
-func (g *Gateway) pushKeys(ctx context.Context) (public, private string, err error) {
-	return g.store.Push().Keys(ctx, webpush.GenerateVAPIDKeys)
+		len(input.Endpoint) <= pushMaxEndpoint && input.Keys.Valid()
 }
 
 func (g *Gateway) sendPush(ctx context.Context, sub state.PushSubscriber, message pushMessage) error {
@@ -198,26 +176,11 @@ func (g *Gateway) sendPush(ctx context.Context, sub state.PushSubscriber, messag
 	}
 	ctx, cancel := context.WithTimeout(ctx, pushSendDeadline)
 	defer cancel()
-	client := g.push.client
-	if client == nil {
-		client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	gone, err := sub.Delivery.Send(ctx, g.push.client, payload, pushTopic(message.Tag))
+	if gone {
+		return g.store.Push().ForgetGone(ctx, sub)
 	}
-	response, err := webpush.SendNotificationWithContext(ctx, payload, &webpush.Subscription{Endpoint: sub.Endpoint, Keys: webpush.Keys{P256dh: sub.P256dh, Auth: sub.Auth}},
-		&webpush.Options{HTTPClient: client, Subscriber: pushContact, VAPIDPublicKey: sub.Public, VAPIDPrivateKey: sub.Private, TTL: pushTTL, Urgency: webpush.UrgencyHigh, Topic: pushTopic(message.Tag)})
-	if err != nil {
-		return errors.New("push service unreachable")
-	}
-	defer response.Body.Close()
-	// Push services explain a refusal in a short body ({"reason":"BadJwtToken"}); it holds no secret.
-	body, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
-	switch {
-	case response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone:
-		// The browser dropped the subscription; forget it.
-		return g.store.Push().Unsubscribe(ctx, sub.Endpoint, "")
-	case response.StatusCode >= 300:
-		return fmt.Errorf("push service returned HTTP %d: %.200s", response.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return nil
+	return err
 }
 
 // pushTopic lets the push service replace an undelivered notification for the same session.
