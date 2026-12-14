@@ -41,7 +41,26 @@ package suite on Linux ARM64, including its parity checks against the
 checksum-verified published ABI 1.0 artifact and forced Go. The ARM64 build
 SHA-256 was
 `5a6c7f1d3c20d1893bde979c32bdfc2c3679b7ab3102c2d1edb803c5f891ad95`.
-macOS signing and execution, Windows execution, and a clean product release
+
+## macOS and Windows runtime qualification
+
+On December 14, 2026, the Mac mini and Windows runner built the exact
+`d4981fa5782e5bf82772d836950b59a5567eb638` harness sources with Rust 1.99.1 in
+an offline workspace containing Antigravity, the ABI crate, and the allocator.
+The scratch workspace kept the source release profile and used a lockfile for
+those crates. The source archive SHA-256 was
+`4f44cae50679bce0006070beee84db5df550af73a3c2e4e5d04e22183ec7a046`.
+
+| Target | Candidate SHA-256 | Result |
+| --- | --- | --- |
+| macOS ARM64 | `58b09396caa731d7db395bed905e02c3560332876734dd7234a02b55e4fae95d` | Rust release tests and the Go package suite passed. The linked artifact passed strict local signature verification. |
+| macOS AMD64 | `697afbf9373d30421b9cd6912143301f9dd3cbe5284947808f168fbc209a9f7f` | Cross-built on Apple Silicon. Native runtime remains pending. |
+| Windows AMD64 | `84a308a7b11c5eb6ff438f9263bc38b5c65d41485e70461df58b487362d7e5b7` | MSVC Rust release tests and the Go package suite passed. The shell hook fixture and sign-in subprocess fixture require Unix. |
+
+Both native Go suites passed parity with the checksum-verified published ABI
+1.0 artifacts and forced Go. Windows had 31.02 GiB free at handoff. Developer
+ID signing in the Mac SSH session returned `errSecInternalComponent`. A
+Developer ID signed and notarized macOS artifact and a clean product release
 remain release gates.
 
 Rust release tests observed zero allocated bytes for the static decisions and
