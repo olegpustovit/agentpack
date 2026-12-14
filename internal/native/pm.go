@@ -28,7 +28,7 @@ const (
 	pmOpArchiveEntry          = 8
 	pmOpStageClassify         = 9
 	pmOpStageSnapshot         = 10
-	pmWindowsExecutableStream = 1 << 10
+	pmWindowsExecutableStream = 1 << 32
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
