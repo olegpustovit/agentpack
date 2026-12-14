@@ -22,6 +22,7 @@ pub(crate) struct Adapter {
 pub(crate) enum PromptEvent<'a> {
     Text(&'a str),
     Permission(&'a Value),
+    Elicitation(&'a Value),
 }
 
 impl Adapter {
@@ -58,7 +59,7 @@ impl Adapter {
         };
         let initialized = adapter.call(
             "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{}}),
+            json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}}}),
             None,
             |_| Ok(None),
         )?;
@@ -112,7 +113,7 @@ impl Adapter {
         let session_id = self.native_id.clone();
         let mut bytes = 0;
         let mut chunks = 0;
-        let mut permissions = 0;
+        let mut interactions = 0;
         let result = self.call(
             "session/prompt",
             json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
@@ -120,14 +121,17 @@ impl Adapter {
             |frame| {
                 let params = &frame["params"];
                 if frame.get("id").is_some() {
-                    if frame["method"] != "session/request_permission"
-                        || params["sessionId"].as_str() != Some(session_id.as_str())
-                        || permissions == 8
+                    if params["sessionId"].as_str() != Some(session_id.as_str())
+                        || interactions == 8
                     {
                         return Err("unexpected Claude ACP request".into());
                     }
-                    permissions += 1;
-                    return emit(PromptEvent::Permission(params));
+                    interactions += 1;
+                    return match frame["method"].as_str() {
+                        Some("session/request_permission") => emit(PromptEvent::Permission(params)),
+                        Some("elicitation/create") => emit(PromptEvent::Elicitation(params)),
+                        _ => Err("unexpected Claude ACP request".into()),
+                    };
                 }
                 let update = &params["update"];
                 let content = &update["content"];

@@ -1,4 +1,5 @@
-mod permission;
+mod elicitation;
+mod interaction;
 mod stream;
 
 use super::*;
@@ -50,7 +51,7 @@ struct Running {
 }
 
 struct ActivePrompt {
-    permissions: Arc<permission::Broker>,
+    interactions: Arc<interaction::Broker>,
     finished: Receiver<Option<(Adapter, Admission)>>,
     thread: JoinHandle<()>,
 }
@@ -180,17 +181,34 @@ impl Launches {
         );
     }
 
-    pub(super) fn handles_permission(&self, home: &Path, id: &str) -> bool {
-        self.running.contains_key(id) && no_worker_record(home, id)
+    pub(super) fn answer_route(
+        &self,
+        home: &Path,
+        path: &str,
+    ) -> Option<(String, interaction::Kind)> {
+        let kind = match path.rsplit_once('/')?.1 {
+            "permission" => interaction::Kind::Permission,
+            "elicitation" => interaction::Kind::Elicitation,
+            _ => return None,
+        };
+        let id = session_id(
+            path,
+            match kind {
+                interaction::Kind::Permission => "/conversation/permission",
+                interaction::Kind::Elicitation => "/conversation/elicitation",
+            },
+        )?;
+        (self.running.contains_key(&id) && no_worker_record(home, &id)).then_some((id, kind))
     }
 
-    pub(super) fn permission(
+    pub(super) fn answer(
         &self,
         db: &mut Handle,
         request: &mut Request,
         same_origin: bool,
         home: &Path,
         id: &str,
+        kind: interaction::Kind,
     ) -> Result<Reply, Failure> {
         if request.method() != &Method::Post {
             return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
@@ -200,15 +218,12 @@ impl Launches {
         if transaction(db, false, |db| access.check(db))? != entry.admission {
             return Err(PREPARE);
         }
-        let answer = permission::Answer::read(request)?;
+        let (request_id, value) = kind.read(request)?;
         if transaction(db, false, |db| access.check(db))? != entry.admission {
             return Err(PREPARE);
         }
-        let prompt = entry
-            .prompt
-            .as_ref()
-            .ok_or((409, "This request is no longer waiting for an answer."))?;
-        prompt.permissions.answer(answer)?;
+        let prompt = entry.prompt.as_ref().ok_or(interaction::STALE)?;
+        prompt.interactions.answer(kind, &request_id, value)?;
         Ok(json_reply(json!({"accepted":true})))
     }
 
@@ -262,8 +277,8 @@ impl Launches {
         let events = Arc::clone(&entry.events);
         let browser_events = Arc::clone(&self.browser_events);
         let (completed, finished) = mpsc::sync_channel(1);
-        let permissions = Arc::new(permission::Broker::default());
-        let broker = Arc::clone(&permissions);
+        let interactions = Arc::new(interaction::Broker::default());
+        let broker = Arc::clone(&interactions);
         entry.prompt = thread::Builder::new()
             .name("claude-prompt".into())
             .spawn(move || {
@@ -296,7 +311,7 @@ impl Launches {
             .map(|thread| ActivePrompt {
                 finished,
                 thread,
-                permissions,
+                interactions,
             })
             .map_err(|_| eprintln!("ap-host: could not start Claude ACP prompt delivery"))
             .ok();
@@ -324,7 +339,7 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(prompt) = self.prompt.take() {
-            prompt.permissions.stop();
+            prompt.interactions.stop();
             let _ = prompt.thread.join();
         }
         self.events.close();
@@ -404,7 +419,7 @@ fn deliver_prompt(
     text: &str,
     events: &stream::Events,
     browser_events: &stream::Events,
-    permissions: &permission::Broker,
+    interactions: &interaction::Broker,
 ) -> Result<&'static str, Failure> {
     let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
     let mut db = super::super::bootstrap::open(&access.home, &library)
@@ -429,8 +444,11 @@ fn deliver_prompt(
             PromptEvent::Text(text) => {
                 append("agent_message_chunk", json!({"text":{"text":text}}), "").map(|_| None)
             }
-            PromptEvent::Permission(params) => permissions
-                .ask(params, |kind, payload| append(kind, payload, ""))
+            PromptEvent::Permission(params) => interactions
+                .permission(params, |kind, payload| append(kind, payload, ""))
+                .map(Some),
+            PromptEvent::Elicitation(params) => interactions
+                .elicitation(params, |kind, payload| append(kind, payload, ""))
                 .map(Some),
         };
         result.map_err(|failure| {

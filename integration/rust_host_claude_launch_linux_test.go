@@ -95,12 +95,12 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	seedLifecycleState(t, home, "claude-launch-node")
 	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission"} {
+	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation"} {
 		info := session.SessionInfo{ID: "session-claude-" + suffix, Harness: "claude", Transport: "acp", Directory: project, DefinitionRoot: project, StartedBy: &owner, Tools: true, ReplaceShell: true}
 		if suffix == "load" {
 			info.AgentSessionID = "saved-fixture"
 		}
-		if suffix == "stall" || suffix == "drop" || suffix == "hold" || suffix == "permission" {
+		if suffix == "stall" || suffix == "drop" || suffix == "hold" || suffix == "permission" || suffix == "elicitation" {
 			info.AgentSessionID = suffix + "-fixture"
 		}
 		if suffix == "other" {
@@ -473,6 +473,112 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	}
 	clicked("owner", "local", secondRequest, "deny-read", 409)
 	_ = permissionStream.Body.Close()
+	call("elicitation", "owner", "local", "", "", 200)
+	formPID, err := os.ReadFile(capture + ".elicitation-pid")
+	var formProcess int
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Sscanf(string(formPID), "%d", &formProcess); err != nil || formProcess <= 0 {
+		t.Fatalf("invalid elicitation fixture PID: %q (%v)", formPID, err)
+	}
+	pids = append(pids, formProcess)
+	formStream, forms := openStream(request(http.MethodGet, conversation("elicitation"), "owner", "", ""))
+	formPrompt := func(status int) <-chan error {
+		done := make(chan error, 1)
+		req := request(http.MethodPost, conversation("elicitation")+"/native-prompt", "owner", "local", text)
+		go func() {
+			resp, err := client.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode != status {
+					err = fmt.Errorf("elicitation turn status %d, want %d", resp.StatusCode, status)
+				}
+			}
+			done <- err
+		}()
+		return done
+	}
+	readForm := func(seq int64) string {
+		t.Helper()
+		entry := readClaudeEvent(t, forms, seq, "elicitation")
+		var card struct {
+			ElicitationID string
+			Prompt        string
+			Fields        []struct {
+				Key, Title string
+				Multiple   bool
+				Options    []struct{ Value, Label, Description string }
+			}
+		}
+		if err := json.Unmarshal(entry.Payload, &card); err != nil || !strings.HasPrefix(card.ElicitationID, "elicitation-") ||
+			card.Prompt != "Please answer the following questions." || len(card.Fields) != 3 ||
+			card.Fields[0].Key != "question_0" || len(card.Fields[0].Options) != 1 ||
+			card.Fields[0].Options[0].Label != "Direct" || card.Fields[0].Options[0].Description != "No indirection" ||
+			card.Fields[1].Key != "question_0_custom" || card.Fields[1].Title != "Other" || len(card.Fields[1].Options) != 0 ||
+			card.Fields[2].Key != "question_1" || !card.Fields[2].Multiple || len(card.Fields[2].Options) != 2 {
+			t.Fatalf("invalid elicitation card: %s (%v)", entry.Payload, err)
+		}
+		return card.ElicitationID
+	}
+	answerForm := func(actor, origin, id, value string, status int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"elicitation_id": id, "value": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := check(request(http.MethodPost, conversation("elicitation")+"/elicitation", actor, origin, string(body)), status)
+		if status == 200 && strings.TrimSpace(response) != `{"accepted":true}` {
+			t.Fatalf("elicitation response: %q", response)
+		}
+	}
+	formDone := formPrompt(200)
+	readClaudeEvent(t, forms, 1, "prompt")
+	firstForm := readForm(2)
+	browserForm, closeBrowserForm := browserStream(request(http.MethodGet, "/api/events?session=session-claude-elicitation&owner=local&since=1", "owner", "", ""))
+	if event := browserForm("conversation", "session-claude-elicitation:2"); !strings.Contains(event.Data, firstForm) {
+		t.Fatalf("browser replay lost the pending elicitation: %s", event.Data)
+	}
+	closeBrowserForm()
+	const formValue = `{"question_0":"direct","question_0_custom":"A synthetic note","question_1":["a","b"]}`
+	answerForm("", "local", firstForm, formValue, 401)
+	answerForm("owner", "https://elsewhere.invalid", firstForm, formValue, 403)
+	answerForm("member", "local", firstForm, formValue, 403)
+	answerForm("owner", "local", firstForm, "{", 400)
+	answerForm("owner", "local", firstForm, `{"question_0":"unknown"}`, 400)
+	answerForm("owner", "local", firstForm, `{"question_1":"a"}`, 400)
+	check(request(http.MethodPost, conversation("elicitation")+"/elicitation", "owner", "local", `{"elicitation_id":"irrelevant","value":false}`), 400)
+	answerForm("owner", "local", "stale-form", formValue, 409)
+	wrongRoute := fmt.Sprintf(`{"request_id":%q,"option_id":"direct"}`, firstForm)
+	check(request(http.MethodPost, conversation("elicitation")+"/permission", "owner", "local", wrongRoute), 409)
+	select {
+	case err := <-formDone:
+		t.Fatalf("turn finished before the authorized answer: %v", err)
+	default:
+	}
+	answerForm("owner", "local", firstForm, formValue, 200)
+	readFormResult := func(seq int64, id, value string) {
+		t.Helper()
+		entry := readClaudeEvent(t, forms, seq, "elicitation_result")
+		var result struct{ ElicitationID, Value string }
+		if err := json.Unmarshal(entry.Payload, &result); err != nil || result.ElicitationID != id || result.Value != value {
+			t.Fatalf("invalid elicitation result: %s (%v)", entry.Payload, err)
+		}
+	}
+	readFormResult(3, firstForm, formValue)
+	secondForm := readForm(4)
+	if firstForm == secondForm {
+		t.Fatal("reused a browser elicitation ID")
+	}
+	answerForm("owner", "local", firstForm, "{}", 409)
+	answerForm("owner", "local", secondForm, "{}", 200)
+	readFormResult(5, secondForm, "{}")
+	readClaudeEvent(t, forms, 6, "turn_end")
+	if err := <-formDone; err != nil {
+		t.Fatal(err)
+	}
+	answerForm("owner", "local", secondForm, "{}", 409)
+	_ = formStream.Body.Close()
 	call("drop", "owner", "local", "", "", 200)
 	prompt("drop", "owner", "local", "", text, 502)
 	prompt("drop", "owner", "local", "", text, 409)
@@ -523,6 +629,10 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	prompt("hold", "owner", "local", "", text, 409)
 	write(cached, "corrupt")
 	call("corrupt", "owner", "local", "", "", 502)
+	formStream, forms = openStream(request(http.MethodGet, conversation("elicitation")+"?since=6", "owner", "", ""))
+	heldForm := formPrompt(502)
+	readClaudeEvent(t, forms, 7, "prompt")
+	thirdForm := readForm(8)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	stop := exec.CommandContext(ctx, binary, "gateway", "stop")
@@ -544,6 +654,10 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	}
 	_ = heldStream.Body.Close()
 	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	_ = formStream.Body.Close()
+	if err := <-heldForm; err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", descendant)); err == nil && !strings.Contains(string(raw), ") Z ") {
@@ -572,6 +686,17 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	if err != nil || len(heldLog) != 4 || heldLog[2].Kind != "permission_result" ||
 		!strings.Contains(string(heldLog[2].Payload), "cancelled") || heldLog[3].Kind != "turn_end" || acp.ReduceLog(heldLog).NeedsYou {
 		t.Fatalf("shutdown did not withdraw the pending permission: %+v (%v)", heldLog, err)
+	}
+	formLog, _, _, err := network.StoredConversationTail(t.Context(), goStore.DB, "session-claude-elicitation", 0)
+	if err != nil || len(formLog) != 10 || formLog[8].Kind != "elicitation_result" || formLog[9].Kind != "turn_end" || acp.ReduceLog(formLog).NeedsYou {
+		t.Fatalf("shutdown did not withdraw the pending form: %+v (%v)", formLog, err)
+	}
+	var withdrawn struct {
+		ElicitationID string
+		Cancelled     bool
+	}
+	if err := json.Unmarshal(formLog[8].Payload, &withdrawn); err != nil || withdrawn.ElicitationID != thirdForm || !withdrawn.Cancelled {
+		t.Fatalf("wrong elicitation withdrawn: %+v (%v)", withdrawn, err)
 	}
 	for _, pid := range pids {
 		if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
@@ -606,14 +731,35 @@ func installClaudeLaunchFixture(home string, write func(string, string)) string 
 	const bin = "index.cjs"
 	const script = `const fs = require('node:fs');
 let lastId = 0;
-let promptId, answered = 0;
+let promptId, answered = 0, formAnswered = 0, forms = false;
+let unsupportedFormChecked = false;
 const send = (frame) => console.log(JSON.stringify({jsonrpc:'2.0',...frame}));
 const ask = (sessionId) => send({id:'reused-permission-id',method:'session/request_permission',params:{
   sessionId, toolCall:{toolCallId:'synthetic-tool',kind:'read',title:'Read synthetic input'},
   options:[{optionId:'allow-read',name:'Allow read',kind:'allow_once'},{optionId:'deny-read',name:'Deny read',kind:'reject_once'}],
 }});
+const askForm = (sessionId) => send({id:'reused-form-id',method:'elicitation/create',params:{
+  sessionId, mode:'form', message:'Please answer the following questions.', requestedSchema:{type:'object',properties:{
+    question_1:{type:'array',items:{anyOf:[{const:'a',title:'a'},{const:'b',title:'b'}]}},
+    question_0_custom:{type:'string',title:'Other'},
+    question_0:{type:'string',oneOf:[{const:'direct',title:'Direct',description:'No indirection'}]},
+  }},
+}});
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const req = JSON.parse(line);
+  if (req.id === 'unsupported-url') {
+    if (req.result?.action !== 'cancel') process.exit(7);
+    unsupportedFormChecked = true;
+    askForm('elicitation-fixture');
+    return;
+  }
+  if (req.id === 'reused-form-id') {
+    const expected = [{question_0:'direct',question_0_custom:'A synthetic note',question_1:['a','b']},{}][formAnswered];
+    if (req.result?.action !== 'accept' || JSON.stringify(req.result.content) !== JSON.stringify(expected)) process.exit(5);
+    if (++formAnswered === 1) askForm('elicitation-fixture');
+    else send({id:promptId,result:{stopReason:'end_turn'}});
+    return;
+  }
   if (req.id === 'reused-permission-id') {
     const outcome = req.result?.outcome;
     if (outcome?.outcome !== 'selected' || outcome.optionId !== ['allow-read','deny-read'][answered]) process.exit(4);
@@ -623,15 +769,27 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   }
   if (req.id !== ++lastId) process.exit(1);
   let result = {};
-  if (req.method === 'initialize') result = {protocolVersion:1,agentCapabilities:{loadSession:true}};
+  if (req.method === 'initialize') {
+    forms = !!req.params.clientCapabilities?.elicitation?.form && !req.params.clientCapabilities?.elicitation?.url;
+    result = {protocolVersion:1,agentCapabilities:{loadSession:true}};
+  }
   else if (req.method === 'session/prompt') {
     const {sessionId,prompt} = req.params;
-    if (!['new-fixture','saved-fixture','drop-fixture','hold-fixture','permission-fixture'].includes(sessionId) || prompt.length !== 1 || prompt[0].type !== 'text') process.exit(1);
+    if (!['new-fixture','saved-fixture','drop-fixture','hold-fixture','permission-fixture','elicitation-fixture'].includes(sessionId) || prompt.length !== 1 || prompt[0].type !== 'text') process.exit(1);
     fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.prompts',sessionId+'\t'+prompt[0].text+'\n');
     if (sessionId === 'drop-fixture') process.exit(2);
     if (sessionId === 'permission-fixture') {
       promptId = req.id;
       ask(sessionId);
+      return;
+    }
+    if (sessionId === 'elicitation-fixture') {
+      if (!forms) process.exit(6);
+      promptId = req.id;
+      if (unsupportedFormChecked) askForm(sessionId);
+      else send({id:'unsupported-url',method:'elicitation/create',params:{
+        sessionId,mode:'url',message:'Unsupported URL',url:'https://example.invalid/',elicitationId:'unsupported-url',
+      }});
       return;
     }
     if (sessionId === 'hold-fixture') {
@@ -659,6 +817,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   }
   else {
     if (req.params.sessionId === 'stall-fixture') return;
+    if (req.params.sessionId === 'elicitation-fixture') fs.writeFileSync(process.env.CLAUDE_FIXTURE_CAPTURE+'.elicitation-pid',String(process.pid));
     const options = req.params._meta.claudeCode.options;
     if (!Array.isArray(req.params.mcpServers) || options.plugins.length !== 1) process.exit(1);
     fs.appendFileSync(process.env.CLAUDE_FIXTURE_CAPTURE,JSON.stringify({method:req.method,cwd:process.cwd(),settings:options.settings,workflow:process.env.CLAUDE_CODE_DISABLE_WORKFLOWS,executable:process.env.CLAUDE_CODE_EXECUTABLE,nativeID:req.params.sessionId,tools:options.disallowedTools,pid:process.pid})+'\n');
