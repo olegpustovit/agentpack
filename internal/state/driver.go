@@ -57,12 +57,12 @@ type dbABI struct {
 }
 
 type dbLibrary struct {
-	typedReads bool
-	open       func(*uintptr) int32
-	call       func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
-	free       func(dbBuffer)
-	close      func(uintptr)
-	cancel     func(uintptr, uint8)
+	typedReads, typedApply bool
+	open                   func(*uintptr) int32
+	call                   func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
+	free                   func(dbBuffer)
+	close                  func(uintptr)
+	cancel                 func(uintptr, uint8)
 }
 
 // Supported platforms install their loader at initialization. A validated
@@ -140,7 +140,42 @@ func bindDBLibrary(path string) *dbLibrary {
 		return nil
 	}
 	lib.typedReads = info.caps&2 != 0
+	lib.typedApply = info.caps&4 != 0
 	return lib
+}
+
+type dbStatementOp uint32
+
+// Keep these in sync with libap_db's typed read ABI.
+const (
+	dbReadSchema dbStatementOp = 10 + iota
+	dbReadSite
+	dbReadVersion
+	dbReadPositions
+	dbReadPosition
+	dbReadOriginPage
+	dbReadIngestionPage
+	dbReadOriginBatch
+	dbReadIngestionBatch
+	dbApplyMode
+	dbApplyReserveBatch
+	dbApplyAppendLog
+	dbApplySetPosition
+	dbApplySetCursor
+	dbApplyQuarantine
+	dbApplyMergeHLC
+	dbApplySaveDeferred
+	dbApplyDeleteDeferred
+	dbApplyDeleteLog
+	dbApplyReplayVersion
+	dbApplyRecordReplay
+	dbApplyReplayVisibility
+)
+
+type dbStatementKey struct{}
+
+func withDBOp(ctx context.Context, op dbStatementOp) context.Context {
+	return context.WithValue(ctx, dbStatementKey{}, op)
 }
 
 const (
@@ -179,7 +214,7 @@ func (c dbConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 	if _, err := conn.call(ctx, dbOpen, [][]byte{[]byte(c.path), {mode}}, false); err != nil {
 		return nil, errors.Join(fmt.Errorf("open state with libap_db: %w", err), conn.Close())
 	}
-	if _, err := conn.ExecContext(ctx, "PRAGMA "+strings.Join(c.pragmas, "; PRAGMA "), nil); err != nil {
+	if _, err := conn.call(ctx, dbExec, [][]byte{[]byte("PRAGMA " + strings.Join(c.pragmas, "; PRAGMA "))}, false); err != nil {
 		return nil, errors.Join(fmt.Errorf("configure libap_db: %w", err), conn.Close())
 	}
 	return conn, nil
@@ -204,14 +239,25 @@ func (c *dbConn) Prepare(query string) (sqldriver.Stmt, error) {
 }
 
 func (c *dbConn) PrepareContext(ctx context.Context, query string) (sqldriver.Stmt, error) {
+	if op, ok := c.typedOp(ctx); ok {
+		return c.prepare(ctx, uint32(op), nil)
+	}
 	return c.prepare(ctx, dbPrepare, []byte(query))
+}
+
+func (c *dbConn) typedOp(ctx context.Context) (dbStatementOp, bool) {
+	op, ok := ctx.Value(dbStatementKey{}).(dbStatementOp)
+	if op >= dbApplyMode {
+		return op, ok && c.lib.typedApply
+	}
+	return op, ok && c.lib.typedReads
 }
 
 // The caller supplies SQL for the Go rollback driver. Native libraries with
 // typed reads select the statement by operation ID instead.
 func (c *dbConn) QueryContext(ctx context.Context, _ string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
-	op, ok := ctx.Value(dbReadKey{}).(dbReadOp)
-	if !ok || !c.lib.typedReads {
+	op, ok := c.typedOp(ctx)
+	if !ok {
 		return nil, sqldriver.ErrSkip
 	}
 	stmt, err := c.prepare(ctx, uint32(op), nil)

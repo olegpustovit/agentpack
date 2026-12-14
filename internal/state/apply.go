@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"os"
 	"slices"
 	"strings"
 
@@ -148,10 +149,22 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	return result.rejected, nil
 }
 
+type dbApplyKey struct{}
+
+func withApplyOp(ctx context.Context, op dbStatementOp) context.Context {
+	if ctx.Value(dbApplyKey{}) == true {
+		return withDBOp(ctx, op)
+	}
+	return ctx
+}
+
 // applyPreparedPage owns the database effects of applying a page. Validation
 // hooks run before the transaction, and observers are notified after commit.
 func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page preparedPage, result *appliedPage) error {
-	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET applying=1 WHERE id=1"); err != nil {
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		ctx = context.WithValue(ctx, dbApplyKey{}, true)
+	}
+	if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 1); err != nil {
 		return err
 	}
 	blocked, err := r.replayDeferred(ctx, tx, &result.visible)
@@ -176,7 +189,7 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			}
 		}
 		var id int64
-		err := tx.QueryRowContext(ctx, `INSERT INTO sync_batches(origin,seq) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM sync_batches WHERE origin=?1 AND seq=?2) RETURNING id`, first.SiteID, first.OriginSeq).Scan(&id)
+		err := tx.QueryRowContext(withApplyOp(ctx, dbApplyReserveBatch), `INSERT INTO sync_batches(origin,seq) SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM sync_batches WHERE origin=?1 AND seq=?2) RETURNING id`, first.SiteID, first.OriginSeq).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -236,7 +249,7 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET applying=0 WHERE id=1")
+	_, err = tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 0)
 	return err
 }
 
@@ -244,7 +257,7 @@ func quarantine(ctx context.Context, tx *sql.Tx, source []byte, c RejectedChange
 	if source == nil {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO sync_quarantine(peer,version,reason) VALUES (?,?,?)", source, c.Version, c.Reason)
+	_, err := tx.ExecContext(withApplyOp(ctx, dbApplyQuarantine), "INSERT OR IGNORE INTO sync_quarantine(peer,version,reason) VALUES (?,?,?)", source, c.Version, c.Reason)
 	return err
 }
 
@@ -252,7 +265,7 @@ func appendLog(ctx context.Context, tx *sql.Tx, id int64, changes []receivedChan
 	if len(changes) == 0 {
 		return nil
 	}
-	insert, err := tx.PrepareContext(ctx, `INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
+	insert, err := tx.PrepareContext(withApplyOp(ctx, dbApplyAppendLog), `INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
 	VALUES (?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
@@ -301,7 +314,7 @@ func saveDeferred(ctx context.Context, tx *sql.Tx, batch []receivedChange, sessi
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", batch[0].SiteID, batch[0].OriginSeq, string(keys), string(body))
+	_, err = tx.ExecContext(withApplyOp(ctx, dbApplySaveDeferred), "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", batch[0].SiteID, batch[0].OriginSeq, string(keys), string(body))
 	return err
 }
 
@@ -369,7 +382,7 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 			}
 			if !hold {
 				if len(rejected) > 0 {
-					if _, err := tx.ExecContext(ctx, "DELETE FROM sync_log WHERE batch=?", p.batch); err != nil {
+					if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteLog), "DELETE FROM sync_log WHERE batch=?", p.batch); err != nil {
 						return nil, err
 					}
 					if err := appendLog(ctx, tx, p.batch, relay); err != nil {
@@ -382,7 +395,7 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 						return nil, err
 					}
 				}
-				if _, err := tx.ExecContext(ctx, "DELETE FROM sync_deferred WHERE id=?", p.id); err != nil {
+				if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteDeferred), "DELETE FROM sync_deferred WHERE id=?", p.id); err != nil {
 					return nil, err
 				}
 				if err := noteReplay(ctx, tx, visible); err != nil {
@@ -481,7 +494,7 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 	slices.SortFunc(relay, func(a, b receivedChange) int { return a.order - b.order })
 
 	if high > 0 {
-		if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET hlc=max(hlc,?) WHERE id=1", high); err != nil {
+		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMergeHLC), "UPDATE sync_meta SET hlc=max(hlc,?) WHERE id=1", high); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -777,16 +790,16 @@ func noteReplay(ctx context.Context, tx *sql.Tx, visible []receivedChange) error
 		return nil
 	}
 	var version int64
-	if err := tx.QueryRowContext(ctx, `UPDATE sqlite_sequence SET seq=seq+1 WHERE name='sync_batches' RETURNING seq`).Scan(&version); err != nil {
+	if err := tx.QueryRowContext(withApplyOp(ctx, dbApplyReplayVersion), `UPDATE sqlite_sequence SET seq=seq+1 WHERE name='sync_batches' RETURNING seq`).Scan(&version); err != nil {
 		return err
 	}
 	for _, c := range visible {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sync_replayed(batch,"table","column") VALUES (?,?,?)`,
+		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyRecordReplay), `INSERT OR IGNORE INTO sync_replayed(batch,"table","column") VALUES (?,?,?)`,
 			version, c.Table, c.Column); err != nil {
 			return err
 		}
 		if c.Table == "conversation_events" {
-			if _, err := tx.ExecContext(ctx, "UPDATE event_clock SET visibility=? WHERE pk=?", version, c.PK); err != nil {
+			if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyReplayVisibility), "UPDATE event_clock SET visibility=? WHERE pk=?", version, c.PK); err != nil {
 				return err
 			}
 		}

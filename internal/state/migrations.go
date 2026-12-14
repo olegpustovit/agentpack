@@ -35,7 +35,7 @@ func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 	defer conn.Close()
 	// A current database needs no write lock: per-migration checks each take one and stall a streaming worker.
 	var current int
-	if conn.QueryRowContext(readOp(ctx, dbReadSchema), "SELECT CASE WHEN count(*)=1 THEN max(version) END FROM schema_meta").Scan(&current) == nil && current == len(files) {
+	if conn.QueryRowContext(withDBOp(ctx, dbReadSchema), "SELECT CASE WHEN count(*)=1 THEN max(version) END FROM schema_meta").Scan(&current) == nil && current == len(files) {
 		return nil
 	}
 	contents := make([]string, len(files))
