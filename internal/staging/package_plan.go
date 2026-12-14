@@ -12,6 +12,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -81,12 +82,28 @@ func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Ef
 	}
 	parsed := make([]parsedFile, 0)
 	skillSources := make(map[string]string)
-	for _, file := range files {
+	classes, classified := native.ClassifyStageFiles(func(yield func(string) bool) {
+		for _, file := range files {
+			if !yield(file.Virtual) {
+				return
+			}
+		}
+	}, bareSkillName)
+	for i, file := range files {
 		allowed, err := effective.AllowsPackagePath(module, file.Real)
 		if err != nil {
 			return PackageTreePlan{}, err
 		}
-		if destination, ok := artifacts.StagedSkillSupportPath(file.Virtual, bareSkillName); ok {
+		var class native.StageFileClass
+		if classified {
+			class = classes[i]
+		} else if destination, ok := artifacts.StagedSkillSupportPath(file.Virtual, bareSkillName); ok {
+			class.SupportPath = destination
+		} else {
+			extension := strings.ToLower(filepath.Ext(file.Virtual))
+			class.Markdown = extension == ".md" || extension == ".mdc"
+		}
+		if destination := class.SupportPath; destination != "" {
 			if allowed {
 				data, err := packageFileContents(file.Path, contents)
 				if err != nil {
@@ -102,8 +119,7 @@ func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Ef
 			}
 			continue
 		}
-		extension := strings.ToLower(filepath.Ext(file.Virtual))
-		if extension != ".md" && extension != ".mdc" {
+		if !class.Markdown {
 			continue
 		}
 		data, err := packageFileContents(file.Path, contents)

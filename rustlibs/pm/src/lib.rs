@@ -1,21 +1,29 @@
 mod archive;
 mod lock;
 mod normalize;
+mod resolve;
 mod sha256;
+mod staging;
 mod tree;
 
 pub use normalize::normalize_plugin_layout;
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
-    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_LINK, OP_PM_CACHE_VERIFY,
-    OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_FILES,
+    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_LINK,
+    OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
+    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES,
 };
 use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
 use tree::TreeScratch;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
+
+// The original three operations predate capability discovery. Each later
+// operation in the contiguous table adds one minor revision and one bit.
+const PM_ABI_MINOR: u16 = (OP_PM_STAGE_CLASSIFY - OP_PM_CACHE_VERIFY) as u16;
+const PM_CAPS: u64 = (1 << OP_PM_STAGE_CLASSIFY) - 1;
 
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
@@ -28,7 +36,11 @@ pub unsafe extern "C" fn ap_pm_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     unsafe {
-        out.write(ap_abi::info());
+        out.write(AbiInfo {
+            abi_minor: PM_ABI_MINOR,
+            caps: PM_CAPS,
+            ..ap_abi::info()
+        });
     }
     ERR_OK
 }
@@ -63,6 +75,7 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_DIGEST | OP_PM_STAGE_FILES | OP_PM_RESOLVE_WAVE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
+        OP_PM_RESOLVE_EDGE | OP_PM_ARCHIVE_ENTRY | OP_PM_STAGE_CLASSIFY => (2, 1),
         _ => return ERR_UNSUPPORTED,
     };
     if h.is_null()
@@ -102,6 +115,28 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_CACHE_MISMATCH
         };
     }
+    if op == OP_PM_RESOLVE_EDGE {
+        let Some(current) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let Some((&flags, exact)) = first.split_first() else {
+            return ERR_FAILED;
+        };
+        let decision = resolve::edge(flags, exact, current);
+        unsafe { write_output(out, Box::new([decision])) };
+        return ERR_OK;
+    }
+    if op == OP_PM_ARCHIVE_ENTRY {
+        let Some(target) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let Some((&flags, parent)) = first.split_first() else {
+            return ERR_FAILED;
+        };
+        let decision = archive::entry(flags, parent, target);
+        unsafe { write_output(out, Box::new([decision])) };
+        return ERR_OK;
+    }
     if op == OP_PM_RESOLVE_WAVE {
         let Some(pending) = first.strip_suffix(b"\0") else {
             return ERR_FAILED;
@@ -118,6 +153,16 @@ pub unsafe extern "C" fn ap_pm_call(
             }
         }
         unsafe { write_output(out, wave.into_boxed_slice()) };
+        return ERR_OK;
+    }
+    if op == OP_PM_STAGE_CLASSIFY {
+        let Some(bare_skill) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let Some(classes) = staging::classify(first, bare_skill) else {
+            return ERR_FAILED;
+        };
+        unsafe { write_output(out, classes.into_boxed_slice()) };
         return ERR_OK;
     }
     if first.is_empty() || first.contains(&0) {

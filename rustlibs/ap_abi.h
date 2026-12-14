@@ -18,12 +18,23 @@ typedef struct {
    void ap_<name>_close(void *h);
    uint64_t ap_<name>_alloc_count(void);
    abi_major is 1. Return 0 ok, 1 unsupported, 2 failed.
+   PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
+   PM libraries with abi_minor 0 and caps 0. Ops 4–9 introduced minor
+   revisions 1–6 respectively.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
            4 stage_files (in[0] directory, out[0] NUL-terminated relative paths),
            5 archive_link (in[0] clean relative parent, in[1] target; 3 reject),
-           6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs).
+           6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs),
+           7 resolve_edge (in[0] flags byte then merged exact commit, in[1] resolved commit;
+             flags: 1 queued, 2 resolved, 4 previously exact; out[0] action byte:
+             0 keep, 1 enqueue, 2 repin, 3 conflict),
+           8 archive_entry (in[0] flags byte then clean relative parent, in[1] link target;
+             flags: 1 below link, 2 directory, 4 symlink, 8 executable; out[0] action byte:
+             0 skip, 1 directory, 2 file, 3 symlink, add 4 for executable file fallback),
+           9 stage_classify (in[0] NUL-terminated clean virtual paths, in[1] bare skill name;
+             out[0] one NUL-terminated result per path: empty skip, m markdown, s + copy path).
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

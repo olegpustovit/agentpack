@@ -4,6 +4,7 @@ package native
 
 import (
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,16 +17,19 @@ import (
 )
 
 const (
-	pmABIMajor      = 1
-	pmOpDigest      = 1
-	pmOpLockCheck   = 2
-	pmOpVerify      = 3
-	pmOpStageFiles  = 4
-	pmOpArchiveLink = 5
-	pmOpResolveWave = 6
-	pmOK            = 0
-	pmUnsupported   = 1
-	pmMismatch      = 3
+	pmABIMajor        = 1
+	pmOpDigest        = 1
+	pmOpLockCheck     = 2
+	pmOpVerify        = 3
+	pmOpStageFiles    = 4
+	pmOpArchiveLink   = 5
+	pmOpResolveWave   = 6
+	pmOpResolveEdge   = 7
+	pmOpArchiveEntry  = 8
+	pmOpStageClassify = 9
+	pmOK              = 0
+	pmUnsupported     = 1
+	pmMismatch        = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -71,8 +75,11 @@ func TreeDigest(root string) (string, error) {
 // CheckLockEntries reports whether the library accepted the encoded lock.
 // Go handles other results because op 2 cannot identify the offending entry.
 func CheckLockEntries(lock lockfile.PackLock) bool {
+	if len(lock.Packages) == 0 {
+		return false
+	}
 	pm := enabledPM()
-	if pm == nil || len(lock.Packages) == 0 {
+	if pm == nil {
 		return false
 	}
 	for _, pkg := range lock.Packages {
@@ -117,13 +124,32 @@ func ArchiveLink(parent, target string) (allowed, checked bool) {
 	return status == pmOK && err == nil, err == nil && (status == pmOK || status == pmMismatch)
 }
 
+// ArchiveEntry plans the action for a decoded entry with a validated output path.
+func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
+	if runtime.GOOS == "windows" {
+		return 0, false
+	}
+	pm := enabledPM()
+	if pm == nil {
+		return 0, false
+	}
+	action, ok := pm.decision(pmOpArchiveEntry, append([]byte{flags}, parent...), []byte(target))
+	switch ArchiveAction(action) {
+	case ArchiveSkip, ArchiveDirectory, ArchiveFile, ArchiveSymlink,
+		ArchiveFile | ArchiveExecutable, ArchiveSymlink | ArchiveExecutable:
+		return ArchiveAction(action), ok
+	default:
+		return 0, false
+	}
+}
+
 // StageFiles lists a regular package tree. Go handles links and walk errors.
 func StageFiles(root string) ([]string, bool) {
 	pm := enabledPM()
 	if pm == nil || runtime.GOOS == "windows" {
 		return nil, false
 	}
-	files, ok := pm.list(pmOpStageFiles, root)
+	files, ok := pm.list(pmOpStageFiles, []byte(root))
 	if !ok {
 		return nil, false
 	}
@@ -135,18 +161,80 @@ func StageFiles(root string) ([]string, bool) {
 	return files, true
 }
 
+// ClassifyStageFiles plans source handling before Go opens or renders the files.
+func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, bool) {
+	if runtime.GOOS == "windows" {
+		return nil, false
+	}
+	pm := enabledPM()
+	if pm == nil {
+		return nil, false
+	}
+	var input strings.Builder
+	count := 0
+	for path := range paths {
+		if path == "" || strings.ContainsRune(path, 0) || filepath.Clean(path) != path {
+			return nil, false
+		}
+		input.WriteString(path)
+		input.WriteByte(0)
+		count++
+	}
+	if count == 0 {
+		return nil, false
+	}
+	output, ok := pm.list(pmOpStageClassify, []byte(input.String()), []byte(bareSkill))
+	if !ok || len(output) != count {
+		return nil, false
+	}
+	classes := make([]StageFileClass, count)
+	for i, record := range output {
+		switch {
+		case record == "":
+		case record == "m":
+			classes[i].Markdown = true
+		case strings.HasPrefix(record, "sskills/"):
+			classes[i].SupportPath = record[1:]
+		default:
+			return nil, false
+		}
+	}
+	return classes, true
+}
+
 // ResolveWave removes duplicate pending modules in first-seen order.
 func ResolveWave(pending string) ([]string, bool) {
 	pm := enabledPM()
 	if pm == nil {
 		return nil, false
 	}
-	return pm.list(pmOpResolveWave, pending)
+	return pm.list(pmOpResolveWave, []byte(pending))
 }
 
-func (pm *pmLibrary) list(op uint32, input string) ([]string, bool) {
+func ResolveEdge(flags byte, exact, current string) (ResolveEdgeAction, bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return 0, false
+	}
+	action, ok := pm.decision(pmOpResolveEdge, append([]byte{flags}, exact...), []byte(current))
+	return ResolveEdgeAction(action), ok && action <= byte(ResolveConflict)
+}
+
+func (pm *pmLibrary) decision(op uint32, inputs ...[]byte) (byte, bool) {
 	var output apBuf
-	status, err := pm.invoke(op, &output, []byte(input))
+	status, err := pm.invoke(op, &output, inputs...)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != 1 {
+		return 0, false
+	}
+	return *output.ptr, true
+}
+
+func (pm *pmLibrary) list(op uint32, inputs ...[]byte) ([]string, bool) {
+	var output apBuf
+	status, err := pm.invoke(op, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
@@ -164,6 +252,10 @@ func (pm *pmLibrary) list(op uint32, input string) ([]string, bool) {
 }
 
 func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, error) {
+	// ABI minor 0 libraries supplied ops 1–3 without a capability mask.
+	if op > pmOpVerify && pm.info.caps&(uint64(1)<<(op-1)) == 0 {
+		return pmUnsupported, nil
+	}
 	var handle uintptr
 	switch status := pm.open(&handle); status {
 	case pmUnsupported:

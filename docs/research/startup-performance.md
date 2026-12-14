@@ -29,6 +29,64 @@ for pm_backend in '' go; do
 done
 ```
 
+## Native PM graph and archive decisions (2026-12-14)
+
+Repeated the commands above at `f06a09b0` after the test suites finished, on
+Linux amd64 (Core i9-12900K). Values are medians, in milliseconds.
+
+| Benchmark | Previous native | Native | Go |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.398 | 0.435 | 0.430 |
+| `BenchmarkCodexSetup/cold` | 9.383 | 26.170 | 36.547 |
+| `BenchmarkCodexSetup/warm` | 0.146 | 0.150 | 0.155 |
+| `BenchmarkCodexSetup/warm-packages` | 6.296 | 7.487 | 6.854 |
+
+Cold medians exceeded 20 ms with both backends. Cold runs ranged from 19 to
+43 ms with native PM and 13 to 77 ms with Go. The cold fixture has no packages
+and cannot exercise either new decision. The warm fixtures reuse their staged
+generation. Neither fixture isolates archive or graph performance. The Linux
+ARM64 reference host was unavailable.
+
+## Native PM staging classification and warm launch (2026-12-14)
+
+Linux amd64 (Core i9-12900K), five paired runs in separate processes with the
+order reversed on every other pair. Each warm run used 100 iterations and a
+prebuilt sync test binary. On `1bdb76c2`, the prior 0.63 ms native penalty for
+warm launches with packages did not reproduce. The medians were 6.405 ms
+native and 6.630 ms with `AGENTPACK_IMPL_PM=go`. Native was slower in two of
+the five pairs.
+
+Warm launch previously passed through the native lock-check facade before
+checking whether its staged generation could be reused. It now validates the
+same pins in Go. A fresh Linux test process staged a pinned package with the Go
+backend, enabled the native backend, then verified that warm launch reused the
+generation and that `libap_pm.so` was absent from its process mappings. The
+optional full content verification path still uses the configured backend.
+
+| Benchmark | Before | After |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.390 ms | 0.380 ms |
+| `BenchmarkCodexSetup/warm` | 0.151 ms | 0.145 ms |
+| `BenchmarkCodexSetup/warm-packages` | 7.313 ms | 6.911 ms |
+| `BenchmarkCodexSetup/cold`, focused rerun | 11.287 ms | 11.212 ms |
+
+Warm compares `d10b86fd` to `d5a8447d`. The first cold comparison varied
+substantially. The focused rerun used 50 iterations per process and compares
+`d10b86fd` to `bb90c067`, which also skips loading PM for empty locks. To
+reproduce, build the test binaries at each revision with `go test -c ./internal/sync`
+and run them from `internal/sync` in alternating order with the same native
+library and `-test.run='^$' -test.cpu=2`. Use `-test.benchtime=100x` for
+warm or `-test.benchtime=50x` for the focused cold run. The Linux ARM64
+reference host was unavailable.
+
+Version candidates stay in Go. In a separate microbenchmark with 1,000 parsed
+versions ordered from `1.0.999` down to `1.0.0`, the existing Go scan stopped
+at the first match in 13.76 ns. Preparing an acceptance byte per candidate with
+Masterminds SemVer and scanning the reused buffer took 12.926 µs before any FFI
+call. When only the last candidate matched, the figures were 313.167 µs and
+319.201 µs. Sending only the first accepted candidate would leave the selection
+in Go and add an FFI call.
+
 ## Crew turn sandbox (2026-12-07)
 
 Five alternating baseline (`5a8cf8b4`) and changed runs, using prebuilt test binaries,

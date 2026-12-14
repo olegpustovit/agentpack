@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +96,10 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
+	if pm.info.minor != pmOpStageClassify-pmOpVerify || pm.info.caps != (1<<pmOpStageClassify)-1 {
+		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
+	}
+
 	savedPM := processPM
 	t.Cleanup(func() { processPM = savedPM })
 	processPM = func() *pmLibrary { return pm }
@@ -133,6 +138,16 @@ func TestPMCargoLibrary(t *testing.T) {
 			t.Fatalf("ArchiveLink for an absolute target = %t, %t", allowed, checked)
 		}
 
+		if action, ok := ArchiveEntry(ArchiveIsSymlink|ArchiveIsExecutable, "scripts", "../README.md"); !ok || action != ArchiveSymlink|ArchiveExecutable {
+			t.Fatalf("ArchiveEntry = %d, %t; want executable symlink", action, ok)
+		}
+
+		paths := slices.Values([]string{".claude/skills/demo/SKILL.md", "skills/demo/a.md", "ignore.txt"})
+		want := []StageFileClass{{Markdown: true}, {SupportPath: "skills/demo/a.md"}, {}}
+		if classes, ok := ClassifyStageFiles(paths, ""); !ok || !slices.Equal(classes, want) {
+			t.Fatalf("ClassifyStageFiles = %+v, %t; want %+v", classes, ok, want)
+		}
+
 		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
 			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
 		}
@@ -148,6 +163,10 @@ func TestPMCargoLibrary(t *testing.T) {
 		t.Fatalf("ResolveWave = %q, %t; want [b a c], true", wave, ok)
 	}
 
+	if action, ok := ResolveEdge(ResolveWasQueued|ResolveWasResolved, "new", "old"); !ok || action != ResolveRepin {
+		t.Fatalf("ResolveEdge = %d, %t; want repin", action, ok)
+	}
+
 	lock.Packages[0].Commit = "123456"
 	if CheckLockEntries(lock) {
 		t.Fatal("libap_pm accepted a changed commit with the old cache key")
@@ -159,6 +178,28 @@ func TestPMCargoLibrary(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
 		defer func() { pm.call = call }()
 		checkPMFallback(t, lock, root, emptyTree)
+	})
+	t.Run("legacy capability mask", func(t *testing.T) {
+		info := pm.info
+		pm.info.minor, pm.info.caps = 0, 0
+		pm.call = func(h uintptr, op uint32, in *apBuf, nin uintptr, out *apBuf, nout uintptr) int32 {
+			if op > pmOpVerify {
+				t.Fatalf("dispatched unsupported PM op %d", op)
+			}
+			return call(h, op, in, nin, out, nout)
+		}
+		defer func() { pm.info, pm.call = info, call }()
+		emptyRoot := t.TempDir()
+		if digest, err := TreeDigest(emptyRoot); err != nil || digest != emptyTree {
+			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
+		}
+		if !CheckLockEntries(lock) {
+			t.Fatal("legacy lock check was skipped")
+		}
+		if checked, matched := VerifyPackage(emptyRoot, emptyTree); !checked || !matched {
+			t.Fatal("legacy cache verification was skipped")
+		}
+		checkOptionalPMFallback(t, root)
 	})
 	t.Run("forced Go", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_PM", "go")
@@ -180,17 +221,31 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	if CheckLockEntries(lock) {
 		t.Fatal("CheckLockEntries accepted the lock without falling back")
 	}
+	checkOptionalPMFallback(t, root)
+	if checked, matched := VerifyPackage(root, expected); checked || matched {
+		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
+	}
+}
+
+func checkOptionalPMFallback(t *testing.T, root string) {
+	t.Helper()
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
+	}
+	if _, ok := ClassifyStageFiles(slices.Values([]string{"SKILL.md"}), "demo"); ok {
+		t.Fatal("ClassifyStageFiles succeeded without falling back")
+	}
+	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {
+		t.Fatal("ResolveEdge succeeded without falling back")
+	}
+	if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "../README.md"); ok {
+		t.Fatal("ArchiveEntry succeeded without falling back")
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")
 	}
 	if _, ok := StageFiles(root); ok {
 		t.Fatal("StageFiles succeeded without falling back")
-	}
-	if checked, matched := VerifyPackage(root, expected); checked || matched {
-		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
 	}
 }
 

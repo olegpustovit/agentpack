@@ -5,6 +5,7 @@ package native
 import (
 	"context"
 	"errors"
+	"iter"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
@@ -24,3 +25,9 @@ func StageFiles(string) ([]string, bool) { return nil, false }
 func ArchiveLink(string, string) (bool, bool) { return false, false }
 
 func ResolveWave(string) ([]string, bool) { return nil, false }
+
+func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, false }
+
+func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }
+
+func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, bool) { return nil, false }
