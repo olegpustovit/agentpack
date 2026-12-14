@@ -120,15 +120,18 @@ download "$base_url/$archive" "$temporary/$archive"
 download "$base_url/checksums.txt" "$temporary/checksums.txt"
 expected=$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1; exit }' "$temporary/checksums.txt")
 [ -n "$expected" ] || fail "checksum for $archive is missing"
-if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$temporary/$archive" | awk '{print $1}')
-elif command -v shasum >/dev/null 2>&1; then
-    actual=$(shasum -a 256 "$temporary/$archive" | awk '{print $1}')
-elif command -v openssl >/dev/null 2>&1; then
-    actual=$(openssl dgst -sha256 "$temporary/$archive" | awk '{print $NF}')
-else
-    fail "sha256sum, shasum, or openssl is required"
-fi
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print $NF}'
+    else
+        fail "sha256sum, shasum, or openssl is required"
+    fi
+}
+actual=$(sha256 "$temporary/$archive")
 [ "$actual" = "$expected" ] || fail "checksum mismatch for $archive"
 
 if [ "$archive_format" = zip ]; then
@@ -140,7 +143,47 @@ else
     binary_name=ap
 fi
 [ -f "$temporary/unpacked/$binary_name" ] || fail "$binary_name is missing from $archive"
-mkdir -p "$install_dir"
+unpacked=$temporary/unpacked
+manifest=$unpacked/release-manifest.json
+[ -f "$manifest" ] || fail "release-manifest.json is missing from $archive"
+# The release generator emits one field per line and exactly one library (pm).
+awk -F '"' '$2 == "abi_major" && $3 ~ /^: *1, *$/ { abi++ }
+    $2 == "name" && $4 == "pm" { pm++ }
+    END { exit !(abi == 1 && pm == 1) }' "$manifest" || fail "invalid PM release manifest"
+version=$(awk -F '"' '$2 == "version" { print $4 }' "$manifest")
+case "$version" in
+    ''|[!0-9]*|*[!0-9A-Za-z.+-]*) fail "invalid PM version in release manifest" ;;
+esac
+expected=$(awk -F '"' -v target="$os/$arch" '$2 == target { print $4 }' "$manifest")
+case "$os" in
+    darwin) library=libap_pm.dylib ;;
+    linux) library=libap_pm.so ;;
+    windows) library=libap_pm.dll ;;
+esac
+relative=agentpack-libs/pm/$version/$library
+[ -f "$unpacked/$relative" ] && [ ! -L "$unpacked/$relative" ] || fail "$relative is missing from $archive"
+[ "$(sha256 "$unpacked/$relative")" = "$expected" ] || fail "checksum mismatch for $relative"
+
+ui_hash=$(cat "$unpacked/ui.current")
+case "$ui_hash" in
+    *[!0-9a-f]*) fail "invalid UI bundle hash" ;;
+esac
+[ "${#ui_hash}" -eq 64 ] && [ -f "$unpacked/ui/$ui_hash/index.html" ] || fail "UI bundle is missing from $archive"
+
+mkdir -p "$install_dir/ui"
+if [ ! -f "$install_dir/ui/$ui_hash/index.html" ]; then
+    mv "$unpacked/ui/$ui_hash" "$install_dir/ui/$ui_hash"
+fi
+mv "$unpacked/ui.current" "$install_dir/ui.current.new"
+mv -f "$install_dir/ui.current.new" "$install_dir/ui.current"
+
+mkdir -p "$install_dir/${relative%/*}"
+if [ ! -f "$install_dir/$relative" ] || [ "$(sha256 "$install_dir/$relative")" != "$expected" ]; then
+    mv "$unpacked/$relative" "$install_dir/$relative.new"
+    mv -f "$install_dir/$relative.new" "$install_dir/$relative"
+fi
+mv "$manifest" "$install_dir/release-manifest.json.new"
+mv -f "$install_dir/release-manifest.json.new" "$install_dir/release-manifest.json"
 chmod 755 "$temporary/unpacked/$binary_name"
 mv "$temporary/unpacked/$binary_name" "$install_dir/$binary_name.new"
 mv "$install_dir/$binary_name.new" "$install_dir/$binary_name"

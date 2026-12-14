@@ -106,6 +106,27 @@ func TestReleaseInstallerDownloadsVerifiesAndInstalls(t *testing.T) {
 	}
 }
 
+func TestReleaseInstallerRejectsCorruptPMBeforeInstalling(t *testing.T) {
+	releaseRoot := t.TempDir()
+	writeInstallerFixture(t, releaseRoot, true)
+	server := httptest.NewServer(http.FileServer(http.Dir(releaseRoot)))
+	defer server.Close()
+	installDir := filepath.Join(t.TempDir(), "bin")
+	command := installerCommand(t)
+	command.Env = installerEnvironment(
+		"AGENTPACK_VERSION="+installerFixtureVersion,
+		"AGENTPACK_DOWNLOAD_URL="+server.URL,
+		"AGENTPACK_INSTALL_DIR="+installDir,
+	)
+	output, err := command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "checksum mismatch for agentpack-libs/") {
+		t.Fatalf("expected PM checksum rejection: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(installDir); !os.IsNotExist(err) {
+		t.Fatalf("installer touched destination: %v", err)
+	}
+}
+
 func TestReleaseInstallerDefaultsToLocalBinWithoutModifyingShellEnvironment(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell profile regression test")
@@ -233,7 +254,7 @@ func installerEnvironment(overrides ...string) []string {
 	return append(environment, overrides...)
 }
 
-func writeInstallerFixture(t *testing.T, root string) string {
+func writeInstallerFixture(t *testing.T, root string, corruptPM ...bool) string {
 	t.Helper()
 	archiveName := installerArchiveName()
 	archivePath := filepath.Join(root, archiveName)
@@ -241,31 +262,69 @@ func writeInstallerFixture(t *testing.T, root string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	binary, library := "ap", "libap_pm.so"
+	if runtime.GOOS == "darwin" {
+		library = "libap_pm.dylib"
+	} else if runtime.GOOS == "windows" {
+		binary, library = "ap.exe", "libap_pm.dll"
+	}
+	pm := "native PM fixture"
+	uiHash := strings.Repeat("a", 64)
+	manifest := fmt.Sprintf(`{
+  "abi_major": 1,
+  "libraries": [{
+    "name": "pm",
+    "version": "0.1.0",
+    "sha256": {
+      "%s/%s": "%x"
+    }
+  }]
+}
+`, runtime.GOOS, runtime.GOARCH, sha256.Sum256([]byte(pm)))
+	if len(corruptPM) > 0 && corruptPM[0] {
+		pm += "tampered"
+	}
+	entries := map[string]string{
+		binary:                               installerFixtureBinary(),
+		"agentpack-libs/pm/0.1.0/" + library: pm,
+		"release-manifest.json":              manifest,
+		"ui.current":                         uiHash + "\n",
+		"ui/" + uiHash + "/index.html":       "<html>Agentpack</html>",
+	}
 	if runtime.GOOS == "windows" {
 		writer := zip.NewWriter(file)
-		entry, createErr := writer.Create("ap.exe")
-		if createErr == nil {
-			_, createErr = io.WriteString(entry, installerFixtureBinary())
+		for name, body := range entries {
+			entry, err := writer.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(entry, body); err != nil {
+				t.Fatal(err)
+			}
 		}
-		closeArchiveErr := writer.Close()
-		closeFileErr := file.Close()
-		if createErr != nil || closeArchiveErr != nil || closeFileErr != nil {
-			t.Fatalf("write zip: %v %v %v", createErr, closeArchiveErr, closeFileErr)
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
 		}
 	} else {
 		gzipWriter := gzip.NewWriter(file)
 		tarWriter := tar.NewWriter(gzipWriter)
-		body := installerFixtureBinary()
-		if err := tarWriter.WriteHeader(&tar.Header{Name: "ap", Mode: 0o755, Size: int64(len(body))}); err != nil {
+		for name, body := range entries {
+			if err := tarWriter.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(tarWriter, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tarWriter.Close(); err != nil {
 			t.Fatal(err)
 		}
-		_, writeErr := io.WriteString(tarWriter, body)
-		closeTarErr := tarWriter.Close()
-		closeGzipErr := gzipWriter.Close()
-		closeFileErr := file.Close()
-		if writeErr != nil || closeTarErr != nil || closeGzipErr != nil || closeFileErr != nil {
-			t.Fatalf("write tar: %v %v %v %v", writeErr, closeTarErr, closeGzipErr, closeFileErr)
+		if err := gzipWriter.Close(); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(archivePath)
 	if err != nil {
