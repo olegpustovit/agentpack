@@ -25,6 +25,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/harness/omp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -103,7 +104,7 @@ type Gateway struct {
 	codeMCP           map[codeMCPKey]*codeMCPClient
 	codeMCPClosed     bool
 	push              pushWatch
-	omp               ompSettings
+	omp               omp.NetworkSettings
 	found             folderDiscovery
 	credentialsMu     sync.Mutex // one agent credential sync at a time
 	refreshFailed     sync.Map   // signInRevision → time.Time of the first failed renewal
@@ -234,7 +235,7 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 		run  func(context.Context)
 	}{{"gateway.tailnet_sharing", func(ctx context.Context) { gateway.tailnet.Serve(ctx, gateway.store, gateway) }}, {"gateway.log_spool", gateway.runLogSpool}, {"gateway.state_sync", gateway.runStateSync}, {"gateway.replication_effects", gateway.runReplicationEffects}, {"gateway.project_packs", gateway.runProjectPacks}, {"gateway.project_origins", func(ctx context.Context) { gateway.runProjectOrigins(ctx, time.Minute) }}, {"gateway.log_forwarding", gateway.runLogForwarding}, {"gateway.archive", func(ctx context.Context) { gateway.runArchive(ctx, time.Hour, time.Now) }}, {"gateway.content_locations", func(ctx context.Context) { gateway.runContentLocations(ctx, 5*time.Minute) }}, {"gateway.mcp_credentials", func(ctx context.Context) { gateway.runMCPCredentials(ctx, 30*time.Second) }}, {"gateway.limits_after_turn", func(ctx context.Context) { gateway.runLimitsAfterTurns(ctx, time.Minute) }}, {"gateway.reaper", func(ctx context.Context) { gateway.runReaper(ctx, 15*time.Second) }}, {"gateway.push", func(ctx context.Context) { gateway.runPush(ctx, pushInterval) }}, {"gateway.worktrees", func(ctx context.Context) { gateway.runWorktreeCleanup(ctx, time.Hour) }}, {"gateway.agent_tasks", func(ctx context.Context) {
 		gateway.mcp.RunTasks(ctx, mcp.TasksInterval)
-	}}, {"gateway.omp_settings", func(ctx context.Context) { gateway.runOMPSettings(ctx, 30*time.Second) }}, {"gateway.agent_credentials", func(ctx context.Context) { gateway.runAgentCredentials(ctx, 30*time.Second) }}, {"gateway.ui_usage", func(ctx context.Context) { gateway.runUIUsagePrune(ctx, time.Hour) }}, {"gateway.crew", gateway.crewService.Run}, {"gateway.crew_wakes", gateway.crewWakes.Run}, {"gateway.crew_relay", func(ctx context.Context) { gateway.relayCrewWakes(ctx, 3*time.Second) }}} {
+	}}, {"gateway.omp_settings", func(ctx context.Context) { gateway.omp.Run(ctx, gateway.store.Reader, 30*time.Second) }}, {"gateway.agent_credentials", func(ctx context.Context) { gateway.runAgentCredentials(ctx, 30*time.Second) }}, {"gateway.ui_usage", func(ctx context.Context) { gateway.runUIUsagePrune(ctx, time.Hour) }}, {"gateway.crew", gateway.crewService.Run}, {"gateway.crew_wakes", gateway.crewWakes.Run}, {"gateway.crew_relay", func(ctx context.Context) { gateway.relayCrewWakes(ctx, 3*time.Second) }}} {
 		background.Add(1)
 		obs.Go(task.name, func() { defer background.Done(); task.run(ctx) })
 	}
@@ -437,7 +438,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerWorktrees(mux)
 	g.registerMoves(mux)
 	g.registerAgentDefaults(mux)
-	g.registerOMP(mux)
+	g.omp.Register(mux, g.store.DB, g.store.Reader, network.ReadJSON, network.WriteJSON, fail)
 	g.registerTelemetry(mux)
 	g.registerAuth(mux)
 	g.registerMachines(mux)

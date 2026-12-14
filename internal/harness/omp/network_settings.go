@@ -1,8 +1,9 @@
-package gateway
+package omp
 
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/olegpustovit/agentpack/internal/harness/omp"
-	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
@@ -20,8 +19,8 @@ import (
 // Reads that run the omp CLI are kept this long so the settings page never waits on repeated runs.
 const ompReadTTL = 30 * time.Second
 
-// ompSettings caches this machine's omp answers and the overlay last written from omp_settings.
-type ompSettings struct {
+// NetworkSettings caches this machine's omp answers and the overlay last written from omp_settings.
+type NetworkSettings struct {
 	mu         sync.Mutex // held through a settings probe so concurrent readers share one run
 	settingsAt time.Time
 	version    string
@@ -34,17 +33,19 @@ type ompSettings struct {
 	overlay   []byte // nil until the first write
 }
 
-func (g *Gateway) registerOMP(mux routeRegistrar) {
+// Register binds the settings endpoints to the gateway's route and JSON handling.
+func (c *NetworkSettings) Register(mux interface {
+	HandleFunc(string, func(http.ResponseWriter, *http.Request))
+}, db, reader *sql.DB, readJSON func(http.ResponseWriter, *http.Request, any) bool, writeJSON func(http.ResponseWriter, any), fail func(http.ResponseWriter, *http.Request, error)) {
 	mux.HandleFunc("GET /api/omp/settings", func(w http.ResponseWriter, r *http.Request) {
-		shared, err := g.ompNetwork(r.Context())
+		shared, err := c.Network(r.Context(), reader)
 		if err != nil {
 			fail(w, r, err)
 			return
 		}
-		c := &g.omp
 		c.mu.Lock()
 		if time.Since(c.settingsAt) >= ompReadTTL {
-			version, values, err := omp.Settings(context.WithoutCancel(r.Context()))
+			version, values, err := Settings(context.WithoutCancel(r.Context()))
 			if err != nil {
 				// The schema and network values stay useful without this machine's values.
 				if event := obs.From(r.Context()); event != nil {
@@ -56,36 +57,35 @@ func (g *Gateway) registerOMP(mux routeRegistrar) {
 		}
 		version, values := c.version, c.values
 		c.mu.Unlock()
-		network.WriteJSON(w, map[string]any{"version": version, "schema": omp.Schema(), "values": values, "network": shared})
+		writeJSON(w, map[string]any{"version": version, "schema": Schema(), "values": values, "network": shared})
 	})
 	mux.HandleFunc("GET /api/omp/models", func(w http.ResponseWriter, r *http.Request) {
-		c := &g.omp
 		c.modelsMu.Lock()
 		defer c.modelsMu.Unlock()
 		if time.Since(c.modelsAt) >= ompReadTTL {
-			models, err := omp.Models(context.WithoutCancel(r.Context()))
+			models, err := Models(context.WithoutCancel(r.Context()))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
 			c.modelsAt, c.models = time.Now(), models
 		}
-		network.WriteJSON(w, map[string]any{"models": c.models})
+		writeJSON(w, map[string]any{"models": c.models})
 	})
 	mux.HandleFunc("PUT /api/omp/settings/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Value json.RawMessage `json:"value"`
 		}
-		if !network.ReadJSON(w, r, &input) {
+		if !readJSON(w, r, &input) {
 			return
 		}
 		key := r.PathValue("key")
-		_, setting := omp.Lookup(key)
-		if _, entry := omp.RecordEntry(key); !setting && !entry {
+		_, setting := Lookup(key)
+		if _, entry := RecordEntry(key); !setting && !entry {
 			http.Error(w, "unknown OMP setting", http.StatusBadRequest)
 			return
 		}
-		if err := omp.Validate(r.Context(), key, input.Value); err != nil {
+		if err := Validate(r.Context(), key, input.Value); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -94,35 +94,35 @@ func (g *Gateway) registerOMP(mux routeRegistrar) {
 			http.Error(w, "invalid value", http.StatusBadRequest)
 			return
 		}
-		_, err := g.store.DB.ExecContext(r.Context(), "INSERT INTO omp_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value.String())
-		g.respondOMPNetwork(w, r, err)
+		_, err := db.ExecContext(r.Context(), "INSERT INTO omp_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value.String())
+		c.respondNetwork(w, r, reader, writeJSON, err)
 	})
 	mux.HandleFunc("DELETE /api/omp/settings/{key}", func(w http.ResponseWriter, r *http.Request) {
 		// Resetting a record resets its entries too.
 		key := r.PathValue("key")
-		_, err := g.store.DB.ExecContext(r.Context(), "DELETE FROM omp_settings WHERE key=? OR substr(key,1,?)=?", key, len(key)+1, key+".")
-		g.respondOMPNetwork(w, r, err)
+		_, err := db.ExecContext(r.Context(), "DELETE FROM omp_settings WHERE key=? OR substr(key,1,?)=?", key, len(key)+1, key+".")
+		c.respondNetwork(w, r, reader, writeJSON, err)
 	})
 }
 
-// respondOMPNetwork applies a change to this machine's overlay at once and answers with the network rows.
-func (g *Gateway) respondOMPNetwork(w http.ResponseWriter, r *http.Request, err error) {
+// respondNetwork applies a change to this machine's overlay at once and answers with the network rows.
+func (c *NetworkSettings) respondNetwork(w http.ResponseWriter, r *http.Request, reader *sql.DB, writeJSON func(http.ResponseWriter, any), err error) {
 	if err == nil {
-		err = g.writeOMPOverlay(r.Context())
+		err = c.WriteOverlay(r.Context(), reader)
 	}
 	var shared map[string]json.RawMessage
 	if err == nil {
-		shared, err = g.ompNetwork(r.Context())
+		shared, err = c.Network(r.Context(), reader)
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	network.WriteJSON(w, map[string]any{"network": shared})
+	writeJSON(w, map[string]any{"network": shared})
 }
 
-func (g *Gateway) ompNetwork(ctx context.Context) (map[string]json.RawMessage, error) {
-	rows, err := g.store.Reader.QueryContext(ctx, "SELECT key,value FROM omp_settings")
+func (c *NetworkSettings) Network(ctx context.Context, reader *sql.DB) (map[string]json.RawMessage, error) {
+	rows, err := reader.QueryContext(ctx, "SELECT key,value FROM omp_settings")
 	if err != nil {
 		return nil, err
 	}
@@ -140,12 +140,12 @@ func (g *Gateway) ompNetwork(ctx context.Context) (map[string]json.RawMessage, e
 	return network, rows.Err()
 }
 
-// runOMPSettings keeps the overlay that every OMP launch reads in step with replicated rows.
-func (g *Gateway) runOMPSettings(ctx context.Context, interval time.Duration) {
+// Run keeps the overlay that every OMP launch reads in step with replicated rows.
+func (c *NetworkSettings) Run(ctx context.Context, reader *sql.DB, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := g.writeOMPOverlay(ctx); err != nil && ctx.Err() == nil {
+		if err := c.WriteOverlay(ctx, reader); err != nil && ctx.Err() == nil {
 			_, event := obs.Start(ctx, "omp.settings", "write overlay")
 			event.Fail(err)
 			event.End()
@@ -158,25 +158,24 @@ func (g *Gateway) runOMPSettings(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// writeOMPOverlay atomically replaces the overlay file; an empty table removes it.
-func (g *Gateway) writeOMPOverlay(ctx context.Context) error {
-	network, err := g.ompNetwork(ctx)
+// WriteOverlay atomically replaces the overlay file; an empty table removes it.
+func (c *NetworkSettings) WriteOverlay(ctx context.Context, reader *sql.DB) error {
+	network, err := c.Network(ctx, reader)
 	if err != nil {
 		return err
 	}
 	data := []byte{}
 	if len(network) > 0 {
-		if data, err = omp.RenderOverlay(network); err != nil {
+		if data, err = RenderOverlay(network); err != nil {
 			return err
 		}
 	}
-	c := &g.omp
 	c.overlayMu.Lock()
 	defer c.overlayMu.Unlock()
 	if c.overlay != nil && bytes.Equal(c.overlay, data) {
 		return nil
 	}
-	path, err := omp.OverlayPath()
+	path, err := OverlayPath()
 	if err != nil {
 		return err
 	}

@@ -68,6 +68,13 @@ type catalog struct {
 	pages map[string]catalogPage
 }
 
+// LatestPackageVersion looks up available versions for a package offered in the Library.
+func LatestPackageVersion(ctx context.Context, owner, repo, path string, pins []string) (github.Latest, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return github.LatestVersion(ctx, nil, owner, repo, path, pins)
+}
+
 type catalogPage struct {
 	items   []CatalogItem
 	fetched time.Time

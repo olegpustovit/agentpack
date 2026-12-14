@@ -50,7 +50,7 @@ func TestOMPSettingsRoutesAndOverlay(t *testing.T) {
 	if _, err := g.store.DB.Exec(`INSERT INTO omp_settings(key,value) VALUES ('edit.fuzzyMatch','false')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.writeOMPOverlay(t.Context()); err != nil {
+	if err := g.omp.WriteOverlay(t.Context(), g.store.Reader); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(overlay); err != nil || string(data) != "edit:\n  fuzzyMatch: false\n  mode: patch\n" {
@@ -66,7 +66,7 @@ func TestOMPSettingsRoutesAndOverlay(t *testing.T) {
 	if code, _ := call("DELETE", "/api/omp/settings/modelRoles", "", "owner"); code != 200 {
 		t.Fatal("record reset", code)
 	}
-	if network, err := g.ompNetwork(t.Context()); err != nil || network["modelRoles.smol"] != nil {
+	if network, err := g.omp.Network(t.Context(), g.store.Reader); err != nil || network["modelRoles.smol"] != nil {
 		t.Fatalf("role kept after its record was reset: %v, %v", network, err)
 	}
 	for _, key := range []string{"edit.mode", "edit.fuzzyMatch"} {
