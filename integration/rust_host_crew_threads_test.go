@@ -134,9 +134,7 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 			t.Fatalf("nonlocal provenance exposed Crew data: %+v", got)
 		}
 	}
-	if got := call(rustRecord, "POST", timeline, "owner", false, map[string]string{"Origin": "$origin"}); got.status != 405 {
-		t.Fatalf("Rust preview accepted a Crew write: %+v", got)
-	}
+	compare(t, "POST", timeline, "owner", false, map[string]string{"Origin": "$origin"}, 503, "thread_offline")
 	for _, home := range []string{goHome, rustHome} {
 		store, err := state.Open(home)
 		if err != nil {

@@ -70,6 +70,7 @@ impl Route {
         let update = match (&self, request.method()) {
             (Self::Stop(_), Method::Post)
             | (Self::List, Method::Post)
+            | (Self::Items(_), Method::Post)
             | (Self::Thread(_), Method::Patch | Method::Delete) => true,
             (route, Method::Get | Method::Head) if !matches!(route, Self::Stop(_)) => false,
             (route, _) => {
@@ -77,7 +78,7 @@ impl Route {
                     error(405, "Method Not Allowed"),
                     "Allow",
                     match route {
-                        Self::List => "GET, HEAD, POST",
+                        Self::List | Self::Items(_) => "GET, HEAD, POST",
                         Self::Thread(_) => "GET, HEAD, PATCH, DELETE",
                         Self::Stop(_) => "POST",
                         _ => "GET, HEAD",
@@ -104,6 +105,9 @@ impl Route {
                 let hash = hash.as_ref();
                 match (self, request.method()) {
                     (Self::List, Method::Post) => write::save(db, request, hash, None).map(Some),
+                    (Self::Items(id), Method::Post) => {
+                        write::post(db, request, hash, &id).map(Some)
+                    }
                     (Self::Thread(id), Method::Patch) => {
                         write::save(db, request, hash, Some(&id)).map(Some)
                     }

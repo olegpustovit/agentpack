@@ -2,6 +2,9 @@ use super::*;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::collections::HashSet;
 
+mod post;
+pub(super) use post::post;
+
 pub(super) const CONFLICT: Failure = (409, "conflict");
 pub(super) const OFFLINE: Failure = (503, "thread_offline");
 const MAX_BODY: u64 = 128 << 10;
