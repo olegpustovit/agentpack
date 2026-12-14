@@ -132,7 +132,7 @@ func TestLocalGatewayRelaysApprovedPeerCacheAndMissingGatewayFailsFast(t *testin
 	localMux := http.NewServeMux()
 	localMux.HandleFunc("GET /api/cache/{cache_key}", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(session.WithActor(r.Context(), session.Actor{Kind: "local"}))
-		receiver.serveCacheFrom(w, r, func(context.Context, string) (*url.URL, error) { return target, nil })
+		receiver.cacheTransfer().Serve(w, r, func(context.Context, string) (*url.URL, error) { return target, nil })
 	})
 	local := httptest.NewServer(localMux)
 	defer local.Close()
