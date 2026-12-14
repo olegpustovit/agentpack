@@ -9,7 +9,7 @@ Run from the checkout root with the repository's Go and Rust toolchains and jq. 
 PM qualification takes the built release library and records its SHA-256. It
 requires overlay planning, lock pin validation, cache-tree preparation, TOML-backed
 package preparation, marketplace provider overlays including linked assets, and
-project lock decoding (ops 16–21 and 23) to dispatch through that library and
+project lock and manifest decoding (ops 16–21, 23 and 24) to dispatch through that library and
 match the forced-Go path. The linked fixture also checks that a link leaving the
 catalog cannot materialize the overlay. For example, on Linux amd64:
 
@@ -140,7 +140,7 @@ bytes cover the operations below. The ABI column describes the candidates at
 | DB | 1.8, `0x7ffff` | Selected pools and fresh bootstrap, WAL and product replication exchange, capture and typed reads/apply, owner and field arbitration, tombstone collection, replay and page transaction rollback, Go reopening native state. Native apply and capture use their explicit Rust switches. |
 | Secrets | 1.0, `0x3` | Authenticated records, Keychain metadata op 5, OAuth refresh and revocation, agent sign-in and Git identity delivery, native and Go envelope interoperability, and installed Go rollback. The baseline reports `0x1` and lacks metadata. |
 | Antigravity | 1.1 | Terminal and ACP launch, login, account and steering plans, published ABI 1.0 and forced Go. |
-| Claude | 1.1 | Launch, login, account and adapter decisions, published ABI 1.0 and forced Go. |
+| Claude | 1.3 | Launch, login, account and adapter decisions, terminal session lifecycle (op 10), ACP bootstrap (op 11), published ABI 1.0 and forced Go. |
 | Codex | 1.4 | Terminal/ACP plans, auth exit, rollout repair and typed usage, published ABI 1.0 and forced Go. Existing ABI 1.1–1.3 rollback fixture inputs can be supplied for intermediate checks. |
 | Cursor | 1.2 | Launch and login, typed extension frame rewriting, published ABI 1.0 and forced Go. |
 | Grok | 1.2 | Launch/login/adapt and strict ACP launch and tool-policy dispatch, published ABI 1.0 and forced Go. Supply the ABI 1.1 fixture for the intermediate rollback check. |
@@ -174,6 +174,26 @@ reports. The `--upgrade` path uses a fresh home, fetches the published harness
 ABI 1.0 rollback asset when needed, and checks the executable digest before and
 after installation. A host snapshot is qualification evidence ahead of a product
 release. Phase 7 still requires evidence for the released product itself.
+
+### Claude ABI 1.3 snapshot coverage
+
+At `cb9b06df`, the installed-pin lane gives `TestNativePlansMatchGo` the exact
+installed Claude library and verified published ABI 1.0 rollback bytes. The parent
+test requires ops 10 and 11 directly, checks ACP bootstrap with both values of
+the replace-subagents flag, and fails if the native façade falls back during
+launch, terminal lifecycle, ACP command or frame rewriting. Published ABI 1.0
+and forced Go run the same behavior fixture.
+
+The host snapshot gates only the parent test result. Node is not explicitly
+provisioned for this lane and a missing Node skips the stdio subtests without
+failing the parent. The hosted upgrade fetches ABI 1.0 alone. ABI 1.1 and 1.2
+rollback subtests run only with `AGENTPACK_TEST_CLAUDE_ABI_1_1_LIBRARY` and
+`AGENTPACK_TEST_CLAUDE_ABI_1_2_LIBRARY`. Full bootstrap evidence requires both
+verified rollback inputs, Node, and recorded passes for the native, ABI 1.0,
+ABI 1.1, ABI 1.2, and forced-Go stdio subtests. The packaged-host discovery test
+invokes op 1 in the Go test process. Claude's op 10 and 11 evidence also comes
+from test processes built from the same product revision. The archived product
+itself installs the pin.
 
 ## Remaining cutover gates
 
