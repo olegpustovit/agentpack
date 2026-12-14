@@ -178,14 +178,19 @@ def extract(dist, output, target):
     verify_ui(output)
 
 
-def verify_ui(root):
-    expected = (root / 'ui.current').read_text(encoding='ascii').strip()
+def verify_ui(root, pin=None):
+    expected = (root / 'ui.current').read_bytes().decode('ascii').removesuffix('\n')
     if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('invalid packaged UI pointer')
+    if pin is not None and expected != pin:
+        raise ValueError('packaged UI does not match the expected hash')
     bundle = root / 'ui' / expected
     if not (bundle / 'index.html').is_file():
         raise ValueError('missing packaged UI index')
-    names = {path.relative_to(bundle).as_posix() for path in bundle.rglob('*') if path.is_file()}
+    entries = list(bundle.rglob('*'))
+    if bundle.is_symlink() or bundle.parent.is_symlink() or any(path.is_symlink() for path in entries):
+        raise ValueError('packaged UI contains a symbolic link')
+    names = {path.relative_to(bundle).as_posix() for path in entries if path.is_file()}
     compressed = {name + '.gz' for name in names if re.fullmatch(r'assets/.*[.](js|css|svg)', name)}
     sha = hashlib.sha256()
     for name in sorted(names - compressed, key=lambda value: value.encode('utf-16-be')):
@@ -197,6 +202,53 @@ def verify_ui(root):
             sha.update(body)
     if sha.hexdigest() != expected:
         raise ValueError('packaged UI content does not match ui.current')
+    return bundle
+
+
+def verify_source_maps(root, bundle, pin=None):
+    sha = hashlib.sha256()
+    main = False
+    for path in sorted(root.iterdir()):
+        asset = path.name.removesuffix('.map')
+        if path.is_symlink() or not path.is_file() or asset == path.name or not (bundle / 'assets' / asset).is_file():
+            raise ValueError(f'unmatched UI source map: {path.name}')
+        body = path.read_bytes()
+        source_map = json.loads(body)
+        if source_map.get('version') != 3:
+            raise ValueError(f'invalid UI source map: {path.name}')
+        if re.fullmatch(r'index-.*[.]js', asset):
+            if source_map.get('file') != asset or not source_map.get('sourcesContent') or not source_map.get('mappings'):
+                raise ValueError(f'entry source map cannot resolve locations: {path.name}')
+            main = True
+        sha.update(path.name.encode() + bytes(1) + str(len(body)).encode() + bytes(1))
+        sha.update(body)
+    result = sha.hexdigest()
+    if not main:
+        raise ValueError('UI source maps have no entry map')
+    if pin is not None and result != pin:
+        raise ValueError('UI source maps do not match the expected hash')
+    return result
+
+
+def stage_pinned_ui(root, maps, ui_pin, maps_pin):
+    bundle = verify_ui(root, ui_pin)
+    verify_source_maps(maps, bundle, maps_pin)
+    webdist = Path('internal/gateway/webdist')
+    placeholder = (webdist / 'placeholder.html').read_bytes()
+    shutil.rmtree(webdist)
+    shutil.copytree(bundle, webdist)
+    (webdist / 'placeholder.html').write_bytes(placeholder)
+    dist = Path('ui/dist')
+    if dist.exists():
+        shutil.rmtree(dist)
+    shutil.copytree(maps, dist / 'assets')
+
+
+def copy_pinned_ui(root, pin, output):
+    bundle = verify_ui(root, pin)
+    shutil.copytree(bundle, output / 'ui' / bundle.name)
+    (output / 'ui.current').write_text(bundle.name + '\n', encoding='ascii')
+
 
 
 def pin_macos_bundle(root):
@@ -231,5 +283,13 @@ if __name__ == "__main__":
             smoke_library(asset(Path(root), target, name), target, name)
         case ["pin-macos-bundle", root]:
             pin_macos_bundle(Path(root))
+        case ["ui-digests", root, maps]:
+            bundle = verify_ui(Path(root))
+            print(f'ui_sha256={bundle.name}')
+            print(f'maps_sha256={verify_source_maps(Path(maps), bundle)}')
+        case ["ui-stage", root, maps, ui_pin, maps_pin]:
+            stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin)
+        case ["ui-copy", root, pin, output]:
+            copy_pinned_ui(Path(root), pin, Path(output))
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")

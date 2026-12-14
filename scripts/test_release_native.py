@@ -1,5 +1,6 @@
 import hashlib
 import json
+from contextlib import chdir
 from pathlib import Path
 import runpy
 import tempfile
@@ -36,3 +37,36 @@ class NativeReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'incompatible ABI, name, or version'):
                     NATIVE['stage'](root, root / 'product')
                 self.assertFalse((root / 'product').exists())
+
+    def test_pinned_ui_checks_both_hashes_before_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / 'payload'
+            files = {'assets/index-test.js': b'entry', 'assets/index-test.js.gz': b'gzip fixture', 'index.html': b'index'}
+            ui_sha = hashlib.sha256(b''.join(
+                name.encode() + bytes(1) + str(len(body)).encode() + bytes(1) + body
+                for name, body in sorted(files.items())
+            )).hexdigest()
+            bundle = payload / 'ui' / ui_sha
+            (bundle / 'assets').mkdir(parents=True)
+            (payload / 'ui.current').write_text(ui_sha + '\n', encoding='ascii')
+            for name, body in files.items():
+                (bundle / name).write_bytes(body)
+            maps = root / 'maps'
+            maps.mkdir()
+            (maps / 'index-test.js.map').write_text(json.dumps({
+                'version': 3, 'file': 'index-test.js', 'sourcesContent': ['entry'], 'mappings': 'AAAA',
+            }), encoding='utf-8')
+            maps_sha = NATIVE['verify_source_maps'](maps, bundle)
+            with chdir(root):
+                webdist = Path('internal/gateway/webdist')
+                webdist.mkdir(parents=True)
+                (webdist / 'placeholder.html').write_bytes(b'placeholder')
+                for ui_pin, maps_pin in (('0' * 64, maps_sha), (ui_sha, '0' * 64)):
+                    with self.assertRaisesRegex(ValueError, 'expected hash'):
+                        NATIVE['stage_pinned_ui'](payload, maps, ui_pin, maps_pin)
+                    self.assertFalse(Path('ui/dist').exists())
+                    self.assertEqual(list(webdist.iterdir()), [webdist / 'placeholder.html'])
+                NATIVE['stage_pinned_ui'](payload, maps, ui_sha, maps_sha)
+                self.assertEqual((webdist / 'index.html').read_bytes(), b'index')
+                self.assertTrue(Path('ui/dist/assets/index-test.js.map').is_file())
