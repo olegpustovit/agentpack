@@ -15,9 +15,11 @@ fn main() -> ExitCode {
         }
         [command] if command == "serve-ui" => ui::serve(None),
         [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
+        [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
+        [command, operation, directory, expected] if command == "pm" && operation == "verify" => pm::run(Path::new(directory), Some(expected)),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address]"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest>"
                 .into(),
         ),
     };
@@ -57,3 +59,6 @@ fn install_roots() -> std::io::Result<Vec<std::path::PathBuf>> {
 
 #[cfg(any(unix, windows))]
 mod ui;
+
+#[cfg(any(unix, windows))]
+mod pm;

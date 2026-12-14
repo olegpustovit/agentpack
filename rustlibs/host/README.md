@@ -56,8 +56,9 @@ The preview serves GET and HEAD, SPA routes, compressed siblings, cache headers,
 and the selected build's `/api/config`. `tiny_http` is a host-only dependency.
 This listener is for local static verification. Gateway RPC, session and worker
 lifecycle, ACP, authentication, mesh and replication, package mutation, hooks,
-diagnostics, and library-operation orchestration still use the Go host. Byte
-ranges and the broader gateway HTTP middleware are outside this preview. The
+diagnostics, and library-operation orchestration still use the Go host. Byte ranges and conditional
+requests use the same representation rules as the Go static handler. The broader
+gateway HTTP middleware is outside this preview. The
 five-target product build and release smokes still use the Go shipping entrypoint.
 
 Linux amd64, Rust 1.99.1, clean offline debug build in a fresh target directory:
@@ -65,3 +66,35 @@ Linux amd64, Rust 1.99.1, clean offline debug build in a fresh target directory:
 the static server. Warm `cargo check -p ap-host` was 0.02 s. On the staged
 Vite bundle, 50 sequential loopback `/api/config` requests took 7.3 ms total
 in one smoke run.
+
+## Verify package integrity locally
+
+Use an installed release manifest pin or an activated PM pin in the Agentpack
+home. These commands do not fetch dependencies or modify the package or cache.
+
+```sh
+ap-host pm digest /path/to/expanded-package
+ap-host pm verify /path/to/expanded-package sha256-tree-v2:<64-lowercase-hex-digits>
+```
+
+Both commands print the digest on success. A mismatch fails and reports the
+expected and observed digests. An active PM pin takes precedence; a corrupt pin
+fails closed. The Go product can fall back to its own implementation.
+
+To qualify the candidate against the Go asset handler, tree digest, and cache
+verification, run from the repository root on Linux after building the host and
+PM library:
+
+```sh
+AGENTPACK_RUST_HOST="$PWD/rustlibs/target/debug/ap-host" \
+AGENTPACK_RUST_PM="$PWD/rustlibs/target/debug/libap_pm.so" \
+  go test ./rustlibs/host/tests
+```
+
+This scope covers inspection of expanded package content. The native lock
+checker accepts the canonical writer format; the Go loader still handles the
+full supported TOML surface. A product-equivalent `lock` or `sync --verify-only`
+needs that loader and validation, cache and staging path selection, and the
+other orchestration those commands already run in Go. The DB, secrets, harness
+and code mode library operations need their host lifecycle and policy before
+they can become commands or replace gateway behavior.

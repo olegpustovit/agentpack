@@ -361,6 +361,104 @@ fn standalone_ui_selects_and_serves_the_installed_build() {
             "{path}"
         );
     }
+    for (method, options, status, content_range, expected) in [
+        (
+            "GET",
+            "Range: bytes=0-6\r\n",
+            "206",
+            "bytes 0-6/14",
+            "console",
+        ),
+        ("HEAD", "Range: bytes=0-6\r\n", "206", "bytes 0-6/14", ""),
+        ("GET", "Range: bytes=-3\r\n", "206", "bytes 11-13/14", "(1)"),
+        (
+            "GET",
+            "Range: bytes=12-99\r\n",
+            "206",
+            "bytes 12-13/14",
+            "1)",
+        ),
+        (
+            "GET",
+            "Range: bytes=99-\r\n",
+            "416",
+            "bytes */14",
+            "invalid range: failed to overlap\n",
+        ),
+        ("GET", "Range: rubbish\r\n", "416", "", "invalid range\n"),
+        (
+            "GET",
+            "Range: bytes=0-13,1-13\r\n",
+            "200",
+            "",
+            "console.log(1)",
+        ),
+        ("GET", "If-Match: W/\"a\"\r\n", "412", "", ""),
+        ("GET", "If-None-Match: W/\"a\", *\r\n", "304", "", ""),
+        (
+            "GET",
+            "If-None-Match: W/\"*\"\r\n",
+            "200",
+            "",
+            "console.log(1)",
+        ),
+        (
+            "GET",
+            "If-Match: *\r\nIf-Modified-Since: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+            "200",
+            "",
+            "console.log(1)",
+        ),
+        (
+            "GET",
+            "Range: bytes=0-3\r\nIf-Range: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+            "200",
+            "",
+            "console.log(1)",
+        ),
+        (
+            "GET",
+            "Range: bytes=0-3\r\nAccept-Encoding: gzip\r\n",
+            "206",
+            "bytes 0-3/12",
+            "gzip",
+        ),
+    ] {
+        let (header, body) = server.request(method, asset, options);
+        assert!(
+            header.starts_with(&format!("http/1.1 {status}")),
+            "{options}: {header}"
+        );
+        assert_eq!(body, expected, "{options}");
+        if !content_range.is_empty() {
+            assert!(
+                header.contains(&format!("content-range: {content_range}")),
+                "{header}"
+            );
+        }
+        if status == "416" {
+            assert!(!header.contains("cache-control:"), "{header}");
+        }
+        if status == "304" {
+            assert!(
+                !header.contains("content-type:") && !header.contains("content-encoding:"),
+                "{header}"
+            );
+        }
+    }
+    let (header, body) = server.request("GET", asset, "Range: bytes=0-1,12-13\r\n");
+    assert!(
+        header.starts_with("http/1.1 206") && header.contains("multipart/byteranges; boundary="),
+        "{header}"
+    );
+    assert!(
+        body.contains("Content-Range: bytes 0-1/14") && body.contains("\r\n\r\nco\r\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Content-Range: bytes 12-13/14") && body.contains("\r\n\r\n1)\r\n"),
+        "{body}"
+    );
     let (header, _) = server.request("POST", "/", "Content-Length: 0\r\n");
     assert!(
         header.starts_with("http/1.1 405") && header.contains("allow: get, head"),

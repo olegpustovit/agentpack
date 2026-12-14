@@ -104,13 +104,7 @@ pub fn verify_upgrade(home: &Path) -> Result<(), String> {
     let read = || -> io::Result<Vec<Pin>> {
         let manifest = read_manifest(&lock)?;
         let mut pins = Vec::new();
-        if manifest["libraries"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty())
-            || manifest["abi_major"]
-                .as_u64()
-                .is_some_and(|major| major != 0)
-        {
+        if has_pm_pin(&manifest) {
             pins.push(upgrade_pin(&manifest, "pm")?);
         }
         if let Some(entries) = manifest.get("pins").filter(|pins| !pins.is_null()) {
@@ -134,6 +128,16 @@ pub fn verify_upgrade(home: &Path) -> Result<(), String> {
         read().map_err(|error| format!("{}: {error}", lock.display()))?,
         true,
     )
+}
+
+fn has_pm_pin(lock: &Value) -> bool {
+    let major = &lock["abi_major"];
+    (!major.is_null() && major.as_u64() != Some(0))
+        || match &lock["libraries"] {
+            Value::Null => false,
+            Value::Array(entries) => !entries.is_empty(),
+            _ => true,
+        }
 }
 
 fn upgrade_pin(manifest: &Value, name: &str) -> io::Result<Pin> {
@@ -171,7 +175,11 @@ fn read_manifest(path: &Path) -> io::Result<Value> {
     if bytes.len() as u64 > MAX_MANIFEST {
         return Err(invalid("manifest exceeds 256 KiB"));
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    let manifest: Value = serde_json::from_slice(&bytes)?;
+    if !manifest.is_object() {
+        return Err(invalid("manifest must be a JSON object"));
+    }
+    Ok(manifest)
 }
 
 fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
@@ -239,56 +247,10 @@ fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
 }
 
 fn load_pins(root: &Path, pins: Vec<Pin>, upgraded: bool) -> Result<(), String> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", root.display()))?;
     let mut loaded = Vec::new();
     for pin in pins {
         let name = format!("libap_{}", pin.name);
-        let mut dir = root
-            .join("agentpack-libs")
-            .join(&pin.name)
-            .join(&pin.version);
-        if upgraded {
-            dir.push(&pin.sha256);
-        }
-        let path = library_path(&dir, &name);
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if !canonical.starts_with(&root) || !canonical.is_file() {
-            return Err(format!(
-                "{} is outside the installation or is not a regular file",
-                path.display()
-            ));
-        }
-        let mut file = File::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut digest = Sha256::new();
-        let mut buffer = [0; 32 * 1024];
-        loop {
-            let n = file
-                .read(&mut buffer)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            if n == 0 {
-                break;
-            }
-            digest.update(&buffer[..n]);
-        }
-        let actual: String = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if actual != pin.sha256 {
-            return Err(format!(
-                "{}: SHA-256 {actual}, want {}",
-                path.display(),
-                pin.sha256
-            ));
-        }
-        let lib = Library::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
-        let major = abi_major(&lib, &name, &["open", "call", "free", "close"])
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let (lib, major) = open_pin(root, &pin, upgraded)?;
         loaded.push((lib, name, pin, major));
     }
     for (_, name, pin, major) in loaded {
@@ -298,6 +260,117 @@ fn load_pins(root: &Path, pins: Vec<Pin>, upgraded: bool) -> Result<(), String> 
         );
     }
     Ok(())
+}
+
+fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<(Library, u16), String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", root.display()))?;
+    let name = format!("libap_{}", pin.name);
+    let mut dir = root
+        .join("agentpack-libs")
+        .join(&pin.name)
+        .join(&pin.version);
+    if upgraded {
+        dir.push(&pin.sha256);
+    }
+    let path = library_path(&dir, &name);
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !canonical.starts_with(&root) || !canonical.is_file() {
+        return Err(format!(
+            "{} is outside the installation or is not a regular file",
+            path.display()
+        ));
+    }
+    let mut file = File::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        let n = file
+            .read(&mut buffer)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    let actual: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != pin.sha256 {
+        return Err(format!(
+            "{}: SHA-256 {actual}, want {}",
+            path.display(),
+            pin.sha256
+        ));
+    }
+    let lib = Library::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
+    let major = abi_major(&lib, &name, &["open", "call", "free", "close"])
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((lib, major))
+}
+
+pub(crate) fn load_pm() -> Result<Library, String> {
+    if let Some(home) = agentpack_home() {
+        let lock = home.join("libs.lock");
+        match read_manifest(&lock) {
+            Ok(value) if has_pm_pin(&value) => {
+                let pin = upgrade_pin(&value, "pm")
+                    .map_err(|error| format!("{}: {error}", lock.display()))?;
+                return open_pin(&home, &pin, true).map(|(lib, _)| lib);
+            }
+            Ok(_) => {}
+            Err(error) if root_missing(&lock) && error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", lock.display())),
+        }
+    }
+    for root in crate::install_roots().map_err(|error| error.to_string())? {
+        let manifest = root.join(PRODUCT_MANIFEST);
+        match read_pins(&manifest) {
+            Ok(pins) => {
+                if let Some(pin) = pins.iter().find(|pin| pin.name == "pm") {
+                    return open_pin(&root, pin, false).map(|(lib, _)| lib);
+                }
+            }
+            Err(error) if root_missing(&manifest) && error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", manifest.display())),
+        }
+    }
+    Err("no verified PM pin in libs.lock or release-manifest.json".into())
+}
+
+fn agentpack_home() -> Option<PathBuf> {
+    let trimmed = |key| {
+        std::env::var(key)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(path) = trimmed("AGENTPACK_HOME") {
+        return Some(path);
+    }
+    #[cfg(windows)]
+    {
+        trimmed("LOCALAPPDATA")
+            .map(|path| path.join("agentpack"))
+            .or_else(|| trimmed("USERPROFILE").map(|path| path.join("AppData/Local/agentpack")))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(|path| PathBuf::from(path).join("agentpack"))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|path| PathBuf::from(path).join(".local/share/agentpack"))
+            })
+    }
 }
 
 fn library_path(directory: &Path, name: &str) -> PathBuf {
