@@ -88,11 +88,15 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 		}
 		return 0, nil
 	}
-	if arguments[0] == "vault-finish-rotation" {
+	if arguments[0] == "vault-finish-rotation" || arguments[0] == "vault-seal-mcp" {
 		if len(arguments) != 2 || arguments[1] == "" || arguments[1] == "." || arguments[1] == ".." {
-			return 2, errors.New("expected gateway vault-finish-rotation CREDENTIAL_ID")
+			return 2, fmt.Errorf("expected gateway %s CREDENTIAL_ID", arguments[0])
 		}
-		body, err := gateway.NodeRequest(ctx, home, http.MethodPost, "/api/mcp/credentials/"+url.PathEscape(arguments[1])+"/finish-rotation")
+		action := "finish-rotation"
+		if arguments[0] == "vault-seal-mcp" {
+			action = "seal"
+		}
+		body, err := gateway.NodeRequest(ctx, home, http.MethodPost, "/api/mcp/credentials/"+url.PathEscape(arguments[1])+"/"+action)
 		if err != nil {
 			return 1, err
 		}

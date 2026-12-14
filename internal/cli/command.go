@@ -249,6 +249,7 @@ func addGatewayCommands(root *cobra.Command, leaf func(use, short string) *cobra
 		leaf("install", "Install and start the gateway as a login service"),
 		leaf("vault-init PROVISION_FILE NODE_ID [NODE_ID...]", "Initialize a new offline Vault authority from an explicit roster"),
 		leaf("vault-finish-rotation CREDENTIAL_ID", "Recover a committed MCP rotation on this gateway"),
+		leaf("vault-seal-mcp CREDENTIAL_ID", "Seal an existing OAuth MCP credential under the Vault authority"),
 		leaf("uninstall", "Stop and remove the gateway login service"),
 	)
 	for _, action := range []string{"desktop-url", "desktop-enable"} {

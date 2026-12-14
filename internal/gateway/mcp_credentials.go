@@ -833,6 +833,12 @@ func credentialFailure(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errMCPNeedsLogin):
 		http.Error(w, "MCP credential needs login", http.StatusConflict)
+	case errors.Is(err, errMCPConversionPeer):
+		http.Error(w, errMCPConversionPeer.Error(), http.StatusConflict)
+	case errors.Is(err, errMCPConversionUnsupported):
+		http.Error(w, errMCPConversionUnsupported.Error(), http.StatusConflict)
+	case errors.Is(err, state.ErrMCPConversionChanged):
+		http.Error(w, state.ErrMCPConversionChanged.Error(), http.StatusConflict)
 	case errors.Is(err, errMCPCredentialNotFound):
 		http.Error(w, "MCP credential not found", http.StatusNotFound)
 	default:
@@ -867,6 +873,8 @@ func (g *Gateway) validateProjectLogin(w http.ResponseWriter, r *http.Request, a
 
 func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	mux.HandleFunc(mcpFinishRotationRoute, g.finishCommittedMCP)
+	mux.HandleFunc(mcpConvertRoute, g.serveConvertLegacyMCP)
+	mux.HandleFunc(mcpProofRoute, g.serveMCPConversionProof)
 	// shortcut: the pick is checked against the caller's account, not the account bound to the project's machine; when they differ the resolver falls back to the first login. Check the bound account if mixed-account meshes need it.
 	mux.HandleFunc("PUT /api/projects/mcp-login", func(w http.ResponseWriter, r *http.Request) {
 		_, account, ok := credentialAccount(r)

@@ -22,9 +22,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -676,5 +678,120 @@ func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
 	}
 	if got, err := g.loadMCPCredential(ctx, id); err != nil || got.State.Generation != 2 || provider.refreshAttempts.Load() != 1 {
 		t.Fatalf("recovery altered credential or replayed provider: %v", err)
+	}
+}
+
+func TestVaultAuthorityConvertsAgreedLegacyMCP(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	if err := f.authority.Load().ReplaceMembers(ctx, 2, []vaultfence.Member{{ID: "a", Reader: f.reader}, {ID: "b", Reader: f.reader}}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := stageFenceGateway(t, f, "a")
+	b, _ := stageFenceGateway(t, f, "b")
+	if err := a.options.Library.Store.EnrollPeer("b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.options.Library.Store.EnrollPeer("a"); err != nil {
+		t.Fatal(err)
+	}
+	provider := newFakeMCPAuthServer(t)
+	provider.refresh = "fake-legacy-refresh"
+	const id = "fake-legacy-to-seal"
+	const legacyToken = "fake-legacy-refresh"
+	c := a.store.Credentials()
+	_, err := c.SaveMCP(ctx, state.MCPCredential{
+		Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "Fake legacy OAuth", CreatedNode: "a",
+		Client: `{"client_id":"fake","client_secret":"fake-client","auth_style":1,"token_url":"` + provider.URL + `/token","future":"keep-client"}`,
+		State:  `{"generation":1,"status":"connected","renewer":"a","token":{"refresh_token":"` + legacyToken + `"},"future":"keep-state"}`,
+	}, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Approve(ctx, id, "github.com/test/fake"); err != nil {
+		t.Fatal(err)
+	}
+	proof := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != mcpProofPath || r.Method != http.MethodPost {
+			t.Error("incorrect proof route")
+			http.NotFound(w, r)
+			return
+		}
+		b.serveMCPConversionProof(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "a")))
+	}))
+	defer proof.Close()
+	target := func(context.Context, string) (*url.URL, error) { return url.Parse(proof.URL) }
+	if err := a.convertLegacyMCP(ctx, testBrowserEmail, id, target); !errors.Is(err, errMCPConversionPeer) {
+		t.Fatalf("conversion with missing peer row: %v", err)
+	}
+	if _, _, err := f.authority.Load().Pending(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed proof stranded authority grant: %v", err)
+	}
+	var cursor int64
+	relayVaultFixture(t, a, b, &cursor, "mcp_credentials", func(state.Change) {})
+	if err := a.convertLegacyMCP(ctx, "other@example.test", id, target); !errors.Is(err, errMCPCredentialNotFound) {
+		t.Fatalf("other account converted row: %v", err)
+	}
+	changedTarget := func(probeCtx context.Context, node string) (*url.URL, error) {
+		row, err := c.MCP(probeCtx, id)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := c.SetMCPState(probeCtx, id, strings.Replace(row.State, "keep-state", "keep-state-updated", 1), nil, nil); err != nil {
+			return nil, err
+		}
+		return target(probeCtx, node)
+	}
+	if err := a.convertLegacyMCP(ctx, testBrowserEmail, id, changedTarget); !errors.Is(err, state.ErrMCPConversionChanged) {
+		t.Fatalf("conversion overwrote changed local state: %v", err)
+	}
+	if err := a.convertLegacyMCP(ctx, testBrowserEmail, id, target); !errors.Is(err, errMCPConversionPeer) {
+		t.Fatalf("conversion ignored stale peer state: %v", err)
+	}
+	relayVaultFixture(t, a, b, &cursor, "mcp_credentials", func(state.Change) {})
+	if err := a.convertLegacyMCP(ctx, testBrowserEmail, id, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.convertLegacyMCP(ctx, testBrowserEmail, id, target); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if provider.refreshAttempts.Load() != 0 {
+		t.Fatal("conversion touched provider")
+	}
+	row, err := c.MCP(ctx, id)
+	var cell mcpSealedCell
+	if err != nil || !row.Sealed || row.Client != "" || json.Unmarshal([]byte(row.State), &cell) != nil || cell.Revision != 1 || cell.Generation != 1 {
+		t.Fatalf("converted row malformed: %v", err)
+	}
+	if err := a.withVaultReader(func(codec vaultCodec) error {
+		var raw struct {
+			Client json.RawMessage
+			State  json.RawMessage
+		}
+		if err := codec.open(mcpSealRecord(row), cell.vaultEnvelope, &raw); err != nil {
+			return err
+		}
+		if !bytes.Contains(raw.Client, []byte("keep-client")) || !bytes.Contains(raw.State, []byte("keep-state")) {
+			t.Fatal("conversion dropped legacy fields")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	relayVaultFixture(t, a, b, &cursor, "mcp_credentials", func(change state.Change) {
+		if bytes.Contains(change.Value.Data, []byte(legacyToken)) || bytes.Contains(change.Value.Data, []byte("fake-client")) {
+			t.Fatal("conversion emitted plaintext")
+		}
+	})
+	got, err := b.loadMCPCredential(ctx, id)
+	if err != nil || !got.sealed || got.State.Token == nil || got.State.Token.RefreshToken != legacyToken {
+		t.Fatalf("peer could not read converted credential: %v", err)
+	}
+	metadata, err := c.MCPMetadataForAccount(ctx, testBrowserEmail)
+	if err != nil || len(metadata) != 1 || !slices.Equal(metadata[0].Plugins, []string{"github.com/test/fake"}) {
+		t.Fatalf("conversion lost approvals: %v", err)
+	}
+	if _, err := a.refreshMCPToken(ctx, id, 1); err != nil || provider.refreshAttempts.Load() != 1 {
+		t.Fatalf("converted credential failed fenced renewal: %v", err)
 	}
 }

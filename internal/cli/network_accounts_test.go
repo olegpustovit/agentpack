@@ -237,13 +237,13 @@ func TestGatewayJoinCannotBypassStagedVaultAuthority(t *testing.T) {
 	}
 }
 
-func TestGatewayVaultFinishRotation(t *testing.T) {
+func TestGatewayVaultMCPOperatorCommands(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
 	secret := strings.Repeat("s", 64)
 	const receipt = `{"operation_id":"fake","reserved_generation":1}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/mcp/credentials/mcpc-fake/finish-rotation" || r.Header.Get("Authorization") != "Bearer "+secret {
+		if r.Method != http.MethodPost || (r.URL.Path != "/api/mcp/credentials/mcpc-fake/finish-rotation" && r.URL.Path != "/api/mcp/credentials/mcpc-fake/seal") || r.Header.Get("Authorization") != "Bearer "+secret {
 			http.Error(w, "unexpected recovery request", http.StatusBadRequest)
 			return
 		}
@@ -258,9 +258,11 @@ func TestGatewayVaultFinishRotation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "node.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	var output strings.Builder
-	runner := Runner{Stdout: &output, Stderr: io.Discard, Stdin: strings.NewReader("")}
-	if code, err := runner.Execute(t.Context(), []string{"gateway", "vault-finish-rotation", "mcpc-fake"}); code != 0 || err != nil || strings.TrimSpace(output.String()) != receipt {
-		t.Fatalf("recovery CLI failed: %d %v %q", code, err, output.String())
+	for _, action := range []string{"vault-finish-rotation", "vault-seal-mcp"} {
+		var output strings.Builder
+		runner := Runner{Stdout: &output, Stderr: io.Discard, Stdin: strings.NewReader("")}
+		if code, err := runner.Execute(t.Context(), []string{"gateway", action, "mcpc-fake"}); code != 0 || err != nil || strings.TrimSpace(output.String()) != receipt {
+			t.Fatalf("%s failed: %d %v %q", action, code, err, output.String())
+		}
 	}
 }

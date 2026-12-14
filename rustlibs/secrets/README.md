@@ -166,9 +166,8 @@ Move all enrolled gateways together to a fence-aware binary. Use the supported
 Go database and codec fallbacks in that binary for rollback. The authority
 journal and unique TLS identity must stay on the fixed, current authority.
 After an ambiguous provider outcome, pause operation and reconcile the
-provider result and local journal. Interactive provider flows currently
-refuse while staged, and existing legacy OAuth records have no automatic
-sealed conversion. The current operator command initializes a new roster.
+provider result and local journal. Interactive provider flows currently refuse while staged. Legacy OAuth
+conversion is an explicit operator action. The current operator command initializes a new roster.
 There is no online roster replacement. Recovery is limited to rotations with
 a local commit receipt.
 
@@ -263,6 +262,26 @@ within the fence-aware binary keeps the SQLite journals. A stale snapshot
 or a second authority using the same private key can invalidate its grants.
 The authority has no automatic failover or restore from an older snapshot.
 Separate local tables leave the schema and replication versions unchanged.
+
+### Seal a legacy OAuth connection
+
+Run `ap gateway vault-seal-mcp CREDENTIAL_ID` on a provisioned gateway as the
+account that owns the connection. Conversion requires a renewable OAuth
+credential with a known provider authentication style. No provider request
+is made. The sealed row preserves the credential ID, generation, tokens,
+client configuration, and approvals. Rotation can subsequently use the
+existing fenced refresh path.
+
+The authority holds membership and other writers while each enrolled peer
+proves it has the same row and conflict positions. Unavailable or lagging
+peers, older gateways without the proof endpoint, and changed rows cause the
+conversion to refuse. Allow replication to catch up before retrying. The
+conversion write atomically clears the plaintext client column and seals the
+state. Previously replicated plaintext can remain in older log entries,
+backups, or copies outside the enrolled mesh. If a gateway stops after the
+authority starts the write, inspect the row and reconcile the pending grant
+before resuming other Vault operations. Rotation receipts apply to provider
+rotation commits.
 
 ### Recover a committed MCP rotation
 

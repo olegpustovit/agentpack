@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -76,6 +77,40 @@ func (a *VaultAuthority) Write(ctx context.Context, capability native.SecretCapa
 		return vaultfence.ErrDenied
 	}
 	return a.client.Run(ctx, vaultfence.NewOperation(vaultfence.Write, "vault", 0), write)
+}
+
+// ConvertMCP reserves membership while checking peer state and sealing the agreed row.
+func (a *VaultAuthority) ConvertMCP(ctx context.Context, capability native.SecretCapability, credential string, check func([]string) error, commit func() error) error {
+	if !a.allows(capability) {
+		return vaultfence.ErrDenied
+	}
+	grant, err := a.client.Begin(ctx, vaultfence.NewOperation(vaultfence.Write, "mcp-conversion:"+credential, 0))
+	if err != nil {
+		return err
+	}
+	cancelGrant := func(cause error) error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return errors.Join(cause, a.client.Cancel(cleanup, grant))
+	}
+	nodes, err := enrolledVaultNodes(a.library, a.client.Actor())
+	if err == nil {
+		nodes = slices.DeleteFunc(nodes, func(node string) bool { return node == a.client.Actor() })
+		err = check(nodes)
+	}
+	if err != nil {
+		return cancelGrant(err)
+	}
+	if err := a.client.Start(ctx, grant); err != nil {
+		return cancelGrant(err)
+	}
+	err = commit()
+	if err != nil && !errors.Is(err, state.ErrMCPConversionChanged) {
+		return err
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return errors.Join(err, a.client.Finish(cleanup, grant))
 }
 
 // RotateMCP journals dispatch before contacting the provider and authorizes publication again afterward.
