@@ -11,6 +11,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log"
@@ -18,7 +21,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,22 +40,28 @@ import (
 var fenceTestKey = [32]byte{107, 14}
 
 type fenceFixture struct {
-	t         *testing.T
-	home      string
-	reader    vaultfence.Reader
-	store     *state.Store
-	authority atomic.Pointer[vaultfence.Authority]
-	partition atomic.Bool
-	roots     *x509.CertPool
-	issue     func(string, x509.ExtKeyUsage) tls.Certificate
-	endpoint  string
-	pin       [32]byte
+	verifyRollout func(context.Context, []string, vaultfence.Reader) error
+	t             *testing.T
+	home          string
+	reader        vaultfence.Reader
+	store         *state.Store
+	authority     atomic.Pointer[vaultfence.Authority]
+	partition     atomic.Bool
+	rootDER       []byte
+	roots         *x509.CertPool
+	issue         func(string, x509.ExtKeyUsage) tls.Certificate
+	endpoint      string
+	pin           [32]byte
 }
 
 func startFenceFixture(t *testing.T) *fenceFixture {
+	return startQualifiedFenceFixture(t, func(context.Context, []string, vaultfence.Reader) error { return nil })
+}
+
+func startQualifiedFenceFixture(t *testing.T, verify func(context.Context, []string, vaultfence.Reader) error) *fenceFixture {
 	t.Helper()
 	ctx := t.Context()
-	f := &fenceFixture{t: t, home: t.TempDir(), reader: vaultfence.Reader{SecretCapability: native.MeshSecretCapability(&fenceTestKey, true), Revision: mesh.VaultReaderRevision}}
+	f := &fenceFixture{t: t, verifyRollout: verify, home: t.TempDir(), reader: vaultfence.Reader{SecretCapability: native.MeshSecretCapability(&fenceTestKey, true), Revision: mesh.VaultReaderRevision}}
 	caPublic, caKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +78,7 @@ func startFenceFixture(t *testing.T) *fenceFixture {
 	}
 	f.roots = x509.NewCertPool()
 	f.roots.AddCert(root)
+	f.rootDER = der
 	var serial int64 = 1
 	f.issue = func(id string, usage x509.ExtKeyUsage) tls.Certificate {
 		t.Helper()
@@ -107,7 +119,7 @@ func startFenceFixture(t *testing.T) *fenceFixture {
 			http.Error(w, "partition", http.StatusServiceUnavailable)
 			return
 		}
-		f.authority.Load().ServeHTTP(w, r)
+		f.authority.Load().QualifiedHandler(f.verifyRollout).ServeHTTP(w, r)
 	}))
 	f.endpoint = server.URL
 	f.pin = sha256.Sum256(server.TLS.Certificates[0].Leaf.RawSubjectPublicKeyInfo)
@@ -180,7 +192,7 @@ func TestVaultAuthorityPeerIdentityAndReplay(t *testing.T) {
 	var fakeCalled atomic.Bool
 	spoof := f.server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fakeCalled.Store(true)
-		f.authority.Load().ServeHTTP(w, r)
+		f.authority.Load().QualifiedHandler(f.verifyRollout).ServeHTTP(w, r)
 	}))
 	wrongServer := f.client("a", "a", spoof.URL, f.pin)
 	op := vaultfence.NewOperation(vaultfence.Rotation, "mcp:fake", 1)
@@ -374,5 +386,210 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 	}
 	if _, err := c.MCPRotation(ctx, "never-reserved"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
+	}
+}
+
+func TestVaultAuthorityIncompleteRollout(t *testing.T) {
+	ctx := t.Context()
+	var ready atomic.Bool
+	f := startQualifiedFenceFixture(t, func(_ context.Context, roster []string, reader vaultfence.Reader) error {
+		if !slices.Equal(roster, []string{"a", "b", "c"}) || reader.Revision != mesh.VaultReaderRevision || !ready.Load() {
+			return errors.New("member missing or unprovisioned")
+		}
+		return nil
+	})
+	a := f.client("a", "a", f.endpoint, f.pin)
+	op := vaultfence.NewOperation(vaultfence.Rotation, "mcp:fake", 1)
+	if _, err := a.Begin(ctx, op); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("unprovisioned member accepted: %v", err)
+	}
+	if _, _, err := f.authority.Load().Pending(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("incomplete rollout left a reservation: %v", err)
+	}
+	ready.Store(true)
+	g, err := a.Begin(ctx, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready.Store(false)
+	if err := a.Start(ctx, g); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("dispatch permitted after readiness loss: %v", err)
+	}
+	ready.Store(true)
+	if err := a.Start(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	ready.Store(false)
+	if err := a.Authorize(ctx, g); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("publication permitted after readiness loss: %v", err)
+	}
+	f.restart()
+	if _, pending, err := f.authority.Load().Pending(ctx); err != nil || pending != (vaultfence.Grant{Operation: op, Epoch: g.Epoch, Phase: vaultfence.Started}) {
+		t.Fatalf("ambiguous outcome lost after reopen: %v %v", pending, err)
+	}
+}
+
+func TestVaultAuthorityProvisionAndReattach(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	g, home := startCredentialGateway(t)
+	if err := g.store.BindNode(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	provisionVaultFixture(t, home, fenceTestKey)
+	cert := f.issue("a", x509.ExtKeyUsageClientAuth)
+	write := func(name string, body []byte) string {
+		t.Helper()
+		file := filepath.Join(home, name)
+		if err := os.WriteFile(file, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	memberKey, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := map[string]any{
+		"authorityID": "authority", "endpoint": f.endpoint, "pin": hex.EncodeToString(f.pin[:]),
+		"member": map[string]string{
+			"certificate": write("member.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})),
+			"key":         write("member-key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: memberKey})),
+			"ca":          write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.rootDER})),
+		},
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := write("vault.json", data)
+	library, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeProvision, err := mesh.StartVaultProvision(ctx, home, file, "a", library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closeProvision(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.VaultAuthority(ctx); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("fresh registry bypassed binding: %v", err)
+	}
+	closeProvision, err = mesh.StartVaultProvision(ctx, home, file, "a", reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeProvision() })
+	client, err := reopened.VaultAuthority(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Serve(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mesh.StartVaultProvision(ctx, home, file, "b", reopened); !errors.Is(err, vaultfence.ErrDenied) {
+		t.Fatalf("wrong local node certificate accepted: %v", err)
+	}
+	serverKey := f.issue("fixed-authority", x509.ExtKeyUsageServerAuth)
+	private, err := x509.MarshalPKCS8PrivateKey(serverKey.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pin := sha256.Sum256(serverKey.Leaf.RawSubjectPublicKeyInfo)
+	p["pin"] = hex.EncodeToString(pin[:])
+	p["endpoint"] = "https://" + address
+	p["server"] = map[string]any{
+		"stateHome": filepath.Join(home, "new-authority"), "listen": address,
+		"tls": map[string]string{
+			"certificate": write("server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverKey.Certificate[0]})),
+			"key":         write("server-key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})),
+			"ca":          filepath.Join(home, "ca.pem"),
+		},
+	}
+	data, err = json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file = write("authority.json", data)
+	if err := mesh.InitializeVaultProvision(ctx, home, file, []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mesh.InitializeVaultProvision(ctx, home, file, []string{"a", "b"}); err == nil {
+		t.Fatal("authority reinitialized")
+	}
+	g2, home2 := startCredentialGateway(t)
+	if err := g2.store.BindNode(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	provisionVaultFixture(t, home2, fenceTestKey)
+	library2, err := registry.NewWithStore(g2.store, filepath.Join(home2, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeServer, err := mesh.StartVaultProvision(ctx, home2, file, "a", library2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeServer() })
+	client2, err := library2.VaultAuthority(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client2.Serve(ctx, "b"); err != nil {
+		t.Fatalf("provisioned authority did not serve authenticated client: %v", err)
+	}
+	op := vaultfence.NewOperation(vaultfence.Write, "vault", 0)
+	if _, err := client2.Begin(ctx, op); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("production handler accepted an incomplete roster: %v", err)
+	}
+}
+
+func TestVaultAuthorityRejectsReadinessFromChangedEpoch(t *testing.T) {
+	ctx := t.Context()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	f := startQualifiedFenceFixture(t, func(ctx context.Context, _ []string, _ vaultfence.Reader) error {
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	a := f.client("a", "a", f.endpoint, f.pin)
+	result := make(chan error, 1)
+	go func() { _, err := a.Begin(ctx, vaultfence.NewOperation(vaultfence.Write, "vault", 0)); result <- err }()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("rollout did not run: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	err := f.authority.Load().ReplaceMembers(ctx, 2, []vaultfence.Member{{ID: "a", Reader: f.reader}, {ID: "b", Reader: f.reader}})
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("stale readiness authorized a write: %v", err)
+	}
+	if _, _, err := f.authority.Load().Pending(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale readiness created a reservation: %v", err)
 	}
 }

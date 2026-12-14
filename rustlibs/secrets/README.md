@@ -86,8 +86,10 @@ The owner-only GET /api/library/replication/vault-readiness check probes every
 locally enrolled mesh peer afresh and requires a matching identity, replication
 schema, reader revision, envelope version, and key ID. Offline, disallowed, and older peers count
 as missing responses. Registry-only peers are outside the mesh snapshot. The
-endpoint reports reader readiness and always reports sealed_writes_enabled as
-false. Raw key bytes stay in the local gateway.
+endpoint reports advisory reader readiness. Its sealed_writes_enabled value
+reports whether a pinned writer is configured. Each write still requires
+a fresh authority check over the complete roster. Raw key bytes stay in
+the local gateway.
 
 ## Local enrollment before activation
 
@@ -107,45 +109,67 @@ Automatic pairing checks the removal tombstone in the enrollment statement.
 Registry-only approvals do not grant mesh enrollment. Tailnet sharing policy
 still determines which machine identities may use mesh routes.
 
-## Production activation blocker
+## Fixed authority provisioning
 
-A transaction on one gateway has no authority over peers enrolled elsewhere.
-The partition test demonstrates that A's readiness can pass while reachable B
-pairs with C, which A cannot see. Existing replicated Main-epoch gossip and
-fresh capability probes alone cannot serialize those operations.
+Keep the same user-owned mesh key file on every enrolled gateway, with key
+bytes provisioned separately on each node. Issue each node its own client TLS
+certificate with its exact stable node ID as the common name. The authority
+needs a server certificate valid for its HTTPS endpoint. Provision the SHA-256
+hex digest of that certificate's DER SubjectPublicKeyInfo independently on
+all members. Keep private keys in user-owned files with owner-only access.
 
-The production fence needs these guarantees.
+Set `AGENTPACK_VAULT_PROVISION_FILE` to an absolute, local JSON file on each
+member. This is the explicit gateway startup opt-in. The `server` block belongs
+only on the fixed authority gateway. All paths in the manifest are absolute.
 
-1. A durable membership authority orders changes from discovery, first contact,
-   owner add and remove, CLI join, and any change in identity or admission policy
-   that opens an unqualified relay path. An enrolled node needs a verifiable
-   enrollment epoch for writes and sealed serving. A node without authority
-   during a partition cannot admit peers into the active Vault membership or
-   start a sealed rotation. An incompatible or removed peer cannot receive
-   sealed history through another node. An older binary that bypasses these
-   rules must be refused admission. Go storage and codec fallback in a gateway
-   that enforces the rules remain available.
-2. Before a provider call that can invalidate a credential, durably reserve the
-   operation against its credential identity, expected generation, and qualified
-   membership epoch. Hold the reservation through the credential commit. A
-   delayed writer, another renewer, or an incompatible membership change
-   cannot commit through that reservation. Authority restart or failover must
-   preserve unresolved reservations and reject stale fencing tokens. Proving
-   the writer lost its lease does not prove the provider skipped its request.
-3. A lost provider response or a crash after a successful response and before
-   commit is an unknown outcome. Record it durably and block competing or
-   automatic retries against that generation. Reconcile only through a
-   provider-supported operation identity or recovery API, or require a new
-   login that explicitly supersedes the generation. Resolve OAuth client
-   authentication style before starting a rotating request. The current OAuth
-   auto-detection path can resend a consumed refresh token after a lost response
-   and get invalid_grant. The failure test demonstrates this with a fake provider.
-4. Qualify activation with fake nodes that partition during enrollment and
-   rotation, restart between reservation and provider dispatch, and lose the
-   provider response or crash before commit. Verify that only one operation
-   can publish, a delayed writer cannot publish after authority replacement,
-   and a newly admitted, removed, or downgraded peer cannot read sealed history
-   through a relay. Repeat with the Go backend and with a restored local store.
+~~~json
+{
+  "authorityID": "vault-authority-1",
+  "endpoint": "https://authority.example.test:7443",
+  "pin": "<64 hex digits of server SPKI SHA-256>",
+  "member": {
+    "certificate": "/owner/vault/member.pem",
+    "key": "/owner/vault/member-key.pem",
+    "ca": "/owner/vault/server-ca.pem"
+  },
+  "server": {
+    "listen": "100.64.10.2:7443",
+    "stateHome": "/owner/vault/authority-state",
+    "tls": {
+      "certificate": "/owner/vault/authority.pem",
+      "key": "/owner/vault/authority-key.pem",
+      "ca": "/owner/vault/member-ca.pem"
+    }
+  }
+}
+~~~
+
+With all gateways stopped for the cutover, run `ap gateway vault-init
+PROVISION_FILE NODE_ID [NODE_ID...]` on the authority machine. Supply the
+complete verified mesh roster, including the authority gateway. The authority
+state directory must be new. A gateway restart only opens that existing
+state and never recreates it. Start every enrolled gateway with its own
+manifest and matching mesh key. The startup opt-in persists a fence binding
+and creates the local MCP rotation journal. A gateway restarted without the
+manifest has no authority client and denies fenced operations.
+
+The authority validates its local registry and freshly probes every other
+roster member before granting a sealed write or rotation, before dispatch,
+and before a rotation can publish. Each peer must attest to the same full
+roster, reader revision, key ID, envelope version and authority pin over its
+verified tailnet identity. A missing, downgraded or partitioned member refuses
+the entire operation. Authority epoch changes invalidate a concurrent
+readiness check, and a pending operation excludes enrollment and roster
+changes. Treat the owner-only readiness endpoint as an advisory reader check.
+
+Move all enrolled gateways together to a fence-aware binary. Use the supported
+Go database and codec fallbacks in that binary for rollback. The authority
+journal and unique TLS identity must stay on the fixed, current authority.
+After an ambiguous provider outcome, pause operation and reconcile the
+provider result and local journal. Interactive provider flows currently
+refuse while staged, and existing legacy OAuth records have no automatic
+sealed conversion. The current operator command initializes a new roster.
+There is no online roster replacement or ambiguous rotation recovery command.
 
 The log server checks the exact page or oversized batch snapshot for sealed
 records, including retained changes for deleted credentials and relayed origins.
@@ -155,14 +179,13 @@ Oversized chunks repeat this check. The log endpoint accepts direct mesh
 requests only, so a gateway cannot lend its reader capability through generic
 node forwarding. A refusal returns a conflict without changes,
 a transfer descriptor, or an advancing cursor. Legacy-only pages require no
-Vault capability. The serving guard is active independently of staging. Sealed
-production writes remain disabled until the membership fence exists.
+Vault capability. The serving guard is active independently of staging.
 
 ## Staged MCP rotation reservation
 
-The state package exposes this primitive to tests and future activation code.
-Only an explicit PrepareMCPRotations call creates its local table. Ordinary
-startup and existing refresh paths never call it. Schema and mesh wire versions
+The state package exposes this primitive to the staged gateway and tests.
+Only explicit provisioning calls PrepareMCPRotations. Ordinary startup and
+legacy refresh paths leave its local table untouched. Schema and mesh wire versions
 stay unchanged. Reservation rows contain a credential ID, operation ID,
 expected generation, membership epoch, and dispatch bit. They contain no token,
 provider response, or key bytes and stay outside capture and relay.
@@ -233,17 +256,12 @@ restart retries an ambiguous provider request. The operator must reconcile the
 provider and local journal before finishing the authority grant. A failed
 membership write with an uncertain commit likewise leaves its grant unresolved.
 
-No startup code provisions or attaches this authority. Its tests use fake
-machine certificates and OAuth providers. The staged path refuses provider
-operations outside the qualified MCP refresh path, including legacy refresh,
-interactive login and revocation. Production activation still needs a
-provisioning and recovery procedure that quiesces older binaries and external
-provider writers before admission. Backend rollback within the fence-aware
-binary keeps the SQLite journals. A stale snapshot of the authority database or
-a second authority using the same private key can invalidate its guarantees.
-The fixed authority therefore has no automatic failover or restore from an
-older snapshot. Separate stage tables leave the schema and replicated wire
-versions unchanged.
+Tests use fake machine certificates and OAuth providers. Quiesce older
+binaries and external provider writers before admission. Backend rollback
+within the fence-aware binary keeps the SQLite journals. A stale snapshot
+or a second authority using the same private key can invalidate its grants.
+The authority has no automatic failover or restore from an older snapshot.
+Separate local tables leave the schema and replication versions unchanged.
 
 ## RustCrypto dependency exception
 

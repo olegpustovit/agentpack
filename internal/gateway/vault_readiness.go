@@ -89,12 +89,17 @@ func (g *Gateway) serveVaultReadiness(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	w.Header().Set("Cache-Control", "no-store")
-	if err := g.checkVaultReadiness(ctx, mesh.ProbeVaultReaders); err != nil {
+	authority, err := g.vaultAuthority(ctx)
+	configured := err == nil && authority != nil
+	if err == nil {
+		err = g.checkVaultReadiness(ctx, mesh.ProbeVaultReaders)
+	}
+	if err != nil {
 		if event := obs.From(ctx); event != nil {
 			event.Fail(err)
 		}
-		network.WriteJSON(w, map[string]any{"readers_ready": false, "sealed_writes_enabled": false, "reason": err.Error()})
+		network.WriteJSON(w, map[string]any{"readers_ready": false, "sealed_writes_enabled": configured, "reason": err.Error()})
 		return
 	}
-	network.WriteJSON(w, map[string]bool{"readers_ready": true, "sealed_writes_enabled": false})
+	network.WriteJSON(w, map[string]bool{"readers_ready": true, "sealed_writes_enabled": configured})
 }

@@ -29,10 +29,13 @@ type response struct {
 	Error     string
 }
 
-// ServeHTTP is intended for a dedicated TLS listener with client certificates
-// issued to stable node IDs. Browser sessions, forwarding and caller headers
-// confer no authority. The verified leaf subject names the operation holder.
-func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// QualifiedHandler serves a dedicated mTLS listener. Secret operations require
+// fresh proof for the complete roster before reservation, dispatch and publication.
+func (a *Authority) QualifiedHandler(verify func(context.Context, []string, Reader) error) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.serveHTTP(w, r, verify) })
+}
+
+func (a *Authority) serveHTTP(w http.ResponseWriter, r *http.Request, verify func(context.Context, []string, Reader) error) {
 	if r.Method != http.MethodPost || r.URL.Path != "/vault-fence" {
 		http.NotFound(w, r)
 		return
@@ -59,13 +62,29 @@ func (a *Authority) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var err error
+	secretOperation := cmd.Operation.Kind == Write || cmd.Operation.Kind == Rotation
 	switch cmd.Action {
 	case "begin":
-		result.Grant, err = a.begin(r.Context(), actor, cmd.Operation, cmd.Reader)
+		var epoch int64
+		if secretOperation {
+			epoch, err = a.verifyRollout(r.Context(), actor, cmd.Reader, verify)
+		}
+		if err == nil {
+			result.Grant, err = a.begin(r.Context(), actor, cmd.Operation, cmd.Reader, epoch)
+		}
 	case "serve":
 		err = a.serve(r.Context(), actor, cmd.Operation.Subject, cmd.Reader)
 	default:
-		result.Grant, err = a.transition(r.Context(), actor, cmd.Operation, cmd.Epoch, cmd.Action)
+		if secretOperation && (cmd.Action == "start" || cmd.Action == "authorize") {
+			var epoch int64
+			epoch, err = a.verifyRollout(r.Context(), actor, cmd.Reader, verify)
+			if err == nil && epoch != cmd.Epoch {
+				err = ErrState
+			}
+		}
+		if err == nil {
+			result.Grant, err = a.transition(r.Context(), actor, cmd.Operation, cmd.Epoch, cmd.Action)
+		}
 	}
 	status := http.StatusOK
 	switch {
@@ -160,7 +179,7 @@ func (c *Client) Run(ctx context.Context, op Operation, write func() error) erro
 		return err
 	}
 	if err := c.Start(ctx, g); err != nil {
-		return err
+		return errors.Join(err, c.Cancel(ctx, g))
 	}
 	if err := write(); err != nil {
 		return err

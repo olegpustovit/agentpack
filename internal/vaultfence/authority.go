@@ -149,7 +149,7 @@ func (a *Authority) ReplaceMembers(ctx context.Context, epoch int64, members []M
 	})
 }
 
-func (a *Authority) begin(ctx context.Context, actor string, op Operation, reader Reader) (Grant, error) {
+func (a *Authority) begin(ctx context.Context, actor string, op Operation, reader Reader, verifiedEpoch int64) (Grant, error) {
 	switch op.Kind {
 	case Membership, Removal, Write:
 		if op.Generation != 0 {
@@ -201,6 +201,9 @@ func (a *Authority) begin(ctx context.Context, actor string, op Operation, reade
 		epoch, err := authorityEpoch(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if verifiedEpoch != 0 && verifiedEpoch != epoch {
+			return ErrState
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO vault_authority_operations(id,actor,kind,subject,generation,epoch,phase) VALUES (?,?,?,?,?,?,'reserved') ON CONFLICT(id) DO NOTHING", op.ID, actor, op.Kind, op.Subject, op.Generation, epoch)
 		if err != nil {
@@ -343,4 +346,42 @@ func authorityEpoch(ctx context.Context, tx *sql.Tx) (int64, error) {
 func advance(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "UPDATE vault_authority SET epoch=epoch+1")
 	return err
+}
+
+func (a *Authority) verifyRollout(ctx context.Context, actor string, reader Reader, verify func(context.Context, []string, Reader) error) (int64, error) {
+	if reader != a.reader {
+		return 0, ErrDenied
+	}
+	if verify == nil {
+		return 0, ErrUnavailable
+	}
+	// An epoch change during proof collection makes the later transition fail.
+	var epoch int64
+	if err := a.store.Reader.QueryRowContext(ctx, "SELECT epoch FROM vault_authority WHERE EXISTS (SELECT 1 FROM vault_authority_members WHERE id=?)", actor).Scan(&epoch); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrDenied
+		}
+		return 0, err
+	}
+	rows, err := a.store.Reader.QueryContext(ctx, "SELECT id FROM vault_authority_members ORDER BY id")
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if err := verify(ctx, ids, a.reader); err != nil {
+		return 0, ErrUnavailable
+	}
+	return epoch, nil
 }

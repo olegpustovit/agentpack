@@ -20,8 +20,8 @@ type MCPRotation struct {
 	Dispatched                  bool
 }
 
-// PrepareMCPRotations explicitly creates the staging table. Opening a store or
-// running a gateway does not prepare it. This table is outside capture policy.
+// PrepareMCPRotations explicitly creates the staging table. Ordinary startup
+// leaves it untouched. This table is outside capture policy.
 func (c Credentials) PrepareMCPRotations(ctx context.Context) error {
 	_, err := c.s.DB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mcp_rotation_reservations (
  credential_id TEXT NOT NULL PRIMARY KEY,

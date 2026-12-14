@@ -45,6 +45,7 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 				hello.VaultSecrets = &mesh.VaultReaderCapability{SecretCapability: capability, ReaderRevision: mesh.VaultReaderRevision}
 				if authority, err := g.vaultAuthority(r.Context()); err == nil && authority != nil {
 					hello.VaultSecrets.AuthorityPin = authority.ReaderFingerprint(capability)
+					hello.VaultSecrets.Roster = authority.ReaderRoster(capability)
 				}
 			}
 		}

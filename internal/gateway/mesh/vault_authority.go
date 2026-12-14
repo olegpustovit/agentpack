@@ -2,8 +2,11 @@ package mesh
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -13,8 +16,9 @@ import (
 
 // VaultAuthority couples the pinned mesh client with the local credential journal.
 type VaultAuthority struct {
-	client *vaultfence.Client
-	store  *state.Store
+	client  *vaultfence.Client
+	store   *state.Store
+	library *registry.Store
 }
 
 func ResolveVaultAuthority(ctx context.Context, store *state.Store, library *registry.Store) (*VaultAuthority, error) {
@@ -32,7 +36,7 @@ func ResolveVaultAuthority(ctx context.Context, store *state.Store, library *reg
 	if client == nil {
 		return nil, vaultfence.ErrUnavailable
 	}
-	return &VaultAuthority{client: client, store: store}, nil
+	return &VaultAuthority{client: client, store: store, library: library}, nil
 }
 
 // RequireLegacyVaultProvider guards provider calls without a recovery protocol.
@@ -88,10 +92,13 @@ func (a *VaultAuthority) RotateMCP(ctx context.Context, capability native.Secret
 	if err != nil {
 		return errors.Join(err, a.client.Cancel(ctx, grant))
 	}
-	if err := c.DispatchMCPRotation(ctx, reservation); err != nil {
-		return err
-	}
 	if err := a.client.Start(ctx, grant); err != nil {
+		if cancelErr := a.client.Cancel(ctx, grant); cancelErr != nil {
+			return errors.Join(err, cancelErr)
+		}
+		return errors.Join(err, c.CancelMCPRotation(ctx, reservation))
+	}
+	if err := c.DispatchMCPRotation(ctx, reservation); err != nil {
 		return err
 	}
 	if err := dispatch(); err != nil {
@@ -104,4 +111,37 @@ func (a *VaultAuthority) RotateMCP(ctx context.Context, capability native.Secret
 		return err
 	}
 	return a.client.Finish(ctx, grant)
+}
+
+// ReaderRoster reports the complete local enrollment only for a matching attached authority.
+func (a *VaultAuthority) ReaderRoster(capability native.SecretCapability) string {
+	if !a.allows(capability) {
+		return ""
+	}
+	ids, err := enrolledVaultNodes(a.library, a.client.Actor())
+	if err != nil {
+		return ""
+	}
+	return vaultRosterFingerprint(ids)
+}
+
+func enrolledVaultNodes(library *registry.Store, node string) ([]string, error) {
+	peers, err := library.ListPeers()
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{node}
+	for _, peer := range peers {
+		if peer.Node != node {
+			ids = append(ids, peer.Node)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+func vaultRosterFingerprint(sorted []string) string {
+	encoded, _ := json.Marshal(sorted)
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }

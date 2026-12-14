@@ -57,6 +57,7 @@ type GatewayOptions struct {
 	Version                  string
 	UIBuildID                string
 	StageVaultReadiness      bool
+	VaultProvisionFile       string
 
 	// ProjectMCPLogin saves the login a project uses for a remote MCP server; "" restores the first.
 	ProjectMCPLogin func(ctx context.Context, directory, url, credential string) error
@@ -227,6 +228,17 @@ func ServeGateway(ctx context.Context, options GatewayOptions) (result error) {
 	defer func() { result = errors.Join(result, gateway.cleanStateTransfers(time.Time{})) }()
 	// Every startup step and background loop below records its failures.
 	ctx = obs.WithSink(obs.Untraced(ctx), logs, metadata)
+	if options.VaultProvisionFile != "" {
+		closeProvision, err := mesh.StartVaultProvision(ctx, options.Home, options.VaultProvisionFile, nodeID, options.Library.Store)
+		if err != nil {
+			_, event := obs.Start(ctx, "mesh", "vault_provision")
+			event.Fail(err)
+			event.End()
+			return err
+		}
+		defer func() { result = errors.Join(result, closeProvision()) }()
+		gateway.options.StageVaultReadiness = true
+	}
 	if err := gateway.loadPublic(ctx); err != nil {
 		return err
 	}

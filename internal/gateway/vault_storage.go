@@ -77,8 +77,7 @@ func (g *Gateway) requireUnstagedVaultProvider(ctx context.Context) error {
 	return mesh.RequireLegacyVaultProvider(ctx, g.store)
 }
 
-// withVaultWriter keeps the sealed writer inactive until a distributed fence
-// is installed. No production startup path installs one.
+// withVaultWriter uses the authority when startup has attached a provisioned fence.
 func (g *Gateway) withVaultWriter(ctx context.Context, write func(*vaultCodec) error) error {
 	client, err := g.vaultAuthority(ctx)
 	if err != nil {

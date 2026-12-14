@@ -56,6 +56,7 @@ type VaultReaderCapability struct {
 	native.SecretCapability
 	ReaderRevision uint8  `json:"reader_revision,omitempty"`
 	AuthorityPin   string `json:"authority_pin,omitempty"`
+	Roster         string `json:"roster,omitempty"`
 }
 
 // PeerHello carries capabilities only on the verified tailnet /peer route.

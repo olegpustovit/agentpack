@@ -59,7 +59,7 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 	wrong := native.MeshSecretCapability(&[32]byte{72}, true)
 	self := &Peer{ID: "self", UserID: 1}
 	status := Status{Self: self, Peer: map[string]*Peer{}}
-	for _, id := range []string{"ready", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "unenrolled"} {
+	for _, id := range []string{"ready", "wrong-roster", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "unenrolled"} {
 		status.Peer[id] = &Peer{ID: id, UserID: 1, Online: true, TailscaleIPs: []string{"100.64.10.2"}}
 	}
 	status.Peer["offline"].Online = false
@@ -70,6 +70,10 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 		switch peer.ID {
 		case "ready":
 			answer.VaultSecrets.AuthorityPin = "fake-pin"
+			answer.VaultSecrets.Roster = "fake-roster"
+		case "wrong-roster":
+			answer.VaultSecrets.AuthorityPin = "fake-pin"
+			answer.VaultSecrets.Roster = "old-roster"
 		case "legacy":
 			answer.VaultSecrets = nil
 		case "mcp-only":
@@ -88,20 +92,20 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 		return Probe{PeerHello: answer}, true
 	}
 	config := SharingConfig{Enabled: true}
-	enrolled := []string{"ready", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
-	verified, err := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe, "")
-	bound, errBound := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe, "fake-pin")
+	enrolled := []string{"ready", "wrong-roster", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
+	verified, err := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe, "", "")
+	bound, errBound := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe, "fake-pin", "fake-roster")
 	if errBound != nil || len(bound) != 1 || bound["ready"] != local {
 		t.Fatalf("authority probe accepted an unbound reader: %v", errBound)
 	}
-	if err != nil || len(verified) != 2 || verified["ready"] != local || verified["wrong-key"] != wrong {
+	if err != nil || len(verified) != 3 || verified["ready"] != local || verified["wrong-key"] != wrong {
 		t.Fatalf("unexpected verified peer set: %v", err)
 	}
 	if err := native.CheckSecretWritePreflight(local, []string{"ready"}, verified); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range enrolled[1:] {
-		if err := native.CheckSecretWritePreflight(local, []string{"ready", id}, verified); err == nil {
+		if err := native.CheckSecretWritePreflight(local, []string{"ready", id}, bound); err == nil {
 			t.Errorf("readiness accepted %s", id)
 		}
 	}

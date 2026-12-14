@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/omp"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
@@ -75,6 +76,15 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 	home, err := paths.UserAgentpackHome()
 	if err != nil {
 		return 1, err
+	}
+	if arguments[0] == "vault-init" {
+		if len(arguments) < 3 {
+			return 2, errors.New("expected gateway vault-init PROVISION_FILE NODE_ID [NODE_ID...]")
+		}
+		if err := mesh.InitializeVaultProvision(ctx, home, arguments[1], arguments[2:]); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
 	if arguments[0] == "main" {
 		return runner.runGatewayMain(ctx, home, arguments[1:], boolFlag(invocation, "empty"))
@@ -409,6 +419,7 @@ func (runner Runner) serveGateway(ctx context.Context, home, executable, address
 		}
 	}
 	options := gateway.GatewayOptions{AgentSettings: &omp.NetworkSettings{}, Home: home, Address: address, PublicURL: os.Getenv("AGENTPACK_PUBLIC_URL"), Assets: gateway.WebAssets(), Version: Version}
+	options.VaultProvisionFile = os.Getenv("AGENTPACK_VAULT_PROVISION_FILE")
 	options.StageVaultReadiness = os.Getenv("AGENTPACK_STAGE_VAULT_READINESS") == "1"
 	options.Start = func(ctx context.Context, info session.SessionInfo, forkSessionID string) (string, error) {
 		return runner.startRemoteSession(ctx, home, executable, info, forkSessionID)

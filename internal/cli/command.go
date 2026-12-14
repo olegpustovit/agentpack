@@ -247,6 +247,7 @@ func addGatewayCommands(root *cobra.Command, leaf func(use, short string) *cobra
 	gateway.AddCommand(restart)
 	gateway.AddCommand(
 		leaf("install", "Install and start the gateway as a login service"),
+		leaf("vault-init PROVISION_FILE NODE_ID [NODE_ID...]", "Initialize a new offline Vault authority from an explicit roster"),
 		leaf("uninstall", "Stop and remove the gateway login service"),
 	)
 	for _, action := range []string{"desktop-url", "desktop-enable"} {

@@ -16,6 +16,10 @@ func ProbeVaultReaders(ctx context.Context, config SharingConfig, enrolled []str
 // ProbeVaultAuthorityReaders optionally requires the peer to advertise a
 // configured binding to the same pinned authority.
 func ProbeVaultAuthorityReaders(ctx context.Context, config SharingConfig, enrolled []string, schema int, pin string) (map[string]native.SecretCapability, error) {
+	return probeVaultProvisionedReaders(ctx, config, enrolled, schema, pin, "")
+}
+
+func probeVaultProvisionedReaders(ctx context.Context, config SharingConfig, enrolled []string, schema int, pin, roster string) (map[string]native.SecretCapability, error) {
 	if !config.Enabled || len(enrolled) == 0 {
 		return nil, nil
 	}
@@ -23,10 +27,10 @@ func ProbeVaultAuthorityReaders(ctx context.Context, config SharingConfig, enrol
 	if err != nil {
 		return nil, err
 	}
-	return probeVaultReaders(ctx, status, config, enrolled, schema, ProbePeer, pin)
+	return probeVaultReaders(ctx, status, config, enrolled, schema, ProbePeer, pin, roster)
 }
 
-func probeVaultReaders(ctx context.Context, status Status, config SharingConfig, enrolled []string, schema int, probe ProbeFunc, pin string) (map[string]native.SecretCapability, error) {
+func probeVaultReaders(ctx context.Context, status Status, config SharingConfig, enrolled []string, schema int, probe ProbeFunc, pin string, roster string) (map[string]native.SecretCapability, error) {
 	var eligible []*Peer
 	for _, peer := range status.Peer {
 		if peer != nil && peer.Online && slices.Contains(enrolled, peer.ID) && AllowedPeer(status.Self, peer, config) && Address(peer) != "" {
@@ -39,7 +43,7 @@ func probeVaultReaders(ctx context.Context, status Status, config SharingConfig,
 	}
 	verified := make(map[string]native.SecretCapability, len(probed))
 	for id, answer := range probed {
-		if answer.ID == id && answer.Schema == schema && answer.VaultSecrets != nil && answer.VaultSecrets.ReaderRevision == VaultReaderRevision && (pin == "" || answer.VaultSecrets.AuthorityPin == pin) {
+		if answer.ID == id && answer.Schema == schema && answer.VaultSecrets != nil && answer.VaultSecrets.ReaderRevision == VaultReaderRevision && (pin == "" || answer.VaultSecrets.AuthorityPin == pin) && (roster == "" || answer.VaultSecrets.Roster == roster) {
 			verified[id] = answer.VaultSecrets.SecretCapability
 		}
 	}
