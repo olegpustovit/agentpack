@@ -2,6 +2,8 @@ use std::ffi::c_void;
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod limits;
+
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
@@ -13,7 +15,7 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 3;
+    info.abi_minor = 4;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -112,6 +114,13 @@ pub unsafe extern "C" fn libap_harness_codex_call(
                 let message = format!("plan\0Oversized tool input ({length} characters) was removed during recovery and was not applied by recovery. See the original tool output for execution status. Use smaller chunks or files.");
                 return unsafe { write_plan(message.into_bytes(), out) };
             }
+        }
+        (11, []) => limits::REQUEST,
+        (11, fields) => {
+            let Some(plan) = (unsafe { limits::project(fields) }) else {
+                return ERR_UNSUPPORTED;
+            };
+            return unsafe { write_plan(plan, out) };
         }
         _ => return ERR_UNSUPPORTED,
     };
@@ -330,6 +339,7 @@ fn warm_calls_do_not_allocate() {
         (9, &[input(b"mcp"), input(b"logout")]),
         (10, &[input(b"function_call")]),
         (10, &[input(b"custom_tool_call"), input(b"1048576")]),
+        (11, &[]),
     ] {
         let mut call = || unsafe {
             libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)

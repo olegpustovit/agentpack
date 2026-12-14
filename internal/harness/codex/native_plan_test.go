@@ -4,10 +4,13 @@ package codex
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +70,20 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatal("terminal planner accepted invalid input")
 		}
 	}
+	for _, fields := range [][]string{
+		{"unknown"}, {"true"}, {"false", "incomplete"},
+		{"false", "codex", "", "bad", "60", "", "", "", ""},
+		{"false", "codex", "", "NaN", "60", "", "", "", ""},
+		{"false", "codex", "", "5", "bad", "", "", "", ""},
+		{"false", "codex", "", "", "60", "", "", "", ""},
+	} {
+		if got := call(opLimits, fields...); got != nil {
+			t.Fatalf("limits operation accepted invalid fields %q: %q", fields, got)
+		}
+	}
+	if got := call(opLimits, "false", "codex", "plus", "25", "60", "0", "", "", ""); !slices.Equal(got, []string{"plan", "0", "0", "primary", "1h", "25", "75", "3600", "0"}) {
+		t.Fatalf("typed limits reply = %q", got)
+	}
 	t.Run("release_facade", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
@@ -77,7 +94,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 				t.Fatalf("release library did not implement op %d", op)
 			}
 			return result
-		})
+		}, true)
 	})
 	t.Run("legacy_facade", func(t *testing.T) {
 		legacy := func(op uint32, args ...string) []string {
@@ -94,7 +111,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 				t.Fatal("published ABI 1.0 did not load")
 			}
 		}
-		checkCodexBoundary(t, legacy)
+		checkCodexBoundary(t, legacy, false)
 	})
 	t.Run("go_rollback", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "go")
@@ -103,15 +120,16 @@ func TestNativePlansMatchGo(t *testing.T) {
 		if got := plan(1); got != nil {
 			t.Fatalf("Go rollback returned %q", got)
 		}
-		checkCodexBoundary(t, plan)
+		checkCodexBoundary(t, plan, false)
 	})
 	for _, previous := range []struct {
-		name, env    string
-		oldOp, newOp uint32
-		input        string
+		name, env          string
+		oldOp, newOp       uint32
+		oldInput, newInput string
 	}{
-		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, "false"},
-		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, "function_call"},
+		{"abi_1_1_facade", "AGENTPACK_TEST_CODEX_ABI_1_1_LIBRARY", opTerminal, opAuthExit, "false", "logout"},
+		{"abi_1_2_facade", "AGENTPACK_TEST_CODEX_ABI_1_2_LIBRARY", opAuthExit, opRolloutRepair, "logout", "function_call"},
+		{"abi_1_3_facade", "AGENTPACK_TEST_CODEX_ABI_1_3_LIBRARY", opRolloutRepair, opLimits, "function_call", "null"},
 	} {
 		path := os.Getenv(previous.env)
 		if path == "" {
@@ -121,17 +139,61 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			call := base.NativePlanFor(base.Codex)
-			if call(previous.oldOp, previous.input) == nil || call(previous.newOp, previous.input) != nil {
+			if call(previous.oldOp, previous.oldInput) == nil || call(previous.newOp, previous.newInput) != nil {
 				t.Fatal("older ABI did not load or accepted a newer operation")
 			}
-			checkCodexBoundary(t, call)
+			checkCodexBoundary(t, call, false)
 		})
 	}
 }
 
-func checkCodexBoundary(t *testing.T, plan planCall) {
+func checkCodexBoundary(t *testing.T, plan planCall, requireNativeLimits bool) {
 	t.Helper()
 	goOnly := func(uint32, ...string) []string { return nil }
+	if got, want := limitsRequest(plan), limitsRequest(goOnly); !slices.Equal(got, want) {
+		t.Fatalf("limits request = %q, want %q", got, want)
+	}
+	for _, response := range []string{
+		`null`,
+		`{"rateLimits":{"limitId":"unused","primary":{"usedPercent":150}}}`,
+		`{"rateLimitsByLimitId":{"z":{"limitName":"利用量","planType":"team","primary":{"usedPercent":62.12345678901234,"windowDurationMins":60,"resetsAt":0}},"a":{"planType":"plus","secondary":{"usedPercent":-5,"windowDurationMins":10080,"resetsAt":1793500000}},"null-bucket":null,"b":{"primary":{"usedPercent":null,"windowDurationMins":null,"resetsAt":null},"other":{"ignored":true}}},"extra":true}`,
+		`{"rateLimitsByLimitId":{"empty":{"planType":"free"}},"rateLimits":{"primary":{"usedPercent":100}}}`,
+		`{"rateLimitsByLimitId":{},"rateLimits":{"primary":{"usedPercent":-0.0,"windowDurationMins":9223372036854775807,"resetsAt":-1}}}`,
+		`{"rateLimitsByLimitId":{"z\u0000x":{"limitName":"利用\u0000量","planType":"team\u0000x","primary":{"usedPercent":5e-324}},"a":{"planType":""}}}`,
+		`{"rateLimitsByLimitId":{"a":{"planType":"team"},"z":{"planType":"plus","primary":{"windowDurationMins":0},"secondary":{"windowDurationMins":13}}}}`,
+		`{"RATELIMITS":{"PRIMARY":{"USEDPERCENT":5}}}`,
+		`{"rateLimits":{"primary":{"usedPercent":7}},"rateLimits":{"secondary":{"usedPercent":9}}}`,
+	} {
+		want, wantPlan, wantErr := parseLimitWindows([]byte(response), goOnly)
+		got, gotPlan, err := parseLimitWindows([]byte(response), plan)
+		if err != nil || wantErr != nil || gotPlan != wantPlan || !reflect.DeepEqual(got, want) {
+			t.Fatalf("limits projection disagrees for %s: %v, %v", response, err, wantErr)
+		}
+		if requireNativeLimits {
+			var usage rateLimitsResponse
+			if err := json.Unmarshal([]byte(response), &usage); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, ok := nativeLimitWindows(usage, plan); !ok {
+				t.Fatalf("native limits reply was rejected for %s", response)
+			}
+		}
+	}
+	for _, response := range []string{
+		`{"rateLimits":{"Primary":7},"rateLimitsByLimitId":{"codex":{"primary":{}}}}`,
+		`{"rateLimits":{"primary":{"usedPercent":"bad"}}}`,
+	} {
+		_, _, want := parseLimitWindows([]byte(response), goOnly)
+		_, _, got := parseLimitWindows([]byte(response), plan)
+		if got == nil || want == nil || got.Error() != want.Error() {
+			t.Fatalf("limits error differs for %s: %v, %v", response, got, want)
+		}
+	}
+	t.Run("usage_probe", func(t *testing.T) {
+		checkLimitsProbe(t, func(ctx context.Context, home string) base.LimitSnapshot {
+			return readLimitsWithPlan(ctx, home, plan)
+		})
+	})
 	user := t.TempDir()
 	t.Setenv("HOME", user)
 	t.Setenv("USERPROFILE", user)
