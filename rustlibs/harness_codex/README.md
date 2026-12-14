@@ -80,5 +80,52 @@ Both targets passed release ABI smoke and parity through ABI 1.3, ABI 1.2,
 ABI 1.1, published ABI 1.0, and forced Go. Linux AMD64 also passed the full
 Codex and registry suites using the ABI 1.3 library, including the durable
 rollout backup and busy writer checks. Oracle had 87 GiB free before runtime
-and 88 GiB after scratch cleanup. Desktop runtime still needs qualification for
-ABI 1.3.
+and 88 GiB after scratch cleanup.
+
+### ABI 1.3 desktop verification
+
+On December 14, 2026, the Mac mini and kyiv-win-1 built the exact ABI 1.3 crate
+from b41abddd5a19f51b682afdc125099ea337914bb7, integrated as e6cbcd28. The
+isolated offline source archive SHA-256 was
+2fc8e420d28d10570f7e900fd6c7a4a6024c2b72101fdc94a8a8f881f15a32b6.
+
+| Target | ABI 1.3 candidate SHA-256 | Result |
+| --- | --- | --- |
+| macOS ARM64 | 8df3519e8fc254734352461502a8394ef0fe052cea5abf3645f6713c495ce3f0 | Release ABI smoke, Rust release tests, Go parity, and strict ad hoc signature verification passed. |
+| macOS AMD64 | 1130befd0c88a12c31e74643e4f8db5b04ee14cdb6c3b213d54af6cbedefc4ce | Cross-built on the Mac mini. Hosted Intel execution is coordinated with Release. |
+| Windows AMD64 | f126b36a019bd9f35b705b77ae170a351364c39d1533f3ac3cbeed531706e02f | Release ABI smoke, MSVC Rust release tests, and Go parity passed. |
+
+Both native runs compared the candidate with ABIs 1.2 and 1.1, the
+checksum-verified published ABI 1.0, and forced Go. The Mac had 30 GiB free
+during testing and 31 GiB after scratch cleanup. Windows C: had 25.65 GiB before
+and 25.47 GiB after the test, above the 8 GiB reserve.
+
+## Account usage probe, ABI 1.4
+
+Candidate fac153cc0398d8a60cfe5126dc7c2e9f653b1d6a moves the Codex app-server
+request sequence and rate-limit normalization into the harness. The host
+resolves the executable, provides the isolated credential home, manages the
+stdio subprocess, and applies its 15-second deadline. The adapter does not
+receive credentials. Operation 11 takes either no inputs or one raw
+`account/rateLimits/read` result:
+
+- No inputs returns five NUL-separated fields. The first is the CLI subcommand,
+  the second the reply ID, and the next three the request lines in send order.
+- One input returns `plan\0` followed by a JSON object with `plan` and `windows`.
+  Each window carries its provider-scoped ID, label, used and remaining
+  percentage, nullable duration in seconds, and nullable Unix reset seconds.
+  The existing host falls back to its Go decoder for unsupported reply shapes
+  and older library revisions.
+
+| Target | ABI 1.4 candidate SHA-256 |
+| --- | --- |
+| Linux AMD64 | e4fcfcac0337a152345bb0dfd148df3a894f409986df31a450445e277ed629b2 |
+| Linux ARM64 | 0b2d86e5a749833515fcb310ce39b0fe7737483115885a2699b8cfdd59515c53 |
+
+Both release assets passed ABI smoke and Go parity against ABIs 1.3, 1.2, 1.1,
+published ABI 1.0, and forced Go. The usage fixture checks the actual app-server
+argument, all three requests, the isolated auth home, and the normalized reply.
+Additional fixtures cover zero, unknown values, noncanonical field names, legacy
+single-bucket replies, deterministic bucket ordering, and error handling.
+Linux AMD64 ran the full Codex and registry packages. Oracle had 87 GiB free
+before and after the ARM64 run. ABI 1.4 desktop runtime remains open.
