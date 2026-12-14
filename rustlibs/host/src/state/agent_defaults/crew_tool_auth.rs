@@ -5,6 +5,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 mod dispatch;
+mod outcome;
 
 const INVALID_TOKEN: Failure = (401, "invalid_token");
 const NO_ATTEMPT: Failure = (404, "no active Crew turn");
@@ -33,7 +34,7 @@ impl Attempt<'_> {
         }
         // Validate the captured attempt and perform the read on the same snapshot.
         transaction(db, false, |db| {
-            let trigger = self.trigger(db)?;
+            let trigger = self.trigger(db, true)?;
             if self.revoked.load(Ordering::Acquire) {
                 return Err(NO_ATTEMPT);
             }
@@ -45,7 +46,7 @@ impl Attempt<'_> {
         })
     }
 
-    fn trigger(&self, db: &mut Handle) -> Result<i64, Failure> {
+    fn trigger(&self, db: &mut Handle, live: bool) -> Result<i64, Failure> {
         integer_query(db, br#"
                 SELECT t.trigger_seq FROM crew_turns t
                 JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
@@ -61,7 +62,8 @@ impl Attempt<'_> {
                   AND t.trigger_seq>0 AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0
                   AND json_type(m.spec,'$.active')='true' AND coalesce(json_extract(a.spec,'$.retired_at'),0)=0
                   AND u.role='owner' AND u.disabled=0
-                  AND s.transport='acp' AND s.tools=1 AND s.ended_at=0 AND s.closed_at=0 AND s.archived_at=0
+                  AND s.transport='acp' AND s.archived_at=0
+                  AND (?7=0 OR (s.tools=1 AND s.ended_at=0 AND s.closed_at=0))
                   AND CASE WHEN json_valid(s.started_by) THEN
                       json_extract(s.started_by,'$.incarnation')=u.incarnation AND json_extract(s.started_by,'$.user')=u.email END
                   AND CASE WHEN json_valid(s.crew_link) THEN
@@ -69,7 +71,7 @@ impl Attempt<'_> {
                       AND json_extract(s.crew_link,'$.agent_id')=t.agent_id END
             "#, &[
                 &text_param(self.session), &text_param(self.account), &text_param(self.thread),
-                &text_param(self.agent), &text_param(self.turn), &integer(self.attempt),
+                &text_param(self.agent), &text_param(self.turn), &integer(self.attempt), &integer(i64::from(live)),
             ]).map_err(|_| UNAVAILABLE)?.ok_or(NO_ATTEMPT)
     }
 }

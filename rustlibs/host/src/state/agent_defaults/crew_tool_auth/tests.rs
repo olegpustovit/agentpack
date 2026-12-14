@@ -405,6 +405,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         drain.join().unwrap();
     });
     assert_eq!(state(&mut db), Some(3));
+    assert_eq!(first.finish(&mut db), Err(NO_ATTEMPT));
     assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
     assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
 
@@ -447,3 +448,5 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     );
     assert_eq!(state(&mut db), Some(9));
 }
+
+mod terminal;

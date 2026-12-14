@@ -473,6 +473,11 @@ func (cs *ConversationSession) runTurns(ctx context.Context, input *acp.PromptIn
 			}
 			input = &next
 		}
+		crew := isCrewAttemptID(input.QueueID)
+		var crewFrom int64
+		if crew {
+			crewFrom = cs.Log.Seq()
+		}
 		accepted, report := false, first
 		// The HTTP request waits only until the prompt is logged; later failures land in the event log.
 		turnCtx := acp.WithAccepted(ctx, func() {
@@ -493,6 +498,17 @@ func (cs *ConversationSession) runTurns(ctx context.Context, input *acp.PromptIn
 			first = nil
 		}
 		cs.finishTurn(ctx, err)
+		if crew {
+			// The adapter can coalesce prompt answers. Only the worker turn runner knows when this exact attempt drained.
+			cs.Log.Append("crew_attempt_end", cs.clock().UnixMilli(), MustRawJSON(map[string]any{
+				"queueId": input.QueueID, "after": crewFrom, "failed": err != nil,
+			}))
+			if err := cs.Log.Flush(); err != nil {
+				_, event := obs.Start(ctx, "worker", "persist_crew_attempt_end")
+				event.Fail(errors.New("persist Crew attempt outcome"))
+				event.End()
+			}
+		}
 		cs.replaceLostAgent(err, input.Text != historyRecoveryPrompt)
 		cs.retryAfterNetworkDrop(err)
 		cs.noteSignInLost(err)

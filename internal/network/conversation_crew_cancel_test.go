@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -118,6 +119,23 @@ func TestCrewAttemptCancellationFencesTransition(t *testing.T) {
 		t.Fatal("cancel did not return")
 	}
 	waitStart(b)
+	var ends []string
+	for _, entry := range cs.Log.Snapshot() {
+		if entry.Kind != "crew_attempt_end" {
+			continue
+		}
+		var end struct {
+			QueueID string `json:"queueId"`
+			After   int64  `json:"after"`
+		}
+		if err := json.Unmarshal(entry.Payload, &end); err != nil || end.After >= entry.Seq {
+			t.Fatalf("bad terminal marker: %v", err)
+		}
+		ends = append(ends, end.QueueID)
+	}
+	if len(ends) != 1 || ends[0] != a {
+		t.Fatal("turn runner did not record the exact drained attempt before starting its successor")
+	}
 	if got := cancelAttempt(a, auth); got != http.StatusNoContent || calls.Load() != 1 {
 		t.Fatalf("stale cancel returned %d with %d broker calls", got, calls.Load())
 	}

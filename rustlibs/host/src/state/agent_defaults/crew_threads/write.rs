@@ -479,16 +479,6 @@ fn local_node(db: &mut Handle) -> Result<String, Failure> {
     .ok_or_else(crew_failure)
 }
 
-fn new_id() -> Result<String, Failure> {
-    let mut random = [0; 26];
-    getrandom::fill(&mut random).map_err(|_| crew_failure())?;
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    Ok(random
-        .into_iter()
-        .map(|byte| alphabet[usize::from(byte % 32)] as char)
-        .collect())
-}
-
 fn revision(rev: i64) -> Result<i64, Failure> {
     rev.checked_add(1).ok_or(CONFLICT)
 }

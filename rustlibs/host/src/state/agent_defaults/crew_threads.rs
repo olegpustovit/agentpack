@@ -527,7 +527,17 @@ fn items(
     })
 }
 
-fn high_water(db: &mut Handle, account: &[u8], id: &[u8]) -> Result<i64, Failure> {
+pub(super) fn new_id() -> Result<String, Failure> {
+    let mut random = [0; 26];
+    getrandom::fill(&mut random).map_err(|_| crew_failure())?;
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    Ok(random
+        .into_iter()
+        .map(|byte| alphabet[usize::from(byte % 32)] as char)
+        .collect())
+}
+
+pub(super) fn high_water(db: &mut Handle, account: &[u8], id: &[u8]) -> Result<i64, Failure> {
     integer_query(
         db,
         b"SELECT coalesce(max(seq),0) FROM crew_items WHERE account=? AND thread_id=?",
@@ -556,13 +566,13 @@ struct Execution {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-struct Usage {
-    used: Option<i64>,
-    size: Option<i64>,
-    input: Option<i64>,
-    output: Option<i64>,
+pub(super) struct Usage {
+    pub(super) used: Option<i64>,
+    pub(super) size: Option<i64>,
+    pub(super) input: Option<i64>,
+    pub(super) output: Option<i64>,
     #[serde(serialize_with = "serialize_cost")]
-    cost: Option<f64>,
+    pub(super) cost: Option<f64>,
 }
 
 fn serialize_cost<S: serde::Serializer>(

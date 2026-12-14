@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Mutex;
 use worker_conversation::{crew_attempt_id, WorkerRecord};
 
 pub(super) struct Dispatch<'a> {
@@ -6,6 +7,7 @@ pub(super) struct Dispatch<'a> {
     worker: WorkerRecord,
     operation: String,
     submitted: AtomicBool,
+    stopped: Mutex<bool>,
 }
 
 impl<'a> Dispatch<'a> {
@@ -48,7 +50,7 @@ impl<'a> Dispatch<'a> {
             if integer_query(db, b"SELECT changes()", &[]).map_err(|_| UNAVAILABLE)? != Some(1) {
                 return Err(NO_ATTEMPT);
             }
-            attempt.trigger(db)?;
+            attempt.trigger(db, true)?;
             Ok(())
         })?;
         let operation = crew_attempt_id(attempt.turn, attempt.attempt);
@@ -57,6 +59,7 @@ impl<'a> Dispatch<'a> {
             worker,
             operation,
             submitted: AtomicBool::new(false),
+            stopped: Mutex::new(false),
         })
     }
 
@@ -102,8 +105,28 @@ impl<'a> Dispatch<'a> {
         self.attempt.read(db, session, read)
     }
 
+    pub(super) fn finish(&self, db: &mut Handle) -> Result<bool, Failure> {
+        let stopped = self.stopped.lock().map_err(|_| UNAVAILABLE)?;
+        if *stopped || !self.submitted.load(Ordering::Acquire) {
+            return Err(NO_ATTEMPT);
+        }
+        transaction(db, true, |db| {
+            let trigger = self.attempt.trigger(db, false)?;
+            let Some(result) = outcome::read(db, self.attempt.session, &self.operation)? else {
+                return Ok(false);
+            };
+            self.revoke();
+            outcome::commit(db, &self.attempt, trigger, result)?;
+            Ok(true)
+        })
+    }
+
     pub(super) fn stop(&self) -> Result<(), Failure> {
-        self.revoke();
+        {
+            let mut stopped = self.stopped.lock().map_err(|_| UNAVAILABLE)?;
+            *stopped = true;
+            self.revoke();
+        }
         self.worker.cancel_crew_prompt(&self.operation)
     }
 
