@@ -104,13 +104,7 @@ pub fn verify_upgrade(home: &Path) -> Result<(), String> {
     let read = || -> io::Result<Vec<Pin>> {
         let manifest = read_manifest(&lock)?;
         let mut pins = Vec::new();
-        if manifest["libraries"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty())
-            || manifest["abi_major"]
-                .as_u64()
-                .is_some_and(|major| major != 0)
-        {
+        if has_pm_pin(&manifest) {
             pins.push(upgrade_pin(&manifest, "pm")?);
         }
         if let Some(entries) = manifest.get("pins").filter(|pins| !pins.is_null()) {
@@ -134,6 +128,16 @@ pub fn verify_upgrade(home: &Path) -> Result<(), String> {
         read().map_err(|error| format!("{}: {error}", lock.display()))?,
         true,
     )
+}
+
+fn has_pm_pin(lock: &Value) -> bool {
+    let major = &lock["abi_major"];
+    (!major.is_null() && major.as_u64() != Some(0))
+        || match &lock["libraries"] {
+            Value::Null => false,
+            Value::Array(entries) => !entries.is_empty(),
+            _ => true,
+        }
 }
 
 fn upgrade_pin(manifest: &Value, name: &str) -> io::Result<Pin> {
@@ -171,7 +175,11 @@ fn read_manifest(path: &Path) -> io::Result<Value> {
     if bytes.len() as u64 > MAX_MANIFEST {
         return Err(invalid("manifest exceeds 256 KiB"));
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    let manifest: Value = serde_json::from_slice(&bytes)?;
+    if !manifest.is_object() {
+        return Err(invalid("manifest must be a JSON object"));
+    }
+    Ok(manifest)
 }
 
 fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
@@ -310,10 +318,7 @@ pub(crate) fn load_pm() -> Result<Library, String> {
     if let Some(home) = agentpack_home() {
         let lock = home.join("libs.lock");
         match read_manifest(&lock) {
-            Ok(value)
-                if value["abi_major"].as_u64().unwrap_or(0) != 0
-                    || !value["libraries"].is_null() =>
-            {
+            Ok(value) if has_pm_pin(&value) => {
                 let pin = upgrade_pin(&value, "pm")
                     .map_err(|error| format!("{}: {error}", lock.display()))?;
                 return open_pin(&home, &pin, true).map(|(lib, _)| lib);

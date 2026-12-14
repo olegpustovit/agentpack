@@ -227,6 +227,19 @@ func TestRustPMGoParity(t *testing.T) {
 	if got, err := run("verify", packageDir, "bad"); err == nil || !strings.Contains(got, "sha256-tree-v2") {
 		t.Fatalf("malformed digest got %q %v", got, err)
 	}
+	lockPath := filepath.Join(home, "libs.lock")
+	if err := os.WriteFile(lockPath, []byte(`{"abi_major":0,"libraries":[],"pins":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run("digest", packageDir); err != nil || got != mismatch.Actual {
+		t.Fatalf("empty home PM pin got %q %v", got, err)
+	}
+	if err := os.WriteFile(lockPath, []byte(`{"abi_major":"1","libraries":null}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run("digest", packageDir); err == nil || !strings.Contains(got, "manifest ABI") {
+		t.Fatalf("invalid home PM pin got %q %v", got, err)
+	}
 	var lock map[string]any
 	if err := json.Unmarshal([]byte(pin), &lock); err != nil {
 		t.Fatal(err)
@@ -241,7 +254,7 @@ func TestRustPMGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "libs.lock"), encoded, 0600); err != nil {
+	if err := os.WriteFile(lockPath, encoded, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(libPath, []byte("changed library"), 0600); err != nil {
