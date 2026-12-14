@@ -116,8 +116,8 @@ impl Launches {
             }
             return Ok(launch_reply(&entry.native_id));
         }
-        let (plugins, lease) = staged_plugins(home, &admitted).map_err(|_| PREPARE)?;
         let cwd = absolute_directory(&admitted.directory).map_err(|_| PREPARE)?;
+        let (plugins, lease) = staged_plugins(home, &admitted, &cwd).map_err(|_| PREPARE)?;
         let claude = claude_executable().ok_or(PREPARE)?;
         let adapter = Adapter::start(
             &claude,
@@ -580,7 +580,7 @@ fn authorize(
     })
 }
 
-fn staged_plugins(home: &Path, spec: &Admission) -> io::Result<(PathBuf, File)> {
+fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result<(PathBuf, File)> {
     use std::os::unix::ffi::OsStrExt;
     let owner = home.metadata()?.uid();
     let project = absolute_directory(&spec.project)?;
@@ -648,7 +648,14 @@ fn staged_plugins(home: &Path, spec: &Admission) -> io::Result<(PathBuf, File)> 
         owner,
     )?;
     drop(guard);
-    if !crate::pm::inventory::verify_prepared(&stage, owner) {
+    let recorded = crate::pm::frozen::provenance::verify_claude(
+        home, &project, workspace, &stage, &spec.mode, &mode, owner,
+    )
+    .map_err(|error| {
+        eprintln!("ap-host: prepared Claude stage provenance: {error}");
+        invalid()
+    })?;
+    if !crate::pm::inventory::verify_prepared(&stage, owner, recorded) {
         eprintln!("ap-host: prepared Claude stage inventory verification failed");
         return Err(invalid());
     }

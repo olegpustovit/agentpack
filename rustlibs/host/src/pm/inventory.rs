@@ -1,8 +1,8 @@
 use std::{path::Path, process::ExitCode};
 
 #[cfg(target_os = "linux")]
-pub(crate) fn verify_prepared(generation: &Path, owner: u32) -> bool {
-    linux::verify_prepared(generation, owner).is_ok()
+pub(crate) fn verify_prepared(generation: &Path, owner: u32, required: bool) -> bool {
+    linux::verify_prepared(generation, owner, required).is_ok()
 }
 
 pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
@@ -94,12 +94,16 @@ mod linux {
         fail(format!("{}: {error}", path.as_ref().display()))
     }
 
-    pub(super) fn verify_prepared(generation: &Path, owner: u32) -> Result<(), Failure> {
+    pub(super) fn verify_prepared(
+        generation: &Path,
+        owner: u32,
+        required: bool,
+    ) -> Result<(), Failure> {
         let root = openat(CWD, generation, INPUT | OFlags::DIRECTORY, Mode::empty())
             .map_err(|error| io_failure(generation, error))?;
         let file = match openat(&root, RECORD, INPUT, Mode::empty()) {
             Ok(file) => File::from(file),
-            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(rustix::io::Errno::NOENT) if !required => return Ok(()),
             Err(error) => return Err(io_failure(RECORD, error)),
         };
         verify(&root, generation, load(file, Some(owner))?)

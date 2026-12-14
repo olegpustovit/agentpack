@@ -20,10 +20,13 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	packsync "github.com/olegpustovit/agentpack/internal/sync"
 	"github.com/tmaxmax/go-sse"
 )
 
@@ -39,6 +42,9 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	root := t.TempDir()
 	home, project, capture := filepath.Join(root, "home"), filepath.Join(root, "workspace with space"), filepath.Join(root, "capture")
 	t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(root, "staging"))
+	t.Setenv("AGENTPACK_HOME", home)
+	t.Setenv("HOME", filepath.Join(root, "user"))
+	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("AGENTPACK_UI", "")
@@ -92,11 +98,51 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	definition, workspace := filepath.Join(root, "definition"), filepath.Join(root, "prepared workspace")
+	if err := os.Mkdir(definition, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockfile.Init(definition, "prepared", "0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	pm := os.Getenv("AGENTPACK_RUST_PM")
+	if pm != "" {
+		write(paths.ManifestPath(definition), "[modes.default]\nbase = 'all'\n")
+	}
+	workspaceConfig := filepath.Join(workspace, "CLAUDE.md")
+	write(workspaceConfig, "workspace instructions")
+	write(filepath.Join(workspace, ".agents", "fixture.txt"), "input")
+	write(filepath.Join(workspace, ".claude", "settings.json"), "{}")
+	if err := os.Symlink("settings.json", filepath.Join(workspace, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	target := harness.Claude
+	if _, _, err := packsync.NewService().SyncForLaunchOptions(t.Context(), definition, packsync.SyncOptions{Target: &target, WorkspaceRoot: workspace}); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := paths.StagingRootForMode(definition, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preparedProject, _, err := paths.StagingProjectDir(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.ReleaseStagingSelections(preparedProject); err != nil {
+		t.Fatal(err)
+	}
+
 	seedLifecycleState(t, home, "claude-launch-node")
 	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation"} {
+	for _, suffix := range []string{"new", "load", "remote", "archived", "other", "already", "corrupt", "stall", "drop", "hold", "permission", "elicitation", "recorded", "wrong-workspace"} {
 		info := session.SessionInfo{ID: "session-claude-" + suffix, Harness: "claude", Transport: "acp", Directory: project, DefinitionRoot: project, StartedBy: &owner, Tools: true, ReplaceShell: true}
+		if suffix == "recorded" || suffix == "wrong-workspace" {
+			info.DefinitionRoot = definition
+		}
+		if suffix == "recorded" {
+			info.Directory = workspace
+		}
 		if suffix == "load" {
 			info.AgentSessionID = "saved-fixture"
 		}
@@ -123,6 +169,20 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 	}
 	write(filepath.Join(home, "network", "sessions", "session-claude-already", "worker.json"), "{}")
 	binary := installBrowserParity(t, root, host, db)
+	if pm != "" {
+		pmPath := filepath.Join(root, "agentpack-libs", "pm", "0.1.0", rustParityLibraryName("pm"))
+		if err := os.MkdirAll(filepath.Dir(pmPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256(copyParityFile(t, pm, pmPath, 0700))
+		manifest := filepath.Join(root, "release-manifest.json")
+		data, err := os.ReadFile(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(manifest, strings.TrimSuffix(string(data), "]}")+fmt.Sprintf(
+			`,{"name":"pm","version":"0.1.0","sha256":{"linux/%s":"%x"}}]}`, runtime.GOARCH, hash))
+	}
 	name := "harness_claude"
 	dir := filepath.Join(root, "agentpack-libs", name, "1.2.3")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -253,6 +313,79 @@ func TestRustGatewayClaudeLaunch(t *testing.T) {
 		}
 		pids = append(pids, row.PID)
 	}
+	materialized, err := paths.ProjectStateFile(definition, "materialized-default-claude.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	materializedBytes, err := os.ReadFile(materialized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The paths, digest and inventory come from the normal Go sync-for-launch path.
+	call("wrong-workspace", "owner", "local", "", "", 409)
+	write(workspaceConfig, "drifted instructions")
+	call("recorded", "owner", "local", "", "", 409)
+	write(workspaceConfig, "workspace instructions")
+	lockPath := paths.LockPath(definition)
+	lockBytes, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(lockPath, string(lockBytes)+"\n# changed lock bytes\n")
+	call("recorded", "owner", "local", "", "", 409)
+	write(lockPath, string(lockBytes))
+	write(materialized, "{")
+	call("recorded", "owner", "local", "", "", 409)
+	if err := os.Remove(materialized); err != nil {
+		t.Fatal(err)
+	}
+	call("recorded", "owner", "local", "", "", 409)
+	write(materialized, string(materializedBytes))
+	preparedInventory := filepath.Join(prepared, ".staged.json")
+	if err := os.Rename(preparedInventory, preparedInventory+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	call("recorded", "owner", "local", "", "", 409)
+	if err := os.Rename(preparedInventory+".saved", preparedInventory); err != nil {
+		t.Fatal(err)
+	}
+	modes := filepath.Dir(prepared)
+	pointer := filepath.Join(modes, "default.current")
+	pointerBytes, err := os.ReadFile(pointer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(modes, "default-g-1")
+	write(other+".lease", "")
+	if err := os.Rename(prepared, other); err != nil {
+		t.Fatal(err)
+	}
+	write(pointer, filepath.Base(other))
+	call("recorded", "owner", "local", "", "", 409)
+	if err := os.Rename(other, prepared); err != nil {
+		t.Fatal(err)
+	}
+	write(pointer, string(pointerBytes))
+	if bytes, err := os.ReadFile(capture); err != nil || string(bytes) != string(captured) {
+		t.Fatalf("refused provenance started an adapter: %v", err)
+	}
+	startedRecorded := time.Now()
+	call("recorded", "owner", "local", "", "", 200)
+	t.Logf("Claude Go-recorded launch %d ns", time.Since(startedRecorded).Nanoseconds())
+	bytes, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		Cwd, Settings string
+		PID           int
+	}
+	rows = strings.Split(strings.TrimSpace(string(bytes)), "\n")
+	if len(rows) != 3 || json.Unmarshal([]byte(rows[2]), &recorded) != nil || recorded.Cwd != workspace || recorded.Settings != filepath.Join(prepared, "plugins", "agentpack-bundle", "agentpack-settings.json") || recorded.PID <= 0 {
+		t.Fatalf("Go-prepared launch did not use the verified workspace and generation: %+v", recorded)
+	}
+	pids = append(pids, recorded.PID)
+
 	const text = "{\"text\":\"synthetic line\\nsecond line\"}"
 	prompt("new", "", "local", "", text, 401)
 	prompt("new", "owner", "", "", text, 403)

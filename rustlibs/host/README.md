@@ -393,12 +393,18 @@ The owner of a prepared local Claude ACP session can send an empty
 same-origin `POST /api/sessions/{id}/conversation/launch` with its browser
 session. The gateway takes the workspace, mode, native resume ID, and tool
 settings from the saved session. It leases the current prepared Claude
-staging generation and verifies the Claude entry in its canonical stage
-inventory before starting an adapter. Earlier generations without an inventory
-use the existing ownership and lease checks. Malformed, unsafe, or drifted
-inventories require preparation again. The Go launcher still handles generations
-with project-linked inventory entries. The verified
-Claude ABI and Node adapter cache use the same path as `claude-acp`.
+staging generation before starting an adapter. For a Go Claude-target build it
+recomputes the canonical materialization digest using the same workspace path
+passed to the adapter. The digest covers the generation path, lock, manifest,
+mode, authored workspace resources, inherited configuration and MCP staging
+inputs. A matching record requires a valid Claude stage inventory. The legacy
+path is available when the workspace is the definition root and no Go sync or
+launch record exists for the mode. Malformed, unsafe or stale records require
+preparation again.
+
+Generations built by a full sync, project-linked inventories, and manifest
+syntax outside the pinned PM decoder's coverage still use the Go launcher. The
+verified Claude ABI and Node adapter cache use the same path as `claude-acp`.
 
 The gateway performs ACP initialization and then opens a new native session
 or loads the saved one. It returns the live `agent_session_id` and reuses the
@@ -412,10 +418,19 @@ dispatch remain separate work.
 
 Set `AGENTPACK_RUST_HOST`, `AGENTPACK_RUST_DB`, and `AGENTPACK_RUST_CLAUDE` to
 run `go test ./integration -run '^TestRustGatewayClaudeLaunch$'` with a local
-Node fixture and Go-published staging generation.
+Node fixture and a generation produced by Go's `SyncForLaunchOptions`. Set
+`AGENTPACK_RUST_PM` to a candidate library with raw manifest decoding to cover
+manifest-backed preparation. The fixture also runs with an implicit mode and
+no PM pin.
 
 Five local Linux amd64 runs of that fixture before and after the inventory check
 had median cold new-session times of 22.99 and 22.56 ms, and median repeated
 launch requests of 0.51 and 0.46 ms. Resuming the saved session took 22.79 ms
 before the check and 23.53 ms with a verified two-file inventory. These request
 times include Node adapter startup where a process is started.
+
+For the provenance check, five Linux amd64 runs of the gateway fixture had
+baseline and candidate medians of 23.46 and 24.51 ms for a cold launch, 0.45
+and 0.50 ms for an idempotent request, and 23.68 and 23.41 ms for saved-session
+resume. The candidate's Go-recorded launch took a median 25.49 ms with manifest
+decoding and Node startup included.

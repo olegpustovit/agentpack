@@ -1,4 +1,5 @@
 mod plugin;
+pub(crate) mod provenance;
 
 use super::super::{digest, valid_digest, verify};
 use crate::libraries::{self, Handle};
