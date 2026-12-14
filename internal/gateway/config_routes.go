@@ -19,6 +19,9 @@ func (g *Gateway) registerConfig(mux routeRegistrar) {
 	buildID := g.options.UIBuildID
 	if buildID == "" {
 		files, _ := fs.Sub(webDist, "webdist")
+		if assets, ok := g.options.Assets.(webAssetHandler); ok {
+			files = assets.files
+		}
 		buildID = uiBuildID(files)
 	}
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
