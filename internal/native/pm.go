@@ -27,6 +27,7 @@ const (
 	pmOpResolveEdge   = 7
 	pmOpArchiveEntry  = 8
 	pmOpStageClassify = 9
+	pmOpStageSnapshot = 10
 	pmOK              = 0
 	pmUnsupported     = 1
 	pmMismatch        = 3
@@ -159,6 +160,29 @@ func StageFiles(root string) ([]string, bool) {
 		}
 	}
 	return files, true
+}
+
+// StageSnapshot returns the Go metadata fingerprint and regular-file listing
+// from one walk. An empty digest with attempted set tells the caller to use
+// the Go walk directly, since the older native listing also needs a regular tree.
+func StageSnapshot(root string) (digest string, files []string, attempted bool) {
+	if runtime.GOOS != "linux" {
+		return "", nil, false
+	}
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpStageSnapshot-1)) == 0 {
+		return "", nil, false
+	}
+	records, ok := pm.list(pmOpStageSnapshot, []byte(root))
+	if !ok || len(records) == 0 || len(records[0]) != 64 {
+		return "", nil, true
+	}
+	for _, file := range records[1:] {
+		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
+			return "", nil, true
+		}
+	}
+	return records[0], records[1:], true
 }
 
 // ClassifyStageFiles plans source handling before Go opens or renders the files.

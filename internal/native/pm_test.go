@@ -16,8 +16,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestPMCargoLibrary(t *testing.T) {
@@ -107,7 +109,11 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	if pm.info.minor != pmOpStageClassify-pmOpVerify || pm.info.caps != (1<<pmOpStageClassify)-1 {
+	lastOp := pmOpStageClassify
+	if runtime.GOOS == "linux" {
+		lastOp = pmOpStageSnapshot
+	}
+	if pm.info.minor != pmOpStageSnapshot-pmOpVerify || pm.info.caps != (1<<lastOp)-1 {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -176,6 +182,39 @@ func TestPMCargoLibrary(t *testing.T) {
 
 	if action, ok := ResolveEdge(ResolveWasQueued|ResolveWasResolved, "new", "old"); !ok || action != ResolveRepin {
 		t.Fatalf("ResolveEdge = %d, %t; want repin", action, ok)
+	}
+
+	if runtime.GOOS == "linux" {
+		t.Run("staging snapshot", func(t *testing.T) {
+			tree := t.TempDir()
+			if err := os.Mkdir(filepath.Join(tree, "a"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{"a-file", "a/nested"} {
+				file := filepath.Join(tree, filepath.FromSlash(path))
+				if err := os.WriteFile(file, []byte(path), 0o751); err != nil {
+					t.Fatal(err)
+				}
+				mtime := time.Unix(-15, 123456789)
+				if err := os.Chtimes(file, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, _, err := paths.TreeMetadata(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest, files, ok := StageSnapshot(tree)
+			if !ok || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
+				t.Fatalf("snapshot = %q, %q, %t; want digest %q and both paths", digest, files, ok, want)
+			}
+			if err := os.Symlink("a/nested", filepath.Join(tree, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if digest, _, attempted := StageSnapshot(tree); digest != "" || !attempted {
+				t.Fatal("symlink tree did not fall back")
+			}
+		})
 	}
 
 	lock.Packages[0].Commit = "123456"
@@ -254,6 +293,9 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")
+	}
+	if digest, _, _ := StageSnapshot(root); digest != "" {
+		t.Fatal("StageSnapshot succeeded without falling back")
 	}
 	if _, ok := StageFiles(root); ok {
 		t.Fatal("StageFiles succeeded without falling back")

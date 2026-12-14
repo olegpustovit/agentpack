@@ -48,13 +48,21 @@ type packageWalk struct {
 // links followed. A link or a declared path that leaves the package is skipped
 // with a warning that names it.
 func PackageFiles(sourceRoot, module string, plugin bool) ([]PackageFile, error) {
+	return packageFiles(sourceRoot, module, plugin, nil, true)
+}
+
+func packageFiles(sourceRoot, module string, plugin bool, listing []string, tryNativeListing bool) ([]PackageFile, error) {
 	root, err := filepath.EvalSymlinks(sourceRoot)
 	if err != nil {
 		return nil, err
 	}
 	walk := &packageWalk{root: root, module: module, seen: make(map[string]bool), open: make(map[string]bool)}
-	if files, ok := native.StageFiles(root); ok {
-		for _, file := range files {
+	listed := listing != nil
+	if !listed && tryNativeListing {
+		listing, listed = native.StageFiles(root)
+	}
+	if listed {
+		for _, file := range listing {
 			walk.add(filepath.Join(root, filepath.FromSlash(file)), file)
 		}
 	} else {

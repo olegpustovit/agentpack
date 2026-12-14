@@ -12,7 +12,7 @@ pub use tree::{tree_files_digest, Digest, TreeFile};
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_LINK,
     OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
-    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES,
+    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_SNAPSHOT,
 };
 use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
 use tree::TreeScratch;
@@ -22,8 +22,13 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_STAGE_CLASSIFY - OP_PM_CACHE_VERIFY) as u16;
-const PM_CAPS: u64 = (1 << OP_PM_STAGE_CLASSIFY) - 1;
+const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SNAPSHOT - OP_PM_CACHE_VERIFY) as u16;
+const PM_CAPS: u64 =
+    (1 << if cfg!(target_os = "linux") {
+        OP_PM_STAGE_SNAPSHOT
+    } else {
+        OP_PM_STAGE_CLASSIFY
+    }) - 1;
 
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
@@ -72,7 +77,7 @@ pub unsafe extern "C" fn ap_pm_call(
     nout: usize,
 ) -> i32 {
     let (need_in, need_out) = match op {
-        OP_PM_DIGEST | OP_PM_STAGE_FILES | OP_PM_RESOLVE_WAVE => (1, 1),
+        OP_PM_DIGEST | OP_PM_STAGE_FILES | OP_PM_RESOLVE_WAVE | OP_PM_STAGE_SNAPSHOT => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_RESOLVE_EDGE | OP_PM_ARCHIVE_ENTRY | OP_PM_STAGE_CLASSIFY => (2, 1),
@@ -178,6 +183,14 @@ pub unsafe extern "C" fn ap_pm_call(
         Ok(path) => Path::new(path),
         Err(_) => return ERR_FAILED,
     };
+    if op == OP_PM_STAGE_SNAPSHOT {
+        #[cfg(target_os = "linux")]
+        if let Ok(snapshot) = tree::stage_snapshot(path) {
+            unsafe { write_output(out, snapshot.into_boxed_slice()) };
+            return ERR_OK;
+        }
+        return ERR_UNSUPPORTED;
+    }
     let expected = if op == OP_PM_CACHE_VERIFY {
         let Some(expected) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;

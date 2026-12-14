@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -155,6 +156,41 @@ func TestPackagePlanKeepsModesAndMalformedFrontmatterFailSoft(t *testing.T) {
 	for _, file := range plan.Files {
 		if strings.Contains(file.RelativePath, "disabled") {
 			t.Errorf("mode-excluded item staged: %s", file.RelativePath)
+		}
+	}
+}
+
+func BenchmarkPackageTreePlan(b *testing.B) {
+	b.Run("regular", func(b *testing.B) { benchmarkPackageTreePlan(b, false) })
+	b.Run("linked", func(b *testing.B) { benchmarkPackageTreePlan(b, true) })
+}
+
+func benchmarkPackageTreePlan(b *testing.B, linked bool) {
+	source := b.TempDir()
+	for skill := range 200 {
+		dir := filepath.Join(source, "skills", fmt.Sprintf("skill-%03d", skill))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: Check\n---\nSkill body\n"), 0o644); err != nil {
+			b.Fatal(err)
+		}
+		for ref := range 9 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("ref-%d.md", ref)), []byte("Reference\n"), 0o644); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	if linked {
+		if err := os.Symlink("ref-0.md", filepath.Join(source, "skills", "skill-199", "alias.md")); err != nil {
+			b.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	roots := []HarnessRoot{{Target: harness.Codex}}
+	b.ResetTimer()
+	for range b.N {
+		if _, err := PlanPackageTree(source, "github.com/acme/demo", "", mode.ImplicitEffective(), roots, true); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

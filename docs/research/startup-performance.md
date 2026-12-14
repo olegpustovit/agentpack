@@ -1,5 +1,41 @@
 # Home-workspace startup performance
 
+## Native PM staging snapshot (2026-12-14)
+
+Linux amd64 (Core i9-12900K), five paired runs with the order reversed on
+alternate pairs. The same test binaries loaded either the baseline PM library
+from `c2041622` or the snapshot-capable library. Each package plan run used
+50 iterations and 2,000 files across 200 skills. Values are medians.
+
+| Benchmark | Before | After |
+| --- | ---: | ---: |
+| `BenchmarkPackageTreePlan/regular` | 21.540 ms | 18.561 ms |
+| `BenchmarkPackageTreePlan/linked` | 22.670 ms | 20.049 ms |
+| `BenchmarkMaterializationHome` | 0.441 ms | 0.450 ms |
+| `BenchmarkCodexSetup/warm` | 0.172 ms | 0.154 ms |
+| `BenchmarkCodexSetup/warm-packages` | 7.297 ms | 7.021 ms |
+| `BenchmarkCodexSetup/cold`, focused rerun | 19.303 ms | 15.512 ms |
+
+The linked fixture adds one contained symlink and uses the existing Go walk.
+The snapshot matches Go's metadata digest for regular files and leaves content
+hashing and publication validation in place. Warm startup reuses a generation,
+and the cold fixture has no packages. The first cold run was noisy, with medians
+of 14.456 ms before and 27.821 ms after. The focused cold rerun used 50 iterations
+per process. The Linux ARM64 reference host was unavailable.
+
+For a replay, build the test binaries with `go test -c ./internal/staging` and
+`go test -c ./internal/sync`. Alternate `AGENTPACK_LIB_PM` between absolute paths
+to the two libraries with `-test.run='^$' -test.cpu=2`. Use
+`-test.bench='^BenchmarkPackageTreePlan$' -test.benchtime=50x` for staging, and
+`-test.bench='^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -test.benchtime=20x`
+for startup.
+
+Archive extraction remains streaming. A tar metadata prepass would have to
+skip and replay the compressed payload or spool it before writing. Whether to
+skip a descendant of a link also depends on the earlier filesystem result.
+This change batches the staging snapshot and leaves those archive decisions
+on the existing streaming path.
+
 ## Native PM follow-up (2026-12-14)
 
 Five runs of 20 iterations on Linux amd64 (Core i9-12900K), using the 32 MiB

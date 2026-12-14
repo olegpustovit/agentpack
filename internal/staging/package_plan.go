@@ -59,11 +59,15 @@ type PlannedPackageFile struct {
 // rendering, and returns the files that staging would publish. Plugin support
 // files are included when plugin is true.
 func PlanPackageTree(sourceRoot, module, bareSkillName string, effective mode.Effective, roots []HarnessRoot, plugin bool) (PackageTreePlan, error) {
-	digest, _, err := paths.TreeMetadata(sourceRoot)
-	if err != nil {
-		return PackageTreePlan{}, err
+	digest, listing, attempted := native.StageSnapshot(sourceRoot)
+	if digest == "" {
+		var err error
+		digest, _, err = paths.TreeMetadata(sourceRoot)
+		if err != nil {
+			return PackageTreePlan{}, err
+		}
 	}
-	files, err := PackageFiles(sourceRoot, module, plugin)
+	files, err := packageFiles(sourceRoot, module, plugin, listing, !attempted)
 	if err != nil {
 		return PackageTreePlan{}, err
 	}
