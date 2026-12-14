@@ -196,8 +196,9 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 		t.Fatal(err)
 	}
 	type step struct {
-		If, Run, Uses string
-		Env, With     map[string]string
+		If, Run, Uses  string
+		Env, With      map[string]string
+		TimeoutMinutes int `yaml:"timeout-minutes"`
 	}
 	var workflow struct {
 		Env map[string]string
@@ -210,10 +211,13 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 			} `yaml:"workflow_dispatch"`
 		}
 		Jobs map[string]struct {
-			If             string
-			Permissions    map[string]string
-			Steps          []step
-			Strategy       struct{ Matrix map[string]any }
+			If          string
+			Permissions map[string]string
+			Steps       []step
+			Strategy    struct {
+				FailFast *bool `yaml:"fail-fast"`
+				Matrix   map[string]any
+			}
 			TimeoutMinutes int `yaml:"timeout-minutes"`
 		}
 	}
@@ -227,43 +231,60 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 		t.Fatal("native qualification dispatch must use the explicitly requested candidate tag")
 	}
 	selection := workflow.Jobs["native-selection"]
+	build := workflow.Jobs["native-build"]
 	qualify := workflow.Jobs["native-qualification"]
-	if !strings.Contains(selection.If, dispatch) || !strings.Contains(qualify.If, dispatch) {
-		t.Fatal("native qualification must share selection with release builds")
+	targets, _ := build.Strategy.Matrix["include"].([]any)
+	if build.Strategy.FailFast == nil || *build.Strategy.FailFast || len(targets) != 5 {
+		t.Fatal("all five native targets must run independently")
 	}
-	selectsExplicitly := slices.ContainsFunc(selection.Steps, func(s step) bool {
-		return strings.Contains(s.Run, `${NATIVE_RELEASE_TAG:?`) && strings.Contains(s.Run, `release-native.py select "$NATIVE_RELEASE_TAG"`)
-	})
-	if !selectsExplicitly {
+	for i, want := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"}} {
+		target, _ := targets[i].(map[string]any)
+		if target["goos"] != want[0] || target["goarch"] != want[1] {
+			t.Errorf("native target %d = %v, want %s/%s", i, target, want[0], want[1])
+		}
+	}
+	if !strings.Contains(selection.If, dispatch) || strings.Contains(qualify.If, "workflow_dispatch") {
+		t.Fatal("dispatch must select the library and qualify within the target build job")
+	}
+	if !slices.ContainsFunc(selection.Steps, func(s step) bool {
+		return strings.Contains(s.Run, "${NATIVE_RELEASE_TAG:?") && strings.Contains(s.Run, `release-native.py select "$NATIVE_RELEASE_TAG"`)
+	}) {
 		t.Fatal("native dispatch must validate a nonempty tag before native runners start")
 	}
+	smoke, setup, parity, upload := -1, -1, -1, -1
+	for i, s := range build.Steps {
+		switch {
+		case strings.Contains(s.Run, "release-native.py smoke-asset .release-assets/native-input"):
+			smoke = i
+		case strings.HasPrefix(s.Uses, "actions/setup-go@"):
+			setup = i
+		case strings.Contains(s.Run, `qualify-release-lib.sh "$NATIVE_RELEASE_TAG"`):
+			parity = i
+		case strings.HasPrefix(s.With["name"], "qualification-evidence-"):
+			upload = i
+		}
+	}
+	if smoke < 0 || setup <= smoke || parity <= setup || upload <= parity {
+		t.Fatal("target must smoke the artifact before qualifying it and uploading evidence")
+	}
+	parityStep := build.Steps[parity]
+	if !strings.Contains(parityStep.If, dispatch) || parityStep.If != build.Steps[setup].If ||
+		!strings.Contains(parityStep.If, "matrix.goarch == 'amd64' && matrix.goos != 'windows'") ||
+		!strings.Contains(parityStep.If, "needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux'") ||
+		parityStep.TimeoutMinutes != 30 || parityStep.Env["AGENTPACK_TEST_SECRETS_REQUIRE_OP6"] != "1" ||
+		!strings.Contains(parityStep.Run, `assets=(.release-assets/native-input/libap_"$LIBRARY"-`) ||
+		!strings.Contains(parityStep.Run, `"${assets[0]}"`) || !strings.Contains(parityStep.Run, "set -o pipefail") ||
+		!strings.Contains(build.Steps[upload].If, "!cancelled()") {
+		t.Fatal("dispatch must require bounded same-artifact parity and retain per-target evidence")
+	}
 	runners, _ := qualify.Strategy.Matrix["runner"].(string)
-	if !strings.Contains(runners, `'["ubuntu-24.04", "macos-26-intel"]'`) || !slices.ContainsFunc(qualify.Steps, func(s step) bool {
-		return strings.Contains(s.Run, `qualify-release-lib.sh "$NATIVE_RELEASE_TAG"`)
-	}) {
-		t.Fatal("dispatch must exercise Go qualification on Linux and Intel macOS")
-	}
-	if qualify.TimeoutMinutes != 30 ||
-		!strings.Contains(runners, "needs.native-selection.outputs.library == 'pm'") ||
-		!strings.Contains(runners, `'["ubuntu-24.04", "macos-26-intel", "windows-latest"]'`) ||
-		!strings.Contains(runners, `'["ubuntu-24.04", "windows-latest"]'`) {
-		t.Fatal("PM dispatch and tags must require bounded Windows qualification")
-	}
-	pmArtifactPath := ""
-	for _, s := range qualify.Steps {
-		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.If == "needs.native-selection.outputs.library == 'pm'" &&
-			strings.Contains(s.With["name"], "matrix.runner == 'macos-26-intel' && 'native-darwin-amd64'") &&
-			strings.Contains(s.With["name"], "matrix.runner == 'windows-latest' && 'native-windows-amd64' || 'native-linux-amd64'") {
-			pmArtifactPath = s.With["path"]
-		}
-		if strings.Contains(s.Run, "qualify-release-lib.sh") {
-			if pmArtifactPath == "" || !strings.Contains(s.Run, `"$PM_LIBRARY"`) ||
-				!strings.Contains(s.Env["PM_LIBRARY"], pmArtifactPath+"/libap_pm-darwin_amd64.dylib") ||
-				!strings.Contains(s.Env["PM_LIBRARY"], "matrix.runner == 'windows-latest' && '"+pmArtifactPath+"/libap_pm-windows_amd64.dll'") ||
-				!strings.Contains(s.Env["PM_LIBRARY"], pmArtifactPath+"/libap_pm-linux_amd64.so") {
-				t.Fatal("PM parity must run against the release library downloaded for its runner")
-			}
-		}
+	if qualify.TimeoutMinutes != 30 || !strings.Contains(runners, `'["ubuntu-24.04", "windows-latest"]'`) ||
+		!slices.ContainsFunc(qualify.Steps, func(s step) bool {
+			return strings.Contains(s.Run, `qualify-release-lib.sh "$NATIVE_RELEASE_TAG"`) &&
+				strings.Contains(s.Env["PM_LIBRARY"], ".release-assets/qualification-native/libap_pm-windows_amd64.dll") &&
+				strings.Contains(s.Env["PM_LIBRARY"], ".release-assets/qualification-native/libap_pm-linux_amd64.so")
+		}) {
+		t.Fatal("PM tags must retain bounded parity against built Linux and Windows artifacts")
 	}
 	if !slices.ContainsFunc(workflow.Jobs["native-build"].Steps, func(s step) bool {
 		return strings.Contains(s.Run, "build-release-lib.sh") &&
