@@ -2,32 +2,50 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 )
 
 // Enable capture in the same migration that declares its tables. A batch is
 // opened on the first write of a transaction, and subsequent rows reuse it.
-func installCapture(ctx context.Context, db execer, fields map[string]tableFields) error {
-	if _, err := db.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS sync_local_batch AFTER INSERT ON sync_batches
+func installCapture(ctx context.Context, conn *sql.Conn, fields map[string]tableFields) error {
+	scripts := captureScripts(fields)
+	if os.Getenv("AGENTPACK_IMPL_DB_CAPTURE") == "rust" {
+		if native, err := runNativeSchemaScripts(ctx, conn, dbInstallCapture, nil, scripts); err != nil || native {
+			return err
+		}
+	}
+	for _, script := range scripts {
+		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {
+			if script.name != "" {
+				return fmt.Errorf("install capture on %s: %w", script.name, err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// Field policy and SQLite's table metadata feed the same trigger definitions
+// on both execution paths.
+func captureScripts(fields map[string]tableFields) []schemaScript {
+	scripts := []schemaScript{{sql: []byte(`CREATE TRIGGER IF NOT EXISTS sync_local_batch AFTER INSERT ON sync_batches
 	WHEN NEW.token IS NOT NULL BEGIN
 		UPDATE sync_meta SET token=NEW.token,batch=NEW.id,
 		 hlc=max(hlc+1,CAST(unixepoch('subsec')*1000 AS INTEGER)*65536),
 		 stamp=max(hlc+1,CAST(unixepoch('subsec')*1000 AS INTEGER)*65536) WHERE id=1;
 		INSERT INTO peer_positions(origin,seq) VALUES (NEW.origin,NEW.seq)
 		 ON CONFLICT(origin) DO UPDATE SET seq=excluded.seq;
-	END;`); err != nil {
-		return err
-	}
+	END;`)}}
 	for _, table := range slices.Sorted(maps.Keys(fields)) {
 		f := fields[table]
 		for _, action := range []string{"insert", "update", "delete", "rekey"} {
 			trigger := ident("sync_capture_" + table + "_" + action)
-			if _, err := db.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+trigger); err != nil {
-				return err
-			}
+			scripts = append(scripts, schemaScript{sql: []byte("DROP TRIGGER IF EXISTS " + trigger)})
 			when := "(SELECT applying=0 FROM sync_meta WHERE id=1)"
 			event := action
 			var statements string
@@ -65,12 +83,10 @@ func installCapture(ctx context.Context, db execer, fields map[string]tableField
 				FROM sync_meta WHERE id=1 AND token IS NOT replica_batch();
 				%s
 			END`, trigger, event, ident(table), when, statements)
-			if _, err := db.ExecContext(ctx, query); err != nil {
-				return fmt.Errorf("install capture on %s: %w", table, err)
-			}
+			scripts = append(scripts, schemaScript{name: table, sql: []byte(query)})
 		}
 	}
-	return nil
+	return scripts
 }
 
 func (f tableFields) sameKeySQL() string {
