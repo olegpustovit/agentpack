@@ -144,6 +144,18 @@ func TestMCPSealedStorageAndReplication(t *testing.T) {
 	if _, err := peer.loadMCPCredential(ctx, id); err == nil {
 		t.Fatal("opened a sealed payload without a local key")
 	}
+	if _, err := peer.loadCodeMCPCredential(ctx, id); err == nil {
+		t.Fatal("Code Mode admitted a sealed credential without a local key")
+	}
+	for _, credentialID := range []string{legacyID, id} {
+		view, err := source.loadCodeMCPCredential(ctx, credentialID)
+		if err != nil || view.Account != testBrowserEmail || view.State.Status != mcpStatusConnected {
+			t.Fatalf("Code Mode metadata failed for %s: %v", credentialID, err)
+		}
+		if view.State.Token != nil || !view.State.Headers.IsZero() || !view.State.Env.IsZero() || view.Client.ClientSecret != "" {
+			t.Fatal("Code Mode authorization received secret fields")
+		}
+	}
 	var list struct{ Credentials []MCPCredentialInfo }
 	localCall(t, peerHome, http.MethodGet, "/api/mcp/credentials", nil, &list)
 	for _, want := range []struct{ id, name string }{{legacyID, "LEGACY_NAME"}, {id, "X-Test"}} {

@@ -163,6 +163,32 @@ func (g *Gateway) mcpRenewalSnapshot(row state.MCPCredential) (mcpCredential, na
 	return metadata, snapshot, err
 }
 
+// loadCodeMCPCredential checks readability for discovery and ACL decisions.
+// Credential values are only projected by the authorized bridge dispatch.
+func (g *Gateway) loadCodeMCPCredential(ctx context.Context, id string) (mcpCredential, error) {
+	row, err := g.loadMCPRow(ctx, id)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	metadata := mcpCredentialFromRow(row)
+	if !row.Sealed {
+		metadata.State.Status, err = native.LegacyMCPStatus(row.Client, row.State)
+		return metadata, err
+	}
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	err = g.withVaultReader(func(codec vaultCodec) error {
+		record := mcpSealRecord(row)
+		record.Revision = cell.Revision
+		var err error
+		metadata.State.Status, err = codec.codec.SealedMCPStatus(record, codec.key, cell.Payload, cell.Generation)
+		return err
+	})
+	return metadata, err
+}
+
 func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredential, error) {
 	row, err := g.loadMCPRow(ctx, id)
 	if err != nil {

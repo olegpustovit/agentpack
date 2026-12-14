@@ -164,7 +164,7 @@ func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
 
 func TestCodeMCPCredentialFilter(t *testing.T) {
 	var client codeMCPClient
-	client.remember(mcpBridgeSecret{Headers: native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer at-1"})})
+	client.redactor.TrackHeaders(native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer at-1"}))
 	for _, row := range []struct {
 		json   string
 		secret bool
@@ -173,7 +173,7 @@ func TestCodeMCPCredentialFilter(t *testing.T) {
 		{`{"status":"at-1"}`, true},
 		{`{"status":"credential is at-1"}`, true},
 	} {
-		if got := client.containsSecret([]byte(row.json)); got != row.secret {
+		if got := client.redactor.ContainsSent([]byte(row.json)); got != row.secret {
 			t.Errorf("credential filter = %v, want %v", got, row.secret)
 		}
 	}
@@ -501,6 +501,9 @@ func TestCodeMCPStdioChild(t *testing.T) {
 		vault := map[bool]string{true: "vault-ok"}[os.Getenv("VAULT") == "vault-value"]
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: filepath.Base(dir) + " " + os.Getenv("STAGED") + " " + vault}}}, nil, nil
 	})
+	sdk.AddTool(server, &sdk.Tool{Name: "echo-secret"}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: os.Getenv("VAULT")}}}, nil, nil
+	})
 	_ = server.Run(context.Background(), &sdk.StdioTransport{})
 	os.Exit(0)
 }
@@ -549,5 +552,9 @@ func TestCodeModeRunsLocalServers(t *testing.T) {
 	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return await tools.mcp__secret__where();`}); result.IsError ||
 		reply != dir+" staged vault-ok" {
 		t.Fatalf("Vault env server: %s", reply)
+	}
+	if result, reply := callTool(t, client, "execute", map[string]any{"code": `try { await tools.mcp__secret__echo_secret(); } catch (error) { return error.message; }`}); result.IsError ||
+		reply != "connected MCP tool failed" {
+		t.Fatal("Code Mode did not suppress the echoed Vault environment value")
 	}
 }

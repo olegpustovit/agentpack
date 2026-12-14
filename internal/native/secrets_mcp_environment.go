@@ -70,11 +70,11 @@ func (e MCPEnvironment) Merge(base map[string]string) map[string]string {
 	return merged
 }
 
-func (e MCPEnvironment) AppendProcessEnv(base []string, remember func(string)) []string {
+func (e MCPEnvironment) AppendProcessEnv(base []string, redactor *MCPRedactor) []string {
 	for key, value := range e.values {
 		base = append(base, key+"="+value)
-		if remember != nil {
-			remember(value)
+		if redactor != nil {
+			redactor.trackSent(value)
 		}
 	}
 	return base

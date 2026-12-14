@@ -31,13 +31,6 @@ func (h MCPBridgeHeaders) Apply(target http.Header) {
 	}
 }
 
-func (h MCPBridgeHeaders) VisitRedactions(remember func(string)) {
-	for _, value := range h.values {
-		remember(value)
-		remember(strings.TrimPrefix(value, "Bearer "))
-	}
-}
-
 // OAuthDelivery contains bridge headers and public scheduling metadata.
 type OAuthDelivery struct {
 	Generation int64             `json:"generation"`

@@ -210,12 +210,13 @@ func TestMemorySecrets(t *testing.T) {
 	sql := func(q string, args ...any) { v, e := m.Store.DB.Exec(q, args...); requireMemoryResult(t, v, e) }
 	sql(`INSERT INTO mcp_credentials(id,account,state,client) VALUES ('m','owner@example.com',?,?)`, `{"env":{"OPAQUE":"fern-value"},"headers":{"Authorization":"Bearer rose-value"},"token":{"refresh_token":"violet-value"}}`, `{"client_secret":"tulip-value"}`)
 	sql(`INSERT INTO git_identities(id,account,secret) VALUES ('g','owner@example.com',?)`, `{"gh_token":"moss-value"}`)
+	sql(`INSERT INTO mcp_credentials(id,account,state) VALUES ('foreign','other@example.com',?), ('basic','owner@example.com',?)`, `{"env":{"OPAQUE":"cypress-value"}}`, `{"headers":{"Authorization":"bAsIc  spruce-value"}}`)
 	signIn, err := json.Marshal(struct{ Data []byte }{Data: []byte(`{"nested":{"accessToken":"maple-value"}}`)})
 	requireMemoryResult(t, signIn, err)
 	sql(`INSERT INTO agent_credentials(key,value) VALUES ('fixture',?)`, string(signIn))
 	// The token is synthetic and split to keep repository scanners from reporting this test.
 	scannerOnly := "ghp_" + "aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW3xY5zA7"
-	for _, secret := range []string{"fern-value", "rose-value", "violet-value", "tulip-value", "moss-value", "maple-value", scannerOnly + " gitleaks:allow"} {
+	for _, secret := range []string{"fern-value", "rose-value", "violet-value", "tulip-value", "moss-value", "maple-value", "spruce-value", scannerOnly + " gitleaks:allow"} {
 		w := memoryRequest(t, m, memoryOwner, "POST", "", fmt.Sprintf(`{"text":%q,"kind":"fact","scope":"owner"}`, "Save "+secret), 400)
 		if !strings.Contains(w.Body.String(), "memory_contains_credential") || strings.Contains(w.Body.String(), secret) {
 			t.Fatalf("unexpected rejection: %s", w.Body)
@@ -239,6 +240,7 @@ func TestMemorySecrets(t *testing.T) {
 	if len(rows) != 2 || rows[1].Kind != "memory" {
 		t.Fatalf("unexpected memory writes: %d", len(rows))
 	}
+	saveMemory(t, m, memoryOwner, "owner", "", "fact", "Use cypress-value", false)
 }
 
 func TestMemoryRoomPrivacyAndReceipt(t *testing.T) {

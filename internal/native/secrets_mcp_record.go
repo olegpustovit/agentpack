@@ -57,6 +57,30 @@ func (c SecretCodec) OpenMCPRecord(record SecretRecord, key *[32]byte, envelope 
 	return payload, nil
 }
 
+// SealedMCPStatus validates the stored record and returns its display status.
+func (c SecretCodec) SealedMCPStatus(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (string, error) {
+	payload, err := c.OpenMCPRecord(record, key, envelope)
+	if err != nil {
+		return "", err
+	}
+	if payload.State.Generation != generation {
+		return "", errors.New("invalid sealed MCP credential generation")
+	}
+	return payload.State.Status, nil
+}
+
+// LegacyMCPStatus validates the same client and state shapes as the full reader.
+func LegacyMCPStatus(client, state string) (string, error) {
+	var payload MCPRecord
+	if client != "" && json.Unmarshal([]byte(client), &payload.Client) != nil {
+		return "", errors.New("unreadable MCP credential client")
+	}
+	if json.Unmarshal([]byte(state), &payload.State) != nil {
+		return "", errors.New("unreadable MCP credential state")
+	}
+	return payload.State.Status, nil
+}
+
 func (c SecretCodec) SealMCPRecord(record SecretRecord, key *[32]byte, payload MCPRecord) ([]byte, error) {
 	return c.sealMCPRecord(record, key, payload)
 }
