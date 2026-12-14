@@ -30,7 +30,7 @@ help:
 	@echo "  test            run the full Go test suite"
 	@echo "  race            run tests with the race detector"
 	@echo "  ci              fmt-check + vet + test + race + build + deadcode"
-	@echo "  release-check   validate and snapshot-build GoReleaser artifacts"
+	@echo "  release-check   build and verify a snapshot (requires five pinned PM assets)"
 	@echo "  db-qualification  compare native and Go state backends"
 	@echo "  hooks           install tracked git hooks"
 	@echo ""
@@ -80,6 +80,7 @@ deadcode:
 ci: fmt-check lint test race build deadcode
 
 release-check:
+	@test -f "$${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}/release-manifest.json" || { echo 'Missing pinned PM assets. See the Local release snapshot section of docs/src/getting-started/installation.md.' >&2; exit 1; }
 	$(GORELEASER) check
 	$(GORELEASER) release --snapshot --clean --skip=publish
 	AGENTPACK_RELEASE_DIST="$(CURDIR)/dist" $(GO) test ./integration -run '^TestRelease(BinaryDependencies|UISourceMaps)$$'

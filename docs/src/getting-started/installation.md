@@ -96,7 +96,22 @@ Run `make ui-stage` before building: without it the gateway serves a placeholder
 
 This installs `agentpack` under `GOBIN` (or the default Go bin directory); make sure that directory is on your `PATH`. The repo's `Makefile` also offers `make install`, which builds a stripped binary and copies it to `~/.local/bin` (override with `make install INSTALL_DIR=/usr/local/bin`).
 
-On Windows, run the source build in Git Bash. `make release-check` builds and verifies the five-target release snapshot locally.
+On Windows, run the source build in Git Bash.
+
+## Local release snapshot
+
+The product snapshot packages a pinned PM library from each of the five targets. To reuse an independent PM release, run these commands from the repository root with GitHub CLI, GoReleaser, Go, Python 3.12 or newer, and Bun available.
+
+```sh
+assets=.release-assets/pm-input
+gh release download "lib/pm/v$(cat scripts/release-pm-version)" \
+  --pattern 'libap_pm-*' --pattern release-manifest.json --dir "$assets"
+make release-check
+```
+
+To check unpublished PM changes, run `scripts/build-release-pm.sh GOOS GOARCH OUTPUT` on each target using the toolchain pinned in `rustlibs/rust-toolchain.toml`. Use `linux amd64`, `linux arm64`, `darwin amd64`, `darwin arm64`, and `windows amd64`. Linux requires `cargo-zigbuild` and Zig for the glibc 2.17 build. Collect the five resulting files in one directory and run `python3 scripts/release-pm.py pin OUTPUT` there by passing that directory as `OUTPUT`. Run `AGENTPACK_RELEASE_PM_ASSETS=OUTPUT make release-check` with the same directory.
+
+To build the UI alone, run `make ui-build` and then `bun ui/scripts/bundle.ts ui/dist OUTPUT`. The command prints `ui/<hash>`. A gateway can use that directory through `AGENTPACK_UI`. For an adjacent install, copy the complete bundle into `ui/<hash>` alongside the executable, then atomically replace `ui.current` with the hash and a newline.
 
 ## Verify
 

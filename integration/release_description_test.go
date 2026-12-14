@@ -89,16 +89,27 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	}
 	for job, dependencies := range map[string][]string{
 		"codex-windows": nil,
-		"goreleaser":    nil,
+		"pm-pin":        {"pm-build"},
+		"goreleaser":    {"pm-pin"},
 		"smoke":         {"goreleaser"},
 		"macos-dmg":     {"goreleaser"},
 		"publish":       {"smoke", "codex-windows", "macos-dmg"},
 	} {
 		config, ok := workflow.Jobs[job]
-		if !ok || !slices.Equal(config.Needs, dependencies) || strings.Contains(config.If, "always()") {
+		if !ok || !slices.Equal(config.Needs, dependencies) || (job != "goreleaser" && strings.Contains(config.If, "always()")) {
 			t.Errorf("%s must run with successful dependencies %v, got %+v", job, dependencies, config)
 		}
 	}
+	gate := workflow.Jobs["goreleaser"].If
+	for _, required := range []string{
+		"github.event_name == 'pull_request' && needs.pm-pin.result == 'success'",
+		"startsWith(github.ref, 'refs/tags/v') && needs.pm-pin.result == 'skipped'",
+	} {
+		if !strings.Contains(gate, required) {
+			t.Errorf("GoReleaser dependency gate must include %q", required)
+		}
+	}
+
 }
 
 func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {
