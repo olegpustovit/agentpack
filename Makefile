@@ -11,7 +11,7 @@ VERSION := $(shell sh scripts/build-version.sh)
 
 .PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release public-smoke
 
-.PHONY: deadcode
+.PHONY: deadcode db-qualification
 
 .DEFAULT_GOAL := help
 
@@ -31,6 +31,7 @@ help:
 	@echo "  race            run tests with the race detector"
 	@echo "  ci              fmt-check + vet + test + race + build + deadcode"
 	@echo "  release-check   validate and snapshot-build GoReleaser artifacts"
+	@echo "  db-qualification  compare native and Go state backends"
 	@echo "  hooks           install tracked git hooks"
 	@echo ""
 	@echo "Gateway UI (Bun; not part of build, test or ci):"
@@ -189,6 +190,9 @@ _ship:
 	git tag -a "v$$v" -m "v$$v"; \
 	git push --atomic origin "$(RELEASE_BRANCH)" "v$$v"; \
 	echo "Pushed v$$v — GoReleaser CI will publish binaries, checksums, the Homebrew cask, and the GitHub release."
+
+db-qualification:
+	GO="$(GO)" ./scripts/check-db-backends.sh
 
 # Shared libraries. Off the ci path: host tests stay green when the dylibs are absent.
 libs:
