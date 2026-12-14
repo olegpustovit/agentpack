@@ -760,32 +760,55 @@ func (r *Replicator) applyEvent(ctx context.Context, tx *sql.Tx, version int64, 
 			return journaled, reason, err
 		}
 	}
-	var clock fieldStamp
-	err := tx.QueryRowContext(ctx, "SELECT hlc,node,version,deleted FROM event_clock WHERE pk=?", c.PK).Scan(&clock.hlc, &clock.node, &clock.version, &clock.deleted)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log
-		WHERE "table"='conversation_events' AND pk=? AND op IN ('delete','seed_delete') ORDER BY hlc DESC,node DESC LIMIT 1`, c.PK).Scan(&clock.hlc, &clock.node)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, "", err
-	}
+	changed, err := r.writeEvent(ctx, tx, version, c)
+	return changed, "", err
+}
+
+// A collected clock still has its immutable delete in the relay log. A prune
+// with a verified archive proof can consume the live row regardless of HLC.
+const eventApplyDecision = `SELECT coalesce(
+    (SELECT (hlc,node)<(?2,?3) OR (hlc,node)=(?2,?3) AND version=?4 FROM event_clock WHERE pk=?1),
+    (SELECT (hlc,node)<(?2,?3) OR (hlc,node)=(?2,?3) AND ?4=0 FROM sync_log
+     WHERE "table"='conversation_events' AND pk=?1 AND op IN ('delete','seed_delete') ORDER BY hlc DESC,node DESC LIMIT 1),
+    (0,'')<(?2,?3) OR (0,'')=(?2,?3) AND ?4=0) OR ?5`
+
+const eventApplyDelete = "DELETE FROM conversation_events WHERE session_id=? AND seq=?"
+const eventApplyPut = `INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)
+    ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body`
+const eventApplyClock = `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
+    version=excluded.version,visibility=0,deleted=excluded.deleted`
+
+func (r *Replicator) writeEvent(ctx context.Context, tx *sql.Tx, version int64, c receivedChange) (bool, error) {
 	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
-	if c.Op != "prune" && !clock.accepts(c.ColVersion, c.Node, version) {
-		return false, "", nil
+	decision := []any{c.PK, c.ColVersion, c.Node, version, c.Op == "prune"}
+	clock := []any{c.PK, c.ColVersion, c.Node, c.SiteID, version, deleted}
+	query, body := eventApplyDelete, c.keys
+	if !deleted {
+		query, body = eventApplyPut, []any{c.keys[0], c.keys[1], c.value}
 	}
-	if deleted {
-		_, err = tx.ExecContext(ctx, "DELETE FROM conversation_events WHERE session_id=? AND seq=?", c.keys...)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)
-		ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body`, c.keys[0], c.keys[1], c.value)
+	driver, native := r.s.DB.Driver().(dbConnector)
+	if native && driver.lib.eventApply && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, len(decision)+len(body)+len(clock))
+		args = append(args, decision...)
+		args = append(args, body...)
+		args = append(args, clock...)
+		result, err := tx.ExecContext(withDBOp(ctx, dbApplyEvent), query, args...)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		return count != 0, err
 	}
-	if err != nil {
-		return false, "", err
+	var accepted bool
+	if err := tx.QueryRowContext(ctx, eventApplyDecision, decision...).Scan(&accepted); err != nil || !accepted {
+		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO event_clock(pk,hlc,node,origin,version,deleted) VALUES (?,?,?,?,?,?)
-	ON CONFLICT(pk) DO UPDATE SET hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,
-	version=excluded.version,visibility=0,deleted=excluded.deleted`, c.PK, c.ColVersion, c.Node, c.SiteID, version, deleted)
-	return true, "", err
+	if _, err := tx.ExecContext(ctx, query, body...); err != nil {
+		return false, err
+	}
+	_, err := tx.ExecContext(ctx, eventApplyClock, clock...)
+	return true, err
 }
 
 // A deferred batch has already passed the change watcher. Publish another

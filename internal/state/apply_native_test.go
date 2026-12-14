@@ -233,3 +233,74 @@ func TestCompleteReplayVisibilityRollback(t *testing.T) {
 	}
 	check(0, 2, 2, 2)
 }
+
+func TestConversationEventApplyArbitrationAndRollback(t *testing.T) {
+	ctx := t.Context()
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		ctx = context.WithValue(ctx, dbApplyKey{}, true)
+		if os.Getenv("AGENTPACK_IMPL_DB") != "go" && os.Getenv("AGENTPACK_LIB_DB") != "" {
+			if lib := stateDBLibrary(); lib == nil || !lib.eventApply {
+				t.Fatal("qualification library lacks native event apply")
+			}
+		}
+	}
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pk := []byte("[\"session\",1]")
+	executeSQL(t, s, "INSERT INTO sessions(id,node_id) VALUES ('session','owner')")
+	site, err := s.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(op, node, text string, hlc, version int64) (bool, error) {
+		t.Helper()
+		c := receivedChange{Change: Change{Table: "conversation_events", PK: pk, SiteID: site, Node: node, ColVersion: hlc, Op: op}, keys: []any{"session", int64(1)}, value: text}
+		var changed bool
+		err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, archiveApplyModeSQL, 1); err != nil {
+				return err
+			}
+			var err error
+			changed, err = s.Replicator().writeEvent(ctx, tx, version, c)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, archiveApplyModeSQL, 0)
+			return err
+		})
+		return changed, err
+	}
+	test := func(op, node, text string, hlc, version int64, want bool) {
+		t.Helper()
+		if got, err := apply(op, node, text, hlc, version); err != nil || got != want {
+			t.Fatalf("%s %d/%s batch %d: changed=%t want=%t: %v", op, hlc, node, version, got, want, err)
+		}
+	}
+	test("insert", "b", "first", 10, 1, true)
+	test("insert", "a", "earlier node", 10, 2, false)
+	test("insert", "b", "same clock different batch", 10, 2, false)
+	test("insert", "b", "same batch replacement", 10, 1, true)
+	test("insert", "c", "later node", 10, 2, true)
+	test("delete", "a", "", 11, 3, true)
+	var tombstoneBatch int64
+	if err := s.DB.QueryRow("INSERT INTO sync_batches(origin,seq) VALUES (zeroblob(16),1) RETURNING id").Scan(&tombstoneBatch); err != nil {
+		t.Fatal(err)
+	}
+	executeSQL(t, s, "INSERT INTO sync_log(batch,\"table\",pk,\"column\",hlc,node,op) VALUES (?,'conversation_events',?,'-1',11,'a','delete')", tombstoneBatch, pk)
+	executeSQL(t, s, "DELETE FROM event_clock WHERE pk=?", pk)
+	test("insert", "z", "older than collected delete", 10, 4, false)
+	test("insert", "b", "resurrected by later node", 11, 4, true)
+	test("prune", "a", "", 1, 5, true)
+	executeSQL(t, s, "CREATE TRIGGER reject_event_clock BEFORE UPDATE ON event_clock BEGIN SELECT RAISE(ABORT,'clock write fault'); END")
+	if _, err := apply("insert", "a", "must roll back", 20, 6); err == nil || !strings.Contains(err.Error(), "clock write fault") {
+		t.Fatalf("expected injected failure: %v", err)
+	}
+	var count, version int
+	var deleted bool
+	if err := s.Reader.QueryRow("SELECT (SELECT count(*) FROM conversation_events),version,deleted FROM event_clock WHERE pk=?", pk).Scan(&count, &version, &deleted); err != nil || count != 0 || version != 5 || !deleted {
+		t.Fatalf("after rollback: bodies=%d version=%d deleted=%t: %v", count, version, deleted, err)
+	}
+}
