@@ -20,6 +20,27 @@ pub(super) struct BrowserSession {
     expires: i64,
 }
 
+pub(super) fn request_session(
+    db: &mut Handle,
+    request: &Request,
+    lifecycle: Option<&lifecycle::Lifecycle>,
+    same_origin: bool,
+    update: bool,
+) -> Result<Option<[u8; 33]>, Failure> {
+    if lifecycle.is_some_and(|gateway| gateway.trusted_bearer(request, same_origin)) {
+        return Ok(None);
+    }
+    if !browser_auth::claimed(db)? {
+        return Err((403, "unclaimed"));
+    }
+    if update && !same_origin {
+        return Err((403, "origin required"));
+    }
+    let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
+    browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
+    Ok(Some(hash))
+}
+
 pub(super) fn cookie_hash(request: &Request) -> Option<[u8; 33]> {
     cookie(request).map(|token| token_hash(token.as_bytes()))
 }

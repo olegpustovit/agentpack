@@ -98,22 +98,23 @@ impl Route {
             })
             .flat_map(|pair| url::form_urlencoded::parse(pair.as_bytes()).into_owned())
             .collect::<Vec<_>>();
-        let result = caller(db, request, lifecycle, same_origin, update).and_then(|hash| {
-            let hash = hash.as_ref();
-            match (self, request.method()) {
-                (Self::List, Method::Post) => write::save(db, request, hash, None).map(Some),
-                (Self::Thread(id), Method::Patch) => {
-                    write::save(db, request, hash, Some(&id)).map(Some)
+        let result = browser_auth::request_session(db, request, lifecycle, same_origin, update)
+            .and_then(|hash| {
+                let hash = hash.as_ref();
+                match (self, request.method()) {
+                    (Self::List, Method::Post) => write::save(db, request, hash, None).map(Some),
+                    (Self::Thread(id), Method::Patch) => {
+                        write::save(db, request, hash, Some(&id)).map(Some)
+                    }
+                    (Self::Thread(id), Method::Delete) => {
+                        write::stop(db, request, hash, &id, true).map(|()| None)
+                    }
+                    (Self::Stop(id), Method::Post) => {
+                        write::stop(db, request, hash, &id, false).map(|()| None)
+                    }
+                    (route, _) => route.read(db, hash, &query).map(Some),
                 }
-                (Self::Thread(id), Method::Delete) => {
-                    write::stop(db, request, hash, &id, true).map(|()| None)
-                }
-                (Self::Stop(id), Method::Post) => {
-                    write::stop(db, request, hash, &id, false).map(|()| None)
-                }
-                (route, _) => route.read(db, hash, &query).map(Some),
-            }
-        });
+            });
         match result {
             Ok(Some(body)) => json_response(request, &query, body, update),
             Ok(None) => Response::from_data(Vec::new()).with_status_code(204),
@@ -171,27 +172,6 @@ fn crew_error(failure: Failure) -> Reply {
         "Content-Type",
         "application/json",
     )
-}
-
-fn caller(
-    db: &mut Handle,
-    request: &Request,
-    lifecycle: Option<&lifecycle::Lifecycle>,
-    same_origin: bool,
-    update: bool,
-) -> Result<Option<[u8; 33]>, Failure> {
-    if lifecycle.is_some_and(|gateway| gateway.trusted_bearer(request, same_origin)) {
-        return Ok(None);
-    }
-    if !browser_auth::claimed(db)? {
-        return Err((403, "unclaimed"));
-    }
-    if update && !same_origin {
-        return Err((403, "origin required"));
-    }
-    let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
-    browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
-    Ok(Some(hash))
 }
 
 // Revalidate authority in the same snapshot as the protected rows.

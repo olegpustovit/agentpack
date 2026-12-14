@@ -269,6 +269,7 @@ fn forwarded(request: &Request) -> bool {
 
 pub(super) struct LocalAccount {
     pub(super) owner: bool,
+    pub(super) email: String,
     pub(super) incarnation: String,
 }
 
@@ -277,15 +278,16 @@ pub(super) fn local_account(db: &mut Handle) -> Result<Option<LocalAccount>, Fai
     bound_rows(
         db,
         DB_PREPARE,
-        b"SELECT u.role='owner',u.incarnation FROM local_node n
+        b"SELECT u.role='owner',u.email,u.incarnation FROM local_node n
         JOIN users u ON u.disabled=0 AND ((n.account_email<>'' AND u.email=n.account_email)
             OR (n.account_email='' AND u.role='owner'))
         WHERE n.id=1 ORDER BY u.created_at,u.email LIMIT 1",
         &[],
-        2,
+        3,
         |row| {
             account = Some(LocalAccount {
                 owner: sqlite_bool(row)?,
+                email: db_string(row)?,
                 incarnation: db_string(row)?,
             });
             Ok(())

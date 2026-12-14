@@ -13,6 +13,7 @@ pub(crate) mod service;
 #[path = "agent_defaults/scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
+mod worker_cancel;
 
 use super::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -157,12 +158,18 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                     Ok(false) => error(403, "unclaimed"),
                     Err((status, message)) => error(status, message),
                 },
-                path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
-                    &mut db,
-                    &mut request,
-                    lifecycle.as_ref(),
-                    same_origin,
-                ),
+                path if let Some(route) = crew_threads::Route::parse(path) => {
+                    route.respond(&mut db, &mut request, lifecycle.as_ref(), same_origin)
+                }
+                path if let Some(route) = worker_cancel::Route::parse(path) => route
+                    .respond(
+                        &mut db,
+                        &mut request,
+                        lifecycle.as_ref(),
+                        same_origin,
+                        &home,
+                    )
+                    .unwrap_or_else(|(status, message)| error(status, message)),
                 path if is_ui_path(path) => ui::respond(&request, &build, &host),
                 _ => route(
                     &mut request,

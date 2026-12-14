@@ -276,7 +276,7 @@ pub(super) struct SessionRow {
     pub(super) node_id: String,
     reachable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ended_at: Option<String>,
+    pub(super) ended_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     closed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -340,15 +340,24 @@ pub(super) struct SessionRow {
 
 impl SessionRow {
     pub(super) fn readable(&self, viewer: &BrowserSession) -> bool {
+        self.readable_by(&viewer.email, &viewer.incarnation)
+    }
+
+    pub(super) fn readable_by(&self, email: &str, incarnation: &str) -> bool {
         if !self.account_private && self.crew_link.is_none() {
             return true;
         }
         self.started_by.as_ref().is_some_and(|actor| {
-            (actor.account || matches!(actor.kind.as_str(), "browser" | "mcp"))
-                && !actor.user.is_empty()
-                && !actor.incarnation.is_empty()
-                && actor.user == viewer.email
-                && actor.incarnation == viewer.incarnation
+            !actor.incarnation.is_empty() && actor.same_account(email, incarnation)
+        })
+    }
+
+    pub(super) fn writable_by_account(&self, email: &str, incarnation: &str, local: bool) -> bool {
+        self.started_by.as_ref().is_some_and(|owner| {
+            if local || owner.account || !owner.incarnation.is_empty() {
+                return owner.same_account(email, incarnation);
+            }
+            owner.kind != "peer" && !owner.user.is_empty() && owner.user == email
         })
     }
 }
@@ -378,6 +387,15 @@ struct Owner {
     stable_node_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     agent: String,
+}
+
+impl Owner {
+    fn same_account(&self, email: &str, incarnation: &str) -> bool {
+        (self.account || matches!(self.kind.as_str(), "browser" | "mcp"))
+            && !self.user.is_empty()
+            && self.user == email
+            && (self.incarnation.is_empty() || self.incarnation == incarnation)
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
