@@ -510,6 +510,8 @@ if __name__ == "__main__":
             stage(Path(root), Path(output))
         case ["smoke", root, target]:
             smoke(Path(root), target)
+        case ["packaged-pm", root, target]:
+            print(verified_library(Path(root), target).resolve().as_posix())
         case ["smoke-external-ui", root, target]:
             smoke_external_ui(Path(root), target)
         case ["extract" | "archive" as mode, dist, output, target]:

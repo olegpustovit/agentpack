@@ -533,6 +533,18 @@ jobs:
         env:
           AGENTPACK_TEST_PACKAGED_PM: ${{ github.workspace }}/smoke
         run: go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+      - name: Require parity on the packaged PM pin
+        env:
+          AGENTPACK_TEST_PACKAGED_PM: smoke
+        run: |
+          library=$(python3 scripts/release-native.py packaged-pm smoke ${{ matrix.goos }}/${{ matrix.goarch }})
+          ./scripts/qualify-release-lib.sh "lib/pm/v$(cat scripts/release-pm-version)" smoke/pm-qualification "$library"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('smoke/pm-qualification/context.txt') != '' }}
+        with:
+          name: packaged-pm-evidence-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: smoke/pm-qualification/
+          if-no-files-found: error
       - name: Compare packaged PM with the Go fallback
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'

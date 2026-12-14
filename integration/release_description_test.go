@@ -421,6 +421,17 @@ func TestReleaseQualifiesInstalledPinsOnProductSmokeMatrix(t *testing.T) {
 	for _, target := range smoke.Strategy.Matrix.Include {
 		targets = append(targets, target["goos"]+"/"+target["goarch"])
 	}
+	archivePM := slices.IndexFunc(smoke.Steps, func(s step) bool {
+		return strings.Contains(s.Run, "release-native.py archive dist smoke")
+	})
+	packagedPM := slices.IndexFunc(smoke.Steps, func(s step) bool {
+		return s.If == "" && s.Env["AGENTPACK_TEST_PACKAGED_PM"] == "smoke" &&
+			strings.Contains(s.Run, "release-native.py packaged-pm smoke") &&
+			strings.Contains(s.Run, `qualify-release-lib.sh "lib/pm/v$(cat scripts/release-pm-version)" smoke/pm-qualification "$library"`)
+	})
+	if archivePM < 0 || packagedPM <= archivePM {
+		t.Fatal("all smoke targets must qualify the verified packaged PM library")
+	}
 	if !slices.Equal(targets, []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}) ||
 		!slices.ContainsFunc(smoke.Steps, func(s step) bool {
 			return s.If == approved && s.Env["INSTALLED_NATIVE_TAG"] == "${{ needs.goreleaser.outputs.installed_native_tag }}" &&

@@ -22,7 +22,7 @@ host_os=$(go env GOHOSTOS)
 printf '%s
 ' "$selection" "revision=$(git rev-parse HEAD)" "target=$host_os/$(go env GOHOSTARCH)" | tee "$reports/context.txt"
 
-if [[ $library == pm && $host_os != windows || -z $built_library ]]; then
+if [[ $library == pm && $host_os != windows && ${AGENTPACK_TEST_PACKAGED_PM:-} == '' || -z $built_library ]]; then
     cargo_path=$(cd rustlibs && rustup which cargo)
     export PATH="$(dirname "$cargo_path"):$PATH"
     (cd rustlibs && cargo fetch --locked)
@@ -57,7 +57,7 @@ case "$library" in
             built_library=$(cygpath -am "$built_library")
             linked_tests+=(TestMarketplaceWindowsReparseFallback)
         fi
-        if [[ $host_os != windows ]]; then
+        if [[ $host_os != windows && ${AGENTPACK_TEST_PACKAGED_PM:-} == '' ]]; then
             require_tests pm-abi ./internal/native TestPMCargoLibrary
             require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
         fi
