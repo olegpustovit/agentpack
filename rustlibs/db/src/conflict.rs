@@ -69,6 +69,30 @@ pub unsafe extern "C" fn ap_db_field_conflict(input: *const FieldConflict) -> i3
     }
 }
 
+// Facts use flags 1=matching owner, 2=recorded owner is empty, 4=session insert.
+// 0 = reject, 1 = allow, 2 = defer for a handoff, 3 = look up historical proof.
+#[no_mangle]
+pub extern "C" fn ap_db_session_owner(
+    flags: u32,
+    owner_hlc: i64,
+    seen_owner_hlc: i64,
+    change_hlc: i64,
+) -> i32 {
+    if flags & !7 != 0 {
+        return -1;
+    }
+    if flags & 1 != 0 || flags & 6 == 6 {
+        return 1;
+    }
+    if seen_owner_hlc > owner_hlc {
+        return 2;
+    }
+    if seen_owner_hlc > 0 && seen_owner_hlc < owner_hlc && change_hlc <= owner_hlc {
+        return 3;
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

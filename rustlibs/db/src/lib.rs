@@ -13,6 +13,7 @@
 //! Capability bit 3 adds migration ranges (op 32) on the current transaction.
 //! Capability bit 4 adds capture installation (op 33) on the current transaction.
 //! Capability bit 5 adds the field conflict decision exported as ap_db_field_conflict.
+//! Capability bit 6 adds the owner handoff decision exported as ap_db_session_owner.
 //! Handles are used serially except for the atomic cancellation flag.
 
 mod conflict;
@@ -173,7 +174,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b11_1111;
+    (*out).caps = 0b111_1111;
     ERR_OK
 }
 

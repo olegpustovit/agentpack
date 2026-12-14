@@ -40,6 +40,7 @@ type Store struct {
 	replicator          *Replicator
 	replicationReads    *sql.DB
 	nativeFieldConflict func(*dbFieldConflict) int32
+	nativeSessionOwner  func(uint32, int64, int64, int64) int32
 }
 
 func Open(home string) (*Store, error) {
@@ -120,6 +121,7 @@ func Open(home string) (*Store, error) {
 	store := &Store{DB: writer, Reader: reader, home: home, fields: fields, replicationReads: replicationReads}
 	if lib != nil {
 		store.nativeFieldConflict = lib.fieldConflict
+		store.nativeSessionOwner = lib.sessionOwner
 	}
 	store.replicator = newReplicator(store)
 	if err := store.catchUpServed(context.Background()); err != nil {

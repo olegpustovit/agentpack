@@ -58,6 +58,7 @@ type dbABI struct {
 }
 
 type dbLibrary struct {
+	sessionOwner                                           func(uint32, int64, int64, int64) int32
 	fieldConflict                                          func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall bool
 	open                                                   func(*uintptr) int32
@@ -125,6 +126,10 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.migrationRange = info.caps&8 != 0
 	lib.captureInstall = info.caps&16 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
+		unload()
+		return nil
+	}
+	if info.caps&64 != 0 && !bind(prefix+"session_owner", &lib.sessionOwner) {
 		unload()
 		return nil
 	}

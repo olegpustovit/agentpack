@@ -1,8 +1,10 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -53,6 +55,109 @@ func TestNativeFieldConflictMatchesGo(t *testing.T) {
 	}
 }
 
+func TestHistoricalOwnerProofAfterHandoff(t *testing.T) {
+	stores := originStores(t, "old", "new")
+	checkHistoricalOwnerProof(t, stores[0], stores[1])
+}
+
+func checkHistoricalOwnerProof(t *testing.T, sender, receiver *Store) {
+	t.Helper()
+	ctx := t.Context()
+	site, err := sender.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executeSQL(t, sender, "INSERT INTO sessions(id,node_id) VALUES ('chat','old')")
+	executeSQL(t, sender, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,'earlier event')")
+	executeSQL(t, sender, "INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',2,'missing proof')")
+	executeSQL(t, sender, "UPDATE sessions SET node_id='new' WHERE id='chat'")
+	deliver := func(seq int64, removeProof bool) []RejectedChange {
+		t.Helper()
+		var wire bytes.Buffer
+		if err := sender.Replicator().WriteLogBatch(ctx, site, seq, &wire); err != nil {
+			t.Fatal(err)
+		}
+		var changes []Change
+		if err := json.Unmarshal(wire.Bytes(), &changes); err != nil {
+			t.Fatal(err)
+		}
+		if removeProof {
+			if len(changes) != 1 || changes[0].OwnerHLC <= 1 {
+				t.Fatalf("unexpected historical proof fixture: %#v", changes)
+			}
+			// The old owner claims a generation that the receiver never observed.
+			changes[0].OwnerHLC--
+		}
+		rejected, err := receiver.Replicator().ApplyLog(ctx, changes, site, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rejected
+	}
+	for _, seq := range []int64{1, 4, 2} {
+		if rejected := deliver(seq, false); len(rejected) != 0 {
+			t.Fatalf("batch %d: rejected=%v", seq, rejected)
+		}
+	}
+	rejected := deliver(3, true)
+	if len(rejected) != 1 || rejected[0].Reason != "owned field conflicts with the session owner" {
+		t.Fatalf("missing historical proof: rejected=%v", rejected)
+	}
+	var owner, body string
+	var count int
+	if err := receiver.Reader.QueryRow("SELECT node_id,(SELECT body FROM conversation_events WHERE session_id='chat' AND seq=1),(SELECT count(*) FROM conversation_events WHERE session_id='chat') FROM sessions WHERE id='chat'").Scan(&owner, &body, &count); err != nil || owner != "new" || body != "earlier event" || count != 1 {
+		t.Fatalf("owner=%q body=%q events=%d err=%v", owner, body, count, err)
+	}
+	next, err := receiver.Replicator().Position(ctx, site)
+	if err != nil || next != 4 {
+		t.Fatalf("late delivery changed cursor: %d %v", next, err)
+	}
+	// An already-existing receiver can write immediately after it becomes owner.
+	executeSQL(t, receiver, "UPDATE sessions SET state='started' WHERE id='chat'")
+	receiverSite, err := receiver.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rejected := pullLog(t, receiver, sender, receiverSite); len(rejected) != 0 {
+		t.Fatalf("new owner rejections: %v", rejected)
+	}
+	var state string
+	if err := sender.Reader.QueryRow("SELECT state FROM sessions WHERE id='chat'").Scan(&state); err != nil || state != "started" {
+		t.Fatalf("new owner state=%q err=%v", state, err)
+	}
+
+}
+
+func TestNativeSessionOwnerMatchesGo(t *testing.T) {
+	lib := requireNativeFieldConflict(t)
+	if lib.sessionOwner == nil {
+		if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" && os.Getenv("AGENTPACK_LIB_DB") != "" {
+			t.Fatal("requested native library lacks session owner arbitration")
+		}
+		t.Skip("native session owner arbitration unavailable")
+	}
+	for _, c := range []struct {
+		flags              uint32
+		owner, seen, write int64
+		want               sessionOwnerDecision
+	}{
+		{sessionOwnerMatches, 7, 9, 10, sessionOwnerAllowed},
+		{sessionOwnerMissing | sessionOwnerInsert, 0, 7, 9, sessionOwnerAllowed},
+		{sessionOwnerMissing, 0, 7, 9, sessionOwnerPending},
+		{sessionOwnerInsert, 8, 7, 7, sessionOwnerNeedsProof},
+		{0, 8, 7, 8, sessionOwnerNeedsProof},
+		{0, 8, 7, 9, sessionOwnerRejected},
+		{0, 8, 0, 7, sessionOwnerRejected},
+		{0, 8, 8, 8, sessionOwnerRejected},
+	} {
+		goDecision := decideSessionOwner(c.flags, c.owner, c.seen, c.write)
+		native := sessionOwnerDecision(lib.sessionOwner(c.flags, c.owner, c.seen, c.write))
+		if goDecision != c.want || native != c.want {
+			t.Errorf("facts %+v: Go=%d native=%d", c, goDecision, native)
+		}
+	}
+}
+
 func TestMixedBackendConflictResolution(t *testing.T) {
 	requireNativeFieldConflict(t)
 	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
@@ -84,6 +189,24 @@ func TestMixedBackendConflictResolution(t *testing.T) {
 			})
 			t.Run("ownership and delayed handoff", func(t *testing.T) {
 				checkOriginOwnership(t, withBackend(t, order.first, "a"), withBackend(t, order.second, "b"), withBackend(t, order.first, "c"))
+			})
+			t.Run("historical proof after handoff", func(t *testing.T) {
+				sender, receiver := withBackend(t, order.first, "old"), withBackend(t, order.second, "new")
+				for _, peer := range []*Store{sender, receiver} {
+					if resolve := peer.nativeSessionOwner; resolve != nil {
+						calls := 0
+						peer.nativeSessionOwner = func(flags uint32, owner, seen, change int64) int32 {
+							calls++
+							return resolve(flags, owner, seen, change)
+						}
+						t.Cleanup(func() {
+							if calls == 0 {
+								t.Error("receiver never called native owner arbitration")
+							}
+						})
+					}
+				}
+				checkHistoricalOwnerProof(t, sender, receiver)
 			})
 			t.Run("retained delete defeats stale origin", func(t *testing.T) {
 				a, b := withBackend(t, order.first, "a"), withBackend(t, order.second, "b")

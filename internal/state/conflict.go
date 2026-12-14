@@ -63,3 +63,53 @@ func (r *Replicator) resolveFieldConflict(ctx context.Context, current, row, inc
 	}
 	return result, nil
 }
+
+type sessionOwnerDecision int32
+
+const (
+	sessionOwnerRejected sessionOwnerDecision = iota
+	sessionOwnerAllowed
+	sessionOwnerPending
+	sessionOwnerNeedsProof
+)
+
+const (
+	sessionOwnerMatches uint32 = 1 << iota
+	sessionOwnerMissing
+	sessionOwnerInsert
+)
+
+func decideSessionOwner(flags uint32, ownerHLC, seenOwnerHLC, changeHLC int64) sessionOwnerDecision {
+	if flags&sessionOwnerMatches != 0 || flags&(sessionOwnerMissing|sessionOwnerInsert) == sessionOwnerMissing|sessionOwnerInsert {
+		return sessionOwnerAllowed
+	}
+	if seenOwnerHLC > ownerHLC {
+		return sessionOwnerPending
+	}
+	if seenOwnerHLC > 0 && seenOwnerHLC < ownerHLC && changeHLC <= ownerHLC {
+		return sessionOwnerNeedsProof
+	}
+	return sessionOwnerRejected
+}
+
+func (r *Replicator) resolveSessionOwner(ctx context.Context, owner string, ownerHLC int64, c receivedChange) (sessionOwnerDecision, error) {
+	var flags uint32
+	if owner == c.Owner {
+		flags |= sessionOwnerMatches
+	}
+	if owner == "" {
+		flags |= sessionOwnerMissing
+	}
+	if c.Table == "sessions" && c.Op == "insert" {
+		flags |= sessionOwnerInsert
+	}
+	resolve := r.s.nativeSessionOwner
+	if ctx.Value(dbApplyKey{}) != true || resolve == nil {
+		return decideSessionOwner(flags, ownerHLC, c.OwnerHLC, c.ColVersion), nil
+	}
+	result := sessionOwnerDecision(resolve(flags, ownerHLC, c.OwnerHLC, c.ColVersion))
+	if result < sessionOwnerRejected || result > sessionOwnerNeedsProof {
+		return 0, fmt.Errorf("libap_db session owner decision %d", result)
+	}
+	return result, nil
+}

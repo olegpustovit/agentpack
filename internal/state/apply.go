@@ -546,15 +546,18 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, "", err
 	}
-	if owner == c.Owner || owner == "" && c.Table == "sessions" && c.Op == "insert" {
+	decision, err := r.resolveSessionOwner(ctx, owner, hlc, c)
+	if err != nil {
+		return false, "", err
+	}
+	switch decision {
+	case sessionOwnerAllowed:
 		return true, "", nil
-	}
-	if c.OwnerHLC > hlc {
+	case sessionOwnerPending:
 		return false, "", errOwnerPending
-	}
-	// A historical owner can still fill missing history after a handoff. Its
-	// own log proves which generation it observed before writing.
-	if c.OwnerHLC > 0 && c.OwnerHLC < hlc && c.ColVersion <= hlc {
+	case sessionOwnerNeedsProof:
+		// Old owners can fill history written before the handoff if the log
+		// proves which generation they observed.
 		var wasOwner bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_log WHERE "table"='sessions'
 		 AND pk=CAST(json_array(?) AS BLOB) AND "column"='node_id' AND hlc=? AND value=?)`,
