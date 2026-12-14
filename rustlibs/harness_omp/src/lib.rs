@@ -6,6 +6,16 @@ use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_STEERING_META_SOURCE: u32 = 5;
+const OP_LAUNCH: u32 = 7;
+const OP_LOGIN: u32 = 8;
+const OP_ACCOUNT: u32 = 9;
+const CAP_LAUNCH: u64 = 1;
+const CAP_LOGIN: u64 = 1 << 1;
+const CAP_ACCOUNT: u64 = 1 << 2;
+const PLAN_TAG: &[u8] = b"plan\0";
+const PLAN_LIMIT: usize = 1 << 20;
+const TOOLS: &[u8] = b"--tools=todo,web_search";
+const TOOLS_WITH_TASK: &[u8] = b"--tools=todo,web_search,task";
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -15,7 +25,8 @@ pub unsafe extern "C" fn libap_harness_omp_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
+    info.abi_minor = 2;
+    info.caps = CAP_LAUNCH | CAP_LOGIN | CAP_ACCOUNT;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -39,6 +50,61 @@ unsafe fn input_bytes(buf: &ApBuf) -> &[u8] {
     }
 }
 
+fn login_plan(provider: &[u8]) -> &'static [u8] {
+    match provider {
+        b"anthropic" => b"url\0login\0anthropic",
+        b"openai-codex" => b"url\0login\0openai-codex",
+        b"google-gemini-cli" => b"url\0login\0google-gemini-cli",
+        b"openrouter" => b"url\0login\0openrouter",
+        _ => b"invalid",
+    }
+}
+
+fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
+    let [kind, root, overlay, yolo, argv @ ..] = input else {
+        return None;
+    };
+    let root = unsafe { input_bytes(root) };
+    let overlay = unsafe { input_bytes(overlay) };
+    let yolo = match unsafe { input_bytes(yolo) } {
+        b"true" => Some(b"--yolo".as_slice()),
+        b"false" => None,
+        _ => return None,
+    };
+    let acp: &[&[u8]] = match (unsafe { input_bytes(kind) }, argv) {
+        (b"terminal", _) => &[],
+        (b"acp", []) => &[b"acp"],
+        (b"code-acp", []) => &[b"acp", TOOLS],
+        (b"code-acp-with-task", []) => &[b"acp", TOOLS_WITH_TASK],
+        _ => return None,
+    };
+    let trailing = || {
+        argv.iter()
+            .map(|arg| unsafe { input_bytes(arg) })
+            .chain(acp.iter().copied())
+    };
+    let overlay = (!overlay.is_empty() && !trailing().any(|arg| arg == overlay))
+        .then_some([b"--config".as_slice(), overlay]);
+    let args = || {
+        [b"--plugin-dir".as_slice(), root]
+            .into_iter()
+            .chain(overlay.into_iter().flatten())
+            .chain(yolo)
+            .chain(trailing())
+    };
+    let len = args().try_fold(PLAN_TAG.len() - 1, |len, arg| {
+        let len = len.checked_add(1)?.checked_add(arg.len())?;
+        (len <= PLAN_LIMIT && !arg.contains(&0)).then_some(len)
+    })?;
+    let mut plan = Vec::with_capacity(len);
+    plan.extend_from_slice(b"plan");
+    for arg in args() {
+        plan.push(0);
+        plan.extend_from_slice(arg);
+    }
+    Some(plan.into_boxed_slice())
+}
+
 /// # Safety
 /// Input descriptors and nonempty buffers must be readable, and out writable.
 #[no_mangle]
@@ -58,12 +124,27 @@ pub unsafe extern "C" fn libap_harness_omp_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LAUNCH {
+        let Some(mut plan) = launch_plan(input) else {
+            return ERR_UNSUPPORTED;
+        };
+        let buf = ApBuf {
+            ptr: plan.as_mut_ptr(),
+            len: plan.len(),
+        };
+        let _ = Box::into_raw(plan);
+        unsafe { out.write(buf) };
+        return ERR_OK;
+    }
     let output: &[u8] = match (op, input) {
         (1, []) => b"--plugin-dir\0--config\0--yolo",
-        (2, [provider]) => match unsafe { input_bytes(provider) } {
-            b"anthropic" | b"openai-codex" | b"google-gemini-cli" | b"openrouter" => b"login\0url",
-            _ => b"invalid",
-        },
+        (2, [provider]) => {
+            if login_plan(unsafe { input_bytes(provider) }) == b"invalid" {
+                b"invalid"
+            } else {
+                b"login\0url"
+            }
+        }
         (3, []) => b"acp\0--tools=todo,web_search\0--tools=todo,web_search,task",
         (4, [method]) => match unsafe { input_bytes(method) } {
             b"_session/steering" => b"steer",
@@ -97,6 +178,8 @@ pub unsafe extern "C" fn libap_harness_omp_call(
                 _ => b"unchanged",
             }
         }
+        (OP_LOGIN, [provider]) => login_plan(unsafe { input_bytes(provider) }),
+        (OP_ACCOUNT, []) => b"20s\0models\0--json\0--no-extensions",
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -108,9 +191,21 @@ pub unsafe extern "C" fn libap_harness_omp_call(
     ERR_OK
 }
 
-// Returned bytes are static; the caller must not modify them.
+/// # Safety
+/// buf must be an unmodified output from this library. Only tagged launch plans are owned.
 #[no_mangle]
-pub extern "C" fn libap_harness_omp_free(_buf: ApBuf) {}
+pub unsafe extern "C" fn libap_harness_omp_free(buf: ApBuf) {
+    if buf.len >= PLAN_TAG.len()
+        && !buf.ptr.is_null()
+        && unsafe { input_bytes(&buf) }.starts_with(PLAN_TAG)
+    {
+        unsafe {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                buf.ptr, buf.len,
+            )))
+        };
+    }
+}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_omp_close(_h: *mut c_void) {}
@@ -140,6 +235,18 @@ fn warm_calls_do_not_allocate() {
         (OP_STEERING_META_SOURCE, &[input(b"true"), input(b"false")]),
         (OP_STEERING_META_SOURCE, &[input(b"false"), input(b"true")]),
         (OP_STEERING_META_SOURCE, &[input(b"false"), input(b"false")]),
+        (
+            6,
+            &[
+                input(b"session/prompt"),
+                input(b"true"),
+                input(b"false"),
+                input(b"false"),
+                input(b"true"),
+            ],
+        ),
+        (OP_LOGIN, &[input(b"anthropic")]),
+        (OP_ACCOUNT, &[]),
     ] {
         let mut call = || unsafe {
             libap_harness_omp_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
@@ -151,4 +258,40 @@ fn warm_calls_do_not_allocate() {
         assert_eq!(status, ERR_OK);
         assert_eq!(allocated, 0);
     }
+    assert_launch_allocates_only_the_owned_response();
+}
+
+#[cfg(test)]
+fn assert_launch_allocates_only_the_owned_response() {
+    let args = [
+        b"code-acp-with-task".as_slice(),
+        b"/bundle",
+        b"/overlay",
+        b"true",
+    ]
+    .map(|arg| ApBuf {
+        ptr: arg.as_ptr().cast_mut(),
+        len: arg.len(),
+    });
+    let expected = b"plan\0--plugin-dir\0/bundle\0--config\0/overlay\0--yolo\0acp\0--tools=todo,web_search,task";
+    let mut out = ApBuf {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
+    let before = ap_mem::alloc_bytes();
+    let status = unsafe {
+        libap_harness_omp_call(
+            std::ptr::dangling_mut(),
+            OP_LAUNCH,
+            args.as_ptr(),
+            args.len(),
+            &mut out,
+            1,
+        )
+    };
+    let allocated = ap_mem::alloc_bytes() - before;
+    assert_eq!(status, ERR_OK);
+    assert_eq!(unsafe { input_bytes(&out) }, expected);
+    assert_eq!(allocated, expected.len() as u64);
+    unsafe { libap_harness_omp_free(out) };
 }

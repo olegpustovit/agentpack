@@ -13,34 +13,43 @@ const sessionSteeringMethod = "_session/steering"
 const opSteeringMetaSource uint32 = 5
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	plan := nativePlan(3)
-	if len(plan) == 3 {
-		ctx.Arguments = []string{plan[0]}
-		if ctx.CodeMode {
-			tools := plan[1]
-			if !ctx.ReplaceSubagents {
-				tools = plan[2]
-			}
-			ctx.Arguments = append(ctx.Arguments, tools)
-		}
-	} else {
-		ctx.Arguments = []string{"acp"}
-		if ctx.CodeMode {
-			ctx.Arguments = append(ctx.Arguments, "--tools="+strings.Join(codeModeTools(ctx), ","))
+	return acpLaunchWithPlan(ctx, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, plan planCall) (base.ACPLaunch, error) {
+	kind := "acp"
+	if ctx.CodeMode {
+		kind = "code-acp"
+		if !ctx.ReplaceSubagents {
+			kind = "code-acp-with-task"
 		}
 	}
-	command, finish, err := launch(ctx)
+	command, finish, err := launchWithPlan(ctx, kind, plan)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	return base.ACPLaunch{Cmd: command, Finish: finish, Rewrite: rewriteClientLine}, nil
+	return base.ACPLaunch{Cmd: command, Finish: finish, Rewrite: func(line []byte) []byte {
+		return rewriteClientLineWithPlan(line, plan)
+	}}, nil
 }
 
-func rewriteClientLine(line []byte) []byte {
-	return rewriteClientLineWithPlan(line, nativePlan)
+func acpArguments(ctx base.LaunchContext, plan planCall) []string {
+	if fields := plan(3); len(fields) == 3 {
+		if !ctx.CodeMode {
+			return fields[:1]
+		}
+		if ctx.ReplaceSubagents {
+			return fields[:2]
+		}
+		return []string{fields[0], fields[2]}
+	}
+	if ctx.CodeMode {
+		return []string{"acp", "--tools=" + strings.Join(codeModeTools(ctx), ",")}
+	}
+	return []string{"acp"}
 }
 
-func rewriteClientLineWithPlan(line []byte, plan func(uint32, ...string) []string) []byte {
+func rewriteClientLineWithPlan(line []byte, plan planCall) []byte {
 	var envelope map[string]any
 	if err := json.Unmarshal(line, &envelope); err != nil {
 		return line

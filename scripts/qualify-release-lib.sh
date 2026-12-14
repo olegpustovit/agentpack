@@ -15,7 +15,7 @@ export PATH="$(dirname "$cargo_path"):$PATH"
 (cd rustlibs && cargo fetch --locked)
 tests=(TestNativePlansMatchGo)
 if [[ $agent == omp ]]; then
-    tests+=(TestNativeSteeringMetaRewriteMatchesGo)
+    tests+=(TestNativeSteeringMetaRewriteMatchesGo TestNativeTypedSteeringParity)
 fi
 pattern=$(IFS='|'; echo "${tests[*]}")
 report=$(mktemp)

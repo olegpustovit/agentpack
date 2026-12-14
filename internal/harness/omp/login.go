@@ -25,11 +25,21 @@ var LoginMethods = []base.LoginMethod{
 // logins it doesn't store (Claude Code's, for one), so its own credential table isn't enough.
 // Running it refreshes OMP's model cache, as any omp run does.
 func Account(ctx context.Context) base.Account {
+	return accountWithPlan(ctx, nativePlan)
+}
+
+func accountWithPlan(ctx context.Context, plan planCall) base.Account {
 	account, binary := base.ProbeAccount(base.OMP)
 	if !account.Installed {
 		return account
 	}
-	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: binary, Argv: []string{"models", "--json", "--no-extensions"}, Timeout: 20 * time.Second, Categories: []string{"auth"}, WriteScope: "native_model_cache"})
+	probe := base.ProbePlan{Executable: binary, Argv: []string{"models", "--json", "--no-extensions"}, Timeout: 20 * time.Second, Categories: []string{"auth"}, WriteScope: "native_model_cache"}
+	if fields := plan(opAccount); len(fields) == 4 {
+		if timeout, err := time.ParseDuration(fields[0]); err == nil && timeout > 0 {
+			probe.Timeout, probe.Argv = timeout, fields[1:]
+		}
+	}
+	result, err := base.RunProbe(ctx, probe)
 	if err != nil {
 		account.Error = err.Error()
 		return account
@@ -54,16 +64,26 @@ func Account(ctx context.Context) base.Account {
 }
 
 func Login(method string) (base.LoginFlow, error) {
-	plan := nativePlan(2, method)
-	if plan == nil && slices.ContainsFunc(LoginMethods, func(provider base.LoginMethod) bool { return provider.ID == method }) {
-		plan = []string{"login", "url"}
+	return loginWithPlan(method, nativePlan)
+}
+
+func loginWithPlan(method string, plan planCall) (base.LoginFlow, error) {
+	fields := plan(opLogin, method)
+	if fields == nil {
+		legacy := plan(2, method)
+		if legacy == nil && slices.ContainsFunc(LoginMethods, func(provider base.LoginMethod) bool { return provider.ID == method }) {
+			legacy = []string{"login", "url"}
+		}
+		if len(legacy) == 2 {
+			fields = []string{legacy[1], legacy[0], method}
+		}
 	}
-	if len(plan) != 2 {
+	if len(fields) != 3 {
 		return base.LoginFlow{}, fmt.Errorf("choose a provider to sign Oh My Pi in to")
 	}
 	binary, err := base.OMP.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	return base.LoginFlow{Command: exec.Command(binary, plan[0], method), Input: plan[1]}, nil
+	return base.LoginFlow{Command: exec.Command(binary, fields[1:]...), Input: fields[0]}, nil
 }

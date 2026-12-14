@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
@@ -79,9 +80,21 @@ func verify(ctx base.StageContext) error {
 	return nil
 }
 
+type planCall func(uint32, ...string) []string
+
 var nativePlan = base.NativePlanFor(base.OMP)
 
+const (
+	opLaunch  uint32 = 7
+	opLogin   uint32 = 8
+	opAccount uint32 = 9
+)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+	return launchWithPlan(ctx, "terminal", nativePlan)
+}
+
+func launchWithPlan(ctx base.LaunchContext, kind string, plan planCall) (*exec.Cmd, func() error, error) {
 	root, err := stagedRoot(base.StageContext{ProjectRoot: ctx.ProjectRoot, Mode: ctx.Mode})
 	if err != nil {
 		return nil, nil, err
@@ -90,21 +103,35 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	flags := nativePlan(1)
+	overlay, err := OverlayPath()
+	if err != nil {
+		overlay = ""
+	} else if _, err := os.Stat(overlay); err != nil {
+		overlay = ""
+	}
+	argv := ctx.Arguments
+	if kind != "terminal" {
+		argv = nil
+	}
+	if fields := plan(opLaunch, append([]string{kind, root, overlay, strconv.FormatBool(ctx.Yolo)}, argv...)...); len(fields) >= 3 && fields[0] == "plan" {
+		return exec.Command(binary, fields[1:]...), base.Done, nil
+	}
+	if kind != "terminal" {
+		argv = acpArguments(ctx, plan)
+	}
+	flags := plan(1)
 	if len(flags) != 3 {
 		flags = []string{"--plugin-dir", "--config", "--yolo"}
 	}
 	args := []string{flags[0], root}
 	// Before the caller's arguments: --config is repeatable and later overlays win.
-	if overlay, err := OverlayPath(); err == nil && !slices.Contains(ctx.Arguments, overlay) {
-		if _, err := os.Stat(overlay); err == nil {
-			args = append(args, flags[1], overlay)
-		}
+	if overlay != "" && !slices.Contains(argv, overlay) {
+		args = append(args, flags[1], overlay)
 	}
 	if ctx.Yolo {
 		args = append(args, flags[2])
 	}
-	args = append(args, ctx.Arguments...)
+	args = append(args, argv...)
 	return exec.Command(binary, args...), base.Done, nil
 }
 

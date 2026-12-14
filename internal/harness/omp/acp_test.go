@@ -37,7 +37,7 @@ func TestRewriteClientLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			in := []byte(tt.line)
-			out := rewriteClientLine(in)
+			out := rewriteClientLineWithPlan(in, func(uint32, ...string) []string { return nil })
 			if tt.keep {
 				if string(out) != string(in) {
 					t.Fatalf("got %s", out)
