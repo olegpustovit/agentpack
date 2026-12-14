@@ -21,7 +21,7 @@ esac
 
 set -- ./internal/state ./internal/obs ./internal/gateway ./internal/gateway/crew \
     ./internal/gateway/mcp ./internal/gateway/mesh ./internal/network ./internal/registry ./internal/cli
-AGENTPACK_LIB_DB="$repo/rustlibs/target/debug/$library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust CGO_ENABLED=0 \
+AGENTPACK_LIB_DB="$repo/rustlibs/target/debug/$library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust CGO_ENABLED=0 \
     "$go" test -count=1 -timeout 10m "$@"
 AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
     "$go" test -count=1 -timeout 10m "$@"
