@@ -137,6 +137,14 @@ typedef struct {
    the deferred payload if present, writes the relay rows, and advances the
    position monotonically. It returns one error output. Roll back the page
    on error.
+   DB ABI 1.6 capability bit 16 advertises op 44 in the page transaction.
+   Pass an empty buffer, typed cursor mode (0 source cursor, 1 origin
+   position), a 16-byte source blob, the next sequence, then zero or more
+   typed rejection version and reason pairs. Mode 0 accepts typed NULL as
+   the source for an untracked apply and skips quarantine and cursor writes.
+   The operation records quarantine, updates the cursor monotonically, and
+   clears apply mode in that order. It returns one error output. Roll back
+   the page on error.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

@@ -62,7 +62,7 @@ type dbLibrary struct {
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
-	typedEventApply, deferredReplay, batchPersist                           bool
+	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -136,6 +136,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.typedEventApply = info.minor >= 3 && info.caps&8192 != 0
 	lib.deferredReplay = info.minor >= 4 && info.caps&16384 != 0
 	lib.batchPersist = info.minor >= 5 && info.caps&32768 != 0
+	lib.pageFinish = info.minor >= 6 && info.caps&65536 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -202,6 +203,7 @@ const (
 	dbReadDeferredReplay  = 41
 	dbReconcileReplay     = 42
 	dbApplyPersistBatch   = 43
+	dbApplyFinishPage     = 44
 )
 
 type dbConnector struct {
@@ -409,7 +411,8 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		data, err := c.call(ctx, dbApplyArchiveJournal, input, true)
 		return dbResultFrom(data, err)
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay || op == dbReconcileReplay && c.lib.deferredReplay || op == dbApplyPersistBatch && c.lib.batchPersist {
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay ||
+		op == dbReconcileReplay && c.lib.deferredReplay || op == dbApplyPersistBatch && c.lib.batchPersist || op == dbApplyFinishPage && c.lib.pageFinish {
 		input, err := dbParameters([][]byte{nil}, args)
 		if err != nil {
 			return nil, err

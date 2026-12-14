@@ -128,6 +128,18 @@ including after the deferred payload is stored. Both backends roll back the
 page and preserve the original wire bytes on retry. An empty relay still
 advances the position and an older batch cannot rewind it.
 
+## Phase 2 replication page finalization (2026-12-14)
+
+DB ABI 1.6 capability bit 16 adds op 44. It writes quarantine entries, advances
+the selected cursor, and restores capture in the same writer transaction. The
+host still selects the cursor and owns commit and observer notification. Older
+pins keep their existing paths. Schema and mesh wire versions stay the same.
+
+The rollback fixture fails each finalization write in turn. It verifies that
+the page leaves no row, clock, relay entry, cursor, or signal, then checks the
+exact relay bytes and deduplicated quarantine on retry. The cursor fixture
+covers empty origin pages, local-origin routing, and untracked applies.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

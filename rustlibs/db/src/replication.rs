@@ -180,6 +180,52 @@ pub(crate) unsafe fn persist_batch(db: *mut Db, args: &[ApBuf]) -> Result<(), Ve
     )
 }
 
+pub(crate) unsafe fn finish_page(db: *mut Db, args: &[ApBuf]) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"page finalization requires a transaction".to_vec());
+    }
+    let [origin, source, next, rejected @ ..] = args else {
+        return Err(b"missing page finalization arguments".to_vec());
+    };
+    let cursor = match integer(origin) {
+        Some(0) => 23,
+        Some(1) => 22,
+        _ => return Err(b"invalid page cursor mode".to_vec()),
+    };
+    let has_source = match buf_bytes(source) {
+        Some([SQLITE_NULL]) => false,
+        Some([SQLITE_BLOB, bytes @ ..]) if bytes.len() == 16 => true,
+        _ => return Err(b"invalid page source".to_vec()),
+    };
+    if !integer(next).is_some_and(|seq| seq >= 0)
+        || !rejected.len().is_multiple_of(2)
+        || rejected.chunks_exact(2).any(|entry| {
+            integer(&entry[0]).is_none() || !matches!(buf_bytes(&entry[1]), Some([SQLITE_TEXT, ..]))
+        })
+    {
+        return Err(b"invalid page finalization arguments".to_vec());
+    }
+    if has_source && !rejected.is_empty() {
+        let insert = prepare_statement(db, statement(24).unwrap().as_bytes())?;
+        bind(db, insert.0, 1, source, false)?;
+        for entry in rejected.chunks_exact(2) {
+            bind(db, insert.0, 2, &entry[0], false)?;
+            bind(db, insert.0, 3, &entry[1], false)?;
+            if sqlite3_step(insert.0) != SQLITE_DONE || sqlite3_reset(insert.0) != 0 {
+                return Err(sqlite_error(db));
+            }
+        }
+    }
+    if has_source || cursor == 22 {
+        let params = [source, next].map(|arg| ApBuf {
+            ptr: arg.ptr,
+            len: arg.len,
+        });
+        run(db, statement(cursor).unwrap().as_bytes(), &params, None)?;
+    }
+    run(db, b"UPDATE sync_meta SET applying=0 WHERE id=1", &[], None)
+}
+
 unsafe fn append_log(db: *mut Db, batch: &ApBuf, rows: &[ApBuf]) -> Result<(), Vec<u8>> {
     if rows.is_empty() {
         return Ok(());

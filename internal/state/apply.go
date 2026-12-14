@@ -229,12 +229,26 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			return err
 		}
 	}
-	for _, c := range result.rejected {
+	return r.finishPage(ctx, tx, page, result.rejected)
+}
+
+func (r *Replicator) finishPage(ctx context.Context, tx *sql.Tx, page preparedPage, rejected []RejectedChange) error {
+	origin := page.originPage && !bytes.Equal(page.source, page.local)
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.pageFinish && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, 3+2*len(rejected))
+		args = append(args, origin, page.source, page.next)
+		for _, c := range rejected {
+			args = append(args, c.Version, c.Reason)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbApplyFinishPage), "", args...)
+		return err
+	}
+	for _, c := range rejected {
 		if err := quarantine(ctx, tx, page.source, c); err != nil {
 			return err
 		}
 	}
-	if page.originPage && !bytes.Equal(page.source, page.local) {
+	if origin {
 		if err := setPosition(ctx, tx, page.source, page.next); err != nil {
 			return err
 		}
@@ -243,7 +257,7 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			return err
 		}
 	}
-	_, err = tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 0)
+	_, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 0)
 	return err
 }
 
