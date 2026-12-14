@@ -21,14 +21,16 @@ func TestPMCargoLibrary(t *testing.T) {
 	if err != nil {
 		t.Skip("cargo is unavailable")
 	}
-	version, err := exec.Command(cargo, "--version").Output()
+	versionCmd := exec.Command(cargo, "--version")
+	versionCmd.Dir = "../../rustlibs"
+	version, err := versionCmd.Output()
 	var major, minor int
 	if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
 		t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
 	}
 	target := t.TempDir()
-	build := exec.Command(cargo, "build", "--manifest-path", "rustlibs/Cargo.toml", "-p", "ap_pm", "--locked", "--offline", "--target-dir", target)
-	build.Dir = "../.."
+	build := exec.Command(cargo, "build", "-p", "ap_pm", "--locked", "--offline", "--target-dir", target)
+	build.Dir = versionCmd.Dir
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build libap_pm: %v\n%s", err, output)
 	}
@@ -119,6 +121,18 @@ func TestPMCargoLibrary(t *testing.T) {
 	if checked, matched := VerifyPackage(filepath.Join(root, "missing"), emptyTree); checked || matched {
 		t.Fatalf("VerifyPackage on missing tree = %v, %v; want Go diagnostics", checked, matched)
 	}
+	if runtime.GOOS != "windows" {
+		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
+			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
+		}
+		if err := os.Symlink("file", filepath.Join(root, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if files, ok := StageFiles(root); ok {
+			t.Fatalf("StageFiles accepted a symlink: %q", files)
+		}
+	}
+
 	lock.Packages[0].Commit = "123456"
 	if CheckLockEntries(lock) {
 		t.Fatal("libap_pm accepted a changed commit with the old cache key")
@@ -150,6 +164,9 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	}
 	if CheckLockEntries(lock) {
 		t.Fatal("CheckLockEntries accepted the lock without falling back")
+	}
+	if _, ok := StageFiles(root); ok {
+		t.Fatal("StageFiles succeeded without falling back")
 	}
 	if checked, matched := VerifyPackage(root, expected); checked || matched {
 		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)

@@ -7,6 +7,7 @@ pub const ERR_FAILED: i32 = 2;
 pub const OP_PM_DIGEST: u32 = 1;
 pub const OP_PM_LOCK_CHECK: u32 = 2;
 pub const OP_PM_CACHE_VERIFY: u32 = 3;
+pub const OP_PM_STAGE_FILES: u32 = 4;
 
 #[repr(C)]
 pub struct ApBuf {

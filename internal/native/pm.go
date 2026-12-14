@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	pmABIMajor    = 1
-	pmOpDigest    = 1
-	pmOpLockCheck = 2
-	pmOpVerify    = 3
-	pmOK          = 0
-	pmUnsupported = 1
-	pmMismatch    = 3
+	pmABIMajor     = 1
+	pmOpDigest     = 1
+	pmOpLockCheck  = 2
+	pmOpVerify     = 3
+	pmOpStageFiles = 4
+	pmOK           = 0
+	pmUnsupported  = 1
+	pmMismatch     = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -99,6 +100,36 @@ func VerifyPackage(root, expected string) (checked, matched bool) {
 		return false, false
 	}
 	return status == pmOK || status == pmMismatch, status == pmOK
+}
+
+// StageFiles lists a regular package tree. Go handles links and walk errors.
+func StageFiles(root string) ([]string, bool) {
+	pm := enabledPM()
+	if pm == nil || runtime.GOOS == "windows" {
+		return nil, false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpStageFiles, &output, []byte(root))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil {
+		return nil, false
+	}
+	if output.len == 0 {
+		return nil, true
+	}
+	listing := string(unsafe.Slice(output.ptr, output.len))
+	if listing[len(listing)-1] != 0 {
+		return nil, false
+	}
+	files := strings.Split(listing[:len(listing)-1], "\x00")
+	for _, file := range files {
+		if !filepath.IsLocal(file) || filepath.Clean(file) != file {
+			return nil, false
+		}
+	}
+	return files, true
 }
 
 func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, error) {
