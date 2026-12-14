@@ -313,26 +313,12 @@ func findPM() *pmLibrary {
 		pm, _ := loadPM(path)
 		return pm
 	}
-	if pm := findUpgradedPM(); pm != nil {
-		return pm
-	}
 	var pm *pmLibrary
 	FindInstalledLibrary("pm", pmABIMajor, func(path string) bool {
 		pm, _ = loadPM(path)
 		return pm != nil
 	})
 	return pm
-}
-
-func pmLibraryName() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "libap_pm.dylib"
-	case "windows":
-		return "libap_pm.dll"
-	default:
-		return "libap_pm.so"
-	}
 }
 
 func loadPM(path string) (*pmLibrary, error) {

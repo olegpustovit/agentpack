@@ -33,17 +33,24 @@ func TestPMCargoLibrary(t *testing.T) {
 		t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
 	}
 	target := t.TempDir()
-	build := exec.Command(cargo, "build", "-p", "ap_pm", "--locked", "--offline", "--target-dir", target)
+	build := exec.Command(cargo, "build", "-p", "ap_pm", "-p", "ap_harness_agy", "--locked", "--offline", "--target-dir", target)
 	build.Dir = versionCmd.Dir
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build libap_pm: %v\n%s", err, output)
 	}
-	name := pmLibraryName()
+	name := releaseLibraryFilename("pm")
 	if runtime.GOOS == "windows" {
 		name = strings.TrimPrefix(name, "lib") // Cargo emits ap_pm.dll.
 	}
 	path := filepath.Join(target, "debug", name)
 	t.Run("release upgrade", func(t *testing.T) { testPMUpgrade(t, path) })
+	t.Run("independent release upgrades", func(t *testing.T) {
+		agyName := releaseLibraryFilename("harness_agy")
+		if runtime.GOOS == "windows" {
+			agyName = strings.TrimPrefix(agyName, "lib")
+		}
+		testIndependentUpgrades(t, path, filepath.Join(target, "debug", agyName))
+	})
 	t.Run("installed manifest", func(t *testing.T) {
 		root := t.TempDir()
 		const version = "1.0.0"
@@ -55,7 +62,7 @@ func TestPMCargoLibrary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pmLibraryName()), data, 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, releaseLibraryFilename("pm")), data, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
@@ -257,6 +264,7 @@ func testPMUpgrade(t *testing.T, path string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
+	t.Setenv("AGENTPACK_LIB_PM", "")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +285,7 @@ func testPMUpgrade(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 		mux.HandleFunc(prefix+"release-manifest.json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(pin) })
-		name := pmLibraryName()
+		name := releaseLibraryFilename("pm")
 		suffix := filepath.Ext(name)
 		asset := strings.TrimSuffix(name, suffix) + "-" + strings.ReplaceAll(target, "/", "_") + suffix
 		mux.HandleFunc(prefix+asset, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) })
@@ -286,7 +294,7 @@ func testPMUpgrade(t *testing.T, path string) {
 	defer server.Close()
 	ctx := context.Background()
 	upgrade := func(version string) error {
-		return upgradePM(ctx, server.Client(), server.URL+"/"+version+"/", home, version)
+		return upgradeLibrary(ctx, server.Client(), server.URL+"/"+version+"/", home, "pm", version)
 	}
 	for _, version := range []string{"1.0.0", "1.0.0"} {
 		if err := upgrade(version); err != nil {
@@ -296,15 +304,15 @@ func testPMUpgrade(t *testing.T, path string) {
 	if err := upgrade("1.0.1"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 		t.Fatalf("tampered upgrade: %v", err)
 	}
-	pin, err := os.ReadFile(filepath.Join(home, "libs.lock"))
+	lock, err := readLibraryLock(filepath.Join(home, "libs.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, _, err := pmRelease(pin)
+	entry, _, err := libraryRelease(lock.releaseManifest, "pm", pmABIMajor)
 	if err != nil || entry.Version != "1.0.0" {
 		t.Fatalf("active release = %q, %v", entry.Version, err)
 	}
-	first := findUpgradedPM()
+	first := findPM()
 	if first == nil {
 		t.Fatal("could not load first PM release")
 	}
@@ -312,10 +320,10 @@ func testPMUpgrade(t *testing.T, path string) {
 	if err := upgrade("1.0.2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(upgradedPMPath(home, "1.0.0", digest)); err != nil {
+	if _, err := os.Stat(upgradedLibraryPath(home, "pm", "1.0.0", digest)); err != nil {
 		t.Fatal(err)
 	}
-	latest := findUpgradedPM()
+	latest := findPM()
 	if latest == nil {
 		t.Fatal("could not load upgraded PM release")
 	}

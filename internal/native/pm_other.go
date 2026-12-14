@@ -10,8 +10,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
-func UpgradePM(context.Context, string) error {
-	return errors.New("native package manager releases are unavailable for this platform")
+func UpgradeLibrary(context.Context, string, string) error {
+	return errors.New("native library releases are unavailable for this platform")
 }
 
 func TreeDigest(string) (string, error) { return "", nil }
