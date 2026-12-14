@@ -126,7 +126,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 		}
 		if row.peer != peerNone {
 			wantPeer := peerWrite
-			if strings.HasPrefix(row.pattern, "GET ") && !slices.Contains(accountReads, row.pattern) && !row.meshOnly || slices.Contains(identityOnly, row.pattern) {
+			if strings.HasPrefix(row.pattern, "GET ") && !slices.Contains(accountReads, row.pattern) && !row.meshOnly || slices.Contains(identityOnly, row.pattern) || row.pattern == "GET /api/sync/log" {
 				wantPeer = peerRead
 			}
 			if row.peer != wantPeer {

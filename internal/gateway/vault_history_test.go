@@ -13,6 +13,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
@@ -221,5 +222,29 @@ func TestVaultHistoryServing(t *testing.T) {
 	}
 	if position, err := reader.Replicator().Position(ctx, site); err != nil || position != full.Next {
 		t.Fatalf("upgraded retry ended at %d: %v", position, err)
+	}
+}
+
+func TestVaultHistoryRouteRequiresDirectMeshRequest(t *testing.T) {
+	row := routeIndex()["GET /api/sync/log"]
+	handler := (&Gateway{}).serveRoute(row, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		caller callerKind
+		query  string
+		status int
+	}{
+		{callerCLI, "?node=ready", http.StatusForbidden},
+		{callerPeer, "?node=ready", http.StatusForbidden},
+		{callerPeer, "", http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/sync/log"+tc.query, nil)
+		req = req.WithContext(withCaller(session.WithActor(req.Context(), session.Actor{Kind: "peer"}), tc.caller))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("caller %v query %q got %d, want %d", tc.caller, tc.query, w.Code, tc.status)
+		}
 	}
 }

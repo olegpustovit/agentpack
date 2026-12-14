@@ -107,7 +107,9 @@ The log server checks the exact page or oversized batch snapshot for sealed
 records, including retained changes for deleted credentials and relayed origins.
 Before serving them, it probes the enrolled requester's verified tailnet identity
 for a matching reader revision, replication schema, envelope version, and key ID.
-Oversized chunks repeat this check. A refusal returns a conflict without changes,
+Oversized chunks repeat this check. The log endpoint accepts direct mesh
+requests only, so a gateway cannot lend its reader capability through generic
+node forwarding. A refusal returns a conflict without changes,
 a transfer descriptor, or an advancing cursor. Legacy-only pages require no
 Vault capability. The serving guard is active independently of staging. Sealed
 production writes remain disabled until the membership fence exists.

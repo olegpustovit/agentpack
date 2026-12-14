@@ -46,7 +46,7 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 		r := httptest.NewRequest("GET", origin.String()+path, nil)
 		if peer {
 			r.Header.Set("Authorization", "Bearer "+joining.local.Secret)
-			r = r.WithContext(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, "source"), session.Actor{Kind: "peer", StableNodeID: "source"}))
+			r = r.WithContext(withCaller(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, "source"), session.Actor{Kind: "peer", StableNodeID: "source"}), callerPeer))
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -76,7 +76,7 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 	events := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = origin.Host
 		r.Header.Set("Authorization", "Bearer "+joining.local.Secret)
-		r = r.WithContext(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, "source"), session.Actor{Kind: "peer", StableNodeID: "source"}))
+		r = r.WithContext(withCaller(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, "source"), session.Actor{Kind: "peer", StableNodeID: "source"}), callerPeer))
 		handler.ServeHTTP(w, r)
 	}))
 	defer events.Close()
@@ -103,7 +103,7 @@ func TestPendingJoinClosesClaimWindowAndInheritsAccounts(t *testing.T) {
 	sourceHandler := source.Handler()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+source.local.Secret)
-		r = r.WithContext(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, "joining"), session.Actor{Kind: "peer", StableNodeID: "joining"}))
+		r = r.WithContext(withCaller(session.WithActor(context.WithValue(r.Context(), replicaPeerKey{}, "joining"), session.Actor{Kind: "peer", StableNodeID: "joining"}), callerPeer))
 		sourceHandler.ServeHTTP(w, r)
 	}))
 	defer server.Close()

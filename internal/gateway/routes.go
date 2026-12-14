@@ -107,7 +107,7 @@ var routeTable = append([]route{
 	{pattern: "POST /api/push/subscription"},
 	{pattern: "DELETE /api/push/subscription"},
 	{pattern: "POST /api/push/test"},
-	{pattern: "GET /api/sync/log", peer: peerRead},
+	{pattern: "GET /api/sync/log", peer: peerRead, meshOnly: true},
 	{pattern: "GET /api/sync/events", peer: peerRead, noETag: true},
 	{pattern: "POST /api/sync/main/release", policy: machine, peer: peerRead},
 	{pattern: "GET /api/limits", peer: peerRead, timeout: timeoutSlow},
