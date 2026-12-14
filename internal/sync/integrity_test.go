@@ -18,7 +18,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/staging"
@@ -900,7 +899,7 @@ func newIntegrityFixture(t *testing.T) *integrityFixture {
 	// The Codex homes of a project sit at a short path outside the test's
 	// temporary directories; remove them with the project.
 	t.Cleanup(func() {
-		if homes, err := codex.ProjectHomes(project); err == nil {
+		if homes, err := testHarness(t, base.Codex).ProjectTempDir(project); err == nil {
 			_ = os.RemoveAll(homes)
 		}
 	})

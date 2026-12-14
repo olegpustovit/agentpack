@@ -5,20 +5,24 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/olegpustovit/agentpack/internal/harness/codex"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // MarkProjectDirectories records the project's path in the directories its
-// staging lives in outside $AGENTPACK_HOME: the staging tree and the Codex
-// homes. Every rebuild does this, so that the directories can be recognised
-// as left over once the project is deleted.
+// staging lives in outside $AGENTPACK_HOME. Every rebuild marks them so they can
+// be recognised as left over once the project is deleted.
 func MarkProjectDirectories(projectRoot string) {
 	if staging, _, err := paths.StagingProjectDir(projectRoot); err == nil {
 		_ = paths.MarkProjectDirectory(staging, projectRoot)
 	}
-	if homes, err := codex.ProjectHomes(projectRoot); err == nil {
-		_ = paths.MarkProjectDirectory(homes, projectRoot)
+	for _, candidate := range registry.All() {
+		if candidate.ProjectTempDir == nil {
+			continue
+		}
+		if homes, err := candidate.ProjectTempDir(projectRoot); err == nil {
+			_ = paths.MarkProjectDirectory(homes, projectRoot)
+		}
 	}
 }
 
@@ -35,14 +39,18 @@ func RemoveOrphanedProjectDirectories(projectRoot string) {
 			_ = os.RemoveAll(orphan)
 		}
 	}
-	homes, err := codex.ProjectHomes(projectRoot)
-	if err != nil {
-		return
-	}
-	for _, orphan := range paths.OrphanedProjectDirectories(filepath.Dir(homes)) {
-		if paths.GenerationLeasesInUse(orphan) {
+	for _, candidate := range registry.All() {
+		if candidate.ProjectTempDir == nil {
 			continue
 		}
-		_ = os.RemoveAll(orphan)
+		homes, err := candidate.ProjectTempDir(projectRoot)
+		if err != nil {
+			continue
+		}
+		for _, orphan := range paths.OrphanedProjectDirectories(filepath.Dir(homes)) {
+			if !paths.GenerationLeasesInUse(orphan) {
+				_ = os.RemoveAll(orphan)
+			}
+		}
 	}
 }

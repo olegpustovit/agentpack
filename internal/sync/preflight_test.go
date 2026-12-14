@@ -13,8 +13,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/environment"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/claude"
-	"github.com/olegpustovit/agentpack/internal/harness/grok"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -1184,11 +1182,11 @@ func TestPreflightMCPUsesHarnessProjectionWithoutExposingValues(t *testing.T) {
 			t.Fatal("Codex preflight did not report the .agents MCP overlay")
 		}
 		if target == base.Claude {
-			settingsPath, err := claude.SettingsPath(base.StageContext{ProjectRoot: definition, WorkspaceRoot: definition, Mode: effective})
+			root, err := candidate.Root(base.StageContext{ProjectRoot: definition, WorkspaceRoot: definition, Mode: effective})
 			if err != nil {
 				t.Fatal(err)
 			}
-			settings, err := os.ReadFile(settingsPath)
+			settings, err := os.ReadFile(filepath.Join(root, "agentpack-settings.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1203,7 +1201,7 @@ func TestPreflightMCPUsesHarnessProjectionWithoutExposingValues(t *testing.T) {
 			}
 		}
 		if target == base.Grok {
-			grokHome, err := grok.StagingHome(definition, effective.Name())
+			grokHome, err := candidate.GenerationHome(definition, effective.Name())
 			if err != nil {
 				t.Fatal(err)
 			}

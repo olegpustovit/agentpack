@@ -15,7 +15,6 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/grok"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/hooks"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
@@ -523,8 +522,11 @@ func (pipeline Pipeline) managedRebuildPaths(ctx base.StageContext, harnesses []
 		}
 		managed = append(managed, root)
 	}
-	if pipeline.includes(base.Grok) {
-		home, err := grok.StagingHome(pipeline.ProjectRoot, pipeline.Mode.Name())
+	for _, candidate := range harnesses {
+		if candidate.GenerationHome == nil {
+			continue
+		}
+		home, err := candidate.GenerationHome(pipeline.ProjectRoot, pipeline.Mode.Name())
 		if err != nil {
 			return nil, err
 		}

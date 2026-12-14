@@ -8,14 +8,20 @@ import (
 
 	"github.com/gofrs/flock"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/codex"
-	"github.com/olegpustovit/agentpack/internal/harness/cursor"
-	"github.com/olegpustovit/agentpack/internal/harness/grok"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mode"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
+
+func testHarness(t testing.TB, target base.Target) registry.Entry {
+	t.Helper()
+	candidate, err := registry.ByTarget(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
+}
 
 func TestPipelineRebuildAndVerifyEmptyPack(t *testing.T) {
 	project, home := t.TempDir(), t.TempDir()
@@ -63,7 +69,7 @@ func TestCodexGenerationSwitchPreservesRunningHome(t *testing.T) {
 	if _, err := pipeline.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	first, err := codex.CurrentHome(project, "default")
+	first, err := testHarness(t, base.Codex).Root(pipeline.context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +77,7 @@ func TestCodexGenerationSwitchPreservesRunningHome(t *testing.T) {
 	// holds the homes of every project, including tests running in parallel.
 	t.Cleanup(func() {
 		_ = os.RemoveAll(filepath.Dir(first))
-		if homes, err := codex.ProjectHomes(project); err == nil {
+		if homes, err := testHarness(t, base.Codex).ProjectTempDir(project); err == nil {
 			_ = os.RemoveAll(homes)
 		}
 	})
@@ -86,7 +92,7 @@ func TestCodexGenerationSwitchPreservesRunningHome(t *testing.T) {
 	if _, err := pipeline.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	second, err := codex.CurrentHome(project, "default")
+	second, err := testHarness(t, base.Codex).Root(pipeline.context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +126,7 @@ func TestCodexGenerationSwitchPreservesRunningHome(t *testing.T) {
 	if _, err := pipeline.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	other, err := codex.CurrentHome(project, "design")
+	other, err := testHarness(t, base.Codex).Root(pipeline.context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +151,7 @@ func TestFailedCodexRebuildKeepsPublishedGeneration(t *testing.T) {
 	if _, err := pipeline.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	first, err := codex.CurrentHome(project, "default")
+	first, err := testHarness(t, base.Codex).Root(pipeline.context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +159,7 @@ func TestFailedCodexRebuildKeepsPublishedGeneration(t *testing.T) {
 	// holds the homes of every project, including tests running in parallel.
 	t.Cleanup(func() {
 		_ = os.RemoveAll(filepath.Dir(first))
-		if homes, err := codex.ProjectHomes(project); err == nil {
+		if homes, err := testHarness(t, base.Codex).ProjectTempDir(project); err == nil {
 			_ = os.RemoveAll(homes)
 		}
 	})
@@ -163,14 +169,14 @@ func TestFailedCodexRebuildKeepsPublishedGeneration(t *testing.T) {
 	if _, err := pipeline.Rebuild(); err == nil {
 		t.Fatal("invalid native Codex config did not fail the rebuild")
 	}
-	current, err := codex.CurrentHome(project, "default")
+	current, err := testHarness(t, base.Codex).Root(pipeline.context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if current != first {
 		t.Fatalf("failed rebuild replaced %s with %s", first, current)
 	}
-	if err := codex.New().Check(base.StageContext{ProjectRoot: project, Mode: mode.ImplicitEffective()}); err != nil {
+	if err := testHarness(t, base.Codex).Check(pipeline.context()); err != nil {
 		t.Fatalf("published home was damaged by failed rebuild: %v", err)
 	}
 }
@@ -195,7 +201,7 @@ func TestFailedMCPRebuildRestoresEveryPublishedRoot(t *testing.T) {
 		}
 		roots = append(roots, root)
 	}
-	grokHome, err := grok.StagingHome(project, "default")
+	grokHome, err := testHarness(t, base.Grok).GenerationHome(project, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +449,7 @@ func TestPipelineLaunchStagesOnlySelectedHarness(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, manifestPath := range []func(string) (string, error){cursor.OverlayManifestPath} {
+			for _, manifestPath := range []func(string) (string, error){testHarness(t, base.Cursor).PublishedOverlayManifest} {
 				tracking, err := manifestPath(project)
 				if err != nil {
 					t.Fatal(err)

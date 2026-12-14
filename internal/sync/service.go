@@ -13,7 +13,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	base "github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/grok"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mode"
@@ -812,8 +812,14 @@ func tidyTempDirectories(projectRoot string, launch bool, modeName string) {
 	tidied := make(chan struct{})
 	go func() {
 		if modeName != "" {
+			harnesses := registry.All()
 			paths.ReclaimStagingGenerations(projectRoot, modeName, func(root string) bool {
-				return !slices.Contains(recordedGenerations(projectRoot, modeName), root) && grok.RetireStagingHome(projectRoot, modeName, root)
+				if slices.Contains(recordedGenerations(projectRoot, modeName), root) {
+					return false
+				}
+				return !slices.ContainsFunc(harnesses, func(candidate registry.Entry) bool {
+					return candidate.RetireGenerationHome != nil && !candidate.RetireGenerationHome(projectRoot, modeName, root)
+				})
 			})
 		}
 		removeOrphans(projectRoot)
