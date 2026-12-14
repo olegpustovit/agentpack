@@ -43,10 +43,15 @@ pub(crate) fn with_scratch<T>(
         .try_with(|scratch| {
             let mut scratch = scratch.try_borrow_mut().map_err(io::Error::other)?;
             let result = run(&mut scratch);
-            scratch.records.clear();
+            scratch.active = 0;
             scratch.paths.clear();
             const RETAIN_BYTES: usize = 128 * 1024;
-            if scratch.records.capacity() > RETAIN_BYTES / std::mem::size_of::<Record>() {
+            let mut retained = scratch.records.capacity() * std::mem::size_of::<Record>();
+            for record in &mut scratch.records {
+                record.path.clear();
+                retained += record.path.capacity();
+            }
+            if retained > RETAIN_BYTES {
                 scratch.records = Vec::new();
             }
             if scratch.paths.capacity() > RETAIN_BYTES {
@@ -60,10 +65,12 @@ pub(crate) fn with_scratch<T>(
 #[derive(Default)]
 pub(crate) struct TreeScratch {
     records: Vec<Record>,
+    active: usize,
     paths: Vec<u8>,
     read: Vec<u8>,
 }
 
+#[derive(Default)]
 struct Record {
     relative: Range<usize>,
     path: PathBuf,
@@ -76,18 +83,22 @@ impl TreeScratch {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        walk(root, &mut |path, meta, kind| {
+        walk(root, &mut |dir, entry, meta, kind| {
+            if self.active == self.records.len() {
+                self.records.push(Record::default());
+            }
+            let record = &mut self.records[self.active];
+            self.active += 1;
+            record.path.push(dir);
+            record.path.push(entry.file_name());
             let start = self.paths.len();
-            append_relative(&mut self.paths, root, &path);
-            self.records.push(Record {
-                relative: start..self.paths.len(),
-                path,
-                kind,
-                len: meta.len(),
-            });
+            append_relative(&mut self.paths, root, &record.path);
+            record.relative = start..self.paths.len();
+            record.kind = kind;
+            record.len = meta.len();
             Ok(())
         })?;
-        self.records.sort_unstable_by(|a, b| {
+        self.records[..self.active].sort_unstable_by(|a, b| {
             self.paths[a.relative.clone()].cmp(&self.paths[b.relative.clone()])
         });
         Ok(())
@@ -96,7 +107,7 @@ impl TreeScratch {
     pub fn stage_files(&mut self, root: &Path) -> io::Result<Vec<u8>> {
         self.list(root)?;
         let mut files = Vec::new();
-        for record in &self.records {
+        for record in &self.records[..self.active] {
             if record.kind == b'l' {
                 return Err(io::ErrorKind::Unsupported.into());
             }
@@ -110,7 +121,7 @@ impl TreeScratch {
         self.list(root)?;
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
-        for record in &self.records {
+        for record in &self.records[..self.active] {
             let relative = &self.paths[record.relative.clone()];
             if record.kind == b'l' {
                 let target = fs::read_link(&record.path)?;
@@ -138,14 +149,13 @@ impl TreeScratch {
 
 fn walk(
     dir: &Path,
-    visit: &mut impl FnMut(PathBuf, fs::Metadata, u8) -> io::Result<()>,
+    visit: &mut impl FnMut(&Path, fs::DirEntry, fs::Metadata, u8) -> io::Result<()>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
-        let path = entry.path();
         if meta.is_dir() {
-            walk(&path, visit)?;
+            walk(&entry.path(), visit)?;
             continue;
         }
         let kind = if meta.file_type().is_symlink() {
@@ -162,7 +172,7 @@ fn walk(
         } else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        visit(path, meta, kind)?;
+        visit(dir, entry, meta, kind)?;
     }
     Ok(())
 }
@@ -187,12 +197,12 @@ pub(crate) fn stage_snapshot(root: &Path) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut records = Vec::new();
-    walk(root, &mut |path, meta, _| {
+    walk(root, &mut |_, entry, meta, _| {
         if !meta.is_file() {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let mut relative = Vec::new();
-        append_relative(&mut relative, root, &path);
+        append_relative(&mut relative, root, &entry.path());
         records.push((relative, meta));
         Ok(())
     })?;

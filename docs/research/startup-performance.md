@@ -1,5 +1,58 @@
 # Home-workspace startup performance
 
+## Native PM candidate selection and live paths (2026-12-14)
+
+Go validates tags and checks every range with its existing semver library.
+The native operation finds the unique highest eligible version on unordered
+feeds. Equal precedence at the maximum uses the original Go sort over the
+full tag list, preserving the chosen tag when metadata or spelling differs.
+Strictly descending feeds use one Go pass after parsing. The older PM library
+and `AGENTPACK_IMPL_PM=go` both passed the resolver tests.
+
+Five alternating Linux amd64 runs of `BenchmarkPickGitRef` with 1,000 tags
+and a release native library gave these medians. On mixed input, native used
+193,999 B, versus
+152,696 B with forced Go. Both benchmark arms run the same Go parser.
+
+| Tag order | Forced Go | Native enabled |
+| --- | ---: | ---: |
+| Descending | 126 µs | 110 µs |
+| Mixed | 233 µs | 174 µs |
+
+Reusing full-path buffers reduced the warm 128-file ABI digest from 393
+allocations and 28,418 bytes at `a1736fa2` to 265 allocations and 3,970 bytes.
+The corresponding verify call used 264 allocations and 3,891 bytes. The
+record array and full-path buffers share the 128 KiB retention limit. The
+walker still enumerates, opens and reads the live tree. The remaining warm
+allocations largely come from advancing `ReadDir` and copying the entry names
+with `DirEntry::file_name`. The public digest also owns a 79-byte result until
+freed. The zero-allocation live gate is still open. Five alternating amd64
+samples of `BenchmarkTreeDigest` put release library medians at 2.136 ms
+before and 2.081 ms after.
+
+Linux ARM64 (`oracle-vm`), five alternating pairs with 30 iterations per
+process and `GOMAXPROCS=2`. The table compares release PM libraries at
+`a1736fa2` and after both changes using the standard setup fixtures. These
+fixtures cover the cached launch and startup paths. The resolver benchmark
+above exercises semver selection itself.
+
+| Benchmark | Before | After | Budget |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.076 ms | 1.098 ms | <1 ms |
+| `BenchmarkCodexSetup/cold` | 18.548 ms | 18.753 ms | <20 ms |
+| `BenchmarkCodexSetup/warm` | 0.619 ms | 0.476 ms | <1 ms |
+| `BenchmarkCodexSetup/warm-packages` | 18.896 ms | 18.403 ms | |
+
+Materialization exceeded its budget in both arms. To replay, build the release
+PM libraries with `cargo build --locked --offline --release -p ap_pm`. Run each
+benchmark from its Go test binary with `-test.run='^$'`, `GOMAXPROCS=2`, and
+alternate `AGENTPACK_LIB_PM` between the libraries. Use `./internal/resolve`
+with `-test.bench='^BenchmarkPickGitRef$' -test.benchtime=200ms` and alternate
+native with `AGENTPACK_IMPL_PM=go`. Use `./internal/cache` with
+`-test.bench='^BenchmarkTreeDigest$' -test.benchtime=300ms`. For ARM64 setup,
+use `./internal/sync` with `-test.benchtime=30x -test.cpu=2` and select
+`-test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'`.
+
 ## Native PM live-digest scratch (2026-12-14)
 
 Linux amd64, Core i9-12900K. The second ABI digest of a 128-file live tree
