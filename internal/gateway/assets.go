@@ -57,6 +57,9 @@ func uiFiles(exe string) fs.FS {
 	if exe == "" {
 		return embedded
 	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
 	bin := filepath.Dir(exe)
 	for _, dir := range []string{bin, filepath.Dir(bin)} {
 		if build := findUIBuild(dir); build != nil {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,13 @@ func TestWebAssetsDirectoryAndEmbeddedFallback(t *testing.T) {
 	write(filepath.Join(bin, "ui", digest), "index.html", "selected build")
 	write(bin, "ui.current", digest+"\n")
 	check(webAssets(uiFiles(exe)), "/", "selected build")
+	if runtime.GOOS != "windows" {
+		alias := filepath.Join(t.TempDir(), "ap")
+		if err := os.Symlink(exe, alias); err != nil {
+			t.Fatal(err)
+		}
+		check(webAssets(uiFiles(alias)), "/", "selected build")
+	}
 	write(bin, "ui.current", "../override\n")
 	check(webAssets(uiFiles(exe)), "/", "packaged build")
 	if err := os.Remove(filepath.Join(adjacent, "index.html")); err != nil {

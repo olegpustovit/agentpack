@@ -23,6 +23,9 @@ func FindInstalledLibrary(name string, abiMajor uint16, try func(string) bool) b
 }
 
 func findInstalledLibrary(exe, name string, abiMajor uint16, try func(string) bool) bool {
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
 	filenames := []string{releaseLibraryFilename(name)}
 	if runtime.GOOS == "windows" {
 		filenames = append(filenames, "ap_"+name+".dll")

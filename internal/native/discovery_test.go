@@ -14,7 +14,10 @@ import (
 func TestDiscoverInstalledLibraries(t *testing.T) {
 	for _, name := range []string{"db", "harness_agy"} {
 		t.Run(name, func(t *testing.T) {
-			parent := t.TempDir()
+			parent, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			adjacent := filepath.Join(parent, "bin")
 			exe := filepath.Join(adjacent, "agentpack")
 			filename := "libap_" + name + ".so"
@@ -61,6 +64,19 @@ func TestDiscoverInstalledLibraries(t *testing.T) {
 				}
 			}
 			check("", adjacentPath)
+			if runtime.GOOS != "windows" {
+				if err := os.WriteFile(exe, nil, 0755); err != nil {
+					t.Fatal(err)
+				}
+				alias := filepath.Join(t.TempDir(), "ap")
+				if err := os.Symlink(exe, alias); err != nil {
+					t.Fatal(err)
+				}
+				target := exe
+				exe = alias
+				check("", adjacentPath)
+				exe = target
+			}
 			check(adjacentPath, adjacentPath, parentPath)
 			writeLibrary(adjacent, []byte("digest mismatch"))
 			check("", parentPath)
