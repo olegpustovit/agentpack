@@ -1,3 +1,4 @@
+pub(crate) mod agent_defaults;
 pub(crate) mod selfcheck;
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED};
@@ -187,6 +188,17 @@ fn statement_rows(
     op: u32,
     input: &[u8],
     columns: u32,
+    row: impl FnMut(&mut &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    bound_rows(db, op, input, &[], columns, row)
+}
+
+fn bound_rows(
+    db: &mut Handle,
+    op: u32,
+    input: &[u8],
+    parameters: &[&[u8]],
+    columns: u32,
     mut row: impl FnMut(&mut &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let (status, [metadata, error]) = db.invoke(op, &[input], MAX_FRAME)?;
@@ -194,10 +206,15 @@ fn statement_rows(
     let mut metadata = metadata.as_slice();
     let slot = take::<4>(&mut metadata)?;
     let result = (|| {
-        if u32::from_le_bytes(take::<4>(&mut metadata)?) != 0
+        if u32::from_le_bytes(take::<4>(&mut metadata)?) as usize != parameters.len()
             || u32::from_le_bytes(take::<4>(&mut metadata)?) != columns
         {
             return Err(format!("unexpected typed result shape for operation {op}"));
+        }
+        if !parameters.is_empty() {
+            let mut input: Vec<&[u8]> = vec![&slot];
+            input.extend_from_slice(parameters);
+            execute(db, 5, &input)?;
         }
         loop {
             let (status, [frame, error]) = db.invoke(DB_STEP, &[&slot], MAX_FRAME)?;

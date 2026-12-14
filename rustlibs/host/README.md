@@ -162,6 +162,19 @@ The Linux x64 release smoke builds the Rust candidate and DB library from
 source and runs `TestRustStateSelfcheckGoParity` alongside the shipped Go
 binary’s existing smoke.
 
+## Serve agent defaults on loopback
+
+Run `ap-host serve-agent-defaults [loopback-address]` against an existing
+Agentpack home with a verified DB pin and the current schema. The isolated
+listener serves GET, HEAD, and PUT on `/api/agents/defaults`. It validates
+existing Go browser sessions, honors expiry and revocation, and refreshes
+eligible sessions. A same-origin owner can change defaults in one transaction.
+The existing SQLite capture triggers record those changes for replication.
+
+The listener accepts the exact bound Host and local HTTP session cookies.
+Login, public TLS, CLI bearer authentication, and peer forwarding remain in
+Go. The release host and standalone UI preview are unchanged.
+
 ## Next gateway read candidate
 
 The inventory branch of `GET /api/sync/log?schema=<wire-version>` uses the site

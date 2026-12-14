@@ -14,6 +14,8 @@ fn main() -> ExitCode {
         [command, home] if command == "verify-upgrade" => {
             libraries::verify_upgrade(Path::new(home))
         }
+        [command] if command == "serve-agent-defaults" => state::agent_defaults::serve(None),
+        [command, address] if command == "serve-agent-defaults" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve(Some(address))),
         [command] if command == "serve-ui" => ui::serve(None),
         [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
         [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
@@ -31,7 +33,7 @@ fn main() -> ExitCode {
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-agent-defaults [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
                 .into(),
         ),
     };

@@ -1,0 +1,462 @@
+use super::{
+    bound_rows, execute, rows, take, take_integer, Handle, DB_EXEC, DB_OPEN, DB_PREPARE,
+    READ_SCHEMA, SUPPORTED_SCHEMA,
+};
+use crate::libraries;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
+use std::net::SocketAddr;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+const ENDPOINT: &str = "/api/agents/defaults";
+const SESSION_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const SESSION_SLIDE_MS: i64 = 60 * 60 * 1000;
+const BODY_LIMIT: u64 = 1 << 20;
+const FIELDS: [(&str, bool); 6] = [
+    ("agentpack_tools", true),
+    ("replace_subagents", true),
+    ("bypass_permissions", false),
+    ("auto_approve_helpers", false),
+    ("code_mode", true),
+    ("remote_commands", true),
+];
+const SESSION_FILTER: &str = "s.token_hash=? AND s.expires_at>? AND u.disabled=0 \
+    AND s.created_at>=u.sessions_valid_after AND s.session_epoch=u.sessions_valid_after";
+
+type Reply = Response<Cursor<Vec<u8>>>;
+type Failure = (u16, &'static str);
+const UNAVAILABLE: Failure = (500, "gateway operation failed");
+const LOGIN: Failure = (401, "login required");
+const OWNER: Failure = (403, "only the owner can change this");
+
+pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
+    let address: SocketAddr = address
+        .unwrap_or("127.0.0.1:0")
+        .parse()
+        .map_err(|_| "expected a loopback IP address and port")?;
+    if !address.ip().is_loopback() {
+        return Err("agent-defaults listener requires loopback".into());
+    }
+    let home =
+        libraries::agentpack_home().ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
+    let path = std::path::absolute(home.join("state.db")).map_err(|error| error.to_string())?;
+    if !path
+        .symlink_metadata()
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .is_file()
+    {
+        return Err("state database must be a regular file".into());
+    }
+    #[cfg(windows)]
+    if path.to_str().is_none() {
+        return Err("agent-defaults listener requires a Unicode Windows path".into());
+    }
+    let library = libraries::load_pinned("db")?;
+    if library.info.caps & (super::CAP_OPEN_MODES | super::CAP_TYPED_READS)
+        != (super::CAP_OPEN_MODES | super::CAP_TYPED_READS)
+    {
+        return Err("installed libap_db lacks agent-defaults capabilities".into());
+    }
+    let mut db = library.allocate()?;
+    // SQLite READWRITE without CREATE. The shipping gateway owns schema changes.
+    execute(
+        &mut db,
+        DB_OPEN,
+        &[path.as_os_str().as_encoded_bytes(), &[2]],
+    )?;
+    execute(
+        &mut db,
+        DB_EXEC,
+        &[b"PRAGMA busy_timeout(5000); PRAGMA foreign_keys(1)"],
+    )?;
+    current_schema(&mut db)?;
+    let server = Server::http(address).map_err(|error| error.to_string())?;
+    let host = server.server_addr().to_string();
+    let origin = format!("http://{host}");
+    println!("{origin}");
+    for mut request in server.incoming_requests() {
+        let reply = route(&mut request, &mut db, &host, &origin)
+            .unwrap_or_else(|(status, message)| error(status, message));
+        let _ = request.respond(secure_headers(reply));
+    }
+    Ok(())
+}
+
+fn route(
+    request: &mut Request,
+    db: &mut Handle,
+    host: &str,
+    origin: &str,
+) -> Result<Reply, Failure> {
+    let query = {
+        let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
+        if path != ENDPOINT {
+            return Err((404, "not found"));
+        }
+        url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect::<Vec<_>>()
+    };
+    if !unique_header(request, "Host").is_ok_and(|value| value == Some(host)) {
+        return Err((403, "unrecognized gateway host"));
+    }
+    let update = request.method() == &Method::Put;
+    if !update && !matches!(request.method(), Method::Get | Method::Head) {
+        return Ok(add(
+            error(405, "Method Not Allowed"),
+            "Allow",
+            "GET, HEAD, PUT",
+        ));
+    }
+    let supplied_origin = unique_header(request, "Origin")
+        .map_err(|_| (403, "cross-origin access refused"))?
+        .filter(|value| !value.is_empty());
+    if supplied_origin.is_some_and(|value| value != origin) {
+        return Err((403, "cross-origin access refused"));
+    }
+    if update && supplied_origin.is_none() {
+        return Err((403, "origin required"));
+    }
+    if query
+        .iter()
+        .any(|(key, value)| key == "node" && !value.is_empty())
+    {
+        return Err((403, "peer routing is unavailable"));
+    }
+    let claimed = integer_query(
+        db,
+        b"SELECT EXISTS(SELECT 1 FROM users) OR (SELECT join_peer<>'' FROM local_node WHERE id=1)",
+        &[],
+    )
+    .map_err(|_| (500, "account state unavailable"))?;
+    if claimed != Some(1) {
+        return Err((403, "unclaimed"));
+    }
+    let token = cookie(request).ok_or(LOGIN)?;
+    let mut hash = [4; 33];
+    hash[1..].copy_from_slice(&Sha256::digest(token.as_bytes()));
+    let now = now_ms()?;
+    let session = authenticate(db, &hash, now)
+        .map_err(|_| LOGIN)?
+        .ok_or(LOGIN)?;
+    if session.1 < now + SESSION_LIFETIME_MS - SESSION_SLIDE_MS {
+        transaction(db, true, |db| {
+            authenticate(db, &hash, now)
+                .map_err(|_| LOGIN)?
+                .ok_or(LOGIN)?;
+            let expiry = integer(now + SESSION_LIFETIME_MS);
+            exec(
+                db,
+                &[
+                    b"UPDATE auth_sessions SET expires_at=max(expires_at,?) WHERE token_hash=?",
+                    &expiry,
+                    &hash,
+                ],
+            )
+            .map_err(|_| LOGIN)
+        })?;
+    }
+    let changes = if update {
+        if !session.0 {
+            return Err(OWNER);
+        }
+        read_changes(request)?
+    } else {
+        Vec::new()
+    };
+    let body = transaction(db, update, |db| {
+        // Recheck identity, revocation and owner membership in the transaction
+        // that reads or changes defaults, including after a slow request body.
+        let (owner, _) = authenticate(db, &hash, now_ms()?)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        if update && !owner {
+            return Err(OWNER);
+        }
+        for (index, value) in changes {
+            let mut key = vec![3];
+            key.extend_from_slice(FIELDS[index].0.as_bytes());
+            exec(db, &[b"INSERT INTO agent_defaults(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", &key, &integer(i64::from(value))])?;
+        }
+        defaults(db)
+    })?;
+    let mut reply = add(
+        Response::from_data(body.as_bytes()),
+        "Content-Type",
+        "application/json",
+    );
+    if !update
+        && !query
+            .iter()
+            .find(|(key, _)| key == "stream")
+            .is_some_and(|(_, value)| value == "1")
+        && !unique_header(request, "Accept")
+            .ok()
+            .flatten()
+            .is_some_and(|value| value.contains("text/event-stream"))
+    {
+        let hash: String = Sha256::digest(body.as_bytes())[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let tag = format!("\"{hash}\"");
+        let matched = unique_header(request, "If-None-Match")
+            .ok()
+            .flatten()
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .any(|value| value.strip_prefix("W/").unwrap_or(value) == tag)
+            });
+        if matched {
+            reply = Response::from_data(Vec::new()).with_status_code(304);
+        } else {
+            reply = add(reply, "Vary", "Accept-Encoding");
+        }
+        reply = add(
+            add(reply, "ETag", &tag),
+            "Cache-Control",
+            "no-cache, private",
+        );
+    }
+    Ok(reply)
+}
+
+fn authenticate(db: &mut Handle, hash: &[u8], now: i64) -> Result<Option<(bool, i64)>, String> {
+    let mut session = None;
+    let sql = format!("SELECT u.role='owner',s.expires_at FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}");
+    bound_rows(
+        db,
+        DB_PREPARE,
+        sql.as_bytes(),
+        &[hash, &integer(now)],
+        2,
+        |row| {
+            session = Some((take_integer(row)? == 1, take_integer(row)?));
+            Ok(())
+        },
+    )?;
+    Ok(session)
+}
+
+fn current_schema(db: &mut Handle) -> Result<(), String> {
+    let mut schema = None;
+    rows(db, READ_SCHEMA, 1, |row| {
+        schema = Some(take_integer(row)?);
+        Ok(())
+    })?;
+    if schema != Some(SUPPORTED_SCHEMA) {
+        return Err(format!(
+            "agent-defaults requires state schema {SUPPORTED_SCHEMA}"
+        ));
+    }
+    Ok(())
+}
+
+fn integer_query(db: &mut Handle, sql: &[u8], params: &[&[u8]]) -> Result<Option<i64>, String> {
+    let mut value = None;
+    bound_rows(db, DB_PREPARE, sql, params, 1, |row| {
+        value = Some(take_integer(row)?);
+        Ok(())
+    })?;
+    Ok(value)
+}
+
+fn transaction<T>(
+    db: &mut Handle,
+    write: bool,
+    action: impl FnOnce(&mut Handle) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    exec(db, &[if write { b"BEGIN IMMEDIATE" } else { b"BEGIN" }])?;
+    let result = current_schema(db)
+        .map_err(|_| UNAVAILABLE)
+        .and_then(|_| action(db));
+    match result {
+        Ok(value) if exec(db, &[b"COMMIT"]).is_ok() => Ok(value),
+        result => {
+            let _ = exec(db, &[b"ROLLBACK"]);
+            result.and(Err(UNAVAILABLE))
+        }
+    }
+}
+
+fn defaults(db: &mut Handle) -> Result<String, Failure> {
+    let mut values = FIELDS.map(|(_, default)| default);
+    // Only the six product keys affect the response. SQLite INTEGER affinity
+    // stores the valid boolean writes as 0 or 1.
+    for ((key, _), value) in FIELDS.iter().zip(values.iter_mut()) {
+        let mut parameter = vec![3];
+        parameter.extend_from_slice(key.as_bytes());
+        let mut loaded = None;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT value FROM agent_defaults WHERE key=?",
+            &[&parameter],
+            1,
+            |row| {
+                loaded = Some(sqlite_bool(row)?);
+                Ok(())
+            },
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        if let Some(loaded) = loaded {
+            *value = loaded;
+        }
+    }
+    // Field order is part of Go's representation and ETag.
+    let fields = FIELDS
+        .iter()
+        .zip(values)
+        .map(|((key, _), value)| format!("\"{key}\":{value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!("{{{fields}}}\n"))
+}
+
+fn sqlite_bool(row: &mut &[u8]) -> Result<bool, String> {
+    if row.first() == Some(&1) {
+        return match take_integer(row)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("invalid stored boolean".into()),
+        };
+    }
+    let [kind] = take::<1>(row)?;
+    let length = u32::from_le_bytes(take(row)?) as usize;
+    let (value, rest) = row
+        .split_at_checked(length)
+        .ok_or("invalid stored boolean")?;
+    *row = rest;
+    if !matches!(kind, 3 | 4) {
+        return Err("invalid stored boolean".into());
+    }
+    match value {
+        b"1" | b"t" | b"T" | b"true" | b"TRUE" | b"True" => Ok(true),
+        b"0" | b"f" | b"F" | b"false" | b"FALSE" | b"False" => Ok(false),
+        _ => Err("invalid stored boolean".into()),
+    }
+}
+
+fn read_changes(request: &mut Request) -> Result<Vec<(usize, bool)>, Failure> {
+    let mut bytes = Vec::new();
+    request
+        .as_reader()
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| (400, "invalid request"))?;
+    if bytes.len() as u64 > BODY_LIMIT {
+        return Err((400, "invalid request"));
+    }
+    let mut stream = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
+    let value = stream
+        .next()
+        .ok_or((400, "invalid request"))?
+        .map_err(|_| (400, "invalid request"))?;
+    if !value.is_object() && !value.is_null() {
+        return Err((400, "invalid request"));
+    }
+    if stream.next().is_some() {
+        return Err((400, "expected one JSON object"));
+    }
+    let object = value.as_object().ok_or((400, "expected a JSON object"))?;
+    object
+        .iter()
+        .map(|(key, value)| {
+            let valid = (400, "expected agent defaults with boolean values");
+            let index = FIELDS
+                .iter()
+                .position(|(name, _)| name == key)
+                .ok_or(valid)?;
+            Ok((index, value.as_bool().ok_or(valid)?))
+        })
+        .collect()
+}
+
+fn cookie(request: &Request) -> Option<&str> {
+    let parts = || {
+        request
+            .headers()
+            .iter()
+            .filter(|header| header.field.equiv("Cookie"))
+            .flat_map(|header| header.value.as_str().split(';'))
+    };
+    if parts().take(3001).count() > 3000 {
+        return None;
+    }
+    for part in parts() {
+        let (name, value) = part.trim().split_once('=').unwrap_or((part.trim(), ""));
+        if name.trim() != "agentpack_session" {
+            continue;
+        }
+        let value = value
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .unwrap_or(value);
+        if !value
+            .bytes()
+            .all(|byte| (0x20..0x7f).contains(&byte) && !matches!(byte, b'"' | b';' | b'\\'))
+        {
+            continue;
+        }
+        return (!value.is_empty() && value.len() <= 256).then_some(value);
+    }
+    None
+}
+
+fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str>, ()> {
+    let mut matching = request
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv(name));
+    let value = matching.next().map(|header| header.value.as_str());
+    if matching.next().is_some() {
+        return Err(());
+    }
+    Ok(value)
+}
+
+fn now_ms() -> Result<i64, Failure> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| UNAVAILABLE)?;
+    i64::try_from(elapsed.as_millis()).map_err(|_| UNAVAILABLE)
+}
+
+fn integer(value: i64) -> [u8; 9] {
+    let mut parameter = [1; 9];
+    parameter[1..].copy_from_slice(&value.to_le_bytes());
+    parameter
+}
+
+fn exec(db: &mut Handle, input: &[&[u8]]) -> Result<(), Failure> {
+    execute(db, DB_EXEC, input).map_err(|_| UNAVAILABLE)
+}
+
+fn error(status: u16, text: &str) -> Reply {
+    add(
+        Response::from_data(format!("{text}\n").into_bytes()).with_status_code(StatusCode(status)),
+        "Content-Type",
+        "text/plain; charset=utf-8",
+    )
+}
+
+fn add(reply: Reply, name: &str, value: &str) -> Reply {
+    reply.with_header(Header::from_bytes(name, value).expect("valid HTTP response header"))
+}
+
+fn secure_headers(mut reply: Reply) -> Reply {
+    if !reply
+        .headers()
+        .iter()
+        .any(|header| header.field.equiv("Cache-Control"))
+    {
+        reply = add(reply, "Cache-Control", "no-store");
+    }
+    let reply = add(reply, "X-Content-Type-Options", "nosniff");
+    let reply = add(reply, "Referrer-Policy", "no-referrer");
+    add(reply, "Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+}
