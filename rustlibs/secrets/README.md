@@ -45,22 +45,41 @@ field in the replication log. A sealed row cannot be updated through the
 legacy writer. The gateway's Go codec reads sealed rows without the native
 library. A pre-feature gateway cannot participate in sealed storage.
 
-The sealed writer and peer advertisement are inactive in production. Wire
-an explicit membership fence around the entire write transaction before
-allowing a sealed write. A refresh holds that same fence across the rotating
-OAuth request and the commit. A complete rollout still needs verified peer
-capabilities, independent key delivery, and live mesh qualification. Agent
-sign-ins and Git identities retain their legacy storage paths.
+## Staged mesh readiness
 
-- Add optional vault_secrets to the verified mesh-only /peer response alongside
-  schema_version. Its fields are version (currently 1) and key_id (the lowercase
-  hex envelope key ID). Omit it until storage and the key are usable. Preflight
-  compares the local capability against a fresh identity-verified response from
-  every enrolled mesh peer, including offline peers as missing responses. Use
-  the full enrolled set from the registry, not the discovery online set. Fence
-  enrollment and writes against the same authoritative membership snapshot.
-  Once sealed rows exist, require this capability before serving their snapshot
-  or change log to newly enrolled peers. Keep raw key bytes out of the handshake.
+Set AGENTPACK_STAGE_VAULT_READINESS=1 in the gateway process to advertise its
+sealed reader after loading the local key. The verified tailnet /peer response
+adds optional vault_secrets with version (currently 1) and key_id (the lowercase
+hex envelope key ID). Older gateways still answer /peer without the capability.
+The setting affects advertisement and readiness. Go rollback reads use the
+same local key file regardless of this setting.
+
+The owner-only GET /api/library/replication/vault-readiness check probes every
+locally enrolled mesh peer afresh and requires a matching identity, replication
+schema, reader version, and key ID. Offline, disallowed, and older peers count
+as missing responses. Registry-only peers are outside the mesh snapshot. The
+endpoint reports reader readiness and always reports sealed_writes_enabled as
+false. Raw key bytes stay in the local gateway.
+
+## Production activation blocker
+
+Each gateway stores its own registry_peers enrollment. Discovery, first contact,
+and owner enrollment can pair a peer on one gateway without changing the lists
+on other gateways. CLI join also updates that local table directly. The state
+writer has no mesh-wide membership epoch or lease to hold across an OAuth
+rotation. A fresh probe and even a locked local snapshot cannot see or exclude a
+remote pairing. Checking after refresh is too late because the provider may
+have revoked the saved token.
+
+Activation requires an authoritative membership fence shared by enrollment,
+sealed writers, and replication serving. A rotating refresh must acquire it
+before the provider request and hold it through the credential commit. A node
+that has ever held sealed history must check reader capability before serving
+that history to an enrolled peer. This must cover relays, origin logs, and
+delayed transfer chunks, even after the corresponding credential was deleted.
+Older gateways may still sync legacy state before activation. The staged check
+leaves enrollment, replication serving, and sealed writes on their existing
+production behavior. Agent sign-ins and Git identities retain legacy storage.
 
 ## RustCrypto dependency exception
 

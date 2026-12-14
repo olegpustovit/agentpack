@@ -80,7 +80,7 @@ func TestRoutePoliciesArePinned(t *testing.T) {
 	publicRoutes := []string{"/", "GET /healthz", "GET /mcp-oauth/callback", "GET /api/config", "GET /api/status", "POST /api/claim", "POST /api/login"}
 	ownerRoutes := []string{
 		"POST /api/node/update", "POST /api/node/stop", "POST /api/exec", "POST /api/mcp/servers", "GET /api/projects/mcp-command", "PUT /api/projects/settings", "POST /api/projects/pack", "POST /api/settings/sharing",
-		"POST " + replicationPrefix + "peers", "DELETE " + replicationPrefix + "peers/{peer}", "POST " + replicationPrefix + "sync",
+		vaultReadinessRoute, "POST " + replicationPrefix + "peers", "DELETE " + replicationPrefix + "peers/{peer}", "POST " + replicationPrefix + "sync",
 		"POST /api/agents/{harness}/login", "GET /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/login/{id}",
 		"DELETE /api/agents/{harness}/login/{id}", "POST /api/agents/{harness}/logout", "GET /api/agents/shared",
 		"PUT /api/agents/defaults", "PUT /api/omp/settings/{key}", "DELETE /api/omp/settings/{key}", "DELETE /api/projects/checkouts", "POST /api/worktrees/remove", "POST /api/worktrees/push",

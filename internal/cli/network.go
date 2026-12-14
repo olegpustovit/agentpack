@@ -408,6 +408,7 @@ func (runner Runner) serveGateway(ctx context.Context, home, executable, address
 		}
 	}
 	options := gateway.GatewayOptions{Home: home, Address: address, PublicURL: os.Getenv("AGENTPACK_PUBLIC_URL"), Assets: gateway.WebAssets(), Version: Version}
+	options.StageVaultReadiness = os.Getenv("AGENTPACK_STAGE_VAULT_READINESS") == "1"
 	options.Start = func(ctx context.Context, info session.SessionInfo, forkSessionID string) (string, error) {
 		return runner.startRemoteSession(ctx, home, executable, info, forkSessionID)
 	}

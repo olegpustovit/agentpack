@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/state"
 
 	"golang.org/x/sync/errgroup"
@@ -46,6 +47,13 @@ type Node struct {
 	// Claimed: the peer holds accounts, so an unclaimed gateway may join it.
 	Claimed bool `json:"claimed,omitempty"`
 }
+
+// PeerHello carries capabilities only on the verified tailnet /peer route.
+type PeerHello struct {
+	Node
+	VaultSecrets *native.SecretCapability `json:"vault_secrets,omitempty"`
+}
+
 type Peer struct {
 	ID           string
 	HostName     string
@@ -306,19 +314,27 @@ var HTTP = &http.Client{Transport: Transport, Timeout: 4 * time.Second, CheckRed
 
 // Probe is one successful /peer answer and the round trip it took.
 type Probe struct {
-	Node Node
-	RTT  time.Duration
+	PeerHello
+	RTT time.Duration
 }
 type ProbeFunc func(context.Context, *Peer) (Probe, bool)
 
 // ProbePeer asks one peer's gateway who it is; a failed or mismatched answer is not reachable.
 func ProbePeer(ctx context.Context, peer *Peer) (Probe, bool) {
-	request, err := http.NewRequestWithContext(ctx, "GET", "http://"+Address(peer)+"/peer", nil)
+	return probePeer(ctx, HTTP, peer)
+}
+
+func probePeer(ctx context.Context, client *http.Client, peer *Peer) (Probe, bool) {
+	address := Address(peer)
+	if address == "" {
+		return Probe{}, false
+	}
+	request, err := http.NewRequestWithContext(ctx, "GET", "http://"+address+"/peer", nil)
 	if err != nil {
 		return Probe{}, false
 	}
 	start := time.Now()
-	response, err := HTTP.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return Probe{}, false
 	}
@@ -326,14 +342,14 @@ func ProbePeer(ctx context.Context, peer *Peer) (Probe, bool) {
 	if response.StatusCode != 200 {
 		return Probe{}, false
 	}
-	var remote Node
+	var remote PeerHello
 	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&remote) != nil || remote.ID != peer.ID {
 		return Probe{}, false
 	}
-	remote.Address = Address(peer)
+	remote.Address = address
 	remote.Name = peer.HostName
 	remote.Online = true
-	return Probe{Node: remote, RTT: time.Since(start)}, true
+	return Probe{PeerHello: remote, RTT: time.Since(start)}, true
 }
 
 // probePeers probes peers concurrently, eight at a time, and returns successful answers by peer ID.

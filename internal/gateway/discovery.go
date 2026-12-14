@@ -39,7 +39,13 @@ func (g *Gateway) ServePeer(w http.ResponseWriter, r *http.Request, self *mesh.P
 			fail(w, r, err)
 			return
 		}
-		network.WriteJSON(w, mesh.Node{ID: self.ID, Name: self.HostName, Online: true, Version: g.options.Version, Schema: replicationVersion, Claimed: claimed})
+		hello := mesh.PeerHello{Node: mesh.Node{ID: self.ID, Name: self.HostName, Online: true, Version: g.options.Version, Schema: replicationVersion, Claimed: claimed}}
+		if g.options.StageVaultReadiness {
+			if capability, err := g.vaultReadCapability(); err == nil {
+				hello.VaultSecrets = &capability
+			}
+		}
+		network.WriteJSON(w, hello)
 		return
 	}
 	// The tailnet listener admitted only a verified, allowed identity: pair it on first contact

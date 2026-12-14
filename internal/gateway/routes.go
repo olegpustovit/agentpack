@@ -221,6 +221,7 @@ var routeTable = append([]route{
 	{pattern: "DELETE /api/library/drafts/{id}", timeout: timeoutSlow},
 	{pattern: "POST /api/library/drafts/{id}/review", timeout: timeoutSlow},
 	{pattern: "GET " + replicationPrefix + "peers", timeout: timeoutSlow},
+	{pattern: vaultReadinessRoute, policy: owner, timeout: timeoutSlow},
 	{pattern: "POST " + replicationPrefix + "peers", policy: owner, timeout: timeoutSlow},
 	{pattern: "DELETE " + replicationPrefix + "peers/{peer}", policy: owner, timeout: timeoutSlow},
 	{pattern: "POST " + replicationPrefix + "sync", policy: owner, timeout: timeoutSlow},

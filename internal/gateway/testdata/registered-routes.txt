@@ -66,6 +66,7 @@ GET /api/library/catalog
 GET /api/library/drafts
 GET /api/library/packages
 GET /api/library/replication/peers
+GET /api/library/replication/vault-readiness
 GET /api/limits
 GET /api/local/app-runs/{run}/env
 GET /api/logs/issues

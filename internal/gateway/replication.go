@@ -48,6 +48,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 	if store == nil {
 		return
 	}
+	mux.HandleFunc(vaultReadinessRoute, g.serveVaultReadiness)
 	mux.HandleFunc("GET "+replicationPrefix+"peers", func(w http.ResponseWriter, r *http.Request) {
 		peers, err := store.ListPeers()
 		contacts := map[string]replicaContact{}
