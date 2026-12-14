@@ -29,11 +29,12 @@ fn main() -> ExitCode {
                 Err("state-cutover-status accepts no arguments".into())
             }
         }
+        [command, operation] if command == "state" && operation == "init" => state::bootstrap::init(),
         [command, operation] if command == "state" && operation == "inspect" => state::inspect(None),
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-browser [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-browser [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state init | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
                 .into(),
         ),
     };

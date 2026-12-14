@@ -641,7 +641,161 @@ func TestRustBrowserClaimGoParity(t *testing.T) {
 	}
 }
 
-func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library string) (string, string) {
+func TestRustBrowserStartupGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	root := t.TempDir()
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	store, err := state.Open(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.BindNode(t.Context(), "parity-node"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(rustHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	build := t.TempDir()
+	const page = `<!doctype html><script type="module" src="/assets/index-bootstrap.js"></script>`
+	if err := os.WriteFile(filepath.Join(build, "index.html"), []byte(page), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_UI", build)
+	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
+	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, path := range []string{"/", "/login", "/healthz", "/api/config"} {
+		want := requestAsset(t, client, goURL, http.MethodGet, path, nil)
+		got := requestAsset(t, client, rustURL, http.MethodGet, path, nil)
+		status := 200
+		if path == "/api/config" {
+			status = 403
+		}
+		if want.status != status || got.status != status || !slices.Equal(want.body, got.body) || !slices.Equal(want.headers, got.headers) {
+			t.Errorf("%s: Go %+v, Rust %+v", path, want, got)
+		}
+	}
+	for _, base := range []string{goURL, rustURL} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/claim", strings.NewReader(`{"email":"owner@example.com","password":"fixture-password"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Origin", base)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != 200 {
+			t.Fatalf("%s claim returned %d", base, response.StatusCode)
+		}
+		got := requestAsset(t, client, base, http.MethodGet, "/api/config", nil)
+		var config map[string]any
+		if err := json.Unmarshal([]byte(got.body[0]), &config); got.status != 200 || err != nil || config["ui_build_id"] != "bootstrap" {
+			t.Fatalf("%s config did not describe the selected UI build: %+v (%v)", base, got, err)
+		}
+	}
+	for _, path := range []string{"/api/unknown", "/mcp", "/.well-known/oauth-protected-resource", "/oauth/authorize"} {
+		if got := requestAsset(t, client, rustURL, http.MethodGet, path, nil); got.status != 404 {
+			t.Errorf("%s served static fallback: %+v", path, got)
+		}
+	}
+	probe, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rustURL+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Host = "rebind.example"
+	response, err := client.Do(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 403 {
+		t.Fatalf("browser UI accepted an unrecognized Host: %d", response.StatusCode)
+	}
+
+	binary := filepath.Join(root, filepath.Base(host))
+	run := func(home string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, binary, args...)
+		command.Env = append(os.Environ(), "AGENTPACK_HOME="+home)
+		return command.CombinedOutput()
+	}
+	before, err := run(rustHome, "state", "inspect")
+	if err != nil {
+		t.Fatalf("inspect existing state: %v %s", err, before)
+	}
+	if out, err := run(rustHome, "state", "init"); err != nil {
+		t.Fatalf("initialize current state: %v %s", err, out)
+	}
+	if after, err := run(rustHome, "state", "inspect"); err != nil || string(after) != string(before) {
+		t.Fatalf("reopen changed state identity: %v %s -> %s", err, before, after)
+	}
+
+	oldHome := filepath.Join(root, "old")
+	old, err := state.Open(oldHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = old.Close() })
+	if _, err := old.DB.Exec("UPDATE schema_meta SET version=?", state.SchemaVersion()-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(oldHome, "state.db")
+	original, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(oldHome, "state", "init"); err == nil || !strings.Contains(string(out), "requires state schema") {
+		t.Fatalf("state init accepted an older schema: %v %s", err, out)
+	}
+	if after, err := os.ReadFile(oldPath); err != nil || sha256.Sum256(after) != sha256.Sum256(original) {
+		t.Fatalf("state init changed an older database: %v", err)
+	}
+
+	fresh := filepath.Join(root, "fresh")
+	out, err := run(fresh, "state", "init")
+	if err != nil {
+		gate := "fresh bootstrap capability"
+		if runtime.GOOS == "windows" && strings.Contains(string(out), "private Windows home DACL") {
+			gate = "private Windows home DACL"
+		}
+		if !strings.Contains(string(out), gate) {
+			t.Fatalf("fresh state did not reach its capability gate: %v %s", err, out)
+		}
+		if out, err := run(fresh, "serve-browser"); err == nil || !strings.Contains(string(out), gate) || strings.Contains(string(out), "http://") {
+			t.Fatalf("fresh startup did not fail before listening: %v %s", err, out)
+		}
+		if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+			t.Fatalf("failed bootstrap touched the fresh home: %v", err)
+		}
+		t.Logf("fresh start refused before creating the state directory: %s", strings.TrimSpace(string(out)))
+		return
+	}
+	if out, err := run(fresh, "state", "inspect"); err != nil {
+		t.Fatalf("inspect native-initialized state: %v %s", err, out)
+	}
+	freshURL := startRustBrowser(t, binary, fresh)
+	if got := requestAsset(t, client, freshURL, http.MethodGet, "/healthz", nil); got.status != 200 {
+		t.Fatalf("native-initialized state did not start the browser: %+v", got)
+	}
+}
+
+func installBrowserParity(t *testing.T, root, host, library string) string {
 	t.Helper()
 	binary := filepath.Join(root, filepath.Base(host))
 	copyParityFile(t, host, binary, 0700)
@@ -654,10 +808,16 @@ func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library stri
 	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return binary
+}
+
+func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library string) (string, string) {
+	t.Helper()
+	binary := installBrowserParity(t, root, host, library)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: goHome, Address: "127.0.0.1:0", Version: "fixture"})
+		done <- gateway.ServeGateway(ctx, gateway.GatewayOptions{Home: goHome, Address: "127.0.0.1:0", Version: "fixture", Assets: gateway.WebAssets()})
 	}()
 	t.Cleanup(func() {
 		cancel()

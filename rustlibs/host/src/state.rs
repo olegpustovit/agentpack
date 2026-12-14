@@ -1,4 +1,5 @@
 pub(crate) mod agent_defaults;
+pub(crate) mod bootstrap;
 pub(crate) mod selfcheck;
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED};
@@ -116,6 +117,20 @@ fn open_plain_read_only(
         &[b"PRAGMA busy_timeout(5000); PRAGMA query_only(1)"],
     )?;
     Ok(db)
+}
+
+fn current_schema(db: &mut Handle) -> Result<(), String> {
+    let mut schema = None;
+    rows(db, READ_SCHEMA, 1, |row| {
+        schema = Some(take_integer(row)?);
+        Ok(())
+    })?;
+    if schema != Some(SUPPORTED_SCHEMA) {
+        return Err(format!(
+            "this host requires state schema {SUPPORTED_SCHEMA}"
+        ));
+    }
+    Ok(())
 }
 
 fn snapshot(db: &mut Handle) -> Result<Value, String> {

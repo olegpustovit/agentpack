@@ -2,11 +2,8 @@ mod browser_auth;
 mod conversation;
 mod saved_sessions;
 
-use super::{
-    DB_EXEC, DB_OPEN, DB_PREPARE, Handle, READ_SCHEMA, SUPPORTED_SCHEMA, bound_rows, execute, rows,
-    take, take_integer,
-};
-use crate::libraries;
+use super::{DB_EXEC, DB_PREPARE, Handle, bound_rows, current_schema, execute, take, take_integer};
+use crate::{libraries, ui};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
@@ -43,37 +40,9 @@ pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
     }
     let home =
         libraries::agentpack_home().ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
-    let path = std::path::absolute(home.join("state.db")).map_err(|error| error.to_string())?;
-    if !path
-        .symlink_metadata()
-        .map_err(|error| format!("{}: {error}", path.display()))?
-        .is_file()
-    {
-        return Err("state database must be a regular file".into());
-    }
-    #[cfg(windows)]
-    if path.to_str().is_none() {
-        return Err("agent-defaults listener requires a Unicode Windows path".into());
-    }
     let library = libraries::load_pinned("db")?;
-    if library.info.caps & (super::CAP_OPEN_MODES | super::CAP_TYPED_READS)
-        != (super::CAP_OPEN_MODES | super::CAP_TYPED_READS)
-    {
-        return Err("installed libap_db lacks agent-defaults capabilities".into());
-    }
-    let mut db = library.allocate()?;
-    // SQLite READWRITE without CREATE. The shipping gateway owns schema changes.
-    execute(
-        &mut db,
-        DB_OPEN,
-        &[path.as_os_str().as_encoded_bytes(), &[2]],
-    )?;
-    execute(
-        &mut db,
-        DB_EXEC,
-        &[b"PRAGMA busy_timeout(5000); PRAGMA foreign_keys(1)"],
-    )?;
-    current_schema(&mut db)?;
+    let mut db = super::bootstrap::open(&home, &library)?;
+    let build = ui::Build::installed()?;
     let server = Server::http(address).map_err(|error| error.to_string())?;
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
@@ -84,25 +53,55 @@ pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
     };
     let mut login_limits = browser_auth::LoginLimits::default();
     for mut request in server.incoming_requests() {
-        let reply = route(
-            &mut request,
-            &mut db,
-            &host,
-            &origin,
-            &archive,
-            &mut login_limits,
-        )
-        .unwrap_or_else(|(status, message)| error(status, message));
-        let _ = request.respond(secure_headers(reply));
+        let supplied_origin =
+            unique_header(&request, "Origin").map(|value| value.filter(|value| !value.is_empty()));
+        let same_origin = supplied_origin == Ok(Some(origin.as_str()));
+        let api = request.url().starts_with("/api/");
+        let reply = if !unique_header(&request, "Host").is_ok_and(|value| value == Some(&host)) {
+            error(403, "unrecognized gateway host")
+        } else if supplied_origin != Ok(None) && !same_origin {
+            error(403, "cross-origin access refused")
+        } else {
+            let path = request.url().split('?').next().unwrap_or_default();
+            match path {
+                "/healthz" if matches!(request.method(), Method::Get | Method::Head) => add(
+                    Response::from_data(b"{\"ok\":true}\n".to_vec()),
+                    "Content-Type",
+                    "application/json",
+                ),
+                "/healthz" => add(error(405, "Method Not Allowed"), "Allow", "GET, HEAD"),
+                "/api/config" => match browser_auth::claimed(&mut db) {
+                    Ok(true) => ui::respond(&request, &build, &host),
+                    Ok(false) => error(403, "unclaimed"),
+                    Err((status, message)) => error(status, message),
+                },
+                path if is_ui_path(path) => ui::respond(&request, &build, &host),
+                _ => route(
+                    &mut request,
+                    &mut db,
+                    same_origin,
+                    &archive,
+                    &mut login_limits,
+                )
+                .unwrap_or_else(|(status, message)| error(status, message)),
+            }
+        };
+        let _ = request.respond(secure_headers(reply, api));
     }
     Ok(())
+}
+
+fn is_ui_path(path: &str) -> bool {
+    !matches!(path, "/api" | "/mcp")
+        && !["/api/", "/mcp/", "/oauth/", "/.well-known/oauth-"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
 }
 
 fn route(
     request: &mut Request,
     db: &mut Handle,
-    host: &str,
-    origin: &str,
+    same_origin: bool,
     archive: &conversation::ArchiveSource,
     limits: &mut browser_auth::LoginLimits,
 ) -> Result<Reply, Failure> {
@@ -130,9 +129,6 @@ fn route(
                 .collect::<Vec<_>>(),
         )
     };
-    if !unique_header(request, "Host").is_ok_and(|value| value == Some(host)) {
-        return Err((403, "unrecognized gateway host"));
-    }
     if endpoint == "/api/claim" && request.method() != &Method::Post && !browser_auth::claimed(db)?
     {
         return Err((403, "unclaimed"));
@@ -156,13 +152,7 @@ fn route(
     if let Some(methods) = allowed {
         return Ok(add(error(405, "Method Not Allowed"), "Allow", methods));
     }
-    let supplied_origin = unique_header(request, "Origin")
-        .map_err(|_| (403, "cross-origin access refused"))?
-        .filter(|value| !value.is_empty());
-    if supplied_origin.is_some_and(|value| value != origin) {
-        return Err((403, "cross-origin access refused"));
-    }
-    if write && supplied_origin.is_none() {
+    if write && !same_origin {
         return Err((403, "origin required"));
     }
     if !saved
@@ -272,20 +262,6 @@ fn json_response(
         );
     }
     reply
-}
-
-fn current_schema(db: &mut Handle) -> Result<(), String> {
-    let mut schema = None;
-    rows(db, READ_SCHEMA, 1, |row| {
-        schema = Some(take_integer(row)?);
-        Ok(())
-    })?;
-    if schema != Some(SUPPORTED_SCHEMA) {
-        return Err(format!(
-            "agent-defaults requires state schema {SUPPORTED_SCHEMA}"
-        ));
-    }
-    Ok(())
 }
 
 fn integer_query(db: &mut Handle, sql: &[u8], params: &[&[u8]]) -> Result<Option<i64>, String> {
@@ -480,11 +456,12 @@ fn add(reply: Reply, name: &str, value: &str) -> Reply {
     reply.with_header(Header::from_bytes(name, value).expect("valid HTTP response header"))
 }
 
-fn secure_headers(mut reply: Reply) -> Reply {
-    if !reply
-        .headers()
-        .iter()
-        .any(|header| header.field.equiv("Cache-Control"))
+fn secure_headers(mut reply: Reply, api: bool) -> Reply {
+    if api
+        && !reply
+            .headers()
+            .iter()
+            .any(|header| header.field.equiv("Cache-Control"))
     {
         reply = add(reply, "Cache-Control", "no-store");
     }

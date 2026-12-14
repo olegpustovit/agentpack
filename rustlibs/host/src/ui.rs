@@ -17,11 +17,7 @@ pub fn serve(address: Option<&str>) -> Result<(), String> {
     if !address.ip().is_loopback() {
         return Err("standalone UI only listens on loopback".into());
     }
-    let roots = crate::install_roots().map_err(|error| error.to_string())?;
-    let build = select_build(
-        std::env::var_os("AGENTPACK_UI").as_deref().map(Path::new),
-        &roots,
-    );
+    let build = Build::installed()?;
     let server = Server::http(address).map_err(|error| error.to_string())?;
     let origin = server.server_addr().to_string();
     println!("http://{origin}");
@@ -32,7 +28,7 @@ pub fn serve(address: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-struct Build {
+pub(crate) struct Build {
     root: Option<PathBuf>,
     id: String,
 }
@@ -102,6 +98,14 @@ fn read_asset(root: &Path, name: &str) -> Option<Vec<u8>> {
 }
 
 impl Build {
+    pub(crate) fn installed() -> Result<Self, String> {
+        let roots = crate::install_roots().map_err(|error| error.to_string())?;
+        Ok(select_build(
+            std::env::var_os("AGENTPACK_UI").as_deref().map(Path::new),
+            &roots,
+        ))
+    }
+
     fn asset(&self, name: &str) -> Option<Vec<u8>> {
         match &self.root {
             Some(root) => read_asset(root, name),
@@ -153,7 +157,7 @@ fn request_path(target: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn respond(request: &Request, build: &Build, origin: &str) -> Reply {
+pub(crate) fn respond(request: &Request, build: &Build, origin: &str) -> Reply {
     let method = request.method();
     if *method != Method::Get && *method != Method::Head {
         return with_header(error(405, "method not allowed\n"), "Allow", "GET, HEAD");

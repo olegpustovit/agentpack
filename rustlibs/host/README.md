@@ -162,12 +162,20 @@ The Linux x64 release smoke builds the Rust candidate and DB library from
 source and runs `TestRustStateSelfcheckGoParity` alongside the shipped Go
 binary’s existing smoke.
 
-## Serve browser authentication and agent defaults on loopback
+## Start the loopback browser host
 
-Run `ap-host serve-browser [loopback-address]` against an existing Agentpack
-home with a verified DB pin and the current schema. The original
-`serve-agent-defaults` command starts the same listener. It opens the database
-without creating it or applying migrations.
+Run `ap-host serve-browser [loopback-address]` with a verified DB pin. The
+original `serve-agent-defaults` command starts the same listener. After opening
+current state, the host serves the installed UI and `GET /api/config` on the
+same origin as browser authentication. `GET /healthz` checks the listener.
+
+`ap-host state init` opens and validates current state without starting HTTP.
+On an empty home both entrypoints require the fresh-bootstrap capability
+(DB operation 39, capability bit 12). Supported published pins open current
+state and refuse fresh initialization before creating the home. The bootstrap
+operation owns the schema, site identity, capture triggers and Crew FTS
+indexes. Existing older schemas still require the Go migration path. Fresh
+Windows startup also requires a private-home DACL implementation.
 
 - `GET /api/status` reports local account and cookie status.
 - `POST /api/claim` creates the first owner on a direct same-origin loopback
@@ -184,9 +192,9 @@ without creating it or applying migrations.
 
 The listener requires the exact bound Host and same-origin writes. It refreshes
 eligible cookie sessions and enforces expiry, account disablement, and epoch
-revocation on authenticated requests. The Go gateway owns database
-initialization, live mesh join progress, auth event streaming, public TLS,
-CLI bearer authentication, and peer forwarding.
+revocation on authenticated requests. The Go gateway owns live mesh join
+progress, auth event streaming, public TLS, CLI bearer authentication, and
+peer forwarding.
 
 ## Read saved sessions on loopback
 
