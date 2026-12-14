@@ -21,11 +21,19 @@ const antigravityACPServerName = "Antigravity ACP Server"
 
 var minPromptSteerVersion = semver.MustParse("1.5.0")
 
-func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	ctx.Arguments = []string{"acp"}
-	if ctx.CodeMode {
-		ctx.Arguments = append(ctx.Arguments, "--agent", codeModeAgent)
+func acpArguments(codeMode bool) []string {
+	if codeMode {
+		return []string{"acp", "--agent", codeModeAgent}
 	}
+	return []string{"acp"}
+}
+
+func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
+	return launchACP(ctx, acpArguments(ctx.CodeMode))
+}
+
+func launchACP(ctx base.LaunchContext, args []string) (base.ACPLaunch, error) {
+	ctx.Arguments = args
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err

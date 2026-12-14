@@ -49,7 +49,7 @@ func All() []Entry {
 			Login: &base.LoginSpec{Methods: opencode.LoginMethods, Account: opencode.Account, Login: opencode.Login, Credential: opencode.CredentialFile, Borrow: opencode.Borrow}},
 		{Harness: grok.New(), Limits: grok.ReadLimits, GenerationHome: grok.StagingHome, RetireGenerationHome: grok.RetireStagingHome,
 			Login: &base.LoginSpec{Methods: grok.LoginMethods, Account: grok.Account, Login: grok.Login, Logout: grok.Logout, Credential: grok.CredentialFile, ValidCredential: grok.ValidCredential, Freshness: grok.Freshness, FreshnessExpires: true, Refresh: grok.RefreshCredential, Lend: grok.Lend, Borrow: grok.Borrow}},
-		{Harness: agy.New(), Hooks: agy.HookRenderer{}, Limits: agy.ReadLimits, DotAgentsTempPrefix: agy.OverlayTempPrefix,
+		{Harness: agy.NewWithNative(), Hooks: agy.HookRenderer{}, Limits: agy.ReadLimits, DotAgentsTempPrefix: agy.OverlayTempPrefix,
 			// shortcut: no Freshness, Antigravity's token file has no token age agentpack reads; add one when a stale copy of it wins.
 			Login: &base.LoginSpec{Methods: agy.LoginMethods, Account: agy.Account, Login: agy.Login, Credential: agy.CredentialFile}},
 		{Harness: omp.New(), Hooks: omp.HookRenderer{}, Limits: omp.ReadLimits,

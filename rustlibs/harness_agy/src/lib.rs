@@ -1,47 +1,76 @@
 use std::ffi::c_void;
 
+use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
+
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
-#[no_mangle]
-pub extern "C" fn libap_harness_agy_abi(out: *mut ap_abi::AbiInfo) -> i32 {
-    if out.is_null() {
-        return ap_abi::ERR_FAILED;
+const OP_ACP_ARGS: u32 = 1;
+const OP_CODE_MODE_ACP_ARGS: u32 = 2;
+
+fn acp_arguments(code_mode: bool) -> &'static [u8] {
+    if code_mode {
+        b"acp\0--agent\0agentpack-code-mode"
+    } else {
+        b"acp"
     }
-    unsafe { *out = ap_abi::info(); }
-    ap_abi::ERR_OK
 }
 
+/// # Safety
+/// `out` must be null or writable for one ABI record.
 #[no_mangle]
-pub extern "C" fn libap_harness_agy_open(out: *mut *mut c_void) -> i32 {
+pub unsafe extern "C" fn libap_harness_agy_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
-        return ap_abi::ERR_FAILED;
+        return ERR_FAILED;
     }
-    unsafe { *out = 1 as *mut c_void; }
-    ap_abi::ERR_OK
+    unsafe { out.write(ap_abi::info()) };
+    ERR_OK
 }
 
+/// # Safety
+/// `out` must be null or writable for one handle pointer.
 #[no_mangle]
-pub extern "C" fn libap_harness_agy_call(
-    _h: *mut c_void,
-    _op: u32,
-    _inn: *const ap_abi::ApBuf,
-    _nin: usize,
-    _out: *mut ap_abi::ApBuf,
-    _nout: usize,
+pub unsafe extern "C" fn libap_harness_agy_open(out: *mut *mut c_void) -> i32 {
+    if out.is_null() {
+        return ERR_FAILED;
+    }
+    unsafe { out.write(std::ptr::dangling_mut()) };
+    ERR_OK
+}
+
+/// Operations 1 and 2 return read-only, NUL-separated plain and code-mode ACP arguments.
+///
+/// # Safety
+/// `out` must be null or writable for one buffer descriptor. The caller must not modify the bytes.
+#[no_mangle]
+pub unsafe extern "C" fn libap_harness_agy_call(
+    handle: *mut c_void,
+    op: u32,
+    _inn: *const ApBuf,
+    nin: usize,
+    out: *mut ApBuf,
+    nout: usize,
 ) -> i32 {
-    ap_abi::ERR_UNSUPPORTED
-}
-
-#[no_mangle]
-pub extern "C" fn libap_harness_agy_free(buf: ap_abi::ApBuf) {
-    if buf.ptr.is_null() || buf.len == 0 {
-        return;
+    let args = match op {
+        OP_ACP_ARGS => acp_arguments(false),
+        OP_CODE_MODE_ACP_ARGS => acp_arguments(true),
+        _ => return ERR_UNSUPPORTED,
+    };
+    if handle.is_null() || nin != 0 || out.is_null() || nout != 1 {
+        return ERR_FAILED;
     }
     unsafe {
-        let _ = Vec::from_raw_parts(buf.ptr, buf.len, buf.len);
+        out.write(ApBuf {
+            ptr: args.as_ptr().cast_mut(),
+            len: args.len(),
+        });
     }
+    ERR_OK
 }
+
+// Argument bytes are static and remain valid for the lifetime of the library.
+#[no_mangle]
+pub extern "C" fn libap_harness_agy_free(_buf: ApBuf) {}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_agy_close(_h: *mut c_void) {}
@@ -49,4 +78,40 @@ pub extern "C" fn libap_harness_agy_close(_h: *mut c_void) {}
 #[no_mangle]
 pub extern "C" fn libap_harness_agy_alloc_count() -> u64 {
     ap_mem::alloc_count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{hint::black_box, ptr, slice};
+
+    #[test]
+    fn repeated_calls_return_the_same_bytes_without_allocating() {
+        let mut handle = ptr::null_mut();
+        assert_eq!(unsafe { libap_harness_agy_open(&mut handle) }, ERR_OK);
+        for (op, expected) in [
+            (OP_ACP_ARGS, b"acp".as_slice()),
+            (
+                OP_CODE_MODE_ACP_ARGS,
+                b"acp\0--agent\0agentpack-code-mode".as_slice(),
+            ),
+        ] {
+            let mut out = ApBuf {
+                ptr: ptr::null_mut(),
+                len: 0,
+            };
+            let mut call = || unsafe {
+                libap_harness_agy_call(handle, black_box(op), ptr::null(), 0, &mut out, 1)
+            };
+            assert_eq!(call(), ERR_OK);
+            let before = ap_mem::alloc_bytes();
+            let status = call();
+            let bytes = ap_mem::alloc_bytes() - before;
+            assert_eq!(status, ERR_OK);
+            assert_eq!(bytes, 0);
+            assert_eq!(unsafe { slice::from_raw_parts(out.ptr, out.len) }, expected);
+            libap_harness_agy_free(out);
+        }
+        libap_harness_agy_close(handle);
+    }
 }
