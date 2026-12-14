@@ -99,7 +99,7 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 		_, copyErr := io.Copy(file, reader)
 		closeErr := file.Close()
 		if copyErr != nil || closeErr != nil {
-			return 0, fmt.Errorf("write archive file %s: %v", output, firstError(copyErr, closeErr))
+			return 0, fmt.Errorf("write archive file %s: %w", output, firstError(copyErr, closeErr))
 		}
 		if err := os.Chmod(output, permissions); err != nil {
 			return 0, fmt.Errorf("set archive file mode %s: %w", output, err)

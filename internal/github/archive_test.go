@@ -4,9 +4,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -102,12 +109,13 @@ func TestArchivePathHelpers(t *testing.T) {
 	}
 }
 
-func githubTarball(t *testing.T, files map[string]string) []byte {
+func githubTarball(t testing.TB, files map[string]string) []byte {
 	t.Helper()
 	var compressed bytes.Buffer
 	gzipWriter := gzip.NewWriter(&compressed)
 	tarWriter := tar.NewWriter(gzipWriter)
-	for name, body := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		body := files[name]
 		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}
 		if filepath.Ext(name) == ".sh" {
 			header.Mode = 0o755
@@ -181,5 +189,82 @@ func TestExtractTarballKeepsOnlyLinksThatStayInsideTheExtractedTree(t *testing.T
 	}
 	if _, err := os.Stat(filepath.Join(destination, "engineering", "skills", "devops", "planted.md")); err == nil {
 		t.Fatal("an archive entry was written through a link")
+	}
+}
+
+func TestExtractTarballCanonicalizesPathsWithinPrefix(t *testing.T) {
+	archive := githubTarball(t, map[string]string{
+		"./repo-sha/pkg/scripts/./old/../run.sh": "run",
+		"repo-sha/pkg/docs//readme.md":           "docs",
+		"repo-sha/pkg-other/ignored.md":          "ignored",
+	})
+	destination := t.TempDir()
+	count, err := ExtractTarballWithPrefix(bytes.NewReader(archive), "/pkg/", destination)
+	if err != nil || count != 2 {
+		t.Fatalf("extract = %d, %v; want two files", count, err)
+	}
+	for path, want := range map[string]string{"scripts/run.sh": "run", "docs/readme.md": "docs"} {
+		body, err := os.ReadFile(filepath.Join(destination, filepath.FromSlash(path)))
+		if err != nil || string(body) != want {
+			t.Fatalf("%s = %q, %v; want %q", path, body, err, want)
+		}
+	}
+}
+
+func TestExtractTarballReportsCancellationDuringPayload(t *testing.T) {
+	var compressed bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := tar.NewWriter(gz)
+	body := strings.Repeat("a", 128<<10)
+	if err := w.WriteHeader(&tar.Header{Name: "repo/pkg/payload.txt", Size: int64(len(body)), Mode: 0o644}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	input := io.MultiReader(bytes.NewReader(compressed.Bytes()[:64<<10]), archiveCanceledReader{})
+	_, err = ExtractTarballWithPrefix(input, "pkg", t.TempDir())
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "write archive file") {
+		t.Fatalf("extract error = %v; want payload cancellation", err)
+	}
+}
+
+type archiveCanceledReader struct{}
+
+func (archiveCanceledReader) Read([]byte) (int, error) { return 0, context.Canceled }
+
+func BenchmarkExtractTarballWithPrefix(b *testing.B) {
+	files := make(map[string]string, 2200)
+	for skill := range 200 {
+		for file := range 10 {
+			ext := ".md"
+			if file == 9 {
+				ext = ".sh"
+			}
+			files[fmt.Sprintf("repo-sha/plugins/pkg/skills/skill-%03d/file-%02d%s", skill, file, ext)] = strings.Repeat("Package content with markdown and support scripts\n", 24)
+		}
+		files[fmt.Sprintf("repo-sha/other/file-%03d.md", skill)] = "outside the selected package"
+	}
+	archive := githubTarball(b, files)
+	destination := filepath.Join(b.TempDir(), "unpacked")
+	b.ResetTimer()
+	for range b.N {
+		if count, err := ExtractTarballWithPrefix(bytes.NewReader(archive), "plugins/pkg", destination); err != nil || count != 2000 {
+			b.Fatalf("extract = %d, %v; want 2000 files", count, err)
+		}
+		b.StopTimer()
+		if err := os.RemoveAll(destination); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
 	}
 }
