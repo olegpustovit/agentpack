@@ -1,0 +1,11 @@
+[package]
+name = "ap_gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gate"
+path = "src/main.rs"

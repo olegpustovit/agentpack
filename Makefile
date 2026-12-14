@@ -9,7 +9,7 @@ RELEASE_BRANCH ?= dev
 export CGO_ENABLED := 0
 VERSION := $(shell sh scripts/build-version.sh)
 
-.PHONY: help all build release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release public-smoke
+.PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-stage ui-e2e artifact dev-deploy local-release public-smoke
 
 .PHONY: deadcode
 
@@ -189,3 +189,7 @@ _ship:
 	git tag -a "v$$v" -m "v$$v"; \
 	git push --atomic origin "$(RELEASE_BRANCH)" "v$$v"; \
 	echo "Pushed v$$v — GoReleaser CI will publish binaries, checksums, the Homebrew cask, and the GitHub release."
+
+# Shared libraries. Off the ci path: host tests stay green when the dylibs are absent.
+libs:
+	PATH="$(HOME)/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin:$(PATH)" cargo build --manifest-path rustlibs/Cargo.toml --release

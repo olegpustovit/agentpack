@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+  "ap_abi",
+  "ap_mem",
+  "pm",
+  "db",
+  "secrets",
+  "harness_agy",
+  "codemode",
+  "tools/t",
+  "tools/gate",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.99"
+
+# Rays dev profile (M1, 2026-11-06): O1 debug runs, no debug payload, wide codegen.
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = true
+codegen-units = 256
+overflow-checks = true
+
+[profile.dev.package.ap_mem]
+opt-level = 3
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+debug = "line-tables-only"
+panic = "abort"

@@ -18,3 +18,5 @@ internal/gateway/webdist/*
 
 /.build/
 .apple
+
+/rustlibs/target/

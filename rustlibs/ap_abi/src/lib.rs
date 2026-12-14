@@ -1,0 +1,32 @@
+pub const ABI_MAJOR: u16 = 1;
+pub const ABI_MINOR: u16 = 0;
+pub const ERR_OK: i32 = 0;
+pub const ERR_UNSUPPORTED: i32 = 1;
+pub const ERR_FAILED: i32 = 2;
+
+pub const OP_PM_DIGEST: u32 = 1;
+pub const OP_PM_LOCK_CHECK: u32 = 2;
+pub const OP_PM_CACHE_VERIFY: u32 = 3;
+
+#[repr(C)]
+pub struct ApBuf {
+    pub ptr: *mut u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+pub struct AbiInfo {
+    pub size: u32,
+    pub abi_major: u16,
+    pub abi_minor: u16,
+    pub caps: u64,
+}
+
+pub fn info() -> AbiInfo {
+    AbiInfo {
+        size: core::mem::size_of::<AbiInfo>() as u32,
+        abi_major: ABI_MAJOR,
+        abi_minor: ABI_MINOR,
+        caps: 0,
+    }
+}
