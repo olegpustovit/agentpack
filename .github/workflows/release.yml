@@ -364,7 +364,7 @@ jobs:
       - name: Check the Rust host state self-check candidate
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: |
-          cargo build --manifest-path rustlibs/Cargo.toml --locked -p ap-host -p ap_db
+          (cd rustlibs && cargo build --locked -p ap-host -p ap_db)
           AGENTPACK_RUST_HOST="$PWD/rustlibs/target/debug/ap-host" \
           AGENTPACK_RUST_DB="$PWD/rustlibs/target/debug/libap_db.so" \
             go test -count=1 ./integration -run '^TestRustStateSelfcheckGoParity$'
