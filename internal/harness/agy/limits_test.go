@@ -3,12 +3,7 @@ package agy
 import "testing"
 
 func TestParseReportKeepsModelFamiliesApart(t *testing.T) {
-	stdout := `{"status":"SUCCESS","command":{"data":{"groups":[
-		{"name":"Gemini Models","buckets":[
-			{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-10-30T18:26:43Z"}]},
-		{"name":"Claude and GPT models","buckets":[
-			{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0,"reset_time":"2026-10-30T18:26:43Z"},
-			{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","reset_time":"bad"}]}]}}}`
+	stdout := usageSuccessFixture
 	windows, err := parseReport(stdout)
 	if err != nil {
 		t.Fatal(err)
@@ -47,3 +42,10 @@ func TestParseReportRejectsFailedStatus(t *testing.T) {
 		t.Fatal("want error for non-success status")
 	}
 }
+
+const usageSuccessFixture = `{"status":"SUCCESS","command":{"data":{"groups":[
+		{"name":"Gemini Models","buckets":[
+			{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-10-30T18:26:43Z"}]},
+		{"name":"Claude and GPT models","buckets":[
+			{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0,"reset_time":"2026-10-30T18:26:43Z"},
+			{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","reset_time":"bad"}]}]}}}`

@@ -12,7 +12,8 @@ import (
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
-func TestNativeACPArgumentsMatchGo(t *testing.T) {
+func loadTestNativePlan(t testing.TB) func(uint32, ...string) []string {
+	t.Helper()
 	cargo, err := exec.LookPath("cargo")
 	if err != nil {
 		t.Skip("cargo is unavailable")
@@ -41,6 +42,11 @@ func TestNativeACPArgumentsMatchGo(t *testing.T) {
 		t.Fatalf("could not load Agy library at %s", path)
 	}
 	t.Cleanup(unload)
+	return nativeArgs
+}
+
+func TestNativePlansMatchGo(t *testing.T) {
+	nativeArgs := loadTestNativePlan(t)
 	for _, codeMode := range []bool{false, true} {
 		op := uint32(1)
 		if codeMode {
@@ -77,8 +83,49 @@ func TestNativeACPArgumentsMatchGo(t *testing.T) {
 			t.Fatalf("quota %q = %q, want %q", message, got, want)
 		}
 	}
+	if got := nativeArgs(opAccountProbeArgs); !slices.Equal(got, accountProbeArgs) {
+		t.Fatalf("native account probe argv = %q, want %q", got, accountProbeArgs)
+	}
+	for _, fixture := range []struct {
+		stdout string
+		want   bool
+	}{
+		{usageSuccessFixture, true},
+		{`{"status":"ERROR"}`, false},
+		{`{"status":"success"}`, false},
+		{`{"status":null}`, false},
+		{`{"status":"SUCCESS","command":false}`, false},
+		{`{"status":"SUCCESS"} trailing`, false},
+	} {
+		for name, plan := range map[string]func(uint32, ...string) []string{"native": nativeArgs, "fallback": func(uint32, ...string) []string { return nil }} {
+			if got := accountProbeSignedIn(fixture.stdout, plan); got != fixture.want {
+				t.Errorf("%s account status for %q = %t, want %t", name, fixture.stdout, got, fixture.want)
+			}
+		}
+	}
 	t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
-	if got := nativePlan(3); got != nil {
-		t.Fatalf("forced Go returned native ACP arguments %q", got)
+	if got := nativePlan(opAccountProbeStatus, "SUCCESS"); got != nil {
+		t.Fatalf("forced Go returned a native account decision %q", got)
+	}
+}
+
+func BenchmarkNativeAccountProbe(b *testing.B) {
+	plan := loadTestNativePlan(b)
+	for _, operation := range []struct {
+		name string
+		op   uint32
+		arg  string
+	}{
+		{"existing_quota", 5, "⚠ Individual quota reached"},
+		{"account_status", opAccountProbeStatus, "SUCCESS"},
+	} {
+		b.Run(operation.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := plan(operation.op, operation.arg); len(got) != 1 || got[0] != "1" {
+					b.Fatalf("unexpected decision %q", got)
+				}
+			}
+		})
 	}
 }

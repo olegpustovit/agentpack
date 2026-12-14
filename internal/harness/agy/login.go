@@ -13,6 +13,8 @@ import (
 // LoginMethods are the ways the web UI signs Antigravity in.
 var LoginMethods = []base.LoginMethod{{ID: "google", Label: "Google account"}}
 
+var accountProbeArgs = []string{"-p", "/usage", "--output-format", "json"}
+
 // Account asks agy for its usage report, which only a signed-in agy can give.
 func Account(ctx context.Context) base.Account {
 	account, exe := base.ProbeAccount(base.Agy)
@@ -20,13 +22,32 @@ func Account(ctx context.Context) base.Account {
 		return account
 	}
 	// A signed-out agy waits for a sign-in instead of answering, so no answer means signed out.
-	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: []string{"-p", "/usage", "--output-format", "json"}, Timeout: 12 * time.Second, Categories: []string{"auth"}, Network: "agy_service", WriteScope: "none"})
-	if err != nil || result.TimedOut {
+	argv := nativePlan(opAccountProbeArgs)
+	if len(argv) != len(accountProbeArgs) {
+		argv = accountProbeArgs
+	}
+	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: argv, Timeout: 12 * time.Second, Categories: []string{"auth"}, Network: "agy_service", WriteScope: "none"})
+	if err != nil || result.TimedOut || result.ExitCode != 0 {
 		return account
 	}
-	var report usageReport
-	account.SignedIn = result.ExitCode == 0 && json.Unmarshal([]byte(result.Stdout), &report) == nil && report.Status == "SUCCESS"
+	account.SignedIn = accountProbeSignedIn(result.Stdout, nativePlan)
 	return account
+}
+
+func accountProbeSignedIn(stdout string, plan func(uint32, ...string) []string) bool {
+	var report usageReport
+	if json.Unmarshal([]byte(stdout), &report) != nil {
+		return false
+	}
+	if decision := plan(opAccountProbeStatus, report.Status); len(decision) == 1 {
+		switch decision[0] {
+		case "1":
+			return true
+		case "0":
+			return false
+		}
+	}
+	return report.Status == "SUCCESS"
 }
 
 var loginPlan = []string{"agentpack-agy-login-", "Select login method", "\r", "url"}

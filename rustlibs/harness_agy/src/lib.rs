@@ -7,6 +7,8 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_ACP_ARGS: u32 = 1;
 const OP_CODE_MODE_ACP_ARGS: u32 = 2;
+const OP_ACCOUNT_PROBE_ARGS: u32 = 6;
+const OP_ACCOUNT_PROBE_STATUS: u32 = 7;
 
 fn acp_arguments(code_mode: bool) -> &'static [u8] {
     if code_mode {
@@ -46,7 +48,7 @@ unsafe fn input_bytes(buf: &ApBuf) -> &[u8] {
     }
 }
 
-/// Operations 1 and 2 return read-only, NUL-separated plain and code-mode ACP arguments.
+/// Returns read-only, NUL-separated harness plans and decisions.
 ///
 /// # Safety
 /// `out` must be null or writable for one buffer descriptor. Input descriptors and nonempty buffers must be readable. The caller must not modify output bytes.
@@ -106,6 +108,14 @@ pub unsafe extern "C" fn libap_harness_agy_call(
                 b"0"
             }
         }
+        OP_ACCOUNT_PROBE_ARGS if input.is_empty() => b"-p\0/usage\0--output-format\0json",
+        OP_ACCOUNT_PROBE_STATUS if input.len() == 1 => {
+            if unsafe { input_bytes(&input[0]) } == b"SUCCESS" {
+                b"1"
+            } else {
+                b"0"
+            }
+        }
         _ => return ERR_UNSUPPORTED,
     };
     if op <= 3 && nin != 0 {
@@ -150,6 +160,14 @@ mod tests {
             ptr: quota.as_ptr().cast_mut(),
             len: quota.len(),
         };
+        let success = ApBuf {
+            ptr: b"SUCCESS".as_ptr().cast_mut(),
+            len: 7,
+        };
+        let empty = ApBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
         for (op, input, expected) in [
             (OP_ACP_ARGS, &[][..], b"acp".as_slice()),
             (
@@ -164,6 +182,13 @@ mod tests {
             ),
             (4, &[mode][..], b"1\x001".as_slice()),
             (5, &[message][..], b"1".as_slice()),
+            (
+                OP_ACCOUNT_PROBE_ARGS,
+                &[],
+                b"-p\0/usage\0--output-format\0json".as_slice(),
+            ),
+            (OP_ACCOUNT_PROBE_STATUS, &[success], b"1".as_slice()),
+            (OP_ACCOUNT_PROBE_STATUS, &[empty], b"0".as_slice()),
         ] {
             let mut out = ApBuf {
                 ptr: ptr::null_mut(),
