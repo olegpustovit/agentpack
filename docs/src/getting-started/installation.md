@@ -165,6 +165,23 @@ the pin. The publish job reuses the already-staged UI and map files and
 verifies them against the same committed pin. Keep the upstream artifacts
 available until staging completes.
 
+To reproduce the pinned product build locally, download both artifacts from
+that run and pass the same external-UI build tag used by the hosted workflow.
+Run this after fetching the pinned PM assets above.
+
+```sh
+read -r run_id ui_sha256 maps_sha256 <<EOF
+$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
+EOF
+gh run download "$run_id" -n standalone-ui -D .release-assets/ui-input
+gh run download "$run_id" -n standalone-ui-maps -D .release-assets/ui-maps
+AGENTPACK_RELEASE_UI_ROOT=.release-assets/ui-input \
+AGENTPACK_RELEASE_UI_MAPS=.release-assets/ui-maps \
+AGENTPACK_RELEASE_UI_SHA256="$ui_sha256" \
+AGENTPACK_RELEASE_UI_MAPS_SHA256="$maps_sha256" \
+AGENTPACK_EXTERNAL_UI=1 GOFLAGS=-tags=agentpack_external_ui make release-check
+```
+
 The hosted snapshot uses an unsigned DMG by default. The repository owner can
 dispatch `host-snapshot` on a trusted branch with `sign_snapshot` enabled to
 download a notarized DMG from the run's `signed-macos-snapshot` artifact. The
