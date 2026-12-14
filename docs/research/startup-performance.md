@@ -1387,3 +1387,26 @@ and file durability stay in place. The candidate's 120-iteration profile
 sampled 1.23 CPU seconds, including 0.01 seconds in the orphan scan. Its instrumented cold
 run measured 20.285 ms. The release budget above uses the five 20-iteration
 samples without profiling.
+
+### Frozen v0.14.34 ARM64 startup check
+
+On December 14, 2026, Oracle Linux ARM64 had 87 GiB free before and after the
+five paired samples. The baseline was 157f46f7f22437798d6691c572dedb06f6cd7dc9
+and the frozen product candidate was d6d946ba1ea6b99f2e0fd08d8bb4d3defec7b415.
+Both used the official PM 0.1.2 Linux ARM64 asset, whose SHA-256 matched the
+published manifest at e2484df09f3f2fe9fac3976b0705b615e65d94410d6b332c17a9fe2aee9dbfff.
+The CGO-disabled test binaries had SHA-256
+3a14883b2573b49c423cf9fbff471d316300ec7850e24349c931bb0684a9dec0 for the baseline
+and 6594ece3ea752c57d422691dea6f6dd91dba5d197b2927771d80bf745591667e for the candidate.
+
+Each binary used GOMAXPROCS=2, -test.cpu 2, -test.benchtime 20x and the original
+32 MiB history fixture. The order alternated by pair. Each pair began after two
+one-second CPU idle observations: 97/96%, 97/98%, 91/98%, 98/94%, and 96/94%.
+
+| Benchmark | Baseline samples (ns/op) | Frozen samples (ns/op) | Baseline / frozen median (ms) | Budget (ms) |
+| --- | --- | --- | ---: | ---: |
+| MaterializationHome | 822684, 632646, 645684, 713679, 621176 | 634844, 635794, 653172, 633226, 645764 | 0.646 / 0.636 | 1 |
+| CodexSetup/cold | 19911940, 18946173, 19825807, 19507801, 20808576 | 17440691, 18429234, 18972502, 18065723, 18032519 | 19.826 / 18.066 | 20 |
+| CodexSetup/warm | 349742, 341986, 344592, 376877, 363538 | 373990, 350446, 326588, 413113, 321882 | 0.350 / 0.350 | 1 |
+
+Every frozen-candidate sample was below its release budget.
