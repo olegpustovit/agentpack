@@ -133,14 +133,6 @@ func encodeManifestStubs(name, version, description, displayName string) ([]byte
 	return plain, cursor, err
 }
 
-func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode JSON %s: %w", path, err)
-	}
-	return writeJSONBytes(path, data)
-}
-
 func writeJSONBytes(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create JSON parent %s: %w", filepath.Dir(path), err)

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestAdaptAgentLine(t *testing.T) {
@@ -147,4 +149,8 @@ func TestCodeModeDenied(t *testing.T) {
 			t.Fatalf("ordinary failure or rejection classified as a hook denial: %v", output)
 		}
 	}
+}
+
+func adaptAgentLine(line []byte) base.AgentAdaptResult {
+	return adaptAgentLineWithPlan(line, nativePlan)
 }

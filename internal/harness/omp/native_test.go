@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func loadTestOMPPlan(t testing.TB) (func(uint32, ...string) []string, string) {
@@ -38,7 +39,7 @@ func loadTestOMPPlan(t testing.TB) (func(uint32, ...string) []string, string) {
 		if output, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build OMP dylib: %v\n%s", err, output)
 		}
-		path = filepath.Join(target, "release", base.NativeLibraryName(base.OMP))
+		path = filepath.Join(target, "release", native.CargoLibraryFilename("harness_"+string(base.OMP)))
 	}
 	call, unload := base.LoadNativePlan(base.OMP, path)
 	if call == nil {

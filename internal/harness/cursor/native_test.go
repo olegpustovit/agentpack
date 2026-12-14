@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestNativePlansMatchGo(t *testing.T) {
@@ -35,7 +36,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 		if output, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build Cursor dylib: %v\n%s", err, output)
 		}
-		path = filepath.Join(target, "release", base.NativeLibraryName(base.Cursor))
+		path = filepath.Join(target, "release", native.CargoLibraryFilename("harness_"+string(base.Cursor)))
 	}
 	call, unload := base.LoadNativePlan(base.Cursor, path)
 	if call == nil {

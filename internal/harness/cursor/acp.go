@@ -98,10 +98,6 @@ func runFailure(text string, plan planCall) string {
 	return runError.FindString(text)
 }
 
-func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	return adaptAgentLineWithPlan(line, nativePlan)
-}
-
 func adaptAgentLineWithPlan(line []byte, plan func(uint32, ...string) []string) base.AgentAdaptResult {
 	var envelope struct {
 		JSONRPC string          `json:"jsonrpc"`

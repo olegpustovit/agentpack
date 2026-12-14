@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,4 +179,12 @@ func TestOMPOnlyMarketplaceNormalizesWithoutSynthesizingLegacyManifests(t *testi
 	if _, err := os.Stat(ClaudePluginManifestPath(root)); !os.IsNotExist(err) {
 		t.Fatalf("legacy manifest synthesized: %v", err)
 	}
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode JSON %s: %w", path, err)
+	}
+	return writeJSONBytes(path, data)
 }

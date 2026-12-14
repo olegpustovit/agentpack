@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestNativePlansMatchGo(t *testing.T) {
@@ -31,7 +32,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build Grok dylib: %v\n%s", err, output)
 	}
-	path := filepath.Join(target, "debug", base.NativeLibraryName(base.Grok))
+	path := filepath.Join(target, "debug", native.CargoLibraryFilename("harness_"+string(base.Grok)))
 	call, unload := base.LoadNativePlan(base.Grok, path)
 	if call == nil {
 		t.Fatalf("could not load Grok dylib at %s", path)

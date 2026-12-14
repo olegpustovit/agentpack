@@ -28,7 +28,7 @@ func findInstalledLibrary(exe, name string, abiMajor uint16, try func(string) bo
 	}
 	filenames := []string{releaseLibraryFilename(name)}
 	if runtime.GOOS == "windows" {
-		filenames = append(filenames, "ap_"+name+".dll")
+		filenames = append(filenames, CargoLibraryFilename(name))
 	}
 	adjacent := filepath.Dir(exe)
 	if runtime.GOOS == "darwin" && filepath.Base(adjacent) == "MacOS" {
@@ -68,4 +68,12 @@ func findInstalledLibrary(exe, name string, abiMajor uint16, try func(string) bo
 		}
 	}
 	return false
+}
+
+// CargoLibraryFilename returns the platform name emitted for a cdylib.
+func CargoLibraryFilename(name string) string {
+	if runtime.GOOS == "windows" {
+		return "ap_" + name + ".dll"
+	}
+	return releaseLibraryFilename(name)
 }

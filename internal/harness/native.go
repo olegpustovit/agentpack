@@ -47,17 +47,6 @@ func FindNativePlan(target Target) func(uint32, ...string) []string {
 
 const nativeHarnessABIMajor = 1
 
-func NativeLibraryName(target Target) string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "libap_harness_" + string(target) + ".dylib"
-	case "windows":
-		return "ap_harness_" + string(target) + ".dll"
-	default:
-		return "libap_harness_" + string(target) + ".so"
-	}
-}
-
 func LoadNativePlan(target Target, path string) (func(uint32, ...string) []string, func()) {
 	lookup, unload := openNativeLibrary(path)
 	if lookup == nil {

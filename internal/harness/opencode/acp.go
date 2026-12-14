@@ -26,10 +26,6 @@ func acpLaunchWithPlan(ctx base.LaunchContext, plan planCall) (base.ACPLaunch, e
 	return base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: func(line []byte) base.AgentAdaptResult { return adaptAgentLineWithMeta(line, fields[1], plan) }}, nil
 }
 
-func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	return adaptAgentLineWithMeta(line, childSessionUpdatesMeta, nativePlan)
-}
-
 func adaptAgentLineWithMeta(line []byte, metaKey string, plan planCall) base.AgentAdaptResult {
 	var envelope struct {
 		Method string         `json:"method"`

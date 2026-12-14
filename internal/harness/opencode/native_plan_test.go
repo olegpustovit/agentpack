@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestNativePlansMatchGo(t *testing.T) {
@@ -36,7 +37,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 		if output, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build OpenCode dylib: %v\n%s", err, output)
 		}
-		path = filepath.Join(target, "release", base.NativeLibraryName(base.OpenCode))
+		path = filepath.Join(target, "release", native.CargoLibraryFilename("harness_"+string(base.OpenCode)))
 	}
 	call, unload := base.LoadNativePlan(base.OpenCode, path)
 	if call == nil {

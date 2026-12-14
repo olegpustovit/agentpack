@@ -3,6 +3,8 @@ package opencode
 import (
 	"encoding/json"
 	"testing"
+
+	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestAdaptAgentLine(t *testing.T) {
@@ -78,4 +80,8 @@ func TestCodeModePermissionDeniesReplacedToolsOverTheConfiguredAction(t *testing
 	if kept["webfetch"] != "ask" || kept["bash"] != "deny" {
 		t.Fatalf("permission = %v", kept)
 	}
+}
+
+func adaptAgentLine(line []byte) base.AgentAdaptResult {
+	return adaptAgentLineWithMeta(line, childSessionUpdatesMeta, nativePlan)
 }

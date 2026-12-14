@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func loadTestNativePlan(t testing.TB) func(uint32, ...string) []string {
@@ -34,7 +35,7 @@ func loadTestNativePlan(t testing.TB) func(uint32, ...string) []string {
 			t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
 		}
 		target := t.TempDir()
-		path = filepath.Join(target, "release", base.NativeLibraryName(base.Agy))
+		path = filepath.Join(target, "release", native.CargoLibraryFilename("harness_"+string(base.Agy)))
 		build := exec.Command(cargo, "build", "--release", "-p", "ap_harness_agy", "--locked", "--offline", "--target-dir", target)
 		build.Dir = versionCmd.Dir
 		if output, err := build.CombinedOutput(); err != nil {
