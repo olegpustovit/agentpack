@@ -1,0 +1,290 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+const schedulerFixture = "AGENTPACK_TEST_SCHEDULER_SCRIPT"
+
+func init() {
+	script := os.Getenv(schedulerFixture)
+	if script == "" || !strings.EqualFold(filepath.Base(os.Args[0]), "powershell.exe") {
+		return
+	}
+	if len(os.Args) != 5 || os.Args[1] != "-NoProfile" || os.Args[2] != "-NonInteractive" {
+		fmt.Fprintln(os.Stderr, "unexpected scheduler invocation")
+		os.Exit(2)
+	}
+	if os.Args[3] == "-Command" && os.Args[4] == "if ((Get-Service Schedule).Status -ne 'Running') { exit 1 }" {
+		if os.Getenv("AGENTPACK_TEST_SCHEDULER_OFFLINE") == "1" {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if os.Args[3] != "-EncodedCommand" || os.Getenv("AGENTPACK_TEST_SCHEDULER_OFFLINE") == "1" {
+		fmt.Fprintln(os.Stderr, "unexpected scheduler action")
+		os.Exit(2)
+	}
+	ps := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, os.Args[4])
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func fakeTaskScheduler(t *testing.T, root string) {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(root, "powershell.exe")
+	copyParityFile(t, binary, fake, 0700)
+	script := filepath.Join(root, "scheduler.ps1")
+	if err := os.WriteFile(script, []byte(fakeSchedulerScript), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(schedulerFixture, script)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	resolved, err := exec.LookPath("powershell.exe")
+	if err != nil || !strings.EqualFold(fake, resolved) {
+		t.Fatalf("failed to isolate PowerShell from the installed scheduler: %q, %v", resolved, err)
+	}
+}
+
+const fakeSchedulerScript = `param([string]$encoded)
+$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility
+$PSModuleAutoLoadingPreference = 'None'
+$definition = Join-Path $PSScriptRoot 'task.json'
+$calls = Join-Path $PSScriptRoot 'calls'
+$ps = Join-Path $PSHOME 'powershell.exe'
+function Get-ScheduledTask {
+    [CmdletBinding()]param([string]$TaskName, [string]$TaskPath)
+    if (Test-Path -LiteralPath $definition) {
+        $value = Get-Content -Raw -LiteralPath $definition | ConvertFrom-Json
+        if ((!$TaskName -or $value.TaskName -eq $TaskName) -and (!$TaskPath -or $value.TaskPath -eq $TaskPath)) { $value }
+    }
+}
+function New-ScheduledTaskAction {
+    param([string]$Execute, [string]$Argument)
+    [pscustomobject]@{Execute = $Execute; Arguments = $Argument}
+}
+function New-ScheduledTaskTrigger {
+    param([switch]$AtLogOn, [string]$User, [switch]$Once, [datetime]$At, [timespan]$RepetitionInterval)
+    if ($AtLogOn -and $User) { 'logon'; return }
+    if ($Once -and $At -and $RepetitionInterval.TotalMinutes -eq 1) { 'retry'; return }
+    throw 'unexpected trigger'
+}
+function New-ScheduledTaskPrincipal {
+    param([string]$UserId, [string]$LogonType, [string]$RunLevel)
+    if (!$UserId -or $LogonType -ne 'Interactive' -or $RunLevel -ne 'Limited') { throw 'unexpected principal' }
+    'interactive limited'
+}
+function New-ScheduledTaskSettingsSet {
+    param([string]$MultipleInstances, [switch]$StartWhenAvailable, [switch]$AllowStartIfOnBatteries,
+          [switch]$DontStopIfGoingOnBatteries, [timespan]$ExecutionTimeLimit)
+    if ($MultipleInstances -ne 'IgnoreNew' -or !$StartWhenAvailable -or !$AllowStartIfOnBatteries -or
+        !$DontStopIfGoingOnBatteries -or $ExecutionTimeLimit.TotalMinutes -ne 1) { throw 'unexpected settings' }
+    'settings'
+}
+function Register-ScheduledTask {
+    param([string]$TaskName, [string]$TaskPath = '\', $Action, [string[]]$Trigger, $Principal, $Settings, [switch]$Force)
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($TaskName -ne "Agentpack Gateway-$sid" -or $TaskPath -ne '\' -or $Principal -ne 'interactive limited' -or
+        ($Trigger -join ',') -ne 'logon,retry' -or $Settings -ne 'settings' -or !$Force) { throw 'unexpected task registration' }
+    @{TaskName=$TaskName; TaskPath=$TaskPath; Actions=@($Action); Enabled=$true} | ConvertTo-Json -Compress |
+        Set-Content -LiteralPath $definition -Encoding UTF8
+    Add-Content -LiteralPath $calls -Value 'register'
+}
+function Start-ScheduledTask {
+    param([string]$TaskName, [string]$TaskPath = '\')
+    $current = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
+    if (!$current.Enabled -or $current.Actions[0].Arguments -notmatch ' -EncodedCommand ([A-Za-z0-9+/=]+)$') { throw 'missing launcher' }
+    Add-Content -LiteralPath $calls -Value 'start'
+    & ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))))
+}
+function New-CimInstance {
+    param([string]$ClassName, [switch]$ClientOnly, $Property)
+    if ($ClassName -ne 'Win32_ProcessStartup' -or !$ClientOnly -or
+        $Property.CreateFlags -ne 1024 -or $Property.ShowWindow -ne 0) { throw 'unexpected launcher options' }
+    $Property
+}
+function Invoke-CimMethod {
+    param([string]$ClassName, [string]$MethodName, $Arguments)
+    if ($ClassName -ne 'Win32_Process' -or $MethodName -ne 'Create' -or
+        $Arguments.CommandLine -notmatch ' -EncodedCommand ([A-Za-z0-9+/=]+)$') { throw 'unexpected launcher' }
+    $launch = $Matches[1]
+    Add-Content -LiteralPath $calls -Value 'launch'
+    Start-Process -FilePath $ps -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $launch" -WindowStyle Hidden
+    @{ ReturnValue = 0 }
+}
+function Disable-ScheduledTask {
+    param([string]$TaskName, [string]$TaskPath = '\')
+    $current = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
+    if (!$current) { throw 'missing task' }
+    $current.Enabled = $false
+    $current | ConvertTo-Json -Compress | Set-Content -LiteralPath $definition -Encoding UTF8
+    Add-Content -LiteralPath $calls -Value 'disable'
+}
+function Unregister-ScheduledTask {
+    param([string]$TaskName, [string]$TaskPath = '\', [switch]$Confirm)
+    if (!(Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath)) { throw 'missing task' }
+    Remove-Item -LiteralPath $definition
+    Add-Content -LiteralPath $calls -Value 'unregister'
+}
+& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))))
+`
+
+func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	root := t.TempDir()
+	fakeTaskScheduler(t, root)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_SCHEDULER_OFFLINE", "")
+	bundle := filepath.Join(root, "Agent & 雪")
+	if err := os.Mkdir(bundle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rust := installBrowserParity(t, bundle, host, library)
+	goBinary := os.Getenv("AGENTPACK_GO_ENTRYPOINT")
+	if goBinary == "" {
+		goBinary = filepath.Join(bundle, "agentpack-go.exe")
+		build := exec.CommandContext(t.Context(), "go", "build", "-tags", "agentpack_integration", "-o", goBinary, "./cmd/agentpack")
+		build.Dir = ".."
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build Go entrypoint: %v %s", err, out)
+		}
+	}
+	home := filepath.Join(root, "home & Snow's 雪")
+	t.Setenv("AGENTPACK_HOME", home)
+	store, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BindNode(t.Context(), "scheduler-fixture"); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := network.LoadNode(home); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			if err := gateway.StopGateway(ctx, home); err != nil {
+				t.Errorf("stop scratch gateway: %v", err)
+			}
+		}
+	})
+
+	run := func(binary, action, wantError string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, "gateway", action)
+		cmd.WaitDelay = 2 * time.Second
+		out, err := cmd.CombinedOutput()
+		if wantError == "" && err != nil || wantError != "" && (err == nil || !strings.Contains(strings.ToLower(string(out)), strings.ToLower(wantError))) {
+			log, _ := os.ReadFile(filepath.Join(home, "network", "gateway-service.log"))
+			t.Fatalf("gateway %s (%s): %v %s (gateway log %s)", action, filepath.Base(binary), err, out, log)
+		}
+		return string(out)
+	}
+	assertStarted := func(out string) {
+		t.Helper()
+		origin, err := gateway.GatewayURL(home)
+		if err != nil || !strings.Contains(out, "Gateway starts at login") || !strings.Contains(out, "UNCLAIMED: open "+origin+" now") {
+			t.Fatalf("scheduled startup: %v %q", err, out)
+		}
+	}
+	definition := filepath.Join(root, "task.json")
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	missing := func(path string) {
+		t.Helper()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent: %v", path, err)
+		}
+	}
+	t.Setenv("AGENTPACK_TEST_SCHEDULER_OFFLINE", "1")
+	run(rust, "install", "Windows Task Scheduler unavailable")
+	missing(definition)
+	t.Setenv("AGENTPACK_TEST_SCHEDULER_OFFLINE", "")
+	assertStarted(run(goBinary, "install", ""))
+	run(rust, "stop", "")
+	missing(filepath.Join(home, "network", "node.json"))
+	assertStarted(run(rust, "install", ""))
+
+	before := read(definition)
+	foreign := filepath.Join(root, "other home")
+	t.Setenv("AGENTPACK_HOME", foreign)
+	run(rust, "uninstall", "different or unverifiable home")
+	missing(foreign)
+	if !bytes.Equal(before, read(definition)) {
+		t.Fatal("foreign uninstall modified the registered task")
+	}
+	t.Setenv("AGENTPACK_HOME", home)
+	unknown := bytes.Replace(before, []byte("-EncodedCommand"), []byte("-Command"), 1)
+	if bytes.Equal(unknown, before) {
+		t.Fatal("fixture did not find the task invocation to replace")
+	}
+	if err := os.WriteFile(definition, unknown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(rust, "uninstall", "different or unverifiable home")
+	if !bytes.Equal(unknown, read(definition)) {
+		t.Fatal("uninstall modified the unrecognized task")
+	}
+	if err := os.WriteFile(definition, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateway.NodeRequest(t.Context(), home, "GET", "/healthz"); err != nil {
+		t.Fatal(err)
+	}
+	run(goBinary, "stop", "")
+	if enabled, err := gateway.GatewayEnabled(home); err != nil || enabled {
+		t.Fatalf("stop should disable startup: %t %v", enabled, err)
+	}
+	missing(filepath.Join(home, "network", "node.json"))
+	assertStarted(run(rust, "start", ""))
+	run(rust, "uninstall", "")
+	run(rust, "uninstall", "")
+	missing(definition)
+	missing(filepath.Join(home, "network", "node.json"))
+	if enabled, err := gateway.GatewayEnabled(home); err != nil || enabled {
+		t.Fatalf("uninstall should disable startup: %t %v", enabled, err)
+	}
+	calls := strings.Fields(strings.TrimPrefix(string(read(filepath.Join(root, "calls"))), "\ufeff"))
+	want := "register start launch disable register start launch disable register start launch unregister"
+	if strings.Join(calls, " ") != want {
+		t.Fatalf("Task Scheduler calls: got %q want %q", calls, want)
+	}
+}

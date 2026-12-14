@@ -23,6 +23,7 @@ name = "ap-host"
 version = "0.1.0"
 dependencies = [
  "ap_abi",
+ "base64",
  "bcrypt",
  "chrono",
  "ctrlc",

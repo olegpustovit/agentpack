@@ -33,7 +33,6 @@ pub(crate) fn start() -> Result<(), String> {
 
 fn ensure_gateway() -> Result<String, String> {
     let home = lifecycle::home()?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(origin) = super::service::register(&home, false)? {
         return Ok(origin);
     }
@@ -125,7 +124,7 @@ pub(super) fn wait_for_gateway(
     Err("gateway startup timed out".into())
 }
 
-fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     if let Ok(names) = env::var(SHARED_ENV) {
         for name in names

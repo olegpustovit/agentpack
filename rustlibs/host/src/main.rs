@@ -7,7 +7,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 };
 
 #[cfg(any(unix, windows))]
-const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd> | gateway <install|uninstall> (Linux and macOS) | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify> | verify-installed [root]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify> | verify-installed [root]
 diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status";
 
 #[cfg(any(unix, windows))]
@@ -33,9 +33,7 @@ fn main() -> ExitCode {
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action] if command == "gateway" && action == "stop" => state::agent_defaults::stop_gateway(),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, action] if command == "gateway" && action == "install" => state::agent_defaults::service::install(),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, action] if command == "gateway" && action == "uninstall" => state::agent_defaults::service::uninstall(),
         [command, action] if command == "gateway" && action == "desktop-enable" => state::agent_defaults::lifecycle::desktop_enable(),
         [command, action] if command == "gateway" && action == "desktop-url" => match state::agent_defaults::lifecycle::desktop_url() {

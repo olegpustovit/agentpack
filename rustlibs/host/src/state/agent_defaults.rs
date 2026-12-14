@@ -8,7 +8,9 @@ pub(crate) mod service;
 #[cfg(target_os = "macos")]
 #[path = "agent_defaults/launchd.rs"]
 pub(crate) mod service;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+#[path = "agent_defaults/scheduler.rs"]
+pub(crate) mod service;
 mod service_process;
 
 use super::{
@@ -57,7 +59,6 @@ pub(crate) fn serve_service() -> Result<(), String> {
 
 pub(crate) fn stop_gateway() -> Result<(), String> {
     let home = lifecycle::home()?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if service::stop_installed(&home)? {
         return Ok(());
     }

@@ -24,6 +24,8 @@ func TestRustGatewayEntrypointWindowsGoParity(t *testing.T) {
 		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
 	}
 	root := t.TempDir()
+	fakeTaskScheduler(t, root)
+	t.Setenv("AGENTPACK_TEST_SCHEDULER_OFFLINE", "1")
 	bundle := filepath.Join(root, "bundle with spaces")
 	if err := os.Mkdir(bundle, 0700); err != nil {
 		t.Fatal(err)

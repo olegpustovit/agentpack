@@ -202,8 +202,9 @@ peer forwarding.
 Run the installed `ap` executable on a terminal to start the gateway, print its
 loopback URL, and open the web UI. Without a terminal, bare `ap` prints usage.
 `ap gateway start` starts the gateway without opening a browser. It uses Linux
-systemd when the user manager shares its network namespace and macOS launchd
-when a GUI session is available. The detached path launches the same executable
+systemd when the user manager shares its network namespace, macOS launchd when
+a GUI session is available, and Windows Task Scheduler when it is running.
+The detached path launches the same executable
 with an ephemeral loopback port and writes to `$AGENTPACK_HOME/network/gateway.log`.
 Package builds can set `AGENTPACK_VERSION` for
 `ap --version` and the gateway identity response.
@@ -226,8 +227,9 @@ gateway is unavailable. The supervisor entry point `ap-host service run`
 opens an ephemeral loopback listener or exits successfully when disabled.
 `ap-host gateway desktop-enable` clears the disabled marker for the next run.
 
-`ap-host gateway install` registers the Linux systemd user service or the macOS
-CLI LaunchAgent. `gateway stop` disables startup and `gateway uninstall` removes
+`ap-host gateway install` registers a Linux systemd user service, macOS CLI
+LaunchAgent, or Windows scheduled task for the current user. `gateway stop`
+disables startup and `gateway uninstall` removes
 the registration. Both leave independent workers running. The registration is
 bound to the home used at install time. When Agentpack for macOS manages login
 startup, use the app menu to change that registration. The CLI can start its
@@ -236,8 +238,7 @@ selected home. Native registration leaves deployed public units under the
 shipping host's control.
 
 `serve-browser` remains the preview command for the same UI and browser APIs.
-Tailnet identity binding, public access, and Windows service
-registration remain with the Go host.
+Tailnet identity binding and public access remain with the Go host.
 
 ## Manage local gateway users
 
