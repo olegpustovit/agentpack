@@ -17,12 +17,14 @@
 //! MCP environment encoding (op 8) joins an authorized name and value.
 //! MCP header JSON (op 9) encodes sorted UTF-8 name/value pairs for an authorized bridge response.
 //! MCP Vault screening (op 10) matches UTF-8 text against authorized literals and returns one byte, 0 or 1.
+//! Agent sign-in decode (op 11) decodes the unescaped standard base64 data field.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use chacha20poly1305::{aead::AeadInOut, KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use std::{cell::RefCell, ffi::c_void, ptr, slice};
 
+mod agent_sign_in;
 mod mcp_headers;
 mod redact;
 
@@ -47,7 +49,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0b111_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env, MCP header JSON, Vault screening.
+    info.caps = 0b1111_1111; // Record I/O, Keychain, OAuth authorization, GitHub redaction, MCP env, MCP headers, Vault screening, agent sign-in.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -81,7 +83,7 @@ pub unsafe extern "C" fn libap_secrets_call(
         2 | 6 | 7 | 8 => 2,
         3 => 4,
         4 => 3,
-        5 => 1,
+        5 | 11 => 1,
         9 | 10 => nin,
         _ => return ERR_UNSUPPORTED,
     };
@@ -122,6 +124,12 @@ pub unsafe extern "C" fn libap_secrets_call(
     let Some(payload) = (unsafe { bytes(&inputs[0]) }) else {
         return ERR_FAILED;
     };
+    if op == 11 {
+        let Some(output) = agent_sign_in::decode(payload) else {
+            return ERR_FAILED;
+        };
+        return write_output(out, output);
+    }
     if op == 5 {
         let Some(timestamp) = keychain_modified(payload) else {
             return ERR_OK;

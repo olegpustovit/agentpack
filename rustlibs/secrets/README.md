@@ -98,9 +98,9 @@ Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
 authorization, tracking across credential rotation, and the separate masking of
 staged values and echoed arguments. There are no storage or wire changes.
 
-The Secrets source-build release gate requires ops 6 through 10. It checks both the
+The Secrets source-build release gate requires ops 6 through 11. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP10 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP11 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 
@@ -172,9 +172,12 @@ cell retains the clear sign-in revision, publisher, timestamp, sign-in state,
 and provider expiry for listing. The authenticated payload binds the sign-in
 to the mesh scope, canonical harness/file key, and immutable seal revision.
 The sealed reader decodes the sign-in from the borrowed ABI v1 operation 4
-buffer. Rust wipes the decrypted JSON envelope on release. Go retains the
-decoded credential for harness validation and installation. Sealed reads work
-through Go rollback. Metadata listing opens neither the key
+buffer. Operation 11 (capability bit 7) decodes the unescaped base64 data field
+before Rust wipes both native buffers. Go retains the decoded credential for
+harness validation and installation. Legacy rows, escaped strings, byte arrays,
+and encoded inputs beyond the native bound use Go decoding, as do older pins and
+forced Go. An advertised operation failure rejects the sign-in. Metadata listing
+opens neither the key
 nor sealed payload. Sign-out writes a newer authenticated empty sign-in, leaving
 other nodes' local files in place and requiring explicit sign-in to share again.
 Provider refresh and logout on a sealed row require the write fence before the

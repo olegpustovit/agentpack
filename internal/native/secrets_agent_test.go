@@ -3,15 +3,64 @@ package native
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
 func TestGoAgentSignInDelivery(t *testing.T) {
 	checkAgentSignInDelivery(t, SecretCodec{}, SecretCodec{})
+	checkAgentSignInDataParity(t, SecretCodec{})
+}
+
+func checkAgentSignInDataParity(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	bytesFixture := make([]byte, 256)
+	for i := range bytesFixture {
+		bytesFixture[i] = byte(i)
+	}
+	for _, data := range []string{
+		`""`, `"Zg=="`, `"Zm8="`, `"Zm9v"`, `"Zh=="`, `"Zm9="`,
+		`"\u005am9v"`, `"Zm\r\n9v"`, `[102,111,111]`, `null`,
+		`"Zg="`, `"Zg=Z"`, `"Zg======"`, `"ZG_9"`, `"Zg´"`,
+		`"Zg==","data":[null,111]`, `"Zg==","data":null`, `null,"data":"Zg=="`,
+		fmt.Sprintf("%q", base64.StdEncoding.EncodeToString(bytesFixture)),
+	} {
+		cell := []byte(fmt.Sprintf(`{"data":%s,"rev":5,"modified":12,"node":"peer"}`, data))
+		want, goErr := DecodeAgentSignIn(cell)
+		got, nativeErr := codec.decodeAgentSignIn(cell)
+		if (nativeErr == nil) != (goErr == nil) || got.Present() != want.Present() || !got.Same(want) ||
+			got.Rev != want.Rev || got.Modified != want.Modified || got.Node != want.Node {
+			t.Fatalf("agent sign-in decode differs for synthetic data %s: Go %v, candidate %v", data, goErr, nativeErr)
+		}
+	}
+}
+
+func TestAgentSignInDecodeFailsClosedAndPreservesLegacyForms(t *testing.T) {
+	calls := 0
+	codec := SecretCodec{agentSignInDecode: func([]byte) ([]byte, error) {
+		calls++
+		return nil, errors.New("synthetic native failure")
+	}}
+	record := SecretRecord{Table: "agent_credentials", Account: "mesh", Row: "agy/auth.json", Revision: 7}
+	key := [32]byte{49, 3}
+	sealed, err := (SecretCodec{}).Seal(record, &key, []byte(`{"data":"Zm9v"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := codec.OpenAgentSignIn(record, &key, sealed); err == nil || got.Present() || calls != 1 {
+		t.Fatal("an advertised decoder failure returned a Go-decoded credential")
+	}
+	long := strings.Repeat("AAAA", base64.StdEncoding.EncodedLen(agentCredentialLimit)/4+1)
+	for _, data := range []string{`"\u005am9v"`, `[102,111,111]`, fmt.Sprintf("%q", long)} {
+		if got, err := codec.decodeAgentSignIn([]byte(`{"data":` + data + "}")); err != nil || !got.Present() || calls != 1 {
+			t.Fatalf("Go decoder did not handle an ineligible wire form: %v", err)
+		}
+	}
 }
 
 func checkAgentSignInDelivery(t *testing.T, writer, reader SecretCodec) {

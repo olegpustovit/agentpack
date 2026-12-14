@@ -126,6 +126,7 @@ fn seals_and_authenticates_with_zero_allocations_after_warmup() {
     redacts_github_diagnostics();
     encodes_authorized_static_header_json();
     screens_authorized_mcp_vault_values();
+    decodes_agent_sign_in_data();
 }
 
 fn extracts_only_the_keychain_modification_timestamp() {
@@ -271,6 +272,41 @@ fn screens_authorized_mcp_vault_values() {
     let mut many = vec![descriptor(&long_text)];
     many.extend((0..256).map(|_| descriptor(b"fixture")));
     assert_eq!(call(handle, 10, &many).0, ERR_FAILED);
+    libap_secrets_close(handle);
+}
+
+fn decodes_agent_sign_in_data() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    for (input, expected) in [
+        (b"".as_slice(), b"".as_slice()),
+        (b"Zg==", b"f"),
+        (b"Zm8=", b"fo"),
+        (b"Zm9v", b"foo"),
+        (b"Zh==", b"f"),
+        (b"Zm9=", b"fo"),
+        (b"AA/+Zm9v", b"\x00\x0f\xfefoo"),
+    ] {
+        let (status, out) = call(handle, 11, &[descriptor(input)]);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), expected);
+        assert_eq!(out.ptr.is_null(), expected.is_empty());
+        unsafe { libap_secrets_free(out) };
+    }
+    for malformed in [
+        b"Zg=".as_slice(),
+        b"====",
+        b"Zg=A",
+        b"Zg==AAAA",
+        b"Zm9v++-A",
+    ] {
+        let (status, out) = call(handle, 11, &[descriptor(malformed)]);
+        assert_eq!(status, ERR_FAILED);
+        assert!(out.ptr.is_null());
+    }
+    let oversized = vec![b'A'; (1usize << 20).div_ceil(3) * 4 + 4];
+    assert_eq!(call(handle, 11, &[descriptor(&oversized)]).0, ERR_FAILED);
+    assert_eq!(call(handle, 11, &[]).0, ERR_FAILED);
     libap_secrets_close(handle);
 }
 

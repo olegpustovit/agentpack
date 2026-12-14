@@ -242,5 +242,35 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			return *out.ptr == 1, nil
 		}
 	}
+	if info.caps&128 != 0 {
+		codec.agentSignInDecode = func(encoded []byte) ([]byte, error) {
+			const failure = "libap_secrets agent sign-in decode failed"
+			if len(encoded)%4 != 0 {
+				return nil, errors.New(failure)
+			}
+			expected := len(encoded) / 4 * 3
+			if len(encoded) != 0 && encoded[len(encoded)-1] == '=' {
+				expected--
+				if encoded[len(encoded)-2] == '=' {
+					expected--
+				}
+			}
+			buffer := apBuf{ptr: unsafe.SliceData(encoded), len: uintptr(len(encoded))}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretAgentSignInDecode, &buffer, 1, &out, 1)
+			runtime.KeepAlive(encoded)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.len != uintptr(expected) || (out.ptr == nil) != (out.len == 0) {
+				return nil, errors.New(failure)
+			}
+			data := make([]byte, expected)
+			copy(data, unsafe.Slice(out.ptr, out.len))
+			return data, nil
+		}
+	}
 	return codec, nil
 }

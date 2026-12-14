@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,12 +34,48 @@ type agentSignInWire struct {
 }
 
 func DecodeAgentSignIn(value []byte) (AgentSignIn, error) {
+	return (SecretCodec{}).decodeAgentSignIn(value)
+}
+
+func (c SecretCodec) decodeAgentSignIn(value []byte) (AgentSignIn, error) {
 	var wire agentSignInWire
-	if json.Unmarshal(value, &wire) != nil {
+	var err error
+	if c.agentSignInDecode == nil {
+		err = json.Unmarshal(value, &wire)
+	} else {
+		input := struct {
+			*agentSignInWire
+			Data agentSignInData `json:"data"`
+		}{&wire, agentSignInData{decode: c.agentSignInDecode}}
+		err = json.Unmarshal(value, &input)
+		wire.Data = input.Data.value
+	}
+	if err != nil {
 		clear(wire.Data)
 		return AgentSignIn{}, errors.New("invalid agent sign-in")
 	}
 	return AgentSignIn{data: wire.Data, Rev: wire.Rev, Modified: wire.Modified, Node: wire.Node}, nil
+}
+
+type agentSignInData struct {
+	value  []byte
+	decode func([]byte) ([]byte, error)
+}
+
+func (d *agentSignInData) UnmarshalJSON(field []byte) error {
+	// The native operation reads unescaped base64. Go retains the decoder for
+	// older byte arrays, escaped strings, null, and values beyond the native bound.
+	if len(field) < 2 || field[0] != '"' || len(field)-2 > base64.StdEncoding.EncodedLen(agentCredentialLimit) || bytes.IndexByte(field, '\\') >= 0 {
+		return json.Unmarshal(field, &d.value)
+	}
+	data, err := d.decode(field[1 : len(field)-1])
+	if err != nil {
+		clear(data)
+		return err
+	}
+	clear(d.value)
+	d.value = data
+	return nil
 }
 
 // WriteLegacy passes the original wire cell to the credential repository.
@@ -55,7 +92,7 @@ func (c SecretCodec) OpenAgentSignIn(record SecretRecord, key *[32]byte, envelop
 	var signIn AgentSignIn
 	_, err := c.openRecord(record, key, envelope, func(body []byte) error {
 		var err error
-		signIn, err = DecodeAgentSignIn(body)
+		signIn, err = c.decodeAgentSignIn(body)
 		return err
 	})
 	if err != nil {
