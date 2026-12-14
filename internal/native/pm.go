@@ -37,9 +37,11 @@ const (
 	pmOpProjectManifestStubs  = 15
 	pmOpStageOverlay          = 16
 	pmOpLockPins              = 17
+	pmOpPrepareTree           = 18
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
+	pmPackageLayout           = 4
 	pmWindowsExecutableStream = 1 << 32
 	pmWindowsStageFiles       = 1 << 33
 )
@@ -82,6 +84,44 @@ func TreeDigest(root string) (string, error) {
 		return "", nil
 	}
 	return pm.digest(root)
+}
+
+// PrepareCacheTree normalizes and hashes an exclusively owned temporary directory.
+// Only unsupported means the caller may fall back on the same input tree.
+func PrepareCacheTree(root, expected string) (PreparedCacheTree, bool, error) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpPrepareTree-1)) == 0 {
+		return PreparedCacheTree{}, false, nil
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpPrepareTree, &output, []byte(root), []byte(expected))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil {
+		return PreparedCacheTree{}, true, err
+	}
+	switch status {
+	case pmUnsupported:
+		return PreparedCacheTree{}, false, nil
+	case pmPackageLayout:
+		return PreparedCacheTree{InvalidLayout: true}, true, nil
+	case pmOK, pmMismatch:
+		if output.ptr != nil && output.len == uintptr(1+len(pmDigestPrefix)+64) {
+			wire := unsafe.Slice(output.ptr, output.len)
+			digest := string(wire[1:])
+			mismatch := expected != "" && expected != digest
+			if (wire[0] == 1 || wire[0] == 2) && validPMDigest(digest) && mismatch == (status == pmMismatch) {
+				return PreparedCacheTree{Digest: digest, Mismatch: mismatch}, true, nil
+			}
+		}
+		return PreparedCacheTree{}, true, fmt.Errorf("prepare package tree %s with libap_pm: invalid result", root)
+	default:
+		if output.ptr != nil && output.len != 0 {
+			return PreparedCacheTree{}, true, fmt.Errorf("prepare package tree with libap_pm: %s", unsafe.Slice(output.ptr, output.len))
+		}
+		return PreparedCacheTree{}, true, fmt.Errorf("prepare package tree %s with libap_pm: status %d", root, status)
+	}
 }
 
 // CheckLock checks an encoded lock. Encode runs only when the native PM is available.
@@ -507,7 +547,7 @@ func (pm *pmLibrary) digest(root string) (string, error) {
 	case pmOK:
 		if output.ptr != nil && output.len == uintptr(len(pmDigestPrefix)+64) {
 			digest := string(unsafe.Slice(output.ptr, output.len))
-			if strings.HasPrefix(digest, pmDigestPrefix) && strings.IndexFunc(digest[len(pmDigestPrefix):], func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }) < 0 {
+			if validPMDigest(digest) {
 				return digest, nil
 			}
 		}
@@ -515,6 +555,11 @@ func (pm *pmLibrary) digest(root string) (string, error) {
 	default:
 		return "", fmt.Errorf("hash package tree %s with libap_pm: status %d", root, status)
 	}
+}
+
+func validPMDigest(digest string) bool {
+	return len(digest) == len(pmDigestPrefix)+64 && strings.HasPrefix(digest, pmDigestPrefix) &&
+		strings.IndexFunc(digest[len(pmDigestPrefix):], func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }) < 0
 }
 
 func findPM() *pmLibrary {

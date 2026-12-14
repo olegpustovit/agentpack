@@ -14,6 +14,10 @@ func UpgradeLibrary(context.Context, string, string) error {
 
 func TreeDigest(string) (string, error) { return "", nil }
 
+func PrepareCacheTree(string, string) (PreparedCacheTree, bool, error) {
+	return PreparedCacheTree{}, false, nil
+}
+
 func CheckLock(func() ([]byte, error)) bool { return false }
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }

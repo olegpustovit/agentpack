@@ -329,10 +329,15 @@ fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
 }
 
 #[cfg(windows)]
-fn windows_executable(path: &Path) -> io::Result<bool> {
+pub(crate) fn windows_executable_stream(path: &Path) -> std::ffi::OsString {
     let mut stream = path.as_os_str().to_os_string();
     stream.push(":agentpack-executable:$DATA");
-    let mut file = match fs::File::open(stream) {
+    stream
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_executable(path: &Path) -> io::Result<bool> {
+    let mut file = match fs::File::open(windows_executable_stream(path)) {
         Ok(file) => file,
         Err(err)
             if err.kind() == io::ErrorKind::NotFound

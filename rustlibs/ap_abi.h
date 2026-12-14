@@ -21,8 +21,8 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–17 introduced minor
-   revisions 1–14 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–18 introduced minor
+   revisions 1–15 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -74,7 +74,16 @@ typedef struct {
               legacy-hash count, or rejection with zero-based package index:
               1 missing GitHub pins, 2 inconsistent pin (append 64 expected cache-key
               bytes), 3 malformed content_hash, 4 unsupported package kind. Status 1
-              means the identity needs host canonicalization. Status 2 means malformed wire).
+              means the identity needs host canonicalization. Status 2 means malformed wire),
+           18 prepare_tree (in[0] caller-owned, exclusively held temporary package directory,
+              in[1] expected digest or empty. Normalizes applicable vendor stubs and legacy
+              MCP configuration, checks package layout, and hashes the prepared tree.
+              Status 0 returns kind byte (1 skill, 2 plugin) then sha256-tree-v2 digest bytes.
+              Status 3 returns the same output with the actual digest on mismatch.
+              Status 4 means invalid package layout. Status 1 leaves the directory untouched
+              and defers unsupported layouts or parsing to the caller. Status 2 may return
+              a UTF-8 I/O diagnostic and leave partial writes in the temporary directory.
+              Only status 0 authorizes the caller to consider cache promotion).
    PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -94,11 +95,23 @@ func stage(pkg lockfile.Package, fill func(string) error) (temporary, digest str
 	if err = os.Chmod(directory, 0o755); err != nil {
 		return "", "", err
 	}
+	if prepared, checked, prepErr := native.PrepareCacheTree(directory, pkg.ContentHash); checked || prepErr != nil {
+		if prepErr != nil {
+			return "", "", prepErr
+		}
+		if prepared.InvalidLayout {
+			return "", "", invalidCacheLayout(pkg)
+		}
+		if prepared.Mismatch {
+			return "", "", &IntegrityError{Package: pkg, Expected: pkg.ContentHash, Actual: prepared.Digest, Fetched: true}
+		}
+		return directory, prepared.Digest, nil
+	}
 	if err = NormalizePluginLayout(directory); err != nil {
 		return "", "", err
 	}
 	if !HasPluginManifest(directory) && !paths.IsRegularFile(filepath.Join(directory, "SKILL.md")) {
-		return "", "", fmt.Errorf("invalid cache layout: %s is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin, .codex-plugin or .omp-plugin), agentpack.toml or marketplace manifest", describe(pkg))
+		return "", "", invalidCacheLayout(pkg)
 	}
 	if digest, err = TreeDigest(directory); err != nil {
 		return "", "", err
@@ -107,6 +120,10 @@ func stage(pkg lockfile.Package, fill func(string) error) (temporary, digest str
 		return "", "", &IntegrityError{Package: pkg, Expected: pkg.ContentHash, Actual: digest, Fetched: true}
 	}
 	return directory, digest, nil
+}
+
+func invalidCacheLayout(pkg lockfile.Package) error {
+	return fmt.Errorf("invalid cache layout: %s is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin, .codex-plugin or .omp-plugin), agentpack.toml or marketplace manifest", describe(pkg))
 }
 
 func describe(pkg lockfile.Package) string {

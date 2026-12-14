@@ -1,5 +1,12 @@
 package native
 
+// PreparedCacheTree reports the result of native cache preparation.
+type PreparedCacheTree struct {
+	Digest        string
+	InvalidLayout bool
+	Mismatch      bool
+}
+
 // LockPin carries effective package fields after lock parsing.
 type LockPin struct {
 	Module, Kind, URL, Owner, Repo, Path, Commit, CacheKey, ContentHash string

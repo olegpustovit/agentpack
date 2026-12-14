@@ -287,3 +287,71 @@ lock check. Values are median microseconds and Go bytes per call.
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 4.721 | 1.866 | 0.440 | 1,313 | 904 | 385 |
 | 128 | 347.699 | 93.810 | 43.874 | 92,289 | 57,840 | 45,095 |
+
+## Fetched cache tree preparation
+
+The candidate based on `bee392a1` adds PM ABI 1.15, op 18. The Rust SDK
+`prepare_tree` accepts an exclusively held temporary tree and the expected
+lock digest, when present. It fills missing vendor manifests, copies legacy
+MCP configuration where required, checks the package layout, and returns the
+canonical digest and package kind. Verification uses the existing
+`sha256-tree-v2` algorithm. The caller owns fetch and atomic cache promotion.
+A mismatch carries the actual digest. An invalid layout or I/O error prevents
+promotion. The caller discards the temporary tree on those failures.
+
+TOML-only and marketplace layouts, linked normalization paths, and vendor
+JSON requiring the Go parser return unsupported before writes. The Go cache
+installer uses its established path for those inputs and for older libraries.
+It continues to use the current TOML decoder for project manifests and locks.
+
+```sh
+AGENTPACK_TEST_PM_PREPARE_TREE=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestPrepareCacheTreeParity$'
+AGENTPACK_TEST_PM_PREPARE_TREE=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/cache -run '^TestPrepareCacheTreeParity$'
+```
+
+The offline fixture compares the complete prepared tree digest with forced Go.
+It covers existing and generated stubs, executable legacy MCP data, skills,
+OMP, authoritative host fallback, invalid layout diagnostics, and unchanged
+cache contents after a fetched digest mismatch. The direct Rust SDK test
+reproduces the pinned normalized-plugin digest and confirms that a linked
+vendor directory is left untouched for fallback. The affected Go suites passed
+with the Linux amd64 candidate, official PM 0.1.2, and forced Go. The op 18
+fixture also passed with the base ABI 1.14 library.
+
+A clean local debug build took 1.34 s, a cached check 0.02 s, and the 17-case
+`cargo t -p ap_pm` run took 0.65 s. The dependency gate passed. Local type
+checks passed for both macOS targets and Windows GNU. The Linux releases had
+maximum glibc imports of 2.14 on amd64 and 2.17 on ARM64. Runtime qualification
+here covers Linux amd64. ARM64, macOS, and Windows candidate runtime remain open.
+
+The exported allocation counter recorded 34 Rust allocations on the first
+call and 19 on each of four warm calls to op 18 for a two-file vendor fixture.
+Each call regenerated two stubs and copied an MCP file. The warm allocation
+gate remains open. Rust host integration, full TOML decoding, and marketplace
+materialization remain open.
+
+Five local Linux amd64 pairs with `GOMAXPROCS=2` and CPU affinity `4,6`
+measured `BenchmarkPrepareCacheTree` with `-test.cpu 2 -test.benchtime 150ms`
+and `-test.benchmem`. The same Go test binary used ABI 1.14, ABI 1.15, and
+`AGENTPACK_IMPL_PM=go`. The benchmark includes filling the temporary tree
+and ends before promotion. Its medians were 615 µs and 12,587 Go bytes for
+the base, 606 µs and 4,505 Go bytes for the candidate, and 689 µs and 61,886
+Go bytes when forced to Go.
+
+The same five base and candidate pairs ran the standard 32 MiB history
+fixture with `-test.benchtime 40x`. The cold startup fixture has an empty
+package lock and never prepares a fetched tree.
+
+| Benchmark | Base median ms | Candidate median ms |
+| --- | ---: | ---: |
+| MaterializationHome | 0.293 | 0.291 |
+| CodexSetup/cold | 15.787 | 17.970 |
+| CodexSetup/warm | 0.145 | 0.141 |
+| CodexSetup/warm-packages | 6.752 | 6.782 |
+
+A cold-only recheck that alternated run order gave 36.579 ms for the base
+and 16.949 ms for the candidate, with individual runs from 13.516 to 84.081
+ms. The local cold measurement is too variable to qualify the ARM64 startup
+budget.

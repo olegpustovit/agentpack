@@ -87,24 +87,35 @@ fn digest_of_normalized_plugin_is_pinned() {
     let mcp = br#"{"mcpServers":{}}"#;
     fs::create_dir(manifest.parent().unwrap()).unwrap();
     fs::write(manifest, source).unwrap();
-    for path in [".mcp.json", "mcp.json"] {
-        fs::write(root.0.join(path), mcp).unwrap();
-    }
+    fs::write(root.0.join(".mcp.json"), mcp).unwrap();
     let hook = root.0.join("hooks/run.sh");
     fs::create_dir(hook.parent().unwrap()).unwrap();
     fs::write(&hook, b"#!/bin/sh\n").unwrap();
     fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let stubs = Handle::new().output(OP_PM_MANIFEST_STUBS, source);
-    let mut manifests = stubs.splitn(2, |&byte| byte == 0);
-    for vendor in [".codex-plugin", ".cursor-plugin"] {
-        let directory = root.0.join(vendor);
-        fs::create_dir(&directory).unwrap();
-        fs::write(directory.join("plugin.json"), manifests.next().unwrap()).unwrap();
-    }
-    assert_eq!(
-        Handle::new().digest(&root.0),
-        b"sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9"
-    );
+    let expected =
+        *b"sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9";
+    let prepared = prepare_tree(&root.0, &expected).unwrap();
+    assert_eq!(prepared.kind, PreparedKind::Plugin);
+    assert_eq!(prepared.digest, expected);
+    assert_eq!(Handle::new().digest(&root.0), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_defers_linked_vendor_directories_before_writing() {
+    let root = Temp::new();
+    let manifest = root.0.join(".claude-plugin/plugin.json");
+    fs::create_dir(manifest.parent().unwrap()).unwrap();
+    fs::write(manifest, b"{}").unwrap();
+    fs::create_dir(root.0.join("vendor")).unwrap();
+    std::os::unix::fs::symlink("vendor", root.0.join(".cursor-plugin")).unwrap();
+    fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    let before = Handle::new().digest(&root.0);
+    assert!(matches!(
+        prepare_tree(&root.0, b""),
+        Err(PrepareTreeError::Unsupported)
+    ));
+    assert_eq!(Handle::new().digest(&root.0), before);
 }
 
 #[cfg(unix)]
