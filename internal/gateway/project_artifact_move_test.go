@@ -1,7 +1,12 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +38,7 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 			}
 			defer library.Close()
 			g := &Gateway{store: library.StateStore(), options: GatewayOptions{Home: home, Library: LibraryOptions{Store: library}}}
-			ctx := session.WithActor(t.Context(), session.BrowserActor("owner@example.test"))
+			ctx := session.WithActor(t.Context(), session.LocalActor("local"))
 			node, err := g.nodeID(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -73,44 +78,84 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 			if err != nil || len(items) != 1 || items[0].ContentHash == "" {
 				t.Fatalf("discovery = %+v, %v", items, err)
 			}
-			in := extractPackageRequest{projectPackageRequest: projectPackageRequest{Directory: checkout, Items: []projectPackageSelection{{ID: items[0].ID, ContentHash: items[0].ContentHash}}, Name: "artifact-test", OperationID: strings.Repeat("1", 32)}}
-			value, err := g.extractProjectArtifacts(ctx, in)
-			if err != nil {
-				t.Fatalf("preview: %v", err)
+			mux := http.NewServeMux()
+			g.registerProjectArtifacts(mux)
+			call := func(method, path string, input map[string]any, status int, out any) {
+				t.Helper()
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
+				response := httptest.NewRecorder()
+				mux.ServeHTTP(response, request)
+				if response.Code != status {
+					t.Fatalf("%s %s: %d %s", method, path, response.Code, response.Body.String())
+				}
+				if out != nil {
+					if err := json.Unmarshal(response.Body.Bytes(), out); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
-			preview := value.(artifactMovePreview)
+			const extract = "/api/projects/artifacts/extract"
+			const putBack = "/api/projects/artifacts/put-back"
+			listing := "/api/projects/artifacts?directory=" + url.QueryEscape(checkout)
+			in := map[string]any{"directory": checkout, "items": []map[string]string{{"id": items[0].ID, "content_hash": items[0].ContentHash}}, "name": "artifact-test", "operation_id": strings.Repeat("1", 32)}
+			var preview struct {
+				Paths      []string
+				Definition string
+				Digest     string `json:"preview_digest"`
+			}
+			call(http.MethodPost, extract, in, http.StatusOK, &preview)
 			if len(preview.Paths) != 2 || preview.Definition != name {
 				t.Fatalf("preview: %+v", preview)
 			}
-			in.PreviewDigest = preview.PreviewDigest
-			value, err = g.extractProjectArtifacts(ctx, in)
-			if err != nil {
-				t.Fatalf("move: %v", err)
-			}
-			moved := value.(artifactMoveResult)
+			in["preview_digest"] = preview.Digest
+			var moved struct{ Module, Receipt string }
+			call(http.MethodPost, extract, in, http.StatusOK, &moved)
 			if _, err := os.Lstat(filepath.Join(checkout, skill)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("skill still present: %v", err)
 			}
 			if _, err := os.Stat(alias); err != nil {
 				t.Fatalf("alias lost target: %v", err)
 			}
-			receipts, err := g.artifactExtractions(checkout)
-			if err != nil || len(receipts) != 1 || receipts[0].Module != moved.Module {
-				t.Fatalf("receipts: %+v %v", receipts, err)
+			var inventory struct{ Extracted []struct{ Module string } }
+			call(http.MethodGet, listing, nil, http.StatusOK, &inventory)
+			if len(inventory.Extracted) != 1 || inventory.Extracted[0].Module != moved.Module {
+				t.Fatalf("receipts: %+v", inventory.Extracted)
 			}
-			if value, err := g.extractProjectArtifacts(ctx, in); err != nil || value.(artifactMoveResult).Receipt != moved.Receipt {
-				t.Fatalf("replay: %+v %v", value, err)
+			var replay struct{ Receipt string }
+			call(http.MethodPost, extract, in, http.StatusOK, &replay)
+			if replay.Receipt != moved.Receipt {
+				t.Fatalf("replay: %+v", replay)
 			}
 			if !folded {
-				journal, err := g.readArtifactJournal(checkout, moved.Receipt)
+				filename := filepath.Join(library.ArtifactTransactions(checkout), moved.Receipt+".json")
+				data, err := os.ReadFile(filename)
 				if err != nil {
 					t.Fatal(err)
 				}
-				journal.Phase = "prepared"
-				if err := g.writeArtifactJournal(journal); err != nil {
+				var journal map[string]json.RawMessage
+				if err := json.Unmarshal(data, &journal); err != nil {
 					t.Fatal(err)
 				}
-				if err := g.guardArtifactMove(journal, true); err != nil {
+				var after [2]struct {
+					Bytes []byte
+					Mode  os.FileMode
+				}
+				if err := json.Unmarshal(journal["After"], &after); err != nil {
+					t.Fatal(err)
+				}
+				journal["Phase"] = json.RawMessage(`"prepared"`)
+				prepared, err := json.Marshal(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filename, prepared, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := library.GuardArtifactMove(checkout, moved.Receipt, true); err != nil {
 					t.Fatal(err)
 				}
 				if _, release, err := packSync.LockDefinition(ctx, checkout); !errors.Is(err, registry.ErrArtifactMovePending) {
@@ -119,53 +164,59 @@ func TestMoveAndPutBackArtifacts(t *testing.T) {
 					}
 					t.Fatalf("ordinary launch acquired a partially edited definition: %v", err)
 				}
-				edited := append(append([]byte(nil), journal.After[0].Bytes...), []byte("\n# later user edit\n")...)
-				if err := os.WriteFile(paths.ManifestPath(checkout), edited, journal.After[0].Mode); err != nil {
+				edited := append(append([]byte(nil), after[0].Bytes...), []byte("\n# later user edit\n")...)
+				if err := os.WriteFile(paths.ManifestPath(checkout), edited, after[0].Mode); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := g.extractProjectArtifacts(ctx, in); !errors.Is(err, registry.ErrPreviewChanged) {
-					t.Fatalf("recovery replaced a later edit: %v", err)
+				var refused struct{ Code string }
+				call(http.MethodPost, extract, in, http.StatusConflict, &refused)
+				if refused.Code != "source_changed" {
+					t.Fatalf("unexpected recovery error: %s", refused.Code)
 				}
 				if actual, err := os.ReadFile(paths.ManifestPath(checkout)); err != nil || string(actual) != string(edited) {
 					t.Fatalf("later edit lost: %v", err)
 				}
-				if err := os.WriteFile(paths.ManifestPath(checkout), journal.After[0].Bytes, journal.After[0].Mode); err != nil {
+				if err := os.WriteFile(paths.ManifestPath(checkout), after[0].Bytes, after[0].Mode); err != nil {
 					t.Fatal(err)
 				}
-				journal.Phase = "done"
-				if err := g.writeArtifactJournal(journal); err != nil {
+				if err := os.WriteFile(filename, data, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := g.guardArtifactMove(journal, false); err != nil {
+				if err := library.GuardArtifactMove(checkout, moved.Receipt, false); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if folded {
 				git(t, checkout, "commit", "-m", "remove local skill")
 			}
-			put := putBackPackageRequest{Directory: checkout, OperationID: strings.Repeat("2", 32), Receipt: moved.Receipt}
-			value, err = g.putBackProjectArtifacts(ctx, put)
-			if err != nil {
-				t.Fatalf("put back preview: %v", err)
-			}
-			put.PreviewDigest = value.(artifactMovePreview).PreviewDigest
-			if value, err := g.putBackProjectArtifacts(ctx, put); err != nil || !value.(artifactPutBackResult).Restored {
-				t.Fatalf("put back: %+v %v", value, err)
+			put := map[string]any{"directory": checkout, "operation_id": strings.Repeat("2", 32), "receipt": moved.Receipt}
+			call(http.MethodPost, putBack, put, http.StatusOK, &preview)
+			put["preview_digest"] = preview.Digest
+			var result struct{ Restored bool }
+			call(http.MethodPost, putBack, put, http.StatusOK, &result)
+			if !result.Restored {
+				t.Fatal("artifact was not restored")
 			}
 			restored, err := staging.DiscoverProjectArtifacts(checkout)
 			if err != nil || len(restored) != 1 || restored[0].ContentHash != items[0].ContentHash {
 				t.Fatalf("restored: %+v %v", restored, err)
 			}
-			dir, err := g.artifactMoveDestination(ctx, checkout)
-			if err != nil {
-				t.Fatal(err)
+			root := checkout
+			if folded {
+				key, _, _, err := packIdentity(ctx, g.store, checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root = paths.FoldedPackRoot(home, key)
 			}
-			locked, err := lockfile.Load(dir.Root)
+			locked, err := lockfile.Load(root)
 			if err != nil || len(locked.Packages) != 0 {
 				t.Fatalf("lock = %+v %v", locked, err)
 			}
-			if receipts, err := g.artifactExtractions(checkout); err != nil || len(receipts) != 0 {
-				t.Fatalf("closed receipt: %+v %v", receipts, err)
+			inventory.Extracted = nil
+			call(http.MethodGet, listing, nil, http.StatusOK, &inventory)
+			if len(inventory.Extracted) != 0 {
+				t.Fatalf("closed receipt: %+v", inventory.Extracted)
 			}
 			if diff := git(t, checkout, "diff", "--cached", "--name-only"); diff != "" {
 				t.Fatalf("unexpected staged paths: %s", diff)

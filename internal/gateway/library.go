@@ -35,9 +35,6 @@ type LibraryOptions struct {
 
 func (g *Gateway) registerLibrary(mux routeRegistrar) {
 	library := g.options.Library
-	mux.HandleFunc("GET /api/library/catalog", g.servePackageCatalog)
-	mux.HandleFunc("POST /api/library/packages", g.serveSaveProjectPackage)
-	mux.HandleFunc("DELETE /api/library/packages/{id}", g.serveDeleteSavedPackage)
 	if library.Store == nil {
 		mux.HandleFunc("/api/library/", func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "library unavailable", http.StatusServiceUnavailable)

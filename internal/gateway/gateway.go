@@ -21,7 +21,6 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
@@ -328,10 +327,7 @@ func (g *Gateway) buildHandler() http.Handler {
 	}
 	mux := g.routes()
 	secured := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := WithPeerCache(r.Context(), g.options.Home)
-		if library := g.options.Library.Store; library != nil {
-			ctx = cache.WithLibrarySource(ctx, library.LookupSavedPackage, library.FillSavedPackage)
-		}
+		ctx := mesh.WithPeerCache(r.Context(), g.options.Home, g.options.Library.Store, NodeRequestStream)
 		r = r.WithContext(ctx)
 		if p := r.URL.Path; strings.HasPrefix(p, "/api/") || mcp.IsPath(p) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -424,6 +420,7 @@ func (g *Gateway) routes() routeMux {
 	g.registerSettings(mux)
 	g.registerPush(mux)
 	g.registerLibrary(mux)
+	g.registerProjectArtifacts(mux)
 	g.registerRegistryReplication(mux)
 	g.registerStateSync(mux)
 	g.registerCacheTransfer(mux)

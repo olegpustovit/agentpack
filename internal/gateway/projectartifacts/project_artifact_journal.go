@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"bytes"
@@ -378,7 +378,7 @@ func (journal artifactMoveJournal) verifyBeforeMove(pin lockfile.Package, visibl
 	return nil
 }
 
-func (g *Gateway) applyArtifactMove(ctx context.Context, journal *artifactMoveJournal, visible map[string]map[string]bool) error {
+func (g *Service) applyArtifactMove(ctx context.Context, journal *artifactMoveJournal, visible map[string]map[string]bool) error {
 	if journal.Directory.Folded {
 		if err := paths.EnsurePrivateDirectory(journal.Directory.Root); err != nil {
 			return err
@@ -411,9 +411,9 @@ func (g *Gateway) applyArtifactMove(ctx context.Context, journal *artifactMoveJo
 	return g.publishArtifactMove(apply, journal)
 }
 
-func (g *Gateway) changeArtifactFiles(ctx context.Context, journal artifactMoveJournal) error {
+func (g *Service) changeArtifactFiles(ctx context.Context, journal artifactMoveJournal) error {
 	if !journal.Returning {
-		head, err := gitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
+		head, err := g.gitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
 		if err != nil || head != journal.Head {
 			return registry.ErrPreviewChanged
 		}
@@ -421,7 +421,7 @@ func (g *Gateway) changeArtifactFiles(ctx context.Context, journal artifactMoveJ
 			return err
 		}
 		files := strings.Join(journal.filePaths(), "\x00") + "\x00"
-		if _, err := runGitInput(ctx, gitTimeout, journal.Directory.Checkout, artifactGitEnv, strings.NewReader(files), "rm", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		if _, err := g.host.Git(ctx, journal.Directory.Checkout, artifactGitEnv, strings.NewReader(files), "rm", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 			return errArtifactGit
 		}
 		if journal.SkillAlias {
@@ -429,7 +429,7 @@ func (g *Gateway) changeArtifactFiles(ctx context.Context, journal artifactMoveJ
 				return err
 			}
 		}
-		index, err := artifactGitIndex(ctx, journal.Directory.Checkout, journal.filePaths())
+		index, err := g.artifactGitIndex(ctx, journal.Directory.Checkout, journal.filePaths())
 		if err != nil || index != "" {
 			return registry.ErrPreviewChanged
 		}
@@ -449,7 +449,7 @@ func (g *Gateway) changeArtifactFiles(ctx context.Context, journal artifactMoveJ
 			return err
 		}
 	}
-	if err := updateArtifactIndex(ctx, journal.Directory.Checkout, journal.IndexBefore, journal.IndexAfter, journal.filePaths()); err != nil {
+	if err := g.updateArtifactIndex(ctx, journal.Directory.Checkout, journal.IndexBefore, journal.IndexAfter, journal.filePaths()); err != nil {
 		return err
 	}
 	return journal.validateFiles(false)
@@ -488,7 +488,7 @@ func (journal artifactMoveJournal) syncArtifacts(ctx context.Context, visible ma
 	})
 }
 
-func (g *Gateway) publishArtifactMove(ctx context.Context, journal *artifactMoveJournal) error {
+func (g *Service) publishArtifactMove(ctx context.Context, journal *artifactMoveJournal) error {
 	directory := journal.Directory
 	actual, err := readArtifactDefinition(directory.Root)
 	if err != nil {
@@ -502,40 +502,12 @@ func (g *Gateway) publishArtifactMove(ctx context.Context, journal *artifactMove
 	if err := journal.validateFiles(!journal.Returning); err != nil {
 		return err
 	}
-	index, err := artifactGitIndex(ctx, directory.Checkout, journal.filePaths())
+	index, err := g.artifactGitIndex(ctx, directory.Checkout, journal.filePaths())
 	if err != nil || index != journal.IndexAfter {
 		return registry.ErrPreviewChanged
 	}
 	if directory.Folded {
-		library := g.options.Library.Store
-		row := directory.Row
-		pack, head, err := packHead(library, row.AgentpackID)
-		if err != nil {
-			return err
-		}
-		parent := directory.Parent
-		if len(pack.Heads) > 1 {
-			return registry.ErrPreviewChanged
-		}
-		if head.ID != parent {
-			same, _, err := registry.ComparePack(directory.Root, head)
-			if err != nil || !same {
-				return registry.ErrPreviewChanged
-			}
-			parent = head.ID
-		}
-		revision, err := capturePack(ctx, library, row, directory.Root, directory.Checkout, parent)
-		if err != nil {
-			return err
-		}
-		if err := markPackMaterialized(library, directory.Root, revision); err != nil {
-			return err
-		}
-		row.Location = "agentpack"
-		if err := g.store.PutProjectPack(ctx, row); err != nil {
-			return err
-		}
-		if err := bindPackCheckout(g.options.Home, row.Key, directory.Checkout); err != nil {
+		if err := g.host.PublishFolded(ctx, directory.Row, directory.Root, directory.Checkout, directory.Parent); err != nil {
 			return err
 		}
 	}
@@ -543,22 +515,22 @@ func (g *Gateway) publishArtifactMove(ctx context.Context, journal *artifactMove
 	if err := g.writeArtifactJournal(*journal); err != nil {
 		return err
 	}
-	g.emitEvent(eventMessage{Topic: "projects"})
+	g.host.ProjectsChanged()
 	return g.reloadArtifactMove(ctx, journal)
 }
 
-func (g *Gateway) reloadArtifactMove(ctx context.Context, journal *artifactMoveJournal) error {
+func (g *Service) reloadArtifactMove(ctx context.Context, journal *artifactMoveJournal) error {
 	if err := g.guardArtifactMove(*journal, false); err != nil {
 		return err
 	}
-	if err := g.reloadPack(ctx, journal.Directory.Root); err != nil {
-		return errors.Join(ErrProjectReload, err)
+	if err := g.host.ReloadPack(ctx, journal.Directory.Root); err != nil {
+		return errors.Join(g.host.ReloadError, err)
 	}
 	journal.Phase = "done"
 	return g.writeArtifactJournal(*journal)
 }
 
-func (g *Gateway) rollbackArtifactMove(ctx context.Context, journal artifactMoveJournal) error {
+func (g *Service) rollbackArtifactMove(ctx context.Context, journal artifactMoveJournal) error {
 	if err := g.cacheArtifactPin(journal.pin()); err != nil {
 		return err
 	}
@@ -571,11 +543,11 @@ func (g *Gateway) rollbackArtifactMove(ctx context.Context, journal artifactMove
 		return err
 	}
 	defer root.Close()
-	current, err := artifactGitIndex(ctx, journal.Directory.Checkout, journal.filePaths())
+	current, err := g.artifactGitIndex(ctx, journal.Directory.Checkout, journal.filePaths())
 	if err != nil || current != journal.IndexBefore && current != journal.IndexAfter {
 		return registry.ErrPreviewChanged
 	}
-	head, err := gitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
+	head, err := g.gitLine(ctx, journal.Directory.Checkout, "rev-parse", "HEAD")
 	if err != nil || head != journal.Head {
 		return registry.ErrPreviewChanged
 	}
@@ -607,7 +579,7 @@ func (g *Gateway) rollbackArtifactMove(ctx context.Context, journal artifactMove
 			}
 		}
 	}
-	if err := updateArtifactIndex(ctx, journal.Directory.Checkout, journal.IndexAfter, journal.IndexBefore, journal.filePaths()); err != nil {
+	if err := g.updateArtifactIndex(ctx, journal.Directory.Checkout, journal.IndexAfter, journal.IndexBefore, journal.filePaths()); err != nil {
 		return err
 	}
 	if err := replaceArtifactDefinition(journal.Directory.Root, journal.After, journal.Before); err != nil {
@@ -626,8 +598,8 @@ func (g *Gateway) rollbackArtifactMove(ctx context.Context, journal artifactMove
 	return g.guardArtifactMove(journal, false)
 }
 
-func (g *Gateway) writeArtifactJournal(journal artifactMoveJournal) error {
-	dir := g.options.Library.Store.ArtifactTransactions(journal.Directory.Checkout)
+func (g *Service) writeArtifactJournal(journal artifactMoveJournal) error {
+	dir := g.library.ArtifactTransactions(journal.Directory.Checkout)
 	if err := paths.EnsurePrivateDirectory(dir); err != nil {
 		return err
 	}
@@ -638,13 +610,13 @@ func (g *Gateway) writeArtifactJournal(journal artifactMoveJournal) error {
 	return paths.WriteAtomic(filepath.Join(dir, journal.Operation+".json"), data, 0o600, paths.SyncFileAndParent)
 }
 
-func (g *Gateway) readArtifactJournal(checkout, operation string) (artifactMoveJournal, error) {
+func (g *Service) readArtifactJournal(checkout, operation string) (artifactMoveJournal, error) {
 	var journal artifactMoveJournal
 	id, ok := artifactOperationID(operation)
 	if !ok || id != operation {
 		return journal, registry.ErrSavedInput
 	}
-	dir := g.options.Library.Store.ArtifactTransactions(checkout)
+	dir := g.library.ArtifactTransactions(checkout)
 	filename := filepath.Join(dir, id+".json")
 	info, err := os.Lstat(filename)
 	if err != nil {
@@ -662,7 +634,7 @@ func (g *Gateway) readArtifactJournal(checkout, operation string) (artifactMoveJ
 	}
 	expected := checkout
 	if journal.Directory.Folded {
-		expected = paths.FoldedPackRoot(g.options.Home, journal.Directory.Row.Key)
+		expected = paths.FoldedPackRoot(g.home, journal.Directory.Row.Key)
 	}
 	if journal.Directory.Root != expected {
 		return journal, registry.ErrSavedInput
@@ -678,7 +650,7 @@ func (g *Gateway) readArtifactJournal(checkout, operation string) (artifactMoveJ
 	return journal, nil
 }
 
-func (g *Gateway) replayArtifactMove(ctx context.Context, checkout, operation, digest, preview string) (any, bool, error) {
+func (g *Service) replayArtifactMove(ctx context.Context, checkout, operation, digest, preview string) (any, bool, error) {
 	journal, err := g.readArtifactJournal(checkout, operation)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
@@ -765,8 +737,8 @@ func (journal artifactMoveJournal) checkIndexBytes() error {
 	return nil
 }
 
-func (g *Gateway) guardArtifactMove(journal artifactMoveJournal, active bool) error {
-	library := g.options.Library.Store
+func (g *Service) guardArtifactMove(journal artifactMoveJournal, active bool) error {
+	library := g.library
 	directory := journal.Directory
 	if err := library.GuardArtifactMove(directory.Root, journal.Operation, active); err != nil {
 		return err

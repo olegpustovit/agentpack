@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
@@ -21,7 +20,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/staging"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
-	"golang.org/x/sync/errgroup"
 )
 
 type projectPackageSelection struct {
@@ -41,12 +39,11 @@ type projectPackageRequest struct {
 var errUnknownArtifactFolder = errors.New("choose a known project checkout")
 var errArtifactBlocked = errors.New("a selected item cannot be packaged")
 var errArtifactReference = errors.New("a selected item has an outside reference")
-var errArtifactPeers = errors.New("all enrolled gateways must support saved Library packages")
 
-func (g *Gateway) allowProjectArtifacts(w http.ResponseWriter, r *http.Request) bool {
-	allowed, err := g.isOwner(r.Context())
+func (g *Service) allowProjectArtifacts(w http.ResponseWriter, r *http.Request) bool {
+	allowed, err := g.host.IsOwner(r.Context())
 	if err != nil {
-		fail(w, r, errors.New("check project artifact access"))
+		g.host.Fail(w, r, errors.New("check project artifact access"))
 		return false
 	}
 	if !allowed {
@@ -56,8 +53,8 @@ func (g *Gateway) allowProjectArtifacts(w http.ResponseWriter, r *http.Request) 
 	return true
 }
 
-func (g *Gateway) artifactCheckout(ctx context.Context, directory string) (string, string, error) {
-	if !g.knownDirectory(ctx, directory) && !g.recognizedProjectCheckout(ctx, directory) {
+func (g *Service) artifactCheckout(ctx context.Context, directory string) (string, string, error) {
+	if !g.host.KnownCheckout(ctx, directory) {
 		return "", "", errUnknownArtifactFolder
 	}
 	resolved, err := filepath.EvalSymlinks(directory)
@@ -79,7 +76,7 @@ func artifactCheckoutID(checkout string) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(checkout+"\x00"+identity))), nil
 }
 
-func (g *Gateway) serveSaveProjectPackage(w http.ResponseWriter, r *http.Request) {
+func (g *Service) serveSaveProjectPackage(w http.ResponseWriter, r *http.Request) {
 	if !g.allowProjectArtifacts(w, r) {
 		return
 	}
@@ -90,15 +87,15 @@ func (g *Gateway) serveSaveProjectPackage(w http.ResponseWriter, r *http.Request
 	}
 	result, err := g.saveProjectPackage(r.Context(), in)
 	if err != nil {
-		writeProjectArtifactError(w, r, err)
+		g.writeProjectArtifactError(w, r, err)
 		return
 	}
 	network.WriteJSON(w, result)
 }
 
-func (g *Gateway) saveProjectPackage(ctx context.Context, in projectPackageRequest) (registry.SavedPackage, error) {
+func (g *Service) saveProjectPackage(ctx context.Context, in projectPackageRequest) (registry.SavedPackage, error) {
 	result := registry.SavedPackage{}
-	library := g.options.Library.Store
+	library := g.library
 	if library == nil {
 		return result, registry.ErrSavedUnavailable
 	}
@@ -114,7 +111,7 @@ func (g *Gateway) saveProjectPackage(ctx context.Context, in projectPackageReque
 	if err != nil {
 		return result, err
 	}
-	node, err := g.nodeID(ctx)
+	node, err := g.host.NodeID(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -128,7 +125,7 @@ func (g *Gateway) saveProjectPackage(ctx context.Context, in projectPackageReque
 	if prior, ok, err := library.ReplaySavedPackage(request); ok || err != nil {
 		return prior, err
 	}
-	if err := g.checkSavedPackagePeers(ctx, library, node); err != nil {
+	if err := mesh.CheckSavedPackagePeers(ctx, library, node, g.host.TailnetTarget); err != nil {
 		return result, err
 	}
 	ctx, release, err := packSync.LockDefinition(ctx, checkout)
@@ -197,71 +194,28 @@ func selectProjectArtifacts(selection []projectPackageSelection, inventory []sta
 	return selected, nil
 }
 
-func (g *Gateway) checkSavedPackagePeers(ctx context.Context, library *registry.Store, node string) error {
-	peers, err := library.ListPeers()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(8)
-	client := &http.Client{Transport: mesh.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	for _, peer := range peers {
-		if !peer.Mesh || peer.Node == node {
-			continue
-		}
-		group.Go(func() error {
-			target, err := g.tailnetTarget(ctx, peer.Node)
-			if err != nil {
-				return nil
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.JoinPath("/api/identity").String(), nil)
-			if err != nil {
-				return errArtifactPeers
-			}
-			response, err := client.Do(req)
-			if refusesSavedPackages(response, err) {
-				return errArtifactPeers
-			}
-			return nil
-		})
-	}
-	return group.Wait()
-}
-
-// Only a peer that answers can be proven old; an unreachable one (a sleeping laptop) must not block saves.
-func refusesSavedPackages(response *http.Response, err error) bool {
-	if err != nil {
-		return false
-	}
-	defer response.Body.Close()
-	var identity identityResponse
-	return response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&identity) != nil || !identity.SavedPackages
-}
-
-func (g *Gateway) serveDeleteSavedPackage(w http.ResponseWriter, r *http.Request) {
+func (g *Service) serveDeleteSavedPackage(w http.ResponseWriter, r *http.Request) {
 	if !g.allowProjectArtifacts(w, r) {
 		return
 	}
-	library := g.options.Library.Store
+	library := g.library
 	if library == nil {
-		writeProjectArtifactError(w, r, registry.ErrSavedUnavailable)
+		g.writeProjectArtifactError(w, r, registry.ErrSavedUnavailable)
 		return
 	}
 	if err := library.DeleteSavedPackage(r.PathValue("id")); err != nil {
-		writeProjectArtifactError(w, r, err)
+		g.writeProjectArtifactError(w, r, err)
 		return
 	}
 	network.WriteJSON(w, map[string]bool{"removed": true})
 }
 
-func (g *Gateway) servePackageCatalog(w http.ResponseWriter, r *http.Request) {
+func (g *Service) servePackageCatalog(w http.ResponseWriter, r *http.Request) {
 	var local []registry.SavedPackage
-	if g.options.Library.Store != nil {
-		allowed, err := g.isOwner(r.Context())
+	if g.library != nil {
+		allowed, err := g.host.IsOwner(r.Context())
 		if err == nil && allowed {
-			local, err = g.options.Library.Store.SavedHeads()
+			local, err = g.library.SavedHeads()
 		}
 		if err != nil && obs.From(r.Context()) != nil {
 			obs.From(r.Context()).Fail(errors.New("list Library package offers"))
@@ -270,12 +224,12 @@ func (g *Gateway) servePackageCatalog(w http.ResponseWriter, r *http.Request) {
 	registry.LibraryCatalog.ServeWithLibrary(w, r, local)
 }
 
-func writeProjectArtifactError(w http.ResponseWriter, r *http.Request, err error) {
+func (g *Service) writeProjectArtifactError(w http.ResponseWriter, r *http.Request, err error) {
 	var integrity *cache.IntegrityError
 	switch {
 	case errors.As(err, &integrity), errors.Is(err, registry.ErrSavedIntegrity):
 		artifactError(w, r, 409, "integrity_error", "A package failed content verification.")
-	case errors.Is(err, ErrProjectReload):
+	case errors.Is(err, g.host.ReloadError):
 		artifactError(w, r, 503, "reload_failed", "The dependency was installed. A session could not reload.")
 	case errors.Is(err, errUnknownArtifactFolder):
 		artifactError(w, r, 404, "unknown_folder", "Choose a known project checkout.")
@@ -301,9 +255,42 @@ func writeProjectArtifactError(w http.ResponseWriter, r *http.Request, err error
 		artifactError(w, r, 413, "package_too_large", "The selected files exceed the Library package size limit.")
 	case errors.Is(err, registry.ErrSavedUnavailable):
 		artifactError(w, r, 503, "revision_unavailable", "The Library revision is not available here. Retry after replication.")
-	case errors.Is(err, errArtifactPeers):
+	case errors.Is(err, mesh.ErrSavedPackagePeers):
 		artifactError(w, r, 503, "needs_update", "Bring enrolled gateways online and update them before saving a package.")
 	default:
-		fail(w, r, errors.New("apply project artifact operation"))
+		g.host.Fail(w, r, errors.New("apply project artifact operation"))
 	}
+}
+
+func (g *Service) serveInstallPackage(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Directory     string `json:"directory"`
+		Spec          string `json:"spec"`
+		PreviewDigest string `json:"preview_digest"`
+		Restart       *bool  `json:"restart"`
+	}
+	if !network.ReadJSON(w, r, &input) {
+		return
+	}
+	if !g.host.KnownDirectory(r.Context(), input.Directory) || input.Spec == "" {
+		http.Error(w, "choose a recent folder and package", 400)
+		return
+	}
+	isLibrary := strings.HasPrefix(strings.TrimSpace(input.Spec), cache.LibraryModulePrefix)
+	if isLibrary && !g.allowProjectArtifacts(w, r) {
+		return
+	}
+	if err := g.host.Install(r.Context(), input.Directory, input.Spec, input.Restart == nil || *input.Restart, input.PreviewDigest); err != nil {
+		if isLibrary {
+			g.writeProjectArtifactError(w, r, err)
+			return
+		}
+		if errors.Is(err, registry.ErrPreviewChanged) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		g.host.Fail(w, r, err)
+		return
+	}
+	network.WriteJSON(w, map[string]bool{"installed": true})
 }

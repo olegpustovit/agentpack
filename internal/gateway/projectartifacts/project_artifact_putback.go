@@ -1,4 +1,4 @@
-package gateway
+package projectartifacts
 
 import (
 	"context"
@@ -22,7 +22,7 @@ type artifactExtraction struct {
 	ContentHash string   `json:"content_hash"`
 }
 
-func (g *Gateway) putBackProjectArtifacts(ctx context.Context, in putBackPackageRequest) (any, error) {
+func (g *Service) putBackProjectArtifacts(ctx context.Context, in putBackPackageRequest) (any, error) {
 	operation, valid := artifactOperationID(in.OperationID)
 	if !valid {
 		return nil, registry.ErrSavedInput
@@ -35,7 +35,7 @@ func (g *Gateway) putBackProjectArtifacts(ctx context.Context, in putBackPackage
 	if err != nil {
 		return nil, err
 	}
-	if g.options.Library.Store == nil {
+	if g.library == nil {
 		return nil, registry.ErrSavedUnavailable
 	}
 	digest := artifactJSONDigest([]string{"put-back", checkout, operation, receipt})
@@ -107,16 +107,16 @@ func (g *Gateway) putBackProjectArtifacts(ctx context.Context, in putBackPackage
 		return nil, err
 	}
 	plan.Modes = projectModeNames(project)
-	plan.Head, err = gitLine(ctx, checkout, "rev-parse", "HEAD")
+	plan.Head, err = g.gitLine(ctx, checkout, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, errArtifactGit
 	}
 	paths := plan.filePaths()
-	index, err := artifactGitIndex(ctx, checkout, paths)
+	index, err := g.artifactGitIndex(ctx, checkout, paths)
 	if err != nil || index != "" {
 		return nil, registry.ErrPreviewChanged
 	}
-	head, err := artifactHeadIndex(ctx, checkout, paths)
+	head, err := g.artifactHeadIndex(ctx, checkout, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,7 @@ func (journal artifactMoveJournal) validateEmptyPaths() error {
 	return journal.validateFiles(true)
 }
 
-func (g *Gateway) artifactExtractions(checkout string) ([]artifactExtraction, error) {
+func (g *Service) artifactExtractions(checkout string) ([]artifactExtraction, error) {
 	var result []artifactExtraction
 	journals, err := g.artifactJournals(checkout)
 	if err != nil {
@@ -201,8 +201,8 @@ func (g *Gateway) artifactExtractions(checkout string) ([]artifactExtraction, er
 	return result, nil
 }
 
-func (g *Gateway) artifactJournals(checkout string) ([]artifactMoveJournal, error) {
-	entries, err := os.ReadDir(g.options.Library.Store.ArtifactTransactions(checkout))
+func (g *Service) artifactJournals(checkout string) ([]artifactMoveJournal, error) {
+	entries, err := os.ReadDir(g.library.ArtifactTransactions(checkout))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -227,7 +227,7 @@ func (g *Gateway) artifactJournals(checkout string) ([]artifactMoveJournal, erro
 	return result, nil
 }
 
-func (g *Gateway) recoverOtherArtifactMoves(ctx context.Context, dir artifactDestination, operation string) error {
+func (g *Service) recoverOtherArtifactMoves(ctx context.Context, dir artifactDestination, operation string) error {
 	journals, err := g.artifactJournals(dir.Checkout)
 	if err != nil {
 		return err

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
@@ -778,16 +777,8 @@ func (g *Gateway) putPackWithApps(ctx context.Context, row state.ProjectPack, ro
 }
 
 func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, checkout string) (registry.Revision, error) {
-	const version = "0.0.1"
-	if !paths.IsRegularFile(paths.ManifestPath(root)) {
-		if err := manifest.WriteStub(root, row.Name, version); err != nil {
-			return registry.Revision{}, err
-		}
-	}
-	if !paths.IsRegularFile(paths.LockPath(root)) {
-		if err := lockfile.Init(root, row.Name, version); err != nil {
-			return registry.Revision{}, err
-		}
+	if err := environment.InitializeMissingDefinition(root, row.Name, "0.0.1"); err != nil {
+		return registry.Revision{}, err
 	}
 	library := g.options.Library.Store
 	head, err := capturePack(ctx, library, row, root, checkout, "")
@@ -799,4 +790,34 @@ func (g *Gateway) initAppPack(ctx context.Context, row state.ProjectPack, root, 
 	}
 	row.Location = "agentpack"
 	return head, g.store.PutProjectPack(ctx, row)
+}
+
+func (g *Gateway) publishArtifactPack(ctx context.Context, row state.ProjectPack, root, checkout, parent string) error {
+	library := g.options.Library.Store
+	pack, head, err := packHead(library, row.AgentpackID)
+	if err != nil {
+		return err
+	}
+	if len(pack.Heads) > 1 {
+		return registry.ErrPreviewChanged
+	}
+	if head.ID != parent {
+		same, _, err := registry.ComparePack(root, head)
+		if err != nil || !same {
+			return registry.ErrPreviewChanged
+		}
+		parent = head.ID
+	}
+	revision, err := capturePack(ctx, library, row, root, checkout, parent)
+	if err != nil {
+		return err
+	}
+	if err := markPackMaterialized(library, root, revision); err != nil {
+		return err
+	}
+	row.Location = "agentpack"
+	if err := g.store.PutProjectPack(ctx, row); err != nil {
+		return err
+	}
+	return bindPackCheckout(g.options.Home, row.Key, checkout)
 }
