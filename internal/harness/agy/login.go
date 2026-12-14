@@ -17,55 +17,76 @@ var accountProbeArgs = []string{"-p", "/usage", "--output-format", "json"}
 
 // Account asks agy for its usage report, which only a signed-in agy can give.
 func Account(ctx context.Context) base.Account {
+	return account(ctx, nativePlan, loginSpec{})
+}
+
+func account(ctx context.Context, plan planCall, login loginSpec) base.Account {
 	account, exe := base.ProbeAccount(base.Agy)
 	if !account.Installed {
 		return account
 	}
-	// A signed-out agy waits for a sign-in instead of answering, so no answer means signed out.
-	argv := nativePlan(opAccountProbeArgs)
-	if len(argv) != len(accountProbeArgs) {
-		argv = accountProbeArgs
+	if login.timeout == 0 {
+		login = readLoginPlan(plan)
 	}
-	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: argv, Timeout: 12 * time.Second, Categories: []string{"auth"}, Network: "agy_service", WriteScope: "none"})
+	// A signed-out agy waits for a sign-in instead of answering, so no answer means signed out.
+	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: login.probe, Timeout: login.timeout, Categories: []string{"auth"}, Network: "agy_service", WriteScope: "none"})
 	if err != nil || result.TimedOut || result.ExitCode != 0 {
 		return account
 	}
-	account.SignedIn = accountProbeSignedIn(result.Stdout, nativePlan)
+	account.SignedIn = accountProbeSignedIn(result.Stdout, plan)
 	return account
 }
 
-func accountProbeSignedIn(stdout string, plan func(uint32, ...string) []string) bool {
+func accountProbeSignedIn(stdout string, plan planCall) bool {
 	var report usageReport
 	if json.Unmarshal([]byte(stdout), &report) != nil {
 		return false
 	}
-	if decision := plan(opAccountProbeStatus, report.Status); len(decision) == 1 {
-		switch decision[0] {
-		case "1":
-			return true
-		case "0":
-			return false
-		}
+	if signedIn, ok := nativeBool(plan(opAccountProbeStatus, report.Status)); ok {
+		return signedIn
 	}
 	return report.Status == "SUCCESS"
 }
 
 var loginPlan = []string{"agentpack-agy-login-", "Select login method", "\r", "url"}
 
+type loginSpec struct {
+	screen  []string
+	probe   []string
+	timeout time.Duration
+}
+
+func readLoginPlan(plan planCall) loginSpec {
+	if fields := plan(opLogin); len(fields) == 9 {
+		if timeout, err := time.ParseDuration(fields[4]); err == nil && timeout > 0 {
+			return loginSpec{screen: fields[:4], timeout: timeout, probe: fields[5:]}
+		}
+	}
+	spec := loginSpec{screen: loginPlan, probe: accountProbeArgs, timeout: 12 * time.Second}
+	if screen := plan(3); len(screen) == len(loginPlan) {
+		spec.screen = screen
+	}
+	if probe := plan(opAccountProbeArgs); len(probe) == len(accountProbeArgs) {
+		spec.probe = probe
+	}
+	return spec
+}
+
 // Login drives agy's own sign-in screen: agy has no login command, and its ACP sign-in refuses to
 // run without a local browser. The screen offers Google sign-in first, prints the link, and takes
 // the address the browser lands on (antigravity.google/oauth-callback?…) pasted back.
 func Login(string) (base.LoginFlow, error) {
-	plan := nativePlan(3)
-	if len(plan) != len(loginPlan) {
-		plan = loginPlan
-	}
+	return startLogin(nativePlan)
+}
+
+func startLogin(plan planCall) (base.LoginFlow, error) {
+	spec := readLoginPlan(plan)
 	exe, err := base.Agy.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
 	// An empty folder, so the chat agy opens after sign-in sees no project.
-	dir, err := os.MkdirTemp("", plan[0])
+	dir, err := os.MkdirTemp("", spec.screen[0])
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
@@ -73,9 +94,9 @@ func Login(string) (base.LoginFlow, error) {
 	command.Dir = dir
 	return base.LoginFlow{
 		Command: command,
-		Answers: []base.LoginAnswer{{Screen: plan[1], Keys: plan[2]}},
-		Input:   plan[3],
-		Verify:  func(ctx context.Context) bool { return Account(ctx).SignedIn },
+		Answers: []base.LoginAnswer{{Screen: spec.screen[1], Keys: spec.screen[2]}},
+		Input:   spec.screen[3],
+		Verify:  func(ctx context.Context) bool { return account(ctx, plan, spec).SignedIn },
 		Cleanup: func() { _ = os.RemoveAll(dir) },
 	}, nil
 }

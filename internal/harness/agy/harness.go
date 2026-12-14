@@ -36,37 +36,27 @@ func New() base.Harness {
 	}}
 }
 
-// NewWithNative allows the registered harness to use the optional Rust ACP argument shaper.
+// NewWithNative allows the registered harness to use the optional Rust adapter.
 func NewWithNative() base.Harness {
-	harness := New()
-	harness.Launch = launchNative
-	harness.LaunchACP = func(ctx base.LaunchContext) (base.ACPLaunch, error) {
-		op := uint32(1)
-		if ctx.CodeMode {
-			op = 2
+	return newWithNativePlan(nativePlan)
+}
+
+func newWithNativePlan(plan planCall) base.Harness {
+	h := New()
+	h.Launch = func(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+		if result := nativeLaunchPlan(ctx, plan, "terminal", ctx.Arguments); len(result) > 1 && result[0] == "plan" {
+			return launchCommand(result[1:])
 		}
-		if args := nativePlan(op); args != nil {
-			return launchACP(ctx, args, launchNative, adaptNativeAgentLine)
-		}
-		return launchACP(ctx, acpArguments(ctx.CodeMode), launchNative, adaptNativeAgentLine)
+		return launch(ctx)
 	}
-	return harness
+	h.LaunchACP = func(ctx base.LaunchContext) (base.ACPLaunch, error) {
+		return nativeACPLaunch(ctx, plan)
+	}
+	return h
 }
 
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	return launchWithFlags(ctx, !base.HasFlagValue(ctx.Arguments, "--add-dir"), ctx.Yolo && !base.HasAny(ctx.Arguments, "--dangerously-skip-permissions"))
-}
-
-func launchNative(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
-	mode := "normal"
-	if ctx.Yolo {
-		mode = "yolo"
-	}
-	flags := nativePlan(4, append([]string{mode}, ctx.Arguments...)...)
-	if len(flags) != 2 {
-		return launch(ctx)
-	}
-	return launchWithFlags(ctx, flags[0] == "1", flags[1] == "1")
 }
 
 func launchWithFlags(ctx base.LaunchContext, addDir, skipPermissions bool) (*exec.Cmd, func() error, error) {
@@ -81,6 +71,10 @@ func launchWithFlags(ctx base.LaunchContext, addDir, skipPermissions bool) (*exe
 	if skipPermissions {
 		arguments = base.PrependOnce(arguments, "--dangerously-skip-permissions")
 	}
+	return launchCommand(arguments)
+}
+
+func launchCommand(arguments []string) (*exec.Cmd, func() error, error) {
 	binary, err := base.Agy.Resolve()
 	if err != nil {
 		return nil, nil, err

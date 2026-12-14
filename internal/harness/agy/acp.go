@@ -2,8 +2,8 @@ package agy
 
 import (
 	"bytes"
-	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,11 +30,7 @@ func acpArguments(codeMode bool) []string {
 }
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	return launchACP(ctx, acpArguments(ctx.CodeMode), launch, adaptAgentLine)
-}
-
-func launchACP(ctx base.LaunchContext, args []string, launch func(base.LaunchContext) (*exec.Cmd, func() error, error), adapt func([]byte) base.AgentAdaptResult) (base.ACPLaunch, error) {
-	ctx.Arguments = args
+	ctx.Arguments = acpArguments(ctx.CodeMode)
 	command, finish, err := launch(ctx)
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -42,27 +38,49 @@ func launchACP(ctx base.LaunchContext, args []string, launch func(base.LaunchCon
 	return base.ACPLaunch{
 		Cmd:                    command,
 		Finish:                 finish,
-		AdaptAgent:             adapt,
+		AdaptAgent:             adaptAgentLine,
 		ClientPermissionBypass: true,
 		UnpromptedUsageSettle:  unpromptedUsageSettle,
 		PromptSteers:           supportsPromptSteering,
 	}, nil
 }
 
+func nativeACPLaunch(ctx base.LaunchContext, plan planCall) (base.ACPLaunch, error) {
+	kind := "acp"
+	if ctx.CodeMode {
+		kind = "code-acp"
+	}
+	var result base.ACPLaunch
+	var err error
+	fields := nativeLaunchPlan(ctx, plan, kind, nil)
+	if len(fields) >= 4 && fields[0] == "plan" {
+		bypass, parseBypass := strconv.ParseBool(fields[1])
+		settle, parseSettle := time.ParseDuration(fields[2])
+		if parseBypass == nil && parseSettle == nil && settle > 0 {
+			result.Cmd, result.Finish, err = launchCommand(fields[3:])
+			result.ClientPermissionBypass = bypass
+			result.UnpromptedUsageSettle = settle
+		}
+	}
+	if result.Cmd == nil && err == nil {
+		result, err = acpLaunch(ctx)
+	}
+	if err != nil {
+		return base.ACPLaunch{}, err
+	}
+	result.AdaptAgent = func(line []byte) base.AgentAdaptResult { return adaptAgentLineWithPlan(line, plan) }
+	result.PromptSteers = func(info base.ACPInitializeInfo) bool { return promptSteering(info, plan) }
+	return result, nil
+}
+
 // Antigravity reports a spent quota as the turn's only message and then ends the turn normally.
 var quotaMessage = regexp.MustCompile(`^\s*⚠\s*Individual quota reached`)
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	if !bytes.Contains(line, []byte("quota reached")) {
-		return base.AgentAdaptResult{}
-	}
-	if text, ok := base.AgentMessageText(line); ok && quotaMessage.MatchString(text) {
-		return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
-	}
-	return base.AgentAdaptResult{}
+	return adaptAgentLineWithPlan(line, nil)
 }
 
-func adaptNativeAgentLine(line []byte) base.AgentAdaptResult {
+func adaptAgentLineWithPlan(line []byte, plan planCall) base.AgentAdaptResult {
 	if !bytes.Contains(line, []byte("quota reached")) {
 		return base.AgentAdaptResult{}
 	}
@@ -70,33 +88,35 @@ func adaptNativeAgentLine(line []byte) base.AgentAdaptResult {
 	if !ok {
 		return base.AgentAdaptResult{}
 	}
-	decision := nativePlan(5, text)
-	if len(decision) != 1 {
-		return adaptAgentLine(line)
+	var decision []string
+	if plan != nil {
+		decision = plan(5, text)
 	}
-	if decision[0] == "0" {
-		return base.AgentAdaptResult{}
+	if native, ok := nativeBool(decision); (ok && native) || (!ok && quotaMessage.MatchString(text)) {
+		return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
 	}
-	return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
+	return base.AgentAdaptResult{}
 }
 
 func supportsPromptSteering(info base.ACPInitializeInfo) bool {
-	if info.AgentName != antigravityACPServerName && !hasAntigravityMeta(info.CapabilitiesMeta) {
-		return false
-	}
+	return promptSteering(info, nil)
+}
+
+func promptSteering(info base.ACPInitializeInfo, plan planCall) bool {
 	version, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(info.AgentVersion), "v"))
 	if err != nil {
 		return false
 	}
-	return !version.LessThan(minPromptSteerVersion)
-}
-
-func hasAntigravityMeta(meta map[string]any) bool {
-	if meta == nil {
-		return false
+	_, antigravityMeta := info.CapabilitiesMeta["antigravity"]
+	if plan != nil {
+		decision := plan(opPromptSteering, info.AgentName, strconv.FormatBool(antigravityMeta),
+			strconv.FormatUint(version.Major(), 10), strconv.FormatUint(version.Minor(), 10),
+			strconv.FormatUint(version.Patch(), 10), strconv.FormatBool(version.Prerelease() != ""))
+		if enabled, ok := nativeBool(decision); ok {
+			return enabled
+		}
 	}
-	_, ok := meta["antigravity"]
-	return ok
+	return (info.AgentName == antigravityACPServerName || antigravityMeta) && !version.LessThan(minPromptSteerVersion)
 }
 
 // codeModeAgent is the staged main agent a code mode chat runs as. Its tools allowlist leaves
