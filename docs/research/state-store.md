@@ -6,6 +6,40 @@ Baseline checkout: `0bd1c5b` (v0.13.9). No application state had been migrated a
 Completed and deployed as v0.14.0 on 2026-11-15. The final publication and
 deployment entry below supersedes the remaining gates in historical checkpoints.
 
+## Phase 2 host check split (2026-12-14)
+
+`make ci` now runs format, vet, the host smoke, and the host build. The
+smoke requires four named passes covering WAL and a two-store state exchange,
+HTTP authentication, state-store ownership, and gateway shutdown during a
+worker write. The smoke executes every time and fails if a case is skipped or
+renamed without updating the list. An intentional `GOFLAGS=-skip=TestStateSelfcheck`
+run confirmed that it fails on the missing WAL/replication case.
+
+`make ci-full` and pre-push retain the original full Go, race, build and
+dead-code gates. The release workflow and GoReleaser keep the full Go suites
+and existing packaged platform smokes. `make db-qualification` remains the
+opt-in Rust and ten-package two-backend suite used by DB library-tag CI.
+
+Measured on Linux amd64 with Go 1.27.3 and `GOMAXPROCS=2`, reusing the normal
+build caches. The Go-backend smoke took 17.46 s on the first run in this
+worktree, then 2.14 s median across five warm runs (2.40, 2.10, 2.14, 3.05,
+1.85 s). The native smoke passed in 1.82 s in one warm run. The complete warm
+`make ci` took 3.29 s median (2.83, 3.29, 3.96, 3.31, 3.08 s). These are wall
+clock measurements with smoke test caching disabled. Two release contract
+checks and two compiled terminal tests passed in 4.21 s wall time.
+
+The full dead-code target at base `906f2330` reports three pre-existing
+harness findings: `NativeLibraryName`, Claude `ProjectDir`, and OpenCode
+`adaptAgentLine`. They remain visible in `make ci-full` and pre-push. The
+warm result covers the selected smoke and checks on Linux. Full suite timing,
+cache-cold performance, and fresh native-host bootstrap parity remain open.
+
+```sh
+AGENTPACK_IMPL_DB=go GOMAXPROCS=2 /usr/bin/time -p make host-smoke
+AGENTPACK_IMPL_DB=go GOMAXPROCS=2 /usr/bin/time -p make ci
+GOMAXPROCS=2 make db-qualification
+```
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

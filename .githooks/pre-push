@@ -16,8 +16,8 @@ if ! "$tag_pushed" &&
     echo "pre-push: state migrations changed since $base; ship a release before deploying to the mesh." >&2
 fi
 
-echo "pre-push: make ci"
-if ! make ci; then
+echo "pre-push: make ci-full"
+if ! make ci-full; then
     echo "pre-push: Go CI gate failed — fix the errors above." >&2
     exit 1
 fi

@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+go=${GO:-go}
+set -- TestStateSelfcheck \
+    TestGatewayAuthenticationHostAndOrigin \
+    TestGatewayOwnsAndClosesStateStore \
+    TestGatewayServesSessionsAndStopsDuringWorkerWrite
+pattern=$(IFS='|'; printf '%s' "$*")
+
+# go test exits successfully when -run matches no cases. Require each smoke
+# case to pass so a rename or skip cannot silently remove coverage.
+status=0
+output=$("$go" test -count=1 -v -run "^($pattern)$" ./internal/cli ./internal/gateway 2>&1) || status=$?
+printf '%s
+' "$output"
+if [ "$status" -ne 0 ]; then
+    exit "$status"
+fi
+for test do
+    if ! printf '%s
+' "$output" | grep -Fq -- "--- PASS: $test ("; then
+        printf 'Host smoke case did not pass: %s
+' "$test" >&2
+        exit 1
+    fi
+done

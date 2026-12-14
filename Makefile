@@ -11,7 +11,7 @@ VERSION := $(shell sh scripts/build-version.sh)
 
 .PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e artifact dev-deploy local-release public-smoke
 
-.PHONY: deadcode db-qualification
+.PHONY: deadcode host-smoke ci-full db-qualification
 
 .DEFAULT_GOAL := help
 
@@ -29,7 +29,9 @@ help:
 	@echo "  lint            run go vet"
 	@echo "  test            run the full Go test suite"
 	@echo "  race            run tests with the race detector"
-	@echo "  ci              fmt-check + vet + test + race + build + deadcode"
+	@echo "  host-smoke      check state exchange, gateway auth and lifecycle"
+	@echo "  ci              fmt-check + vet + host-smoke + build"
+	@echo "  ci-full         fmt-check + vet + test + race + build + deadcode"
 	@echo "  release-check   build and verify a snapshot (requires five pinned PM assets)"
 	@echo "  db-qualification  compare native and Go state backends"
 	@echo "  hooks           install tracked git hooks"
@@ -78,7 +80,12 @@ deadcode:
 	printf '%s\n' "$$findings"; \
 	case "$$findings" in *internal/harness/*|*internal/gateway/*|*internal/network/*|*internal/cache/*|*internal/session/*) exit 1;; esac
 
-ci: fmt-check lint test race build deadcode
+host-smoke:
+	GO="$(GO)" ./scripts/check-host-smoke.sh
+
+ci: fmt-check lint host-smoke build
+
+ci-full: fmt-check lint test race build deadcode
 
 release-check:
 	@test -f "$${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}/release-manifest.json" || { echo 'Missing pinned PM assets. See the Local release snapshot section of docs/src/getting-started/installation.md.' >&2; exit 1; }
