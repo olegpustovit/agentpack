@@ -345,3 +345,84 @@ fn redacts_github_diagnostics() {
     assert_eq!(call(handle, 7, &[descriptor(b"fixture")]).0, ERR_FAILED);
     libap_secrets_close(handle);
 }
+
+#[test]
+fn authenticates_and_projects_only_git_delivery_fields() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let key = [73; 32];
+    let aad = b"fixture-owned Git record";
+    let nonce = [65; 24];
+    let plaintext = br#"{"ssh_private":"synthetic\nprivate","gh_token":"fake-token","gh_verified_emails":["test@example.test"],"gh_noreply":"omit-this","gh_ssh_aliases":["fixture-\u2603"],"key_on_github":true,"generation":7}"#;
+    let (rc, sealed) = call(
+        handle,
+        3,
+        &[
+            descriptor(plaintext),
+            descriptor(&key),
+            descriptor(&nonce),
+            descriptor(aad),
+        ],
+    );
+    assert_eq!(rc, ERR_OK);
+    let (rc, output) = call(
+        handle,
+        12,
+        &[
+            descriptor(bytes(&sealed)),
+            descriptor(&key),
+            descriptor(aad),
+            descriptor(&7_i64.to_le_bytes()),
+        ],
+    );
+    assert_eq!(rc, ERR_OK);
+    let mut expected = Vec::new();
+    for value in ["synthetic\nprivate", "", "fake-token", "", "fixture-☃"] {
+        expected.extend((value.len() as u32).to_le_bytes());
+        expected.extend(value.as_bytes());
+    }
+    assert_eq!(bytes(&output), expected);
+    unsafe { libap_secrets_free(output) };
+    for (aad, generation) in [(aad.as_slice(), 6_i64), (b"different owner".as_slice(), 7)] {
+        let (rc, output) = call(
+            handle,
+            12,
+            &[
+                descriptor(bytes(&sealed)),
+                descriptor(&key),
+                descriptor(aad),
+                descriptor(&generation.to_le_bytes()),
+            ],
+        );
+        assert_eq!(rc, ERR_FAILED);
+        assert!(output.ptr.is_null());
+        assert_eq!(output.len, 0);
+    }
+    unsafe { libap_secrets_free(sealed) };
+    let (rc, sealed) = call(
+        handle,
+        3,
+        &[
+            descriptor(br#"{ "generation":7 }"#),
+            descriptor(&key),
+            descriptor(&[66; 24]),
+            descriptor(aad),
+        ],
+    );
+    assert_eq!(rc, ERR_OK);
+    let (rc, output) = call(
+        handle,
+        12,
+        &[
+            descriptor(bytes(&sealed)),
+            descriptor(&key),
+            descriptor(aad),
+            descriptor(&7_i64.to_le_bytes()),
+        ],
+    );
+    assert_eq!(rc, 3);
+    assert!(output.ptr.is_null());
+    assert_eq!(output.len, 0);
+    unsafe { libap_secrets_free(sealed) };
+    libap_secrets_close(handle);
+}

@@ -18,6 +18,9 @@
 //! MCP header JSON (op 9) encodes sorted UTF-8 name/value pairs for an authorized bridge response.
 //! MCP Vault screening (op 10) matches UTF-8 text against authorized literals and returns one byte, 0 or 1.
 //! Agent sign-in decode (op 11) decodes the unescaped standard base64 data field.
+//! Git identity delivery (op 12) authenticates a sealed record with its AAD
+//! and checks the little-endian i64 generation in in[3]. Only projected Git
+//! fields are returned. Status 3 requests the established cell reader.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -25,6 +28,7 @@ use chacha20poly1305::{aead::AeadInOut, KeyInit, Tag, XChaCha20Poly1305, XNonce}
 use std::{cell::RefCell, ffi::c_void, ptr, slice};
 
 mod agent_sign_in;
+mod git_identity;
 mod mcp_headers;
 mod redact;
 
@@ -49,7 +53,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0b1111_1111; // Record I/O, Keychain, OAuth authorization, GitHub redaction, MCP env, MCP headers, Vault screening, agent sign-in.
+    info.caps = 0x1ff; // Record I/O, Keychain, OAuth authorization, GitHub redaction, MCP env, MCP headers, Vault screening, agent sign-in, Git delivery.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -81,7 +85,7 @@ pub unsafe extern "C" fn libap_secrets_call(
     let input_count = match op {
         1 => 3,
         2 | 6 | 7 | 8 => 2,
-        3 => 4,
+        3 | 12 => 4,
         4 => 3,
         5 | 11 => 1,
         9 | 10 => nin,
@@ -162,12 +166,30 @@ pub unsafe extern "C" fn libap_secrets_call(
     };
     let key = key.try_into().unwrap();
     let aad = match op {
-        3 | 4 => match unsafe { bytes(&inputs[input_count - 1]) } {
+        3 | 4 | 12 => match unsafe { bytes(&inputs[if op == 3 { 3 } else { 2 }]) } {
             Some(aad) if !aad.is_empty() => aad,
             _ => return ERR_FAILED,
         },
         _ => &[],
     };
+    if op == 12 {
+        let Some(generation) = (unsafe { bytes(&inputs[3]) }).and_then(|b| b.try_into().ok())
+        else {
+            return ERR_FAILED;
+        };
+        if payload.len() > git_identity::MAX_RECORD + NONCE_LEN + TAG_LEN {
+            return git_identity::COMPAT;
+        }
+        let Some(mut body) = open(key, payload, aad) else {
+            return ERR_FAILED;
+        };
+        let projected = git_identity::project(&body, i64::from_le_bytes(generation));
+        wipe(&mut body);
+        return match projected {
+            Ok(output) => write_output(out, output),
+            Err(status) => status,
+        };
+    }
     let output = if op == 1 || op == 3 {
         if inputs[2].len != NONCE_LEN {
             return ERR_FAILED;

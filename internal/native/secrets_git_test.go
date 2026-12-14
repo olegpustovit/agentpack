@@ -3,7 +3,9 @@ package native
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +97,78 @@ func checkGitIdentitySecretWire(t *testing.T, writer, reader SecretCodec) {
 	got, err := reader.OpenGitIdentitySecret(record, &key, oldCiphertext, 3)
 	if err != nil || !reflect.DeepEqual(got, secret) {
 		t.Fatal("older sealed credential could not be opened", err)
+	}
+}
+
+func TestGoSealedGitDeliveryProjection(t *testing.T) {
+	checkGitDeliveryProjection(t, SecretCodec{})
+}
+
+func checkGitDeliveryProjection(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	goCodec := SecretCodec{}
+	key := [32]byte{51, 72}
+	record := SecretRecord{Table: "git_identities", Account: "owner@example.test", Row: "fixture", Revision: 7}
+	material := GitIdentitySecret{
+		SSHPrivate: NewSSHPrivateKey("synthetic key\nwith tab\tquote\" and backslash\\"),
+		SSHPublic:  "fixture public key <&>", GHToken: NewGitHubToken("token\x00fixture"), GHLogin: "fixture-é🔑",
+		GHVerifiedEmails: []string{"test@example.test"}, GHNoreply: "noreply@example.test",
+		GHScopes: []string{"repo"}, GHSSHAliases: []string{"", "repo\u2028fixture"},
+		KeyOnGitHub: true, Generation: 7,
+	}
+	sealed, err := goCodec.SealGitIdentitySecret(record, &key, material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := codec
+	if direct.gitDelivery != nil {
+		direct.callRecord = func(uint32, []byte, []byte, []byte, []byte, func([]byte) error) error {
+			t.Error("native projection unexpectedly opened a full record")
+			return errors.New("unexpected fallback")
+		}
+	}
+	want, err := goCodec.OpenGitIdentityDelivery(record, &key, sealed, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := direct.OpenGitIdentityDelivery(record, &key, sealed, 7)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatal("sealed Git projection changed delivery fields", err)
+	}
+	wrong := record
+	wrong.Account = "other@example.test"
+	for _, fixture := range []struct {
+		record     SecretRecord
+		generation int64
+	}{
+		{record, 8}, {wrong, 7},
+	} {
+		if got, err := direct.OpenGitIdentityDelivery(fixture.record, &key, sealed, fixture.generation); err == nil || !reflect.DeepEqual(got, GitIdentityDelivery{}) {
+			t.Fatal("returned Git material without authenticating its account and generation")
+		}
+	}
+	sealed[len(sealed)-1] ^= 1
+	if got, err := direct.OpenGitIdentityDelivery(record, &key, sealed, 7); err == nil || !reflect.DeepEqual(got, GitIdentityDelivery{}) {
+		t.Fatal("returned Git material for modified ciphertext")
+	}
+	for _, body := range []string{
+		` {"generation":7, "GH_TOKEN":"first", "gh_token":null,"gh_ssh_aliases":[]} `,
+		`{"gh_token":"fake-\ud83d\udd11","generation":7}`,
+		`{"gh_token":"fake-\ud800","generation":7}`,
+		`{"gh_token":"fake-token","other":{"x":true},"generation":7}`,
+		`{"gh_token":"fake-token","generation":07}`,
+		`{"gh_token":"fake-token","gh_ssh_aliases":["fixture",],"generation":7}`,
+		`{"gh_token":"fake-token","generation":"invalid"}`,
+		`{"generation":7,"gh_token":"fake-token"}` + strings.Repeat(" ", 64*1024),
+	} {
+		sealed, err := goCodec.Seal(record, &key, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, wantErr := goCodec.OpenGitIdentityDelivery(record, &key, sealed, 7)
+		got, gotErr := codec.OpenGitIdentityDelivery(record, &key, sealed, 7)
+		if (gotErr == nil) != (wantErr == nil) || !reflect.DeepEqual(got, want) {
+			t.Fatal("sealed Git compatibility read differed from Go")
+		}
 	}
 }

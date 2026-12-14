@@ -169,6 +169,19 @@ func DecodeLegacyGitDelivery(body []byte) (GitIdentityDelivery, error) {
 }
 
 func (c SecretCodec) OpenGitIdentityDelivery(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (GitIdentityDelivery, error) {
+	if c.gitDelivery != nil {
+		body, aad, err := sealedRecordInput(record, key, envelope)
+		if err != nil {
+			return GitIdentityDelivery{}, err
+		}
+		delivery, projected, err := c.gitDelivery(body, key[:], aad, generation)
+		if err != nil {
+			return GitIdentityDelivery{}, err
+		}
+		if projected {
+			return delivery, nil
+		}
+	}
 	var delivery GitIdentityDelivery
 	_, err := c.openRecord(record, key, envelope, func(body []byte) error {
 		decoded, storedGeneration, err := decodeGitIdentityDelivery(body)

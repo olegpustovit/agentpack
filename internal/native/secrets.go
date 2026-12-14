@@ -21,6 +21,7 @@ const (
 	secretMCPHeaders         = 9
 	secretMCPVaultScreen     = 10
 	secretAgentSignInDecode  = 11
+	secretGitDelivery        = 12
 	secretFormatVersion      = 1
 	secretHeaderSize         = 1 + 16
 )
@@ -44,6 +45,7 @@ type SecretCodec struct {
 	mcpHeaders         func(MCPBridgeHeaders) ([]byte, error)
 	mcpVaultScreen     func(data []byte, sent [][]byte) (bool, error)
 	agentSignInDecode  func([]byte) ([]byte, error)
+	gitDelivery        func(payload, key, aad []byte, generation int64) (GitIdentityDelivery, bool, error)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.
@@ -93,17 +95,10 @@ func (c SecretCodec) Open(record SecretRecord, key *[32]byte, envelope []byte) (
 // openRecord passes temporary plaintext to use when set. The callback must not
 // retain the slice. With no callback, the caller owns the returned plaintext.
 func (c SecretCodec) openRecord(record SecretRecord, key *[32]byte, envelope []byte, use func([]byte) error) ([]byte, error) {
-	if !validSecretEnvelope(envelope) {
-		return nil, errors.New("invalid sealed secret envelope")
-	}
-	header, aad, err := secretContext(record, key)
+	body, aad, err := sealedRecordInput(record, key, envelope)
 	if err != nil {
 		return nil, err
 	}
-	if subtle.ConstantTimeCompare(envelope[:secretHeaderSize], header[:]) != 1 {
-		return nil, errors.New("sealed secret key unavailable")
-	}
-	body := envelope[secretHeaderSize:]
 	if c.callRecord != nil {
 		var owned []byte
 		if use == nil {
@@ -125,6 +120,20 @@ func (c SecretCodec) openRecord(record SecretRecord, key *[32]byte, envelope []b
 	}
 	defer clear(plaintext)
 	return nil, use(plaintext)
+}
+
+func sealedRecordInput(record SecretRecord, key *[32]byte, envelope []byte) (body, aad []byte, err error) {
+	if !validSecretEnvelope(envelope) {
+		return nil, nil, errors.New("invalid sealed secret envelope")
+	}
+	header, aad, err := secretContext(record, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if subtle.ConstantTimeCompare(envelope[:secretHeaderSize], header[:]) != 1 {
+		return nil, nil, errors.New("sealed secret key unavailable")
+	}
+	return envelope[secretHeaderSize:], aad, nil
 }
 
 func secretContext(record SecretRecord, key *[32]byte) ([secretHeaderSize]byte, []byte, error) {

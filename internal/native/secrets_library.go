@@ -3,6 +3,7 @@
 package native
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -272,5 +273,70 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			return data, nil
 		}
 	}
+	if info.caps&(1<<8) != 0 {
+		codec.gitDelivery = func(payload, key, aad []byte, generation int64) (GitIdentityDelivery, bool, error) {
+			const compatibility = 3
+			var expected [8]byte
+			binary.LittleEndian.PutUint64(expected[:], uint64(generation))
+			inputs := [...][]byte{payload, key, aad, expected[:]}
+			var buffers [len(inputs)]apBuf
+			for i, input := range inputs {
+				buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretGitDelivery, &buffers[0], uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(inputs)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status == compatibility && out.ptr == nil && out.len == 0 {
+				return GitIdentityDelivery{}, false, nil
+			}
+			if status != 0 || out.ptr == nil || out.len < 16 || out.len > 2*64*1024 {
+				return GitIdentityDelivery{}, false, errors.New("libap_secrets Git identity delivery failed")
+			}
+			delivery, err := decodeGitDeliveryProjection(unsafe.Slice(out.ptr, out.len))
+			return delivery, true, err
+		}
+	}
 	return codec, nil
+}
+
+func decodeGitDeliveryProjection(body []byte) (GitIdentityDelivery, error) {
+	const failure = "invalid libap_secrets Git identity projection"
+	next := func() (string, bool) {
+		if len(body) < 4 {
+			return "", false
+		}
+		size := binary.LittleEndian.Uint32(body[:4])
+		body = body[4:]
+		if uint64(size) > uint64(len(body)) || !utf8.Valid(body[:size]) {
+			return "", false
+		}
+		value := string(body[:size])
+		body = body[size:]
+		return value, true
+	}
+	var fields [4]string
+	for i := range fields {
+		value, ok := next()
+		if !ok {
+			return GitIdentityDelivery{}, errors.New(failure)
+		}
+		fields[i] = value
+	}
+	delivery := GitIdentityDelivery{
+		sshKey: NewSSHPrivateKey(fields[0]), sshPub: fields[1],
+		Token: NewGitHubToken(fields[2]), Login: fields[3],
+	}
+	for len(body) != 0 {
+		alias, ok := next()
+		if !ok {
+			return GitIdentityDelivery{}, errors.New(failure)
+		}
+		delivery.Aliases = append(delivery.Aliases, alias)
+	}
+	return delivery, nil
 }

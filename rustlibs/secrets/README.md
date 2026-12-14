@@ -98,9 +98,9 @@ Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
 authorization, tracking across credential rotation, and the separate masking of
 staged values and echoed arguments. There are no storage or wire changes.
 
-The Secrets source-build release gate requires ops 6 through 11. It checks both the
+The Secrets source-build release gate requires ops 6 through 12. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP11 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP12 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 
@@ -199,6 +199,18 @@ same write fence as MCP and agent sign-ins. Updating a sealed Git identity
 requires that fence, including during Go rollback. Existing legacy Git
 identities keep their representation, and deleting an identity uses the
 existing tombstone and binding cleanup.
+
+ABI v1 operation 12 (capability bit 8) authenticates a sealed Git delivery
+record and verifies its expected generation in Rust. It returns only the SSH
+private and public keys, GitHub token, login and aliases as length-prefixed UTF-8
+fields in that order. Each field uses a little-endian 32-bit byte length. Rust
+wipes the decrypted record and releases the projection through the normal ABI
+free operation. The native reader accepts compact writer-shaped records up to
+64 KiB. Other JSON shapes and out-of-bound records use the authenticated Go
+projection, as do old ABIs and forced Go. Native authentication, generation
+and ABI errors stop delivery. The authorization checks, record format and mesh
+wire stay the same. Go holds the projected values for authorized Git clients
+and continues to decode the borrowed full record for secret edits.
 
 ## Staged mesh readiness
 
