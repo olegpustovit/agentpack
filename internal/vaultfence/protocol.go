@@ -62,7 +62,7 @@ func (a *Authority) serveHTTP(w http.ResponseWriter, r *http.Request, verify fun
 		return
 	}
 	var err error
-	secretOperation := cmd.Operation.Kind == Write || cmd.Operation.Kind == Rotation
+	secretOperation := cmd.Operation.Kind == Write || cmd.Operation.Kind == Rotation || cmd.Operation.Kind == OAuthExchange
 	switch cmd.Action {
 	case "begin":
 		var epoch int64

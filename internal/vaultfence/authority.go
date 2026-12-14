@@ -19,10 +19,11 @@ var ErrState = errors.New("vault authority operation changed phase")
 type Kind string
 
 const (
-	Membership Kind = "membership"
-	Removal    Kind = "removal"
-	Rotation   Kind = "rotation"
-	Write      Kind = "write"
+	Membership    Kind = "membership"
+	Removal       Kind = "removal"
+	Rotation      Kind = "rotation"
+	Write         Kind = "write"
+	OAuthExchange Kind = "oauth_exchange"
 )
 
 type Phase string
@@ -157,6 +158,10 @@ func (a *Authority) begin(ctx context.Context, actor string, op Operation, reade
 		}
 	case Rotation:
 		if op.Generation <= 0 {
+			return Grant{}, ErrDenied
+		}
+	case OAuthExchange:
+		if expected, err := oauthExchangeOperation(op.Subject); err != nil || op != expected {
 			return Grant{}, ErrDenied
 		}
 	default:

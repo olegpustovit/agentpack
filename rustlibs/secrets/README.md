@@ -363,6 +363,33 @@ commit remain unresolved. A fresh login or a provider-specific recovery
 procedure must establish the actual provider outcome before that grant can
 be released.
 
+### Staged authorization-code exchange prerequisite
+
+The fixed authority accepts a distinct OAuth exchange grant for the browser
+attempt's random login ID. The grant contains no authorization code, OAuth
+state, PKCE verifier, or provider credentials. It stays bound to its first
+machine and membership epoch. The authority checks all enrolled readers
+before it reserves the grant, before it records `started`, and after the
+provider returns before it permits publication. Only the caller whose start
+commits may exchange the code. A disconnection, process restart, or lost
+response after start never reopens the attempt. An unresolved exchange holds
+the existing authority fence against other operations.
+
+A caller must publish the sealed credential and commit receipt atomically.
+Recovery requires a verified local receipt matching the sealed row, machine,
+attempt and epoch. It sends no provider request and can be repeated after a
+lost finish response. A lost provider result without a commit remains pending
+for reconciliation. The grant uses the authority's existing operation table
+and leaves the replicated credential envelope and reader revision unchanged.
+An older authority refuses the exchange kind.
+
+The browser route remains gated on a staged gateway. Before enabling it, hand
+the validated callback and PKCE material to Secrets for one token request with
+an explicit client authentication style and no redirect or retry. Commit the
+sealed credential and local receipt in one transaction, account for existing
+legacy rows that need fenced conversion, and wire recovery to read that receipt
+and verify the stored ciphertext before releasing the grant.
+
 ## RustCrypto dependency exception
 
 ap_gate allows exactly chacha20poly1305 0.11.0 with default features disabled
