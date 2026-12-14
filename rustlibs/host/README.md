@@ -88,7 +88,7 @@ PM library:
 ```sh
 AGENTPACK_RUST_HOST="$PWD/rustlibs/target/debug/ap-host" \
 AGENTPACK_RUST_PM="$PWD/rustlibs/target/debug/libap_pm.so" \
-  go test ./rustlibs/host/tests
+  go test ./integration -run '^TestRust.*GoParity$'
 ```
 
 This scope covers inspection of expanded package content. The native lock
