@@ -46,10 +46,13 @@ impl Handle {
         }
     }
     fn digest(&self, path: &Path) -> Vec<u8> {
-        let input = buf(path.as_os_str().as_encoded_bytes());
+        self.output(OP_PM_DIGEST, path.as_os_str().as_encoded_bytes())
+    }
+    fn output(&self, op: u32, input: &[u8]) -> Vec<u8> {
+        let input = buf(input);
         let mut output = buf(&[]);
         assert_eq!(
-            unsafe { ap_pm_call(self.0, OP_PM_DIGEST, &input, 1, &mut output, 1) },
+            unsafe { ap_pm_call(self.0, op, &input, 1, &mut output, 1) },
             ERR_OK
         );
         let digest = unsafe { bytes(&output).unwrap().to_vec() };
@@ -80,18 +83,24 @@ fn digest_of_normalized_plugin_is_pinned() {
     use std::os::unix::fs::PermissionsExt;
     let root = Temp::new();
     let manifest = root.0.join(".claude-plugin/plugin.json");
+    let source = br#"{"name":"demo","version":"1.2.3","description":"Demo"}"#;
+    let mcp = br#"{"mcpServers":{}}"#;
     fs::create_dir(manifest.parent().unwrap()).unwrap();
-    fs::write(
-        manifest,
-        br#"{"name":"demo","version":"1.2.3","description":"Demo"}"#,
-    )
-    .unwrap();
-    fs::write(root.0.join(".mcp.json"), br#"{"mcpServers":{}}"#).unwrap();
+    fs::write(manifest, source).unwrap();
+    for path in [".mcp.json", "mcp.json"] {
+        fs::write(root.0.join(path), mcp).unwrap();
+    }
     let hook = root.0.join("hooks/run.sh");
     fs::create_dir(hook.parent().unwrap()).unwrap();
     fs::write(&hook, b"#!/bin/sh\n").unwrap();
     fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
-    normalize_plugin_layout(&root.0).unwrap();
+    let stubs = Handle::new().output(OP_PM_MANIFEST_STUBS, source);
+    let mut manifests = stubs.splitn(2, |&byte| byte == 0);
+    for vendor in [".codex-plugin", ".cursor-plugin"] {
+        let directory = root.0.join(vendor);
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("plugin.json"), manifests.next().unwrap()).unwrap();
+    }
     assert_eq!(
         Handle::new().digest(&root.0),
         b"sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9"

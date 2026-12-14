@@ -85,3 +85,59 @@ The candidate needs native macOS and Windows runtime qualification, including
 the signed macOS bundle and Windows filesystem cases. Library publication and
 a product release pinned to the qualified artifacts are subsequent gates. Keep
 the Go rollback through a product release with no PM mismatches.
+
+## Vendor manifest normalization
+
+The candidate based on `89755489` adds PM ABI 1.11, op 14. It renders the
+Claude/Codex and Cursor stubs from the selected source `plugin.json`. The host
+selects the source, writes only missing manifests, preserves legacy MCP copy
+permissions, and handles marketplace and `agentpack.toml` materialization.
+Libraries without op 14 use Go normalization. Invalid, non-UTF-8, and deeply
+nested inputs also go through Go so JSON decoding and error messages match.
+
+The Go cache fixture compares generated files to forced Go and checks that
+rejected manifests leave missing destinations untouched. It covers duplicate
+keys, defaults, escaping, non-finite numeric values, and parser fallbacks. The
+pinned normalized digest is asserted by both the Go cache and the Rust ABI
+fixture. This path keeps the `sha256-tree-v2` digest format and bytes.
+
+Set `AGENTPACK_TEST_PM_NORMALIZATION=native` for the new library and `fallback`
+for an earlier library or a forced-Go run to assert which paths are exercised.
+
+```sh
+AGENTPACK_LIB_PM="$candidate_pm" AGENTPACK_TEST_PM_NORMALIZATION=native \
+  CGO_ENABLED=0 go test -count=1 ./internal/{native,cache,registry,resolve,github,staging,sync}
+AGENTPACK_LIB_PM="$older_pm" AGENTPACK_TEST_PM_NORMALIZATION=fallback \
+  CGO_ENABLED=0 go test -count=1 ./internal/cache
+```
+
+A clean debug build took 0.95 s, a warm check took 0.02 s, and `cargo t -p ap_pm`
+took 0.48 s on Linux amd64. For the plain manifest benchmark fixture, the second
+direct Rust ABI call used two Rust allocations to return 164 bytes. The general
+zero-allocation gate for this op is still open. Platform runtime qualification
+for this ABI revision ran on Linux amd64 and ARM64.
+
+Five alternating runs with two scheduler threads used the startup command
+above and a 32 MiB history fixture. Startup medians in milliseconds:
+
+| Benchmark | amd64 base | amd64 candidate | ARM64 base | ARM64 candidate | ARM64 budget |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MaterializationHome | 0.333 | 0.334 | 0.648 | 0.636 | <1 |
+| CodexSetup/cold | 17.170 | 19.106 | 18.715 | 19.265 | <20 |
+| CodexSetup/warm | 0.151 | 0.156 | 0.368 | 0.348 | <1 |
+| CodexSetup/warm-packages | 6.691 | 6.881 | 17.514 | 17.391 | |
+
+The amd64 cold samples ranged from 11.391 to 24.490 ms across both revisions.
+The isolated manifest benchmark includes reading the source and generating
+both stubs. Run five alternating samples using the candidate library, switching
+`AGENTPACK_IMPL_PM` between `go` and `native`:
+
+```sh
+GOMAXPROCS=2 "$cache_test" -test.run '^$' -test.bench '^BenchmarkPluginManifestStubs$' \
+  -test.cpu 2 -test.benchtime 200ms -test.benchmem
+```
+
+| Architecture | Go µs/op | Native µs/op | Go B/op | Native Go B/op |
+| --- | ---: | ---: | ---: | ---: |
+| Linux amd64 | 6.030 | 4.180 | 2354 | 1440 |
+| Linux ARM64 | 16.384 | 11.217 | 2338 | 1424 |

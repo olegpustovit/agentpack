@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -16,14 +17,8 @@ func NormalizePluginLayout(root string) error {
 			return err
 		}
 	}
-	manifests := []struct {
-		directory string
-		path      string
-	}{
-		{directory: ".claude-plugin", path: ClaudePluginManifestPath(root)},
-		{directory: ".cursor-plugin", path: CursorPluginManifestPath(root)},
-		{directory: ".codex-plugin", path: CodexPluginManifestPath(root)},
-	}
+	cursorPath := CursorPluginManifestPath(root)
+	manifests := []string{ClaudePluginManifestPath(root), cursorPath, CodexPluginManifestPath(root)}
 	if !hasNormalizedPluginManifest(root) {
 		if err := synthesizeManifestsFromAgentpack(root); err != nil {
 			return err
@@ -31,19 +26,32 @@ func NormalizePluginLayout(root string) error {
 	}
 	var source string
 	for _, candidate := range manifests {
-		if paths.IsRegularFile(candidate.path) {
-			source = candidate.path
+		if paths.IsRegularFile(candidate) {
+			source = candidate
 			break
 		}
 	}
 	if source == "" {
 		return nil
 	}
+	var plain, cursor []byte
 	for _, target := range manifests {
-		if !paths.IsRegularFile(target.path) {
-			if err := synthesizePluginManifest(root, source, target.directory); err != nil {
+		if paths.IsRegularFile(target) {
+			continue
+		}
+		if plain == nil {
+			var err error
+			plain, cursor, err = pluginManifestStubs(source)
+			if err != nil {
 				return err
 			}
+		}
+		data := plain
+		if target == cursorPath {
+			data = cursor
+		}
+		if err := writeJSONBytes(target, data); err != nil {
+			return err
 		}
 	}
 	legacyMCP := filepath.Join(root, ".mcp.json")
@@ -56,10 +64,17 @@ func NormalizePluginLayout(root string) error {
 	return nil
 }
 
-func synthesizePluginManifest(root, sourceManifest, targetDirectory string) error {
+func pluginManifestStubs(sourceManifest string) ([]byte, []byte, error) {
+	data, err := os.ReadFile(sourceManifest)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read JSON %s: %w", sourceManifest, err)
+	}
+	if plain, cursor, ok := native.ManifestStubs(data); ok {
+		return plain, cursor, nil
+	}
 	var source map[string]any
-	if err := readJSON(sourceManifest, &source); err != nil {
-		return err
+	if err := json.Unmarshal(data, &source); err != nil {
+		return nil, nil, fmt.Errorf("parse JSON %s: %w", sourceManifest, err)
 	}
 	name, _ := source["name"].(string)
 	if name == "" {
@@ -73,15 +88,18 @@ func synthesizePluginManifest(root, sourceManifest, targetDirectory string) erro
 	if description == "" {
 		description, _ = source["displayName"].(string)
 	}
-	stub := map[string]any{"name": name, "version": version, "description": description}
-	if targetDirectory == ".cursor-plugin" {
-		displayName, _ := source["displayName"].(string)
-		if displayName == "" {
-			displayName = name
-		}
-		stub["displayName"] = displayName
+	stub := map[string]string{"name": name, "version": version, "description": description}
+	plain, err := json.MarshalIndent(stub, "", "  ")
+	if err != nil {
+		return nil, nil, err
 	}
-	return writeJSON(filepath.Join(root, targetDirectory, "plugin.json"), stub)
+	displayName, _ := source["displayName"].(string)
+	if displayName == "" {
+		displayName = name
+	}
+	stub["displayName"] = displayName
+	cursor, err := json.MarshalIndent(stub, "", "  ")
+	return plain, cursor, err
 }
 
 func synthesizeManifestsFromAgentpack(root string) error {
@@ -98,12 +116,16 @@ func synthesizeManifestsFromAgentpack(root string) error {
 }
 
 func writeJSON(path string, value any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create JSON parent %s: %w", filepath.Dir(path), err)
-	}
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode JSON %s: %w", path, err)
+	}
+	return writeJSONBytes(path, data)
+}
+
+func writeJSONBytes(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create JSON parent %s: %w", filepath.Dir(path), err)
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write JSON %s: %w", path, err)

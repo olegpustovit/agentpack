@@ -3,6 +3,7 @@
 package native
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"iter"
@@ -32,6 +33,7 @@ const (
 	pmOpResolveCandidate      = 11
 	pmOpArchivePackageRoot    = 12
 	pmOpArchiveHeader         = 13
+	pmOpManifestStubs         = 14
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
@@ -91,6 +93,27 @@ func CheckLock(encode func() ([]byte, error)) bool {
 	}
 	status, err := pm.invoke(pmOpLockCheck, nil, data)
 	return err == nil && status == pmOK
+}
+
+// ManifestStubs returns the normalized Claude/Codex and Cursor manifest bytes.
+func ManifestStubs(source []byte) (plain, cursor []byte, ok bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return nil, nil, false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpManifestStubs, &output, source)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil {
+		return nil, nil, false
+	}
+	plain, cursor, found := bytes.Cut(unsafe.Slice(output.ptr, output.len), []byte{0})
+	if !found || len(plain) == 0 || len(cursor) == 0 || bytes.IndexByte(cursor, 0) >= 0 {
+		return nil, nil, false
+	}
+	return bytes.Clone(plain), bytes.Clone(cursor), true
 }
 
 // VerifyPackage reports whether the library reached a match or mismatch.

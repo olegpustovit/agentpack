@@ -108,14 +108,14 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	caps := uint64(1<<pmOpArchiveHeader) - 1
+	caps := uint64(1<<pmOpManifestStubs) - 1
 	if runtime.GOOS != "linux" {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
 	if runtime.GOOS == "windows" {
 		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
 	}
-	if pm.info.minor != pmOpArchiveHeader-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmOpManifestStubs-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -123,6 +123,16 @@ func TestPMCargoLibrary(t *testing.T) {
 	t.Cleanup(func() { processPM = savedPM })
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
+	t.Run("manifest stubs", func(t *testing.T) {
+		plain, cursor, ok := ManifestStubs([]byte(`{"name":"test","displayName":"<demo>"}`))
+		if !ok || string(plain) != "{\n  \"description\": \"\\u003cdemo\\u003e\",\n  \"name\": \"test\",\n  \"version\": \"1.0.0\"\n}" ||
+			string(cursor) != "{\n  \"description\": \"\\u003cdemo\\u003e\",\n  \"displayName\": \"\\u003cdemo\\u003e\",\n  \"name\": \"test\",\n  \"version\": \"1.0.0\"\n}" {
+			t.Fatalf("manifest stubs = %s, %s; native %t", plain, cursor, ok)
+		}
+		if _, _, ok := ManifestStubs([]byte(`{"unknown":1e999}`)); ok {
+			t.Fatal("native normalization accepted a number that Go cannot decode")
+		}
+	})
 
 	root := t.TempDir()
 	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -437,6 +447,9 @@ func TestPMRelease011(t *testing.T) {
 	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive header planning")
 	}
+	if _, _, ok := ManifestStubs([]byte("{}")); ok {
+		t.Fatal("PM 0.1.1 unexpectedly handled manifest normalization")
+	}
 	root := t.TempDir()
 	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
@@ -481,6 +494,9 @@ func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected
 
 func checkOptionalPMFallback(t *testing.T, root string) {
 	t.Helper()
+	if _, _, ok := ManifestStubs([]byte("{}")); ok {
+		t.Fatal("ManifestStubs succeeded without falling back")
+	}
 	if _, ok := ResolveWave("a\x00"); ok {
 		t.Fatal("ResolveWave succeeded without falling back")
 	}

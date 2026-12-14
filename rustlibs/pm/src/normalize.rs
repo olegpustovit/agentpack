@@ -1,76 +1,56 @@
-use std::{fmt::Write, fs, io, path::Path};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write},
+};
 
-// shortcut: normalize existing plugin manifests and legacy MCP, add marketplace and agentpack.toml materialization when needed.
-pub fn normalize_plugin_layout(root: &Path) -> io::Result<()> {
-    let manifests = [".claude-plugin", ".cursor-plugin", ".codex-plugin"]
-        .map(|dir| root.join(dir).join("plugin.json"));
-    let Some(source) = manifests.iter().find(|path| path.is_file()) else {
-        return Ok(());
-    };
-    if manifests.iter().any(|path| !path.is_file()) {
-        let source = fs::read_to_string(source)?;
-        let [name, version, description, display_name] =
-            manifest_fields(&source).ok_or(io::ErrorKind::InvalidData)?;
-        let fallback = |value: String, default: &str| {
-            if value.is_empty() {
-                default.to_owned()
-            } else {
-                value
-            }
-        };
-        let name = fallback(name, "plugin");
-        let version = fallback(version, "1.0.0");
-        let description = quote(&fallback(description, &display_name));
-        let display_name = quote(&fallback(display_name, &name));
-        let name = quote(&name);
-        let version = quote(&version);
-        for (index, path) in manifests.iter().enumerate() {
-            if path.is_file() {
-                continue;
-            }
-            let display = if index == 1 {
-                format!(",\n  \"displayName\": {display_name}")
-            } else {
-                String::new()
-            };
-            let json = format!("{{\n  \"description\": {description}{display},\n  \"name\": {name},\n  \"version\": {version}\n}}");
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, json)?;
+// The host resolves the source manifest and applies these bytes to missing layouts.
+pub(crate) fn manifest_stubs(json: &[u8]) -> Option<Vec<u8>> {
+    let [name, version, description, display_name] =
+        manifest_fields(std::str::from_utf8(json).ok()?)?;
+    fn or_default<'a>(value: &'a str, default: &'a str) -> &'a str {
+        if value.is_empty() {
+            default
+        } else {
+            value
         }
     }
-    let legacy = root.join(".mcp.json");
-    let canonical = root.join("mcp.json");
-    if legacy.is_file() && !canonical.is_file() {
-        // Go's copy writes a fresh non-executable file.
-        fs::write(canonical, fs::read(legacy)?)?;
-    }
-    Ok(())
+    let name = or_default(&name, "plugin");
+    let display = JsonString(or_default(&display_name, name));
+    let description = JsonString(or_default(&description, &display_name));
+    let version = JsonString(or_default(&version, "1.0.0"));
+    let name = JsonString(name);
+    Some(format!(
+        "{{\n  \"description\": {description},\n  \"name\": {name},\n  \"version\": {version}\n}}\0{{\n  \"description\": {description},\n  \"displayName\": {display},\n  \"name\": {name},\n  \"version\": {version}\n}}"
+    ).into_bytes())
 }
 
-fn quote(value: &str) -> String {
-    let mut out = String::from("\"");
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\0'..='\u{1f}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                write!(out, "\\u{:04x}", u32::from(c)).unwrap();
-            }
-            _ => out.push(c),
+struct JsonString<'a>(&'a str);
+
+impl fmt::Display for JsonString<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_char('"')?;
+        for c in self.0.chars() {
+            match c {
+                '"' => out.write_str("\\\""),
+                '\\' => out.write_str("\\\\"),
+                '\n' => out.write_str("\\n"),
+                '\r' => out.write_str("\\r"),
+                '\t' => out.write_str("\\t"),
+                '\u{8}' => out.write_str("\\b"),
+                '\u{c}' => out.write_str("\\f"),
+                '\0'..='\u{1f}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                    write!(out, "\\u{:04x}", u32::from(c))
+                }
+                _ => out.write_char(c),
+            }?;
         }
+        out.write_char('"')
     }
-    out.push('"');
-    out
 }
 
-fn manifest_fields(mut json: &str) -> Option<[String; 4]> {
+fn manifest_fields(mut json: &str) -> Option<[Cow<'_, str>; 4]> {
     let keys = ["name", "version", "description", "displayName"];
-    let mut fields = [const { String::new() }; 4];
+    let mut fields = [const { Cow::Borrowed("") }; 4];
     if ws(json) == "null" {
         return Some(fields);
     }
@@ -85,7 +65,7 @@ fn manifest_fields(mut json: &str) -> Option<[String; 4]> {
             } else {
                 value(&mut json, 0)?;
                 if let Some(index) = index {
-                    fields[index].clear();
+                    fields[index] = Cow::Borrowed("");
                 }
             }
             json = ws(json);
@@ -102,20 +82,27 @@ fn ws(json: &str) -> &str {
     json.trim_matches([' ', '\n', '\r', '\t'])
 }
 
-fn string(json: &mut &str) -> Option<String> {
+fn string<'a>(json: &mut &'a str) -> Option<Cow<'a, str>> {
     let mut rest = json.strip_prefix('"')?;
-    let mut out = String::new();
+    let mut escaped = None::<String>;
     loop {
         let end = rest.find(['"', '\\'])?;
         let (plain, tail) = rest.split_at(end);
         if plain.chars().any(|c| c < ' ') {
             return None;
         }
-        out.push_str(plain);
         if let Some(tail) = tail.strip_prefix('"') {
             *json = tail;
-            return Some(out);
+            return Some(match escaped {
+                Some(mut out) => {
+                    out.push_str(plain);
+                    Cow::Owned(out)
+                }
+                None => Cow::Borrowed(plain),
+            });
         }
+        let out = escaped.get_or_insert_with(String::new);
+        out.push_str(plain);
         let (escape, tail) = tail[1..].split_at_checked(1)?;
         rest = tail;
         out.push(match escape {
@@ -186,7 +173,9 @@ fn value(json: &mut &str, depth: usize) -> Option<()> {
             .find([',', '}', ']', ' ', '\n', '\r', '\t'])
             .unwrap_or(json.len());
         let (atom, rest) = json.split_at(end);
-        if !matches!(atom, "true" | "false" | "null") && !number(atom) {
+        if !matches!(atom, "true" | "false" | "null")
+            && !(number(atom) && atom.parse::<f64>().is_ok_and(f64::is_finite))
+        {
             return None;
         }
         *json = rest;

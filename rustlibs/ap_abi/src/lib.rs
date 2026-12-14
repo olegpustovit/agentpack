@@ -17,6 +17,7 @@ pub const OP_PM_STAGE_SNAPSHOT: u32 = 10;
 pub const OP_PM_RESOLVE_CANDIDATE: u32 = 11;
 pub const OP_PM_ARCHIVE_PACKAGE_ROOT: u32 = 12;
 pub const OP_PM_ARCHIVE_HEADER: u32 = 13;
+pub const OP_PM_MANIFEST_STUBS: u32 = 14;
 
 #[repr(C)]
 pub struct ApBuf {
