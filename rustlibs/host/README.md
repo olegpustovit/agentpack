@@ -162,18 +162,27 @@ The Linux x64 release smoke builds the Rust candidate and DB library from
 source and runs `TestRustStateSelfcheckGoParity` alongside the shipped Go
 binary’s existing smoke.
 
-## Serve agent defaults on loopback
+## Serve browser authentication and agent defaults on loopback
 
-Run `ap-host serve-agent-defaults [loopback-address]` against an existing
-Agentpack home with a verified DB pin and the current schema. The isolated
-listener serves GET, HEAD, and PUT on `/api/agents/defaults`. It validates
-existing Go browser sessions, honors expiry and revocation, and refreshes
-eligible sessions. A same-origin owner can change defaults in one transaction.
-The existing SQLite capture triggers record those changes for replication.
+Run `ap-host serve-browser [loopback-address]` against an existing Agentpack
+home with a verified DB pin and the current schema. The original
+`serve-agent-defaults` command starts the same listener. It opens the database
+without creating it or applying migrations.
 
-The listener accepts the exact bound Host and local HTTP session cookies.
-Login, public TLS, CLI bearer authentication, and peer forwarding remain in
-Go. The release host and standalone UI preview are unchanged.
+- `GET /api/status` reports local account and cookie status.
+- `POST /api/login` verifies existing passwords, applies the login limiter,
+  and issues a local browser cookie with a randomly generated, hashed token.
+- `POST /api/logout` revokes the current session.
+- `POST /api/logout-all` revokes the account's sessions and records the new
+  account session epoch for replication.
+- `GET`, `HEAD`, and `PUT /api/agents/defaults` use those same browser sessions.
+  A same-origin owner can change defaults in one transaction.
+
+The listener requires the exact bound Host and same-origin writes. It refreshes
+eligible cookie sessions and enforces expiry, account disablement, and epoch
+revocation on authenticated requests. Initial claim, live mesh join progress,
+auth event streaming, public TLS, CLI bearer authentication, and peer forwarding
+remain in the Go gateway.
 
 ## Next gateway read candidate
 

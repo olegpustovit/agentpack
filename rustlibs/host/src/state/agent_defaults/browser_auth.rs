@@ -1,0 +1,436 @@
+use super::*;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const DUMMY_HASH: &str = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+const INVALID_LOGIN: Failure = (401, "invalid email or password");
+const SAVE_LOGIN: Failure = (500, "could not save login");
+const ACCOUNT_UNAVAILABLE: Failure = (500, "account state unavailable");
+const SESSION_FILTER: &str = "s.token_hash=? AND s.expires_at>? AND u.disabled=0 \
+    AND s.created_at>=u.sessions_valid_after AND s.session_epoch=u.sessions_valid_after";
+
+pub(super) struct BrowserSession {
+    pub(super) owner: bool,
+    email: String,
+    expires: i64,
+}
+
+pub(super) fn cookie_hash(request: &Request) -> Option<[u8; 33]> {
+    cookie(request).map(|token| token_hash(token.as_bytes()))
+}
+
+fn token_hash(token: &[u8]) -> [u8; 33] {
+    let mut hash = [4; 33];
+    hash[1..].copy_from_slice(&Sha256::digest(token));
+    hash
+}
+
+pub(super) fn authenticate(
+    db: &mut Handle,
+    hash: &[u8],
+    now: i64,
+) -> Result<Option<BrowserSession>, String> {
+    let mut session = None;
+    let sql = format!("SELECT u.role='owner',s.email,s.expires_at FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}");
+    bound_rows(
+        db,
+        DB_PREPARE,
+        sql.as_bytes(),
+        &[hash, &integer(now)],
+        3,
+        |row| {
+            session = Some(BrowserSession {
+                owner: take_integer(row)? == 1,
+                email: db_string(row)?,
+                expires: take_integer(row)?,
+            });
+            Ok(())
+        },
+    )?;
+    Ok(session)
+}
+
+pub(super) fn browser_session(
+    db: &mut Handle,
+    hash: &[u8],
+) -> Result<Option<BrowserSession>, Failure> {
+    let now = now_ms()?;
+    let session = authenticate(db, hash, now).map_err(|_| LOGIN)?;
+    if session
+        .as_ref()
+        .is_some_and(|session| session.expires < now + SESSION_LIFETIME_MS - SESSION_SLIDE_MS)
+    {
+        return transaction(db, true, |db| {
+            let session = authenticate(db, hash, now)
+                .map_err(|_| LOGIN)?
+                .ok_or(LOGIN)?;
+            exec(
+                db,
+                &[
+                    b"UPDATE auth_sessions SET expires_at=max(expires_at,?) WHERE token_hash=?",
+                    &integer(now + SESSION_LIFETIME_MS),
+                    hash,
+                ],
+            )
+            .map_err(|_| LOGIN)?;
+            Ok(Some(session))
+        });
+    }
+    Ok(session)
+}
+
+pub(super) fn status(db: &mut Handle, request: &Request, home: &Path) -> Result<Reply, Failure> {
+    let mut state = None;
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"SELECT EXISTS(SELECT 1 FROM users),join_peer FROM local_node WHERE id=1",
+        &[],
+        2,
+        |row| {
+            state = Some((take_integer(row)? == 1, db_string(row)?));
+            Ok(())
+        },
+    )
+    .map_err(|_| ACCOUNT_UNAVAILABLE)?;
+    let (accounts, join_peer) = state.ok_or(ACCOUNT_UNAVAILABLE)?;
+    let claimed = accounts || !join_peer.is_empty();
+    let mut legacy = false;
+    if !claimed {
+        let path = home.join("network/root-password");
+        let unavailable = (500, "legacy account unavailable");
+        match path.symlink_metadata() {
+            Ok(info) if info.is_file() && info.len() <= 1024 => {
+                let hash = std::fs::read_to_string(path).map_err(|_| unavailable)?;
+                hash.parse::<bcrypt::HashParts>().map_err(|_| unavailable)?;
+                legacy = true;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(unavailable),
+        }
+    }
+    let email = cookie_hash(request)
+        .and_then(|hash| browser_session(db, &hash).ok().flatten())
+        .map_or_else(String::new, |session| session.email);
+    let mut response = serde_json::json!({"claimed":claimed,"legacy":legacy,"authenticated":!email.is_empty(),"email":email});
+    if let Ok(name) = hostname::get() {
+        if !name.is_empty() {
+            response["node_name"] = name.to_string_lossy().as_ref().into();
+        }
+    }
+    if !join_peer.is_empty() {
+        response["join_phase"] = if accounts {
+            "ready"
+        } else {
+            "waiting_for_approval"
+        }
+        .into();
+        if !accounts {
+            response["joining"] = true.into();
+        }
+    }
+    Ok(json_reply(&response))
+}
+
+pub(super) fn login(
+    db: &mut Handle,
+    request: &mut Request,
+    limits: &mut LoginLimits,
+) -> Result<Reply, Failure> {
+    let (email, password) = credentials(request)?;
+    let email = normalize_email(&email);
+    let (address, local) = client_address(request);
+    if let Some(wait) = limits.wait(address, local, email.as_deref().unwrap_or("")) {
+        let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        return Ok(add(
+            error(429, "too many attempts; retry later"),
+            "Retry-After",
+            &seconds.max(1).to_string(),
+        ));
+    }
+    let mut account = None;
+    let read = if let Some(email) = email.as_ref() {
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT password_hash,disabled,sessions_valid_after FROM users WHERE email=?",
+            &[&text_param(email)],
+            3,
+            |row| {
+                account = Some((db_string(row)?, take_integer(row)? != 0, take_integer(row)?));
+                Ok(())
+            },
+        )
+    } else {
+        Ok(())
+    };
+    let real_hash = account
+        .as_ref()
+        .map(|(hash, _, _)| hash.as_str())
+        .filter(|hash| hash.parse::<bcrypt::HashParts>().is_ok());
+    let password_bytes = password.as_bytes();
+    // Unknown, malformed and disabled accounts still do a bcrypt comparison.
+    let matched = bcrypt::verify(
+        &password_bytes[..password_bytes.len().min(72)],
+        real_hash.unwrap_or(DUMMY_HASH),
+    )
+    .unwrap_or(false);
+    read.map_err(|_| (500, "login unavailable"))?;
+    if !matched
+        || real_hash.is_none()
+        || !(12..=72).contains(&password_bytes.len())
+        || account.as_ref().is_some_and(|(_, disabled, _)| *disabled)
+    {
+        limits.failed(address, email.as_deref().unwrap_or(""));
+        return Err(INVALID_LOGIN);
+    }
+    let email = email.ok_or(INVALID_LOGIN)?;
+    let (_, _, epoch) = account.ok_or(INVALID_LOGIN)?;
+    let now = now_ms()?;
+    let expires = now + SESSION_LIFETIME_MS;
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(|_| SAVE_LOGIN)?;
+    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash = token_hash(token.as_bytes());
+    let email_param = text_param(&email);
+    let saved = transaction(db, true, |db| {
+        exec(
+            db,
+            &[
+                b"DELETE FROM auth_sessions WHERE expires_at<=?",
+                &integer(now),
+            ],
+        )
+        .map_err(|_| SAVE_LOGIN)?;
+        let count = integer_query(db, b"SELECT count(*) FROM auth_sessions", &[])
+            .map_err(|_| SAVE_LOGIN)?
+            .ok_or(SAVE_LOGIN)?;
+        if count >= 128 {
+            return Ok(false);
+        }
+        if integer_query(db,b"SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND disabled=0 AND sessions_valid_after=?)", &[&email_param,&integer(epoch)]).map_err(|_| SAVE_LOGIN)? != Some(1) {
+            return Err(INVALID_LOGIN);
+        }
+        exec(db, &[b"INSERT INTO auth_sessions(token_hash,email,created_at,expires_at,session_epoch) VALUES(?,?,?,?,?)", &hash, &email_param, &integer(now.max(epoch)), &integer(expires), &integer(epoch)]).map_err(|_| SAVE_LOGIN)?;
+        Ok(true)
+    })?;
+    if !saved {
+        return Err((429, "too many active logins"));
+    }
+    limits.failures.remove(&format!("email:{email}"));
+    let date = httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_millis(expires as u64));
+    let cookie =
+        format!("agentpack_session={token}; Path=/; Expires={date}; HttpOnly; SameSite=Strict");
+    let response = json_reply(&serde_json::json!({"authenticated":true,"email":email}));
+    Ok(add(response, "Set-Cookie", &cookie))
+}
+
+pub(super) fn logout(db: &mut Handle, request: &Request, all: bool) -> Result<Reply, Failure> {
+    let hash = cookie_hash(request).ok_or(LOGIN)?;
+    browser_session(db, &hash)?.ok_or(LOGIN)?;
+    let unavailable = (
+        500,
+        if all {
+            "could not sign out everywhere"
+        } else {
+            "could not sign out"
+        },
+    );
+    transaction(db, true, |db| {
+        let now = now_ms()?;
+        let session = authenticate(db, &hash, now)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        if all {
+            let email = text_param(&session.email);
+            exec(db, &[b"UPDATE users SET sessions_valid_after=max(?,sessions_valid_after+1, COALESCE((SELECT max(created_at)+1 FROM auth_sessions WHERE email=?),0)) WHERE email=?", &integer(now), &email, &email]).map_err(|_| unavailable)?;
+            exec(db, &[b"DELETE FROM auth_sessions WHERE email=?", &email])
+                .map_err(|_| unavailable)?;
+        } else {
+            exec(
+                db,
+                &[b"DELETE FROM auth_sessions WHERE token_hash=?", &hash],
+            )
+            .map_err(|_| unavailable)?;
+        }
+        Ok(())
+    })?;
+    Ok(add(
+        Response::from_data(Vec::new()).with_status_code(204),
+        "Set-Cookie",
+        "agentpack_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+    ))
+}
+
+fn json_reply(value: &Value) -> Reply {
+    add(
+        Response::from_data(format!("{value}\n").into_bytes()),
+        "Content-Type",
+        "application/json",
+    )
+}
+
+fn credentials(request: &mut Request) -> Result<(String, String), Failure> {
+    let mut data = Vec::new();
+    let invalid = (400, "invalid request");
+    request
+        .as_reader()
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| invalid)?;
+    if data.len() as u64 > BODY_LIMIT {
+        return Err(invalid);
+    }
+    let mut input = serde_json::Deserializer::from_slice(&data).into_iter::<Credentials>();
+    let Credentials(email, password) = input.next().ok_or(invalid)?.map_err(|_| invalid)?;
+    if input.next().is_some() {
+        return Err((400, "expected one JSON object"));
+    }
+    Ok((email, password))
+}
+
+#[derive(Default)]
+struct Credentials(String, String);
+
+impl<'de> serde_core::Deserialize<'de> for Credentials {
+    fn deserialize<D: serde_core::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        use serde_core::de::{Error, MapAccess, Visitor};
+
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = Credentials;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                out.write_str("login credentials")
+            }
+
+            fn visit_unit<E: Error>(self) -> Result<Credentials, E> {
+                Ok(Credentials::default())
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut fields: M) -> Result<Credentials, M::Error> {
+                let mut credentials = Credentials::default();
+                // Go decodes case-insensitive fields in wire order and ignores null values.
+                while let Some(field) = fields.next_key::<String>()? {
+                    let destination = if field.eq_ignore_ascii_case("email") {
+                        &mut credentials.0
+                    } else if field.eq_ignore_ascii_case("password") {
+                        &mut credentials.1
+                    } else {
+                        return Err(Error::unknown_field(&field, &["email", "password"]));
+                    };
+                    if let Some(value) = fields.next_value::<Option<String>>()? {
+                        *destination = value;
+                    }
+                }
+                Ok(credentials)
+            }
+        }
+        input.deserialize_any(Fields)
+    }
+}
+
+fn normalize_email(email: &str) -> Option<String> {
+    let email = email.trim();
+    if email.is_empty() || email.len() > 254 {
+        return None;
+    }
+    let address = email
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(email);
+    let parsed = email_address::EmailAddress::parse_with_options(
+        address,
+        email_address::Options::default().without_display_text(),
+    )
+    .ok()?;
+    Some(parsed.email().to_lowercase())
+}
+
+fn db_string(row: &mut &[u8]) -> Result<String, String> {
+    let [kind] = take::<1>(row)?;
+    let length = u32::from_le_bytes(take(row)?) as usize;
+    let (value, rest) = row
+        .split_at_checked(length)
+        .ok_or("invalid SQLite string")?;
+    *row = rest;
+    if !matches!(kind, 3 | 4) {
+        return Err("invalid SQLite string".into());
+    }
+    String::from_utf8(value.to_vec()).map_err(|_| "non-UTF-8 SQLite string".into())
+}
+
+fn text_param(value: &str) -> Vec<u8> {
+    let mut parameter = vec![3];
+    parameter.extend_from_slice(value.as_bytes());
+    parameter
+}
+
+fn client_address(request: &Request) -> (IpAddr, bool) {
+    let ip = request
+        .remote_addr()
+        .map(|address| address.ip().to_canonical())
+        .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    // The Go gateway groups IPv6 sources by /64 before applying its limiter.
+    if let IpAddr::V6(ip) = ip {
+        return (
+            IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64))),
+            false,
+        );
+    }
+    (ip, ip.is_loopback())
+}
+
+#[derive(Default)]
+pub(super) struct LoginLimits {
+    reset: Option<Instant>,
+    attempts: HashMap<IpAddr, u8>,
+    total: u16,
+    failures: HashMap<String, (u8, Instant, Instant)>,
+}
+
+impl LoginLimits {
+    fn keys(address: IpAddr, email: &str) -> [String; 2] {
+        [format!("address:{address}"), format!("email:{email}")]
+    }
+
+    fn wait(&mut self, address: IpAddr, local: bool, email: &str) -> Option<Duration> {
+        let now = Instant::now();
+        if self.reset.is_none_or(|end| now >= end) {
+            self.reset = Some(now + Duration::from_secs(60));
+            self.attempts.clear();
+            self.total = 0;
+        }
+        let attempts = self.attempts.entry(address).or_default();
+        let mut wait = Duration::ZERO;
+        if *attempts >= 10 || (!local && self.total >= 100) {
+            wait = self.reset.unwrap().saturating_duration_since(now);
+        } else {
+            *attempts += 1;
+            self.total = self.total.saturating_add(1);
+        }
+        let keys = Self::keys(address, email);
+        for key in &keys[..if local { 1 } else { 2 }] {
+            if let Some((_, _, until)) = self.failures.get(key) {
+                wait = wait.max(until.saturating_duration_since(now));
+            }
+        }
+        (!wait.is_zero()).then_some(wait)
+    }
+
+    fn failed(&mut self, address: IpAddr, email: &str) {
+        let now = Instant::now();
+        self.failures
+            .retain(|_, (_, last, _)| now.duration_since(*last) <= Duration::from_secs(1800));
+        for key in Self::keys(address, email) {
+            let (count, last, until) = self.failures.entry(key).or_insert((0, now, now));
+            *count = (*count + 1).min(15);
+            *last = now;
+            if *count >= 5 {
+                *until = now + Duration::from_secs((1 << (*count - 5)).min(900));
+            }
+        }
+    }
+}

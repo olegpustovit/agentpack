@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +21,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestRustAgentDefaultsGoParity(t *testing.T) {
@@ -42,6 +45,11 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	const password = "parity fixture password"
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, user := range []struct {
 		token              string
 		role               string
@@ -57,7 +65,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		{"stale", "member", false, 0, 0, now.Add(time.Hour)},
 	} {
 		email := user.token + "@example.com"
-		if _, err := fixture.DB.Exec("INSERT INTO users(email,role,disabled,sessions_valid_after) VALUES(?,?,?,?)", email, user.role, user.disabled, user.epoch); err != nil {
+		if _, err := fixture.DB.Exec("INSERT INTO users(email,role,disabled,sessions_valid_after,password_hash) VALUES(?,?,?,?,?)", email, user.role, user.disabled, user.epoch, string(passwordHash)); err != nil {
 			t.Fatal(err)
 		}
 		hash := sha256.Sum256([]byte(user.token))
@@ -104,7 +112,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(t.Context(), binary, "serve-agent-defaults")
+	command := exec.CommandContext(t.Context(), binary, "serve-browser")
 	command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustHome)
 	command.Stderr = os.Stderr
 	stdout, err := command.StdoutPipe()
@@ -122,14 +130,17 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	goURL, rustURL := "http://"+node.Address, strings.TrimSpace(address)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
-	type request struct{ method, cookie, body, origin, host, etag string }
+	type request struct{ method, cookie, body, origin, host, etag, path string }
 	type result struct {
-		status                         int
-		body, etag, cache, contentType string
+		status                                        int
+		body, etag, cache, contentType, cookie, retry string
 	}
 	call := func(base string, input request) result {
 		t.Helper()
-		r, err := http.NewRequestWithContext(t.Context(), input.method, base+"/api/agents/defaults", strings.NewReader(input.body))
+		if input.path == "" {
+			input.path = "/api/agents/defaults"
+		}
+		r, err := http.NewRequestWithContext(t.Context(), input.method, base+input.path, strings.NewReader(input.body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +170,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result{response.StatusCode, string(data), response.Header.Get("ETag"), response.Header.Get("Cache-Control"), response.Header.Get("Content-Type")}
+		return result{response.StatusCode, string(data), response.Header.Get("ETag"), response.Header.Get("Cache-Control"), response.Header.Get("Content-Type"), response.Header.Get("Set-Cookie"), response.Header.Get("Retry-After")}
 	}
 	compare := func(input request, expected int) result {
 		t.Helper()
@@ -223,5 +234,89 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		if err := store.QueryRow("SELECT expires_at FROM auth_sessions WHERE token_hash=?", hash[:]).Scan(&expires); err != nil || expires < now.Add(29*24*time.Hour).UnixMilli() {
 			t.Fatalf("stale login was not extended in %s: %d %v", home, expires, err)
 		}
+	}
+
+	status := func(cookie string) {
+		t.Helper()
+		req := request{method: "GET", path: "/api/status", cookie: cookie}
+		g, r := call(goURL, req), call(rustURL, req)
+		var goStatus, rustStatus map[string]any
+		if g.status != 200 || r.status != 200 || json.Unmarshal([]byte(g.body), &goStatus) != nil || json.Unmarshal([]byte(r.body), &rustStatus) != nil || !maps.Equal(goStatus, rustStatus) {
+			t.Fatalf("status mismatch: Go %+v, Rust %+v", g, r)
+		}
+	}
+	status("")
+	status(owner)
+	login := request{method: "POST", path: "/api/login", origin: "same", body: fmt.Sprintf(`{"email":"wrong@example.com","EMAIL":" OWNER@example.com ","email":null,"password":%q}`, password)}
+	untrusted := login
+	untrusted.origin = "https://untrusted.example"
+	compare(untrusted, 403)
+	invalid := login
+	invalid.body = "{"
+	compare(invalid, 400)
+	disabled := login
+	disabled.body = strings.Replace(login.body, " OWNER@example.com ", "disabled@example.com", 1)
+	compare(disabled, 401)
+	first := map[string]string{}
+	second := map[string]string{}
+	for _, base := range []string{goURL, rustURL} {
+		for _, tokens := range []map[string]string{first, second} {
+			response := call(base, login)
+			headers := http.Header{"Set-Cookie": {response.cookie}}
+			cookies := (&http.Response{Header: headers}).Cookies()
+			if response.status != 200 || response.body != "{\"authenticated\":true,\"email\":\"owner@example.com\"}\n" || len(cookies) != 1 {
+				t.Fatalf("login at %s: %d %q", base, response.status, response.body)
+			}
+			cookie := cookies[0]
+			token, err := hex.DecodeString(cookie.Value)
+			if cookie.Name != "agentpack_session" || cookie.Path != "/" || !cookie.HttpOnly || cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || err != nil || len(token) != 32 || time.Until(cookie.Expires) < 29*24*time.Hour {
+				t.Fatalf("invalid login cookie attributes at %s", base)
+			}
+			tokens[base] = cookie.Name + "=" + cookie.Value
+		}
+		if first[base] == second[base] {
+			t.Fatalf("login tokens were reused at %s", base)
+		}
+	}
+	checkTokens := func(tokens map[string]string, expected int) {
+		t.Helper()
+		for base, cookie := range tokens {
+			if got := call(base, request{method: "GET", cookie: cookie}).status; got != expected {
+				t.Fatalf("protected route at %s: got %d, want %d", base, got, expected)
+			}
+		}
+	}
+	checkTokens(first, 200)
+	checkTokens(second, 200)
+	for base, cookie := range first {
+		result := call(base, request{method: "POST", path: "/api/logout", origin: "same", cookie: cookie})
+		if result.status != 204 || result.cookie != "agentpack_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" {
+			t.Fatalf("logout at %s: %+v", base, result)
+		}
+	}
+	checkTokens(first, 401)
+	checkTokens(second, 200)
+	compare(request{method: "POST", path: "/api/logout-all", origin: "same", cookie: owner}, 204)
+	checkTokens(second, 401)
+	compare(request{method: "GET", cookie: owner}, 401)
+	compare(request{method: "GET", cookie: member}, 200)
+	status(owner)
+	for _, home := range []string{goHome, rustHome} {
+		store, err := state.OpenReadOnly(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var epoch int64
+		err = store.QueryRow("SELECT sessions_valid_after FROM users WHERE email='owner@example.com'").Scan(&epoch)
+		closeErr := store.Close()
+		if err != nil || closeErr != nil || epoch <= now.UnixMilli() {
+			t.Fatalf("revocation at %s: %d, %v, %v", home, epoch, err, closeErr)
+		}
+	}
+	for range 4 {
+		compare(disabled, 401)
+	}
+	if got := compare(disabled, 429).retry; got != "1" {
+		t.Fatalf("expected one second backoff, got %q", got)
 	}
 }

@@ -1,3 +1,5 @@
+mod browser_auth;
+
 use super::{
     bound_rows, execute, rows, take, take_integer, Handle, DB_EXEC, DB_OPEN, DB_PREPARE,
     READ_SCHEMA, SUPPORTED_SCHEMA,
@@ -22,8 +24,6 @@ const FIELDS: [(&str, bool); 6] = [
     ("code_mode", true),
     ("remote_commands", true),
 ];
-const SESSION_FILTER: &str = "s.token_hash=? AND s.expires_at>? AND u.disabled=0 \
-    AND s.created_at>=u.sessions_valid_after AND s.session_epoch=u.sessions_valid_after";
 
 type Reply = Response<Cursor<Vec<u8>>>;
 type Failure = (u16, &'static str);
@@ -76,9 +76,17 @@ pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
     println!("{origin}");
+    let mut login_limits = browser_auth::LoginLimits::default();
     for mut request in server.incoming_requests() {
-        let reply = route(&mut request, &mut db, &host, &origin)
-            .unwrap_or_else(|(status, message)| error(status, message));
+        let reply = route(
+            &mut request,
+            &mut db,
+            &host,
+            &origin,
+            &home,
+            &mut login_limits,
+        )
+        .unwrap_or_else(|(status, message)| error(status, message));
         let _ = request.respond(secure_headers(reply));
     }
     Ok(())
@@ -89,26 +97,41 @@ fn route(
     db: &mut Handle,
     host: &str,
     origin: &str,
+    home: &std::path::Path,
+    limits: &mut browser_auth::LoginLimits,
 ) -> Result<Reply, Failure> {
-    let query = {
+    let (endpoint, query) = {
         let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
-        if path != ENDPOINT {
-            return Err((404, "not found"));
-        }
-        url::form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect::<Vec<_>>()
+        let endpoint = match path {
+            ENDPOINT => ENDPOINT,
+            "/api/status" => "/api/status",
+            "/api/login" => "/api/login",
+            "/api/logout" => "/api/logout",
+            "/api/logout-all" => "/api/logout-all",
+            _ => return Err((404, "not found")),
+        };
+        (
+            endpoint,
+            url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect::<Vec<_>>(),
+        )
     };
     if !unique_header(request, "Host").is_ok_and(|value| value == Some(host)) {
         return Err((403, "unrecognized gateway host"));
     }
-    let update = request.method() == &Method::Put;
-    if !update && !matches!(request.method(), Method::Get | Method::Head) {
-        return Ok(add(
-            error(405, "Method Not Allowed"),
-            "Allow",
-            "GET, HEAD, PUT",
-        ));
+    let write = matches!(request.method(), Method::Put | Method::Post);
+    let read = matches!(request.method(), Method::Get | Method::Head);
+    let allowed = match endpoint {
+        ENDPOINT if read || request.method() == &Method::Put => None,
+        "/api/status" if read => None,
+        ENDPOINT => Some("GET, HEAD, PUT"),
+        "/api/status" => Some("GET, HEAD"),
+        _ if request.method() == &Method::Post => None,
+        _ => Some("POST"),
+    };
+    if let Some(methods) = allowed {
+        return Ok(add(error(405, "Method Not Allowed"), "Allow", methods));
     }
     let supplied_origin = unique_header(request, "Origin")
         .map_err(|_| (403, "cross-origin access refused"))?
@@ -116,7 +139,7 @@ fn route(
     if supplied_origin.is_some_and(|value| value != origin) {
         return Err((403, "cross-origin access refused"));
     }
-    if update && supplied_origin.is_none() {
+    if write && supplied_origin.is_none() {
         return Err((403, "origin required"));
     }
     if query
@@ -124,6 +147,9 @@ fn route(
         .any(|(key, value)| key == "node" && !value.is_empty())
     {
         return Err((403, "peer routing is unavailable"));
+    }
+    if endpoint == "/api/status" {
+        return browser_auth::status(db, request, home);
     }
     let claimed = integer_query(
         db,
@@ -134,32 +160,18 @@ fn route(
     if claimed != Some(1) {
         return Err((403, "unclaimed"));
     }
-    let token = cookie(request).ok_or(LOGIN)?;
-    let mut hash = [4; 33];
-    hash[1..].copy_from_slice(&Sha256::digest(token.as_bytes()));
-    let now = now_ms()?;
-    let session = authenticate(db, &hash, now)
-        .map_err(|_| LOGIN)?
-        .ok_or(LOGIN)?;
-    if session.1 < now + SESSION_LIFETIME_MS - SESSION_SLIDE_MS {
-        transaction(db, true, |db| {
-            authenticate(db, &hash, now)
-                .map_err(|_| LOGIN)?
-                .ok_or(LOGIN)?;
-            let expiry = integer(now + SESSION_LIFETIME_MS);
-            exec(
-                db,
-                &[
-                    b"UPDATE auth_sessions SET expires_at=max(expires_at,?) WHERE token_hash=?",
-                    &expiry,
-                    &hash,
-                ],
-            )
-            .map_err(|_| LOGIN)
-        })?;
+    match endpoint {
+        "/api/login" => return browser_auth::login(db, request, limits),
+        "/api/logout" | "/api/logout-all" => {
+            return browser_auth::logout(db, request, endpoint.ends_with("-all"))
+        }
+        _ => {}
     }
+    let update = write;
+    let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
+    let session = browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
     let changes = if update {
-        if !session.0 {
+        if !session.owner {
             return Err(OWNER);
         }
         read_changes(request)?
@@ -169,10 +181,10 @@ fn route(
     let body = transaction(db, update, |db| {
         // Recheck identity, revocation and owner membership in the transaction
         // that reads or changes defaults, including after a slow request body.
-        let (owner, _) = authenticate(db, &hash, now_ms()?)
+        let session = browser_auth::authenticate(db, &hash, now_ms()?)
             .map_err(|_| LOGIN)?
             .ok_or(LOGIN)?;
-        if update && !owner {
+        if update && !session.owner {
             return Err(OWNER);
         }
         for (index, value) in changes {
@@ -223,23 +235,6 @@ fn route(
         );
     }
     Ok(reply)
-}
-
-fn authenticate(db: &mut Handle, hash: &[u8], now: i64) -> Result<Option<(bool, i64)>, String> {
-    let mut session = None;
-    let sql = format!("SELECT u.role='owner',s.expires_at FROM auth_sessions s JOIN users u ON u.email=s.email WHERE {SESSION_FILTER}");
-    bound_rows(
-        db,
-        DB_PREPARE,
-        sql.as_bytes(),
-        &[hash, &integer(now)],
-        2,
-        |row| {
-            session = Some((take_integer(row)? == 1, take_integer(row)?));
-            Ok(())
-        },
-    )?;
-    Ok(session)
 }
 
 fn current_schema(db: &mut Handle) -> Result<(), String> {
