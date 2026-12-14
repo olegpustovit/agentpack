@@ -34,6 +34,7 @@ const (
 	pmOpArchivePackageRoot    = 12
 	pmOpArchiveHeader         = 13
 	pmOpManifestStubs         = 14
+	pmOpProjectManifestStubs  = 15
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
@@ -97,12 +98,21 @@ func CheckLock(encode func() ([]byte, error)) bool {
 
 // ManifestStubs returns the normalized Claude/Codex and Cursor manifest bytes.
 func ManifestStubs(source []byte) (plain, cursor []byte, ok bool) {
+	return manifestStubs(pmOpManifestStubs, source)
+}
+
+// ProjectManifestStubs projects validated project metadata into the three vendor layouts.
+func ProjectManifestStubs(name, version, description string) (plain, cursor []byte, ok bool) {
+	return manifestStubs(pmOpProjectManifestStubs, []byte(name), []byte(version), []byte(description))
+}
+
+func manifestStubs(op uint32, inputs ...[]byte) (plain, cursor []byte, ok bool) {
 	pm := enabledPM()
 	if pm == nil {
 		return nil, nil, false
 	}
 	var output apBuf
-	status, err := pm.invoke(pmOpManifestStubs, &output, source)
+	status, err := pm.invoke(op, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}

@@ -18,12 +18,7 @@ func NormalizePluginLayout(root string) error {
 		}
 	}
 	cursorPath := CursorPluginManifestPath(root)
-	manifests := []string{ClaudePluginManifestPath(root), cursorPath, CodexPluginManifestPath(root)}
-	if !hasNormalizedPluginManifest(root) {
-		if err := synthesizeManifestsFromAgentpack(root); err != nil {
-			return err
-		}
-	}
+	manifests := [3]string{ClaudePluginManifestPath(root), cursorPath, CodexPluginManifestPath(root)}
 	var source string
 	for _, candidate := range manifests {
 		if paths.IsRegularFile(candidate) {
@@ -32,10 +27,24 @@ func NormalizePluginLayout(root string) error {
 		}
 	}
 	if source == "" {
-		return nil
+		materialized, err := synthesizeManifestsFromAgentpack(root, manifests)
+		if err != nil || !materialized {
+			return err
+		}
+	} else if err := completeVendorManifests(source, manifests); err != nil {
+		return err
 	}
+	legacyMCP := filepath.Join(root, ".mcp.json")
+	canonicalMCP := filepath.Join(root, "mcp.json")
+	if paths.IsRegularFile(legacyMCP) && !paths.IsRegularFile(canonicalMCP) {
+		return copyFile(legacyMCP, canonicalMCP)
+	}
+	return nil
+}
+
+func completeVendorManifests(source string, manifests [3]string) error {
 	var plain, cursor []byte
-	for _, target := range manifests {
+	for index, target := range manifests {
 		if paths.IsRegularFile(target) {
 			continue
 		}
@@ -47,17 +56,10 @@ func NormalizePluginLayout(root string) error {
 			}
 		}
 		data := plain
-		if target == cursorPath {
+		if index == 1 {
 			data = cursor
 		}
 		if err := writeJSONBytes(target, data); err != nil {
-			return err
-		}
-	}
-	legacyMCP := filepath.Join(root, ".mcp.json")
-	canonicalMCP := filepath.Join(root, "mcp.json")
-	if paths.IsRegularFile(legacyMCP) && !paths.IsRegularFile(canonicalMCP) {
-		if err := copyFile(legacyMCP, canonicalMCP); err != nil {
 			return err
 		}
 	}
@@ -88,31 +90,47 @@ func pluginManifestStubs(sourceManifest string) ([]byte, []byte, error) {
 	if description == "" {
 		description, _ = source["displayName"].(string)
 	}
+	displayName, _ := source["displayName"].(string)
+	if displayName == "" {
+		displayName = name
+	}
+	return encodeManifestStubs(name, version, description, displayName)
+}
+
+func synthesizeManifestsFromAgentpack(root string, manifests [3]string) (bool, error) {
+	projectManifest, err := manifest.Load(root)
+	if err != nil || projectManifest == nil {
+		return false, err
+	}
+	name, version, description := projectManifest.Name, projectManifest.Version, projectManifest.Description
+	plain, cursor, projected := native.ProjectManifestStubs(name, version, description)
+	if !projected {
+		plain, cursor, err = encodeManifestStubs(name, version, description, name)
+		if err != nil {
+			return false, err
+		}
+	}
+	for index, data := range [3][]byte{plain, cursor, plain} {
+		if index == 2 && !projected {
+			// The legacy two-pass writer redecodes Claude's JSON for Codex.
+			return true, completeVendorManifests(manifests[0], manifests)
+		}
+		if err := writeJSONBytes(manifests[index], data); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func encodeManifestStubs(name, version, description, displayName string) ([]byte, []byte, error) {
 	stub := map[string]string{"name": name, "version": version, "description": description}
 	plain, err := json.MarshalIndent(stub, "", "  ")
 	if err != nil {
 		return nil, nil, err
 	}
-	displayName, _ := source["displayName"].(string)
-	if displayName == "" {
-		displayName = name
-	}
 	stub["displayName"] = displayName
 	cursor, err := json.MarshalIndent(stub, "", "  ")
 	return plain, cursor, err
-}
-
-func synthesizeManifestsFromAgentpack(root string) error {
-	projectManifest, err := manifest.Load(root)
-	if err != nil || projectManifest == nil {
-		return err
-	}
-	claude := map[string]any{"name": projectManifest.Name, "version": projectManifest.Version, "description": projectManifest.Description}
-	if err := writeJSON(ClaudePluginManifestPath(root), claude); err != nil {
-		return err
-	}
-	cursor := map[string]any{"name": projectManifest.Name, "displayName": projectManifest.Name, "version": projectManifest.Version, "description": projectManifest.Description}
-	return writeJSON(CursorPluginManifestPath(root), cursor)
 }
 
 func writeJSON(path string, value any) error {

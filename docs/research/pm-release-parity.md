@@ -141,3 +141,52 @@ GOMAXPROCS=2 "$cache_test" -test.run '^$' -test.bench '^BenchmarkPluginManifestS
 | --- | ---: | ---: | ---: | ---: |
 | Linux amd64 | 6.030 | 4.180 | 2354 | 1440 |
 | Linux ARM64 | 16.384 | 11.217 | 2338 | 1424 |
+
+## Project manifest materialization
+
+The candidate based on `d512ec15` adds PM ABI 1.12, op 15. It projects
+validated `agentpack.toml` metadata into the canonical Claude, Codex and
+Cursor stubs. A caller supplies the name and version after applying project
+defaults. Claude and Codex share one output and Cursor uses the project
+name as its display name. The host validates TOML before dispatch, selects
+the project-only package path and writes the generated files. The op saves a
+reread of the generated Claude JSON for Codex.
+
+The Go cache fixture verifies an omitted name and version, explicit metadata
+and escapes, dependency validation before writes, and the fallback for a
+non-UTF-8 Linux directory basename. It compares all three emitted manifests and
+the canonical MCP copy with forced Go. With official PM 0.1.2 and the base ABI
+1.11 library, the fixture requires op 15 to decline and checks the same bytes.
+
+```sh
+AGENTPACK_TEST_PM_PROJECT_STUBS=native AGENTPACK_LIB_PM="$candidate_pm" \
+  go test -count=1 -v ./internal/cache -run '^TestNormalizeProjectManifestParity$'
+AGENTPACK_TEST_PM_PROJECT_STUBS=fallback AGENTPACK_LIB_PM="$pm012_linux_amd64" \
+  go test -count=1 -v ./internal/cache -run '^TestNormalizeProjectManifestParity$'
+```
+
+A clean debug build took 0.52 s, a cached check took 0.02 s, and `cargo t -p ap_pm`
+took 1.16 s on Linux amd64. A direct warm ABI call for the benchmark metadata
+used two Rust allocations to return 178 bytes. The general zero-allocation
+gate remains open for this operation. TOML parsing and other materialization
+inputs still need a native implementation before a Rust host can take over
+the full cache flow.
+
+Five alternating Linux amd64 samples with `GOMAXPROCS=2` and `-test.cpu=2`
+measured the full projection through generated file writes. With the candidate
+library, run `BenchmarkNormalizeProjectManifests` at `-test.benchtime 100x`
+using `AGENTPACK_IMPL_PM=go` and `AGENTPACK_IMPL_PM=native`. The median fell
+from 78.354 µs and 11,316 Go bytes per call to 66.936 µs and 7,755 Go bytes.
+
+The earlier startup command, using both revisions' release libraries and
+the 32 MiB fixture, measured the following Linux amd64 medians in milliseconds.
+
+| Benchmark | Base | Candidate |
+| --- | ---: | ---: |
+| MaterializationHome | 0.333 | 0.343 |
+| CodexSetup/cold | 11.375 | 11.308 |
+| CodexSetup/warm | 0.157 | 0.151 |
+| CodexSetup/warm-packages | 7.529 | 7.121 |
+
+ARM64 reference startup and macOS and Windows runtime qualification remain open
+for this revision.

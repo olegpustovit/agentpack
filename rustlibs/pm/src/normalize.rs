@@ -15,13 +15,35 @@ pub(crate) fn manifest_stubs(json: &[u8]) -> Option<Vec<u8>> {
         }
     }
     let name = or_default(&name, "plugin");
-    let display = JsonString(or_default(&display_name, name));
-    let description = JsonString(or_default(&description, &display_name));
-    let version = JsonString(or_default(&version, "1.0.0"));
+    let display = or_default(&display_name, name);
+    let description = or_default(&description, &display_name);
+    let version = or_default(&version, "1.0.0");
+    Some(render_stubs(name, version, description, display))
+}
+
+// TOML validation and project-directory defaults precede this projection.
+pub(crate) fn project_manifest_stubs(
+    name: &[u8],
+    version: &[u8],
+    description: &[u8],
+) -> Option<Vec<u8>> {
+    let name = std::str::from_utf8(name).ok()?;
+    let version = std::str::from_utf8(version).ok()?;
+    let description = std::str::from_utf8(description).ok()?;
+    if name.is_empty() || version.is_empty() {
+        return None;
+    }
+    Some(render_stubs(name, version, description, name))
+}
+
+fn render_stubs(name: &str, version: &str, description: &str, display: &str) -> Vec<u8> {
     let name = JsonString(name);
-    Some(format!(
+    let version = JsonString(version);
+    let description = JsonString(description);
+    let display = JsonString(display);
+    format!(
         "{{\n  \"description\": {description},\n  \"name\": {name},\n  \"version\": {version}\n}}\0{{\n  \"description\": {description},\n  \"displayName\": {display},\n  \"name\": {name},\n  \"version\": {version}\n}}"
-    ).into_bytes())
+    ).into_bytes()
 }
 
 struct JsonString<'a>(&'a str);

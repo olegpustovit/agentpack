@@ -18,6 +18,8 @@ func CheckLock(func() ([]byte, error)) bool { return false }
 
 func ManifestStubs([]byte) ([]byte, []byte, bool) { return nil, nil, false }
 
+func ProjectManifestStubs(string, string, string) ([]byte, []byte, bool) { return nil, nil, false }
+
 func VerifyPackage(string, string) (bool, bool) { return false, false }
 
 func StageFiles(string) ([]string, bool) { return nil, false }

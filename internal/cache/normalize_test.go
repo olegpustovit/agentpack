@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/native"
 )
 
@@ -77,5 +79,80 @@ func BenchmarkPluginManifestStubs(b *testing.B) {
 		if _, _, err := pluginManifestStubs(path); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestNormalizeProjectManifestParity(t *testing.T) {
+	for _, tc := range []struct {
+		name, projectDir, toml string
+		valid, native          bool
+	}{
+		{"directory defaults", "demo", "[dependencies]\n", true, true},
+		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true, true},
+		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false},
+		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "non-UTF-8 basename" && runtime.GOOS != "linux" {
+				t.Skip("requires Linux raw filename bytes")
+			}
+			fixture := func() string {
+				root := filepath.Join(t.TempDir(), tc.projectDir)
+				writeTestFile(t, filepath.Join(root, "agentpack.toml"), tc.toml)
+				writeTestFile(t, filepath.Join(root, ".mcp.json"), "{}")
+				return root
+			}
+			candidate, baseline := fixture(), fixture()
+			project, parseErr := manifest.Load(candidate)
+			if (parseErr == nil) != tc.valid {
+				t.Fatalf("fixture TOML validation = %v", parseErr)
+			}
+			if mode := os.Getenv("AGENTPACK_TEST_PM_PROJECT_STUBS"); tc.valid && mode != "" {
+				_, _, handled := native.ProjectManifestStubs(project.Name, project.Version, project.Description)
+				if want := mode == "native" && tc.native; handled != want {
+					t.Fatalf("native project dispatch = %t, want %t", handled, want)
+				}
+			}
+			candidateErr := NormalizePluginLayout(candidate)
+			t.Setenv("AGENTPACK_IMPL_PM", "go")
+			baselineErr := NormalizePluginLayout(baseline)
+			if (candidateErr == nil) != tc.valid || (baselineErr == nil) != tc.valid {
+				t.Fatalf("normalize candidate: %v; Go: %v", candidateErr, baselineErr)
+			}
+			for _, relative := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", "mcp.json"} {
+				got, gotErr := os.ReadFile(filepath.Join(candidate, relative))
+				want, wantErr := os.ReadFile(filepath.Join(baseline, relative))
+				if !tc.valid {
+					if !os.IsNotExist(gotErr) || !os.IsNotExist(wantErr) {
+						t.Fatalf("failed validation created %s: %v, %v", relative, gotErr, wantErr)
+					}
+					continue
+				}
+				if gotErr != nil || wantErr != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%s: candidate %q (%v), Go %q (%v)", relative, got, gotErr, want, wantErr)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkNormalizeProjectManifests(b *testing.B) {
+	root := b.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "agentpack.toml"), []byte("name = 'demo'\nversion = '2.0.0'\ndescription = 'Local project'\n[dependencies]\n"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	paths := []string{ClaudePluginManifestPath(root), CursorPluginManifestPath(root), CodexPluginManifestPath(root)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := NormalizePluginLayout(root); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		for _, path := range paths {
+			if err := os.Remove(path); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.StartTimer()
 	}
 }

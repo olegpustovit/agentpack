@@ -108,14 +108,14 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	caps := uint64(1<<pmOpManifestStubs) - 1
+	caps := uint64(1<<pmOpProjectManifestStubs) - 1
 	if runtime.GOOS != "linux" {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
 	if runtime.GOOS == "windows" {
 		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
 	}
-	if pm.info.minor != pmOpManifestStubs-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmOpProjectManifestStubs-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -131,6 +131,16 @@ func TestPMCargoLibrary(t *testing.T) {
 		}
 		if _, _, ok := ManifestStubs([]byte(`{"unknown":1e999}`)); ok {
 			t.Fatal("native normalization accepted a number that Go cannot decode")
+		}
+	})
+	t.Run("project manifest stubs", func(t *testing.T) {
+		plain, cursor, ok := ProjectManifestStubs("<demo>", "0.0.1", "")
+		if !ok || string(plain) != "{\n  \"description\": \"\",\n  \"name\": \"\\u003cdemo\\u003e\",\n  \"version\": \"0.0.1\"\n}" ||
+			string(cursor) != "{\n  \"description\": \"\",\n  \"displayName\": \"\\u003cdemo\\u003e\",\n  \"name\": \"\\u003cdemo\\u003e\",\n  \"version\": \"0.0.1\"\n}" {
+			t.Fatalf("project manifest stubs = %s, %s; native %t", plain, cursor, ok)
+		}
+		if _, _, ok := ProjectManifestStubs("invalid\xff", "0.0.1", ""); ok {
+			t.Fatal("native projection should decline a non-UTF-8 name")
 		}
 	})
 
@@ -450,6 +460,9 @@ func TestPMRelease011(t *testing.T) {
 	if _, _, ok := ManifestStubs([]byte("{}")); ok {
 		t.Fatal("PM 0.1.1 unexpectedly handled manifest normalization")
 	}
+	if _, _, ok := ProjectManifestStubs("demo", "0.0.1", ""); ok {
+		t.Fatal("PM 0.1.1 unexpectedly handled project manifest projection")
+	}
 	root := t.TempDir()
 	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
@@ -494,6 +507,9 @@ func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected
 
 func checkOptionalPMFallback(t *testing.T, root string) {
 	t.Helper()
+	if _, _, ok := ProjectManifestStubs("demo", "0.0.1", ""); ok {
+		t.Fatal("ProjectManifestStubs succeeded without falling back")
+	}
 	if _, _, ok := ManifestStubs([]byte("{}")); ok {
 		t.Fatal("ManifestStubs succeeded without falling back")
 	}
