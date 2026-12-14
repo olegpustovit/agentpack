@@ -1,3 +1,5 @@
+pub(crate) mod upgrade;
+
 use crate::platform::Library;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -320,9 +322,12 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, S
             pin.sha256
         ));
     }
-    let lib = Library::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (prefix, info) = check_abi(&lib, &name, &["open", "call", "free", "close"])
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    open_verified(&canonical, &name).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
+    let lib = Library::open(path)?;
+    let (prefix, info) = check_abi(&lib, name, &["open", "call", "free", "close"])?;
     Ok(VerifiedLibrary {
         library: std::rc::Rc::new(lib),
         prefix: prefix.into(),
