@@ -11,7 +11,6 @@ const NO_ATTEMPT: Failure = (404, "no active Crew turn");
 
 // Captured by the dispatcher when the attempt is admitted. Never populated from
 // tool arguments or from whichever attempt happens to be running at call time.
-#[derive(Clone)]
 struct Attempt<'a> {
     session: &'a str,
     account: &'a str,
@@ -19,18 +18,16 @@ struct Attempt<'a> {
     agent: &'a str,
     turn: &'a str,
     attempt: i64,
-    revoked: Arc<AtomicBool>,
+    revoked: AtomicBool,
 }
 
 impl Attempt<'_> {
     fn read<T>(
         &self,
         db: &mut Handle,
-        home: &Path,
-        request: &Request,
+        session: &str,
         read: impl FnOnce(&mut Handle, &Self, i64) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        let session = authenticate(home, request)?;
         if session != self.session || self.attempt <= 0 || self.revoked.load(Ordering::Acquire) {
             return Err(NO_ATTEMPT);
         }
@@ -77,8 +74,9 @@ impl Attempt<'_> {
     }
 }
 
-fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<&'a str, Failure> {
-    if request.url() != "/mcp"
+fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<(&'a str, &'a str), Failure> {
+    if request.method() != &Method::Post
+        || request.url() != "/mcp"
         || !request
             .remote_addr()
             .is_some_and(|peer| peer.ip().is_loopback())
@@ -110,7 +108,7 @@ fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<&'a str, Failur
     if !bool::from(stored.as_slice().ct_eq(token.as_bytes())) {
         return Err(INVALID_TOKEN);
     }
-    Ok(session)
+    Ok((session, token))
 }
 
 #[cfg(test)]

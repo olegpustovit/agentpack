@@ -43,6 +43,7 @@ type turnRunner struct {
 	running       bool // a turn loop owns the agent
 	crewAttempt   string
 	crewPrompting bool
+	crewRevoked   bool
 	queuesPrompts bool // the agent takes a prompt in while its turn runs (harness.ACPLaunch.QueuesPrompts)
 	delivering    int  // prompts the agent has not answered yet
 	// steer joins the running turn (harness.ACPLaunch.Steers); nil when steering must cancel.
@@ -531,6 +532,7 @@ func (cs *ConversationSession) nextPrompt() (_ acp.PromptInput, ok bool) {
 	defer cs.queueMu.Unlock()
 	cs.mu.Lock()
 	cs.crewAttempt = ""
+	cs.crewRevoked = false
 	if cs.closedErr() != nil || cs.state == "needs_you" || len(cs.Queue) == 0 && !cs.goalWantsTurn() {
 		cs.running = false
 		cs.mu.Unlock()

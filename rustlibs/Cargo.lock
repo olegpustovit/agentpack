@@ -33,6 +33,7 @@ dependencies = [
  "httpdate",
  "ipnet",
  "percent-encoding",
+ "ring",
  "rpassword",
  "rustix",
  "rustls",

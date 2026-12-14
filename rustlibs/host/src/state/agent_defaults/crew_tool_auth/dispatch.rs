@@ -78,15 +78,28 @@ impl<'a> Dispatch<'a> {
         Ok(())
     }
 
-    // The caller supplies the executing prompt’s queue ID from the trusted delivery path.
-    pub(super) fn capture(&self, delivered_operation: &str) -> Result<Attempt<'a>, Failure> {
-        if delivered_operation != self.operation
+    pub(super) fn read<T>(
+        &self,
+        db: &mut Handle,
+        home: &Path,
+        request: &Request,
+        read: impl FnOnce(&mut Handle, &Attempt<'a>, i64) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let (session, token) = authenticate(home, request)?;
+        let proof = unique_header(request, "Agentpack-Crew-Delivery")
+            .ok()
+            .flatten()
+            .ok_or(NO_ATTEMPT)?;
+        if session != self.attempt.session
             || !self.submitted.load(Ordering::Acquire)
             || self.attempt.revoked.load(Ordering::Acquire)
+            || !self
+                .worker
+                .proves_crew_delivery(home, token, &self.operation, proof)
         {
             return Err(NO_ATTEMPT);
         }
-        Ok(self.attempt.clone())
+        self.attempt.read(db, session, read)
     }
 
     pub(super) fn stop(&self) -> Result<(), Failure> {

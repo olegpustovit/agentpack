@@ -73,6 +73,9 @@ func TestCrewAttemptCancellationFencesTransition(t *testing.T) {
 	}
 	submit(a)
 	waitStart(a)
+	if proof := cs.crewDeliveryProof(secret, "fixture-token"); proof != signCrewDelivery(secret, "fixture-token", a) {
+		t.Fatal("first delivering prompt did not attest")
+	}
 	if got := cancelAttempt(a, ""); got != http.StatusUnauthorized || calls.Load() != 0 {
 		t.Fatalf("unauthenticated cancel returned %d with %d broker calls", got, calls.Load())
 	}
@@ -91,6 +94,9 @@ func TestCrewAttemptCancellationFencesTransition(t *testing.T) {
 	case <-cancelStarted:
 	case <-time.After(time.Second):
 		t.Fatal("cancel did not enter broker")
+	}
+	if proof := cs.crewDeliveryProof(secret, "fixture-token"); proof != "" {
+		t.Fatal("stopping attempt still attests while the broker drains")
 	}
 	close(aDone)
 	select {
@@ -114,6 +120,9 @@ func TestCrewAttemptCancellationFencesTransition(t *testing.T) {
 	waitStart(b)
 	if got := cancelAttempt(a, auth); got != http.StatusNoContent || calls.Load() != 1 {
 		t.Fatalf("stale cancel returned %d with %d broker calls", got, calls.Load())
+	}
+	if proof := cs.crewDeliveryProof(secret, "fixture-token"); proof != signCrewDelivery(secret, "fixture-token", b) {
+		t.Fatal("stale cancel revoked the successor's delivery proof")
 	}
 	if got := cancelAttempt(late, auth); got != http.StatusNoContent {
 		t.Fatalf("late-submission fence returned %d", got)

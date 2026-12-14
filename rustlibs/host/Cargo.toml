@@ -38,3 +38,6 @@ rustix = { version = "1", features = ["fs", "process"] }
 [target.'cfg(windows)'.dependencies]
 base64 = "0.23.1"
 windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ring = "0.17"

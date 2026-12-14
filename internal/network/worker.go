@@ -223,7 +223,21 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		if err != nil {
 			return 1, err
 		}
-		launch.tools = NewChatTools(worker.home, filepath.Base(directory))
+		var crewProof func(string) string
+		if link := launch.Session.CrewLink; link != nil && link.TurnChat {
+			secret := record.Secret
+			crewProof = func(token string) string {
+				current := prepared
+				if handler := readyHTTP.Load(); handler != nil {
+					current = handler.conversationSession()
+				}
+				if current == nil {
+					return ""
+				}
+				return current.crewDeliveryProof(secret, token)
+			}
+		}
+		launch.tools = NewChatTools(worker.home, record.ID, crewProof)
 		launch.secretsHome = worker.home
 		if launch.tools.Close != nil {
 			defer launch.tools.Close()

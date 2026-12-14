@@ -462,6 +462,41 @@ impl WorkerRecord {
         Ok(())
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn proves_crew_delivery(
+        &self,
+        home: &Path,
+        token: &str,
+        operation: &str,
+        proof: &str,
+    ) -> bool {
+        use ring::hmac;
+        use subtle::ConstantTimeEq;
+
+        let Some(tag) = proof
+            .strip_prefix(operation)
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            return false;
+        };
+        if tag.len() != 64
+            || !Self::load(home, &self.id).is_ok_and(|current| {
+                current.address == self.address
+                    && bool::from(self.secret.as_bytes().ct_eq(current.secret.as_bytes()))
+            })
+        {
+            return false;
+        }
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
+        let message = format!("agentpack.crew.delivery.v1\0{token}\0{operation}");
+        let expected: String = hmac::sign(&key, message.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        bool::from(expected.as_bytes().ct_eq(tag.as_bytes()))
+    }
+
     pub(super) fn cancel_crew_prompt(&self, operation: &str) -> Result<(), Failure> {
         use std::time::Instant;
         let url = format!(

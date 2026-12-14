@@ -77,7 +77,7 @@ func TestChatToolsRelayKeepsALoopbackHostHeader(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "network", "node.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tools := NewChatTools(home, "session-x")
+	tools := NewChatTools(home, "session-x", nil)
 	defer tools.Close()
 	response, err := http.Get(tools.URL)
 	if err != nil {
@@ -86,5 +86,111 @@ func TestChatToolsRelayKeepsALoopbackHostHeader(t *testing.T) {
 	response.Body.Close()
 	if name, _, _ := net.SplitHostPort(host); name != "127.0.0.1" {
 		t.Fatalf("gateway saw Host %q, want a loopback address", host)
+	}
+}
+
+func TestCrewDeliveryRelay(t *testing.T) {
+	const session = "session-tools-fixture"
+	secret := strings.Repeat("c", 64)
+	first, next := CrewAttemptID("route:fixture-item", 1), CrewAttemptID("route:fixture-item", 2)
+	fixtureToken := session + "." + strings.Repeat("a", 64)
+	if got := signCrewDelivery(secret, fixtureToken, first); got != first+".ddaa75a6a57f8e0dba2ce5798053336d3a13785d67d70fc39ef0f6e0386c99f1" {
+		t.Fatal("delivery proof does not match the Rust authorization vector")
+	}
+
+	home := t.TempDir()
+	seen := make(chan []string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Values(crewDeliveryHeader)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	if err := os.MkdirAll(filepath.Dir(ChatToolsTokenPath(home, session)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nodePath := filepath.Join(home, "network", "node.json")
+	data, err := json.Marshal(NodeRecord{Address: strings.TrimPrefix(upstream.URL, "http://"), Secret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nodePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := NewConversationSession(nil, nil)
+	cs.crewAttempt, cs.crewPrompting, cs.delivering = first, true, 1
+	captured := make(chan string, 1)
+	tools := NewChatTools(home, session, func(token string) string {
+		proof := cs.crewDeliveryProof(secret, token)
+		captured <- proof
+		return proof
+	})
+	if tools.Close == nil {
+		t.Fatal("start chat tools relay")
+	}
+	defer tools.Close()
+	// Let the relay capture proof while the gateway address is unavailable.
+	if err := os.Rename(nodePath, nodePath+".waiting"); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	defer client.CloseIdleConnections()
+	call := func(headers http.Header) error {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tools.URL, strings.NewReader("{}"))
+		if err != nil {
+			return err
+		}
+		r.Header = headers
+		response, err := client.Do(r)
+		if err != nil {
+			return err
+		}
+		return response.Body.Close()
+	}
+	auth := "Bearer " + tools.token
+	h := http.Header{"Authorization": {auth}}
+	h.Add(crewDeliveryHeader, signCrewDelivery(secret, tools.token, next))
+	result := make(chan error, 1)
+	go func() { result <- call(h) }()
+	select {
+	case proof := <-captured:
+		if proof != signCrewDelivery(secret, tools.token, first) {
+			t.Fatal("relay did not capture the delivering attempt")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("deliver proof before gateway dial")
+	}
+	cs.mu.Lock()
+	cs.crewAttempt = next
+	cs.mu.Unlock()
+	if err := os.Rename(nodePath+".waiting", nodePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := <-seen; len(got) != 1 || got[0] != signCrewDelivery(secret, tools.token, first) {
+		t.Fatal("delayed request must keep its original proof and strip the inbound proof")
+	}
+
+	for _, headers := range []http.Header{
+		{"Authorization": {auth, auth}},
+		{"Authorization": {"Bearer invalid"}},
+		{"Authorization": {auth}, "Origin": {"http://127.0.0.1"}, "Connection": {"Origin"}},
+		{"Authorization": {auth}, "Forwarded": {"for=127.0.0.1"}},
+	} {
+		headers.Set(crewDeliveryHeader, signCrewDelivery(secret, tools.token, next))
+		if err := call(headers); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-seen; len(got) != 0 {
+			t.Fatal("relay forwarded proof from an ineligible request")
+		}
+	}
+	if err := call(http.Header{"Authorization": {auth}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-seen; len(got) != 1 || got[0] != signCrewDelivery(secret, tools.token, next) {
+		t.Fatal("subsequent request did not attest the successor")
 	}
 }

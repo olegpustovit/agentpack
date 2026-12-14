@@ -32,6 +32,17 @@ fn request<T>(headers: &[(&str, &str)], handle: impl FnOnce(&Request) -> T) -> T
     out
 }
 
+fn read_attempt<T>(
+    attempt: &Attempt<'_>,
+    db: &mut Handle,
+    home: &Path,
+    request: &Request,
+    read: impl FnOnce(&mut Handle, &Attempt<'_>, i64) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let (session, _) = authenticate(home, request)?;
+    attempt.read(db, session, read)
+}
+
 fn trigger(db: &mut Handle, attempt: &Attempt<'_>, seq: i64) -> Result<i64, Failure> {
     integer_query(
         db,
@@ -92,7 +103,6 @@ fn fixture() -> (tempfile::TempDir, Handle) {
 fn local_read_is_bound_to_the_exact_crew_attempt() {
     let (fixture, mut db) = fixture();
     let home = fixture.path();
-    let revoked = Arc::new(AtomicBool::new(false));
     let mut active = Attempt {
         session: "session-tools-fixture",
         account: "fixture-account",
@@ -100,13 +110,15 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
         agent: "fixture-agent",
         turn: "fixture-turn",
         attempt: 1,
-        revoked: Arc::clone(&revoked),
+        revoked: AtomicBool::new(false),
     };
     let (token_path, token) = publish_token(home, active.session);
     let bearer = format!("Bearer {token}");
     let good = [("Authorization", bearer.as_str())];
     let read = |db: &mut Handle, binding: &Attempt<'_>| {
-        request(&good, |request| binding.read(db, home, request, trigger))
+        request(&good, |request| {
+            read_attempt(binding, db, home, request, trigger)
+        })
     };
     let version = |db: &mut Handle| {
         integer_query(db, b"SELECT coalesce(max(batch),0) FROM sync_log", &[]).unwrap()
@@ -115,23 +127,25 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
     assert_eq!(read(&mut db, &active), Ok(7));
     let other_session = Attempt {
         session: "session-other",
-        ..active.clone()
+        revoked: AtomicBool::new(false),
+        ..active
     };
     assert_eq!(read(&mut db, &other_session), Err(NO_ATTEMPT));
     assert_eq!(
-        request(&good, |r| active.read(
+        request(&good, |r| read_attempt(
+            &active,
             &mut db,
             home,
             r,
             |db, attempt, seq| {
-                revoked.store(true, Ordering::Release);
+                active.revoked.store(true, Ordering::Release);
                 trigger(db, attempt, seq)
             }
         )),
         Err(NO_ATTEMPT)
     );
     assert_eq!(read(&mut db, &active), Err(NO_ATTEMPT));
-    revoked.store(false, Ordering::Release);
+    active.revoked.store(false, Ordering::Release);
     let wrong = format!("Bearer {}.{}", active.session, "b".repeat(64));
     for headers in [
         vec![],
@@ -154,7 +168,9 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
         ],
     ] {
         assert_eq!(
-            request(&headers, |r| active.read(&mut db, home, r, trigger)),
+            request(&headers, |r| read_attempt(
+                &active, &mut db, home, r, trigger
+            )),
             Err(INVALID_TOKEN)
         );
     }
@@ -197,7 +213,8 @@ fn local_read_is_bound_to_the_exact_crew_attempt() {
     );
     let before = version(&mut db);
     assert_eq!(
-        request(&good, |r| active.read::<i64>(
+        request(&good, |r| read_attempt::<i64>(
+            &active,
             &mut db,
             home,
             r,
@@ -236,7 +253,27 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     );
     let (token_path, token) = publish_token(home, SESSION);
     let bearer = format!("Bearer {token}");
-    let good = [("Authorization", bearer.as_str())];
+    let signed = |operation, tag| format!("{operation}.{tag}");
+    // Shared wire vector checked by Go's TestCrewDeliveryRelay.
+    let first_proof = signed(
+        FIRST,
+        "ddaa75a6a57f8e0dba2ce5798053336d3a13785d67d70fc39ef0f6e0386c99f1",
+    );
+    let second_proof = signed(
+        SECOND,
+        "d7ac5a84ab8650809920879eda9f7a0dcfda6680b1aa70de291455cb529e94fc",
+    );
+    let third_proof = signed(
+        THIRD,
+        "dc071f37a50aa44aa261e3df95718cdd49ec69accfb0cf6867c0a213d91cf705",
+    );
+    let headers = |proof| {
+        [
+            ("Authorization", bearer.as_str()),
+            ("Agentpack-Crew-Delivery", proof),
+        ]
+    };
+    let first_headers = headers(&first_proof);
     let worker = Server::http("127.0.0.1:0").unwrap();
     let secret = "c".repeat(64);
     let worker_body = serde_json::json!({"id": SESSION, "address": worker.server_addr().to_string(), "secret": secret});
@@ -252,7 +289,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         agent: "fixture-agent",
         turn: "route:fixture-item",
         attempt: number,
-        revoked: Arc::new(AtomicBool::new(false)),
+        revoked: AtomicBool::new(false),
     };
     let mut receipt = serde_json::Map::new();
     receipt.insert("harness".into(), "codex".into());
@@ -263,8 +300,9 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
             WHERE json_extract(execution,'$.status')='running' AND json_extract(execution,'$.session_id')='session-tools-fixture'
             AND json_extract(execution,'$.receipt.harness')='codex'"#, &[]).unwrap()
     };
-    let proof =
-        |db: &mut Handle, binding: &Attempt| request(&good, |r| binding.read(db, home, r, trigger));
+    let read = |db: &mut Handle, dispatch: &Dispatch, headers: &[(&str, &str)]| {
+        request(headers, |r| dispatch.read(db, home, r, trigger))
+    };
     sql(&mut db, "UPDATE sessions SET node_id='remote'");
     assert!(matches!(
         Dispatch::admit(&mut db, home, attempt(1), &receipt),
@@ -283,13 +321,16 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         Err(NO_ATTEMPT)
     ));
     let first = Dispatch::admit(&mut db, home, attempt(1), &receipt).unwrap();
-    assert!(matches!(first.capture(FIRST), Err(NO_ATTEMPT)));
+    assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
     assert!(matches!(
         Dispatch::admit(&mut db, home, attempt(1), &receipt),
         Err(NO_ATTEMPT)
     ));
     assert_eq!(state(&mut db), Some(3));
-    assert!(matches!(first.capture(SECOND), Err(NO_ATTEMPT)));
+    assert_eq!(
+        read(&mut db, &first, &headers(&second_proof)),
+        Err(NO_ATTEMPT)
+    );
 
     let worker_request = |method: Method, operation: &str, status: u16| {
         let mut r = worker
@@ -317,8 +358,32 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         worker_request(Method::Post, FIRST, 200);
         assert_eq!(sent.join().unwrap(), Ok(()));
     });
-    let first_call = first.capture(FIRST).unwrap();
-    assert_eq!(proof(&mut db, &first_call), Ok(7));
+    assert_eq!(read(&mut db, &first, &first_headers), Ok(7));
+    assert_eq!(read(&mut db, &first, &first_headers[..1]), Err(NO_ATTEMPT));
+    let forged = signed(FIRST, &"0".repeat(64));
+    assert_eq!(read(&mut db, &first, &headers(&forged)), Err(NO_ATTEMPT));
+    let mut duplicates = first_headers.to_vec();
+    duplicates.push(first_headers[1]);
+    assert_eq!(read(&mut db, &first, &duplicates), Err(NO_ATTEMPT));
+
+    let rotated_token = format!("{SESSION}.{}", "d".repeat(64));
+    lifecycle::publish_private(&token_path, rotated_token.as_bytes()).unwrap();
+    let rotated_bearer = format!("Bearer {rotated_token}");
+    assert_eq!(
+        read(
+            &mut db,
+            &first,
+            &[("Authorization", &rotated_bearer), first_headers[1]]
+        ),
+        Err(NO_ATTEMPT)
+    );
+    lifecycle::publish_private(&token_path, token.as_bytes()).unwrap();
+    let worker_path = token_path.with_file_name("worker.json");
+    let mut replacement = worker_body.clone();
+    replacement["secret"] = "d".repeat(64).into();
+    lifecycle::publish_private(&worker_path, replacement.to_string().as_bytes()).unwrap();
+    assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
+    lifecycle::publish_private(&worker_path, worker_body.to_string().as_bytes()).unwrap();
     assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
     std::thread::scope(|scope| {
         let drain = scope.spawn(|| {
@@ -326,7 +391,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
             worker_request(Method::Delete, FIRST, 204);
         });
         assert_eq!(
-            request(&good, |r| first_call.read(
+            request(&first_headers, |r| first.read(
                 &mut db,
                 home,
                 r,
@@ -341,7 +406,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     });
     assert_eq!(state(&mut db), Some(3));
     assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
-    assert!(matches!(first.capture(FIRST), Err(NO_ATTEMPT)));
+    assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
 
     sql(
         &mut db,
@@ -353,18 +418,16 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         worker_request(Method::Post, SECOND, 200);
         assert_eq!(sent.join().unwrap(), Ok(()));
     });
-    let second_call = second.capture(SECOND).unwrap();
     std::thread::scope(|scope| {
         let late_stop = scope.spawn(|| first.stop());
         worker_request(Method::Delete, FIRST, 204);
         assert_eq!(late_stop.join().unwrap(), Ok(()));
     });
+    assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
     drop(first);
-    assert_eq!(proof(&mut db, &first_call), Err(NO_ATTEMPT));
-    assert!(matches!(second.capture(FIRST), Err(NO_ATTEMPT)));
-    assert_eq!(proof(&mut db, &second_call), Ok(7));
+    assert_eq!(read(&mut db, &second, &first_headers), Err(NO_ATTEMPT));
+    assert_eq!(read(&mut db, &second, &headers(&second_proof)), Ok(7));
     drop(second);
-    assert_eq!(proof(&mut db, &second_call), Err(NO_ATTEMPT));
     assert_eq!(state(&mut db), Some(6));
 
     sql(
@@ -378,6 +441,9 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         worker_request(Method::Delete, THIRD, 204);
         assert_eq!(sent.join().unwrap().unwrap_err().0, 502);
     });
-    assert!(matches!(third.capture(THIRD), Err(NO_ATTEMPT)));
+    assert_eq!(
+        read(&mut db, &third, &headers(&third_proof)),
+        Err(NO_ATTEMPT)
+    );
     assert_eq!(state(&mut db), Some(9));
 }

@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -22,6 +23,23 @@ func isCrewAttemptID(id string) bool {
 	}
 	_, err := hex.DecodeString(digest)
 	return err == nil
+}
+
+const crewDeliveryHeader = "Agentpack-Crew-Delivery"
+
+func (cs *ConversationSession) crewDeliveryProof(secret, token string) string {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if !cs.crewPrompting || cs.crewRevoked || cs.userCancelled || cs.delivering != 1 || cs.closedErr() != nil {
+		return ""
+	}
+	return signCrewDelivery(secret, token, cs.crewAttempt)
+}
+
+func signCrewDelivery(secret, token, attempt string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("agentpack.crew.delivery.v1\x00" + token + "\x00" + attempt))
+	return attempt + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
 func (worker *WorkerHTTP) cancelCrewAttempt(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +81,7 @@ func (cs *ConversationSession) cancelCrewPrompt(ctx context.Context, id string) 
 		return false, err
 	}
 	if cs.crewAttempt == id {
+		cs.crewRevoked = true
 		// nextPrompt needs queueMu. A cancel notification cannot cross into the next
 		// attempt, even if this prompt returns while the notification is being sent.
 		broker, exclusive := cs.broker, cs.crewPrompting && cs.delivering == 1
