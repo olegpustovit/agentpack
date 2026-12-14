@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	secretPut        = 3
-	secretGet        = 4
-	secretHeaderSize = 1 + 16
+	secretPut           = 3
+	secretGet           = 4
+	secretFormatVersion = 1
+	secretHeaderSize    = 1 + 16
 )
 
 // SecretRecord identifies an immutable version of a replicated credential.
@@ -55,7 +56,7 @@ func (c SecretCodec) Seal(record SecretRecord, key *[32]byte, plaintext []byte) 
 }
 
 func (c SecretCodec) Open(record SecretRecord, key *[32]byte, envelope []byte) ([]byte, error) {
-	if len(envelope) < secretHeaderSize+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || envelope[0] != 1 {
+	if len(envelope) < secretHeaderSize+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || envelope[0] != secretFormatVersion {
 		return nil, errors.New("invalid sealed secret envelope")
 	}
 	header, aad, err := secretContext(record, key)
@@ -84,13 +85,18 @@ func secretContext(record SecretRecord, key *[32]byte) ([secretHeaderSize]byte, 
 	if record.Table == "" || record.Account == "" || record.Row == "" {
 		return header, nil, errors.New("incomplete sealed secret identity")
 	}
-	id := sha256.Sum256(key[:])
-	header[0] = 1
-	copy(header[1:], id[:])
+	header = secretHeader(key)
 	aad := append([]byte("agentpack:mesh-secret\x00"), header[:]...)
 	for _, field := range [...]string{record.Table, record.Account, record.Row} {
 		aad = binary.AppendUvarint(aad, uint64(len(field)))
 		aad = append(aad, field...)
 	}
 	return header, binary.AppendUvarint(aad, record.Revision), nil
+}
+
+func secretHeader(key *[32]byte) [secretHeaderSize]byte {
+	id := sha256.Sum256(key[:])
+	header := [secretHeaderSize]byte{secretFormatVersion}
+	copy(header[1:], id[:])
+	return header
 }
