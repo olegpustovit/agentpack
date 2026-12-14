@@ -46,4 +46,33 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	}
 	t.Run("native write Go read", func(t *testing.T) { checkSecretCodec(t, native, SecretCodec{}) })
 	t.Run("Go write native read", func(t *testing.T) { checkSecretCodec(t, SecretCodec{}, native) })
+	t.Run("installed pin and Go rollback", func(t *testing.T) {
+		home := filepath.Dir(manifest)
+		t.Setenv("AGENTPACK_HOME", home)
+		t.Setenv("AGENTPACK_IMPL_SECRETS", "")
+		path := upgradedLibraryPath(home, "secrets", version, sha256.Sum256(contents))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, contents, 0700); err != nil {
+			t.Fatal(err)
+		}
+		pin, err := decodeReleaseManifest(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := activateLibrary(t.Context(), home, "secrets", pin); err != nil {
+			t.Fatal(err)
+		}
+		loaded := InstalledSecretCodec()
+		if loaded.call == nil {
+			t.Fatal("installed native secrets pin did not load")
+		}
+		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
+		rollback := InstalledSecretCodec()
+		if rollback.call != nil {
+			t.Fatal("forced Go still selected native secrets")
+		}
+		checkSecretCodec(t, loaded, rollback)
+	})
 }

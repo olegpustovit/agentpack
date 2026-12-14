@@ -7,11 +7,33 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"golang.org/x/crypto/chacha20poly1305"
 )
+
+var processSecretCodec = sync.OnceValue(func() SecretCodec {
+	var codec SecretCodec
+	FindInstalledLibrary("secrets", 1, func(path string) bool {
+		loaded, err := loadSecretCodec(path)
+		if err != nil {
+			return false
+		}
+		codec = loaded
+		return true
+	})
+	return codec
+})
+
+// InstalledSecretCodec loads the optional native codec once, with a Go rollback.
+func InstalledSecretCodec() SecretCodec {
+	if os.Getenv("AGENTPACK_IMPL_SECRETS") == "go" {
+		return SecretCodec{}
+	}
+	return processSecretCodec()
+}
 
 // LoadSecretCodec verifies the pinned library with the release manifest.
 // Load once per process; the native library retains thread-local scratch.
