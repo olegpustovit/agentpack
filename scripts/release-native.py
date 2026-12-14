@@ -25,7 +25,7 @@ MANIFEST = "release-manifest.json"
 
 
 LIBRARIES = {
-    "pm", "db", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
+    "pm", "db", "secrets", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
     "harness_grok", "harness_omp", "harness_opencode",
 }
 
@@ -33,7 +33,7 @@ LIBRARIES = {
 def release_selection(tag):
     if not tag:
         return "pm", PM_VERSION
-    match = re.fullmatch(r"lib/(pm|db|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
+    match = re.fullmatch(r"lib/(pm|db|secrets|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
     if not match:
         raise ValueError("unsupported native library release tag")
     component, version = match.groups()
@@ -103,7 +103,7 @@ def smoke(root, target):
 
 def smoke_library(path, target, name):
     library = ctypes.CDLL(str(path.resolve()))
-    prefix = "libap_" if name.startswith("harness_") else "ap_"
+    prefix = "libap_" if name == "secrets" or name.startswith("harness_") else "ap_"
     abi, open_handle, call, free, close = (
         getattr(library, f"{prefix}{name}_{symbol}")
         for symbol in ("abi", "open", "call", "free", "close")
@@ -131,15 +131,16 @@ def smoke_library(path, target, name):
     if open_handle(ctypes.byref(handle)) or not handle:
         raise ValueError(f"could not open packaged {name}: {target}")
 
-    def invoke(op, data=None, outputs=1):
-        payload = ctypes.create_string_buffer(data) if data is not None else None
-        inputs = Buffer(ctypes.addressof(payload), len(data)) if payload is not None else None
+    def invoke(op, *data, outputs=1, expected_status=0):
+        payloads = [ctypes.create_string_buffer(value) for value in data]
+        inputs = (Buffer * len(data))(*(
+            Buffer(ctypes.addressof(payload), len(value)) for payload, value in zip(payloads, data)
+        )) if data else None
         result = (Buffer * outputs)()
-        status = call(handle, op, ctypes.byref(inputs) if inputs is not None else None,
-                      int(inputs is not None), result, outputs)
+        status = call(handle, op, inputs, len(data), result, outputs)
         try:
-            if status:
-                raise ValueError(f"packaged {name} operation {op} failed with status {status}: {target}")
+            if status != expected_status:
+                raise ValueError(f"packaged {name} operation {op} returned {status}, expected {expected_status}: {target}")
             return [ctypes.string_at(out.ptr, out.length) if out.ptr else b"" for out in result]
         finally:
             for out in result:
@@ -158,6 +159,17 @@ def smoke_library(path, target, name):
             rows, error = invoke(2, b"SELECT 1", outputs=2)
             if not rows or error:
                 raise ValueError(f"packaged DB returned no rows: {target}")
+        elif name == "secrets":
+            message = b"agentpack release ABI smoke"
+            key = bytes(range(32))
+            nonce = bytes(range(24))
+            sealed, = invoke(1, message, key, nonce)
+            if not sealed.startswith(nonce) or len(sealed) != len(nonce) + len(message) + 16:
+                raise ValueError(f"packaged secrets returned an invalid sealed envelope: {target}")
+            opened, = invoke(2, sealed, key)
+            rejected, = invoke(2, sealed[:-1] + bytes([sealed[-1] ^ 1]), key, expected_status=2)
+            if opened != message or rejected:
+                raise ValueError(f"packaged secrets authentication failed: {target}")
         else:
             result, = invoke(1)
             if not result:

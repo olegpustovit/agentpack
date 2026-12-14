@@ -21,7 +21,7 @@ class NativeReleaseTests(unittest.TestCase):
                 select(tag)
 
     def test_independent_libraries_cannot_replace_the_product_pm_pin(self):
-        for name in ('db', 'harness_agy'):
+        for name in ('db', 'harness_agy', 'secrets'):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 hashes = {}
