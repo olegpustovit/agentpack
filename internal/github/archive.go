@@ -9,6 +9,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func CollectRepoRelativePaths(archive io.Reader) (map[string]struct{}, error) {
@@ -117,6 +119,15 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 func LinkStaysInside(relative, target string) bool {
 	if target == "" || strings.ContainsRune(target, '\\') || strings.ContainsRune(target, 0) || path.IsAbs(target) || filepath.VolumeName(target) != "" {
 		return false
+	}
+	parent := path.Dir(relative)
+	if parent == "." {
+		parent = ""
+	}
+	if parent == "" || (!path.IsAbs(parent) && parent != ".." && !strings.HasPrefix(parent, "../")) {
+		if allowed, checked := native.ArchiveLink(parent, target); checked {
+			return allowed
+		}
 	}
 	clean := path.Clean(target)
 	if trimmed := strings.TrimRight(target, "/"); trimmed != clean && trimmed != "./"+clean {

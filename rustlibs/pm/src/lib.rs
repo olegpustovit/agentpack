@@ -1,3 +1,4 @@
+mod archive;
 mod lock;
 mod normalize;
 mod sha256;
@@ -7,8 +8,8 @@ pub use normalize::normalize_plugin_layout;
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
-    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
-    OP_PM_LOCK_CHECK, OP_PM_STAGE_FILES,
+    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_LINK, OP_PM_CACHE_VERIFY,
+    OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_STAGE_FILES,
 };
 use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
 use tree::TreeScratch;
@@ -61,7 +62,7 @@ pub unsafe extern "C" fn ap_pm_call(
     let (need_in, need_out) = match op {
         OP_PM_DIGEST | OP_PM_STAGE_FILES => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
-        OP_PM_CACHE_VERIFY => (2, 0),
+        OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         _ => return ERR_UNSUPPORTED,
     };
     if h.is_null()
@@ -89,6 +90,16 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_OK
         } else {
             ERR_FAILED
+        };
+    }
+    if op == OP_PM_ARCHIVE_LINK {
+        let Some(target) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        return if archive::link_stays_inside(first, target) {
+            ERR_OK
+        } else {
+            ERR_CACHE_MISMATCH
         };
     }
     if first.is_empty() || first.contains(&0) {

@@ -21,7 +21,8 @@ typedef struct {
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
-           4 stage_files (in[0] directory, out[0] NUL-terminated relative paths).
+           4 stage_files (in[0] directory, out[0] NUL-terminated relative paths),
+           5 archive_link (in[0] clean relative parent, in[1] target; 3 reject).
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

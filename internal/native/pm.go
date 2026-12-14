@@ -16,14 +16,15 @@ import (
 )
 
 const (
-	pmABIMajor     = 1
-	pmOpDigest     = 1
-	pmOpLockCheck  = 2
-	pmOpVerify     = 3
-	pmOpStageFiles = 4
-	pmOK           = 0
-	pmUnsupported  = 1
-	pmMismatch     = 3
+	pmABIMajor      = 1
+	pmOpDigest      = 1
+	pmOpLockCheck   = 2
+	pmOpVerify      = 3
+	pmOpStageFiles  = 4
+	pmOpArchiveLink = 5
+	pmOK            = 0
+	pmUnsupported   = 1
+	pmMismatch      = 3
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -100,6 +101,19 @@ func VerifyPackage(root, expected string) (checked, matched bool) {
 		return false, false
 	}
 	return status == pmOK || status == pmMismatch, status == pmOK
+}
+
+// ArchiveLink reports whether the target may be kept under a clean package parent.
+func ArchiveLink(parent, target string) (allowed, checked bool) {
+	if runtime.GOOS == "windows" {
+		return false, false
+	}
+	pm := enabledPM()
+	if pm == nil {
+		return false, false
+	}
+	status, err := pm.invoke(pmOpArchiveLink, nil, []byte(parent), []byte(target))
+	return status == pmOK && err == nil, err == nil && (status == pmOK || status == pmMismatch)
 }
 
 // StageFiles lists a regular package tree. Go handles links and walk errors.

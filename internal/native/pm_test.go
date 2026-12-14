@@ -122,6 +122,13 @@ func TestPMCargoLibrary(t *testing.T) {
 		t.Fatalf("VerifyPackage on missing tree = %v, %v; want Go diagnostics", checked, matched)
 	}
 	if runtime.GOOS != "windows" {
+		if allowed, checked := ArchiveLink("scripts", "../README.md"); !allowed || !checked {
+			t.Fatalf("ArchiveLink for a sibling = %t, %t", allowed, checked)
+		}
+		if allowed, checked := ArchiveLink("", "/README.md"); allowed || !checked {
+			t.Fatalf("ArchiveLink for an absolute target = %t, %t", allowed, checked)
+		}
+
 		if files, ok := StageFiles(root); !ok || len(files) != 1 || files[0] != "file" {
 			t.Fatalf("StageFiles = %q, %t; want [file], true", files, ok)
 		}
@@ -164,6 +171,9 @@ func checkPMFallback(t *testing.T, lock lockfile.PackLock, root, expected string
 	}
 	if CheckLockEntries(lock) {
 		t.Fatal("CheckLockEntries accepted the lock without falling back")
+	}
+	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
+		t.Fatal("ArchiveLink succeeded without falling back")
 	}
 	if _, ok := StageFiles(root); ok {
 		t.Fatal("StageFiles succeeded without falling back")
