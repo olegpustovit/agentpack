@@ -12,3 +12,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ap_abi = { path = "../ap_abi" }
 ap_mem = { path = "../ap_mem" }
+serde_json = "1"

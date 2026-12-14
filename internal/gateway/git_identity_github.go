@@ -86,6 +86,10 @@ func (g *Gateway) ghOutput(ctx context.Context, token, dir, operation string, ar
 }
 
 func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, account string) {
+	if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
+		fail(w, r, err)
+		return
+	}
 	var input struct {
 		Method string   `json:"method"`
 		Scopes []string `json:"scopes"`

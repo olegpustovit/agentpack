@@ -17,7 +17,15 @@ libap_codemode abi_major=1
 
 A failed probe prints `abi_major=-` and the error. The probe checks all five libraries before exiting with a nonzero status if any check failed.
 
-## Verify installed libraries
+## Install and verify native libraries
+
+Run `ap-host lib upgrade LIBRARY VERSION` to install a pinned native-library
+release for subsequent processes. It accepts the same PM, DB, secrets, and
+harness names as `ap lib upgrade`. It downloads the manifest and target binary
+over HTTPS, checks the requested version, SHA-256, ABI, and required exports,
+then publishes the immutable content-addressed directory and atomically updates
+`libs.lock` under the same guard used by Go. Existing processes retain their
+loaded libraries. The Go launcher remains the shipping entrypoint.
 
 Run `ap-host verify-installed [release-root]` to check every target pin in
 `release-manifest.json`. With no root argument, the host checks next to its
@@ -33,8 +41,17 @@ legacy PM pins and the per-library `pins` map. This command checks the lock
 independently of the product manifest. Verification does not activate or
 rewrite pins. Keep the installation directories immutable while loading.
 
-`serde_json` and `sha2` are host dependencies only. The leaf library rules
-continue to apply independently. The Go launcher remains the shipping host.
+JSON, hashing, HTTPS, semver, and scratch-file dependencies for this command
+are scoped to the host. The leaf library rules continue to apply independently.
+The differential test uses a local TLS proxy and built PM and DB libraries to
+exercise both clients, including redirects and concurrent activation. Set
+`AGENTPACK_RUST_AGY` to include the harness-release tag and ABI case. A fresh
+Linux x64 offline debug build of `ap-host` took 10.15 s with this feature.
+The Rust transport uses system TLS roots and Go's `HTTPS_PROXY` and `NO_PROXY`
+selection rules on each redirect. The 45-second per-asset deadline includes
+redirects and the response body. The 64 KiB manifest and 32 MiB library caps
+apply to the decoded bytes. Release requests require HTTPS and reject redirect
+URLs containing user information.
 
 ## Serve a standalone UI build locally
 

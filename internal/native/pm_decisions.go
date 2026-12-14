@@ -1,5 +1,12 @@
 package native
 
+// ResolveVersion carries a validated, eligible version and its input index.
+type ResolveVersion struct {
+	Index               int
+	Major, Minor, Patch uint64
+	Prerelease          string
+}
+
 // ResolveEdgeAction describes how a newly discovered dependency changes the queue.
 type ResolveEdgeAction byte
 

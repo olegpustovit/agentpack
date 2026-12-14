@@ -149,6 +149,29 @@ fn digest_sorts_raw_paths_across_threads() {
     });
 }
 
+#[test]
+fn digest_keeps_deep_tree_order_and_paths() {
+    let root = Temp::new();
+    let relative = format!("{}main", "d/".repeat(35));
+    let file = root.0.join(&relative);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, b"deep").unwrap();
+    fs::write(root.0.join("z-last"), b"last").unwrap();
+    let expected = tree_files_digest(&[
+        TreeFile {
+            path: relative.as_bytes(),
+            data: b"deep",
+            executable: false,
+        },
+        TreeFile {
+            path: b"z-last",
+            data: b"last",
+            executable: false,
+        },
+    ]);
+    assert_eq!(Handle::new().digest(&root.0), expected);
+}
+
 const LOCK: &str = "lockfile_version = 3\n\
 [[packages]]\n\
 kind = 'plugin'\n\

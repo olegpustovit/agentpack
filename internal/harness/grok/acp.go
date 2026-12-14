@@ -65,12 +65,24 @@ func refuseOtherMCP(_ string, rawInput any) bool {
 
 // withCodeModeProfile adds codeModeProfile to the requests that pick a session's agent.
 func withCodeModeProfile(line []byte) []byte {
+	return rewriteClientFrame(line, nativePlan)
+}
+
+func rewriteClientFrame(line []byte, plan func(uint32, ...string) []string) []byte {
+	if result := plan(7, string(line)); len(result) == 1 {
+		switch {
+		case result[0] == "unchanged":
+			return line
+		case strings.HasPrefix(result[0], "{"):
+			return []byte(result[0])
+		}
+	}
 	var envelope map[string]any
 	if json.Unmarshal(line, &envelope) != nil {
 		return line
 	}
 	method, _ := envelope["method"].(string)
-	if result := nativePlan(5, method); len(result) == 1 {
+	if result := plan(5, method); len(result) == 1 {
 		if result[0] != "profile" {
 			return line
 		}
@@ -141,6 +153,20 @@ func grokACPCredentialsAvailable(home string) (bool, error) {
 }
 
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
+	return adaptAgentFrame(line, nativePlan)
+}
+
+func adaptAgentFrame(line []byte, plan func(uint32, ...string) []string) base.AgentAdaptResult {
+	if result := plan(6, string(line)); len(result) == 1 {
+		switch {
+		case result[0] == "unchanged":
+			return base.AgentAdaptResult{}
+		case result[0] == "drop":
+			return base.AgentAdaptResult{Forward: []byte{}}
+		case strings.HasPrefix(result[0], "{"):
+			return base.AgentAdaptResult{Forward: []byte(result[0])}
+		}
+	}
 	var envelope map[string]any
 	if err := json.Unmarshal(line, &envelope); err != nil {
 		return base.AgentAdaptResult{}
@@ -150,7 +176,7 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 		return base.AgentAdaptResult{}
 	}
 	decision := ""
-	if result := nativePlan(4, method); len(result) == 1 {
+	if result := plan(4, method); len(result) == 1 {
 		decision = result[0]
 	} else if !isGrokAuthenticate(method) && isGrokExtensionMethod(method) {
 		decision = "drop"

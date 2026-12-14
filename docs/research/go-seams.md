@@ -122,3 +122,28 @@ of pack materialization and Library conflict cleanup after replication. Mesh
 owns peer enrollment and membership policy. MCP owns the server input shared
 by catalog entries, CLI configuration, and project routes. The gateway route
 table applies the existing HTTP access policy.
+
+## Phase 4 Grok harness
+
+The optional Grok library builds the launch and device-login commands and
+adapts complete ACP frames in both directions. Go runs the processes, resolves
+machine-local paths, and retains the credential filesystem lifecycle. ABI
+major 1 and operations 1–5 remain compatible. Older libraries, unsupported
+inputs, and AGENTPACK_IMPL_HARNESS_GROK=go use the Go implementation.
+
+Linux amd64 ran the live-load fixtures for all seven harness libraries and
+Grok's release-library and forced-Go smoke tests. The Grok release library
+linked for Linux amd64 and arm64. The Go test binaries cross-built for macOS
+arm64 and Windows amd64. Rust checks passed for macOS arm64 and Windows GNU
+amd64. Those cross-target checks did not run the foreign binaries.
+
+Five alternating Linux amd64 startup samples used the benchmark command above
+with separately built test binaries and 20 iterations per sample. Medians in
+milliseconds follow. The comparison is a1736fa2 through 70c11a3c.
+
+| Benchmark | Base | Branch |
+| --- | ---: | ---: |
+| Home materialization | 0.424 | 0.432 |
+| Codex cold setup | 17.214 | 17.807 |
+| Codex warm setup | 0.162 | 0.163 |
+| Codex warm setup with packages | 7.426 | 7.194 |

@@ -17,6 +17,7 @@
 //! Capability bit 7 adds ordered migration policy scripts (op 34) on the current transaction.
 //! Capability bit 8 adds archive journal apply (op 35).
 //! Capability bit 9 adds deferred replay completion (op 36).
+//! Capability bit 10 adds conversation event apply (op 37).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -176,7 +177,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b11_1111_1111;
+    (*out).caps = 0b111_1111_1111;
     ERR_OK
 }
 
@@ -205,7 +206,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=36) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=37) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -247,6 +248,9 @@ pub unsafe extern "C" fn ap_db_call(
             archive_journal(db, mode, &input[1..], &mut result)
         }
         (36, Some([])) if !db.is_null() => replication::complete_replay(db, &input[1..]),
+        (37, Some(decision)) if !db.is_null() => {
+            replication::apply_event(db, decision, &input[1..], &mut result)
+        }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())

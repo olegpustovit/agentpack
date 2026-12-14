@@ -108,15 +108,14 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	lastOp := pmOpStageClassify
-	if runtime.GOOS == "linux" {
-		lastOp = pmOpStageSnapshot
+	caps := uint64(1<<pmOpResolveCandidate) - 1
+	if runtime.GOOS != "linux" {
+		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
-	wantCaps := uint64((1 << lastOp) - 1)
 	if runtime.GOOS == "windows" {
-		wantCaps |= pmWindowsExecutableStream
+		caps |= pmWindowsExecutableStream
 	}
-	if pm.info.minor != pmOpStageSnapshot-pmOpVerify || pm.info.caps != wantCaps {
+	if pm.info.minor != pmOpResolveCandidate-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -265,6 +264,24 @@ content_hash = "` + emptyTree + `"
 		t.Fatal("libap_pm accepted a changed commit with the old cache key")
 	}
 
+	t.Run("candidate selection", func(t *testing.T) {
+		versions := []ResolveVersion{
+			{Index: 5, Major: 2, Prerelease: "rc.2"},
+			{Index: 8, Major: 2, Prerelease: "rc.10"},
+			{Index: 9, Major: 1},
+		}
+		if index, ok := ResolveCandidate(len(versions), slices.Values(versions)); !ok || index != 8 {
+			t.Fatalf("candidate = %d, %t", index, ok)
+		}
+		if index, ok := ResolveCandidate(0, slices.Values([]ResolveVersion{})); !ok || index != -1 {
+			t.Fatalf("empty candidate set = %d, %t", index, ok)
+		}
+		versions[0].Prerelease = versions[1].Prerelease
+		if _, ok := ResolveCandidate(len(versions), slices.Values(versions)); ok {
+			t.Fatal("tied maximum should use Go selection")
+		}
+	})
+
 	call := pm.call
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
@@ -296,6 +313,11 @@ content_hash = "` + emptyTree + `"
 			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
 		}
 		checkOptionalPMFallback(t, root)
+		if _, ok := ResolveCandidate(0, func(func(ResolveVersion) bool) {
+			t.Fatal("visited candidates without a capability bit")
+		}); ok {
+			t.Fatal("candidate selection was accepted without a capability bit")
+		}
 	})
 	t.Run("forced Go", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_PM", "go")

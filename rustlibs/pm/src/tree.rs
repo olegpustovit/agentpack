@@ -7,6 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "tree_linux.rs"]
+mod linux;
+
 pub(crate) const PREFIX: &[u8; 15] = b"sha256-tree-v2:";
 pub type Digest = [u8; PREFIX.len() + 64];
 
@@ -43,10 +50,13 @@ pub(crate) fn with_scratch<T>(
         .try_with(|scratch| {
             let mut scratch = scratch.try_borrow_mut().map_err(io::Error::other)?;
             let result = run(&mut scratch);
-            scratch.records.clear();
-            scratch.paths.clear();
+            scratch.reset_listing();
             const RETAIN_BYTES: usize = 128 * 1024;
-            if scratch.records.capacity() > RETAIN_BYTES / std::mem::size_of::<Record>() {
+            let mut retained = scratch.records.capacity() * std::mem::size_of::<Record>();
+            for record in &scratch.records {
+                retained += record.path.capacity();
+            }
+            if retained > RETAIN_BYTES {
                 scratch.records = Vec::new();
             }
             if scratch.paths.capacity() > RETAIN_BYTES {
@@ -60,10 +70,22 @@ pub(crate) fn with_scratch<T>(
 #[derive(Default)]
 pub(crate) struct TreeScratch {
     records: Vec<Record>,
+    active: usize,
     paths: Vec<u8>,
     read: Vec<u8>,
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    walker: linux::WalkScratch,
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    open_path: PathBuf,
 }
 
+#[derive(Default)]
 struct Record {
     relative: Range<usize>,
     path: PathBuf,
@@ -72,31 +94,89 @@ struct Record {
 }
 
 impl TreeScratch {
+    fn reset_listing(&mut self) {
+        for record in &mut self.records[..self.active] {
+            record.path.clear();
+        }
+        self.active = 0;
+        self.paths.clear();
+    }
+
+    fn record(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        name: Option<&std::ffi::OsStr>,
+        kind: u8,
+        len: u64,
+    ) {
+        if self.active == self.records.len() {
+            self.records.push(Record::default());
+        }
+        let record = &mut self.records[self.active];
+        self.active += 1;
+        let start = self.paths.len();
+        if let Some(name) = name {
+            record.path.push(path);
+            record.path.push(name);
+            append_relative(&mut self.paths, root, &record.path);
+        } else {
+            append_relative(&mut self.paths, root, path);
+        }
+        record.relative = start..self.paths.len();
+        record.kind = kind;
+        record.len = len;
+    }
+
+    fn sort_records(&mut self) {
+        self.records[..self.active].sort_unstable_by(|a, b| {
+            self.paths[a.relative.clone()].cmp(&self.paths[b.relative.clone()])
+        });
+    }
+
     fn list(&mut self, root: &Path) -> io::Result<()> {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        walk(root, &mut |path, meta, kind| {
-            let start = self.paths.len();
-            append_relative(&mut self.paths, root, &path);
-            self.records.push(Record {
-                relative: start..self.paths.len(),
-                path,
-                kind,
-                len: meta.len(),
-            });
+        walk(root, &mut |dir, entry, meta, kind| {
+            self.record(root, dir, Some(&entry.file_name()), kind, meta.len());
             Ok(())
         })?;
-        self.records.sort_unstable_by(|a, b| {
-            self.paths[a.relative.clone()].cmp(&self.paths[b.relative.clone()])
-        });
+        self.sort_records();
         Ok(())
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn list_digest(&mut self, root: &Path) -> io::Result<()> {
+        if !fs::symlink_metadata(root)?.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut walker = std::mem::take(&mut self.walker);
+        let outcome = walker.walk(root, |path, meta| {
+            self.record(root, path, None, metadata_kind(&meta)?, meta.len());
+            Ok(())
+        });
+        self.walker = walker;
+        match outcome {
+            Ok(()) => {
+                self.sort_records();
+                Ok(())
+            }
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                self.reset_listing();
+                self.list(root)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub fn stage_files(&mut self, root: &Path) -> io::Result<Vec<u8>> {
         self.list(root)?;
         let mut files = Vec::new();
-        for record in &self.records {
+        for record in &self.records[..self.active] {
             if record.kind == b'l' {
                 return Err(io::ErrorKind::Unsupported.into());
             }
@@ -107,18 +187,62 @@ impl TreeScratch {
     }
 
     pub fn digest(&mut self, root: &Path) -> io::Result<Digest> {
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.list_digest(root)?;
+        #[cfg(not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
         self.list(root)?;
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
-        for record in &self.records {
+        for record in &self.records[..self.active] {
             let relative = &self.paths[record.relative.clone()];
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let path = if record.path.as_os_str().is_empty() {
+                use std::os::unix::ffi::OsStrExt;
+                self.open_path.clear();
+                self.open_path.push(root);
+                self.open_path.push(std::ffi::OsStr::from_bytes(relative));
+                &self.open_path
+            } else {
+                &record.path
+            };
             if record.kind == b'l' {
+                #[cfg(all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                let target = linux::link_target(path, &mut self.read)?;
+                #[cfg(not(all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
                 let target = fs::read_link(&record.path)?;
+                #[cfg(not(all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
                 let target = target.as_os_str().as_encoded_bytes();
                 header(&mut hash, b'l', relative, target.len() as u64);
                 hash.update(target);
                 continue;
             }
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let mut file = linux::open_regular(path)?;
+            #[cfg(not(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
             let mut file = fs::File::open(&record.path)?;
             header(&mut hash, record.kind, relative, record.len);
             let mut remaining = record.len;
@@ -138,35 +262,42 @@ impl TreeScratch {
 
 fn walk(
     dir: &Path,
-    visit: &mut impl FnMut(PathBuf, fs::Metadata, u8) -> io::Result<()>,
+    visit: &mut impl FnMut(&Path, fs::DirEntry, fs::Metadata, u8) -> io::Result<()>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
-        let path = entry.path();
         if meta.is_dir() {
-            walk(&path, visit)?;
+            walk(&entry.path(), visit)?;
             continue;
         }
-        let kind = if meta.file_type().is_symlink() {
-            b'l'
-        } else if meta.is_file() {
-            #[cfg(unix)]
-            let executable = {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o111 != 0
-            };
-            #[cfg(windows)]
-            let executable = windows_executable(&path)?;
-            #[cfg(not(any(unix, windows)))]
-            let executable = false;
-            file_kind(executable)
+        let kind = metadata_kind(&meta)?;
+        #[cfg(windows)]
+        let kind = if kind == b'f' && windows_executable(&entry.path())? {
+            b'x'
         } else {
-            return Err(io::ErrorKind::InvalidData.into());
+            kind
         };
-        visit(path, meta, kind)?;
+        visit(dir, entry, meta, kind)?;
     }
     Ok(())
+}
+
+fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
+    if meta.file_type().is_symlink() {
+        return Ok(b'l');
+    }
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    Ok(file_kind(executable))
 }
 
 #[cfg(windows)]
@@ -210,12 +341,12 @@ pub(crate) fn stage_snapshot(root: &Path) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut records = Vec::new();
-    walk(root, &mut |path, meta, _| {
+    walk(root, &mut |_, entry, meta, _| {
         if !meta.is_file() {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let mut relative = Vec::new();
-        append_relative(&mut relative, root, &path);
+        append_relative(&mut relative, root, &entry.path());
         records.push((relative, meta));
         Ok(())
     })?;

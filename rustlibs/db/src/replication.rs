@@ -44,8 +44,9 @@ pub(crate) fn statement(op: u32) -> Option<&'static str> {
 }
 
 use super::{
-    buf_bytes, run, sqlite3_column_int64, sqlite3_get_autocommit, sqlite3_prepare_v2, sqlite3_step,
-    sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW,
+    bind, buf_bytes, run, sqlite3_column_int64, sqlite3_get_autocommit, sqlite3_prepare_v2,
+    sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_DONE, SQLITE_INTEGER, SQLITE_NULL,
+    SQLITE_ROW,
 };
 use std::ptr::null_mut;
 
@@ -99,6 +100,10 @@ pub(crate) unsafe fn complete_replay(db: *mut Db, args: &[ApBuf]) -> Result<(), 
 
 unsafe fn next_replay_version(db: *mut Db) -> Result<i64, Vec<u8>> {
     let sql = statement(29).unwrap();
+    query_integer(db, sql.as_bytes(), &[])
+}
+
+unsafe fn query_integer(db: *mut Db, sql: &[u8], args: &[ApBuf]) -> Result<i64, Vec<u8>> {
     let mut stmt = null_mut();
     if sqlite3_prepare_v2(
         db,
@@ -111,9 +116,12 @@ unsafe fn next_replay_version(db: *mut Db) -> Result<i64, Vec<u8>> {
         return Err(sqlite_error(db));
     }
     let stmt = Statement(stmt);
+    for (i, arg) in args.iter().enumerate() {
+        bind(db, stmt.0, i as i32 + 1, arg, false)?;
+    }
     match sqlite3_step(stmt.0) {
         SQLITE_ROW => (),
-        SQLITE_DONE => return Err(b"missing replay sequence".to_vec()),
+        SQLITE_DONE => return Err(b"missing replication query result".to_vec()),
         _ => return Err(sqlite_error(db)),
     }
     let version = sqlite3_column_int64(stmt.0, 0);
@@ -121,4 +129,30 @@ unsafe fn next_replay_version(db: *mut Db) -> Result<i64, Vec<u8>> {
         return Err(sqlite_error(db));
     }
     Ok(version)
+}
+
+pub(crate) unsafe fn apply_event(
+    db: *mut Db,
+    decision: &[u8],
+    input: &[ApBuf],
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"event apply requires a transaction".to_vec());
+    }
+    if !matches!(input.len(), 15 | 16) {
+        return Err(b"invalid event apply arguments".to_vec());
+    }
+    let body = buf_bytes(&input[0]).ok_or_else(|| b"missing event mutation SQL".to_vec())?;
+    let clock = buf_bytes(&input[1]).ok_or_else(|| b"missing event clock SQL".to_vec())?;
+    let (decision_args, writes) = input[2..].split_at(5);
+    let (body_args, clock_args) = writes.split_at(writes.len() - 6);
+    let accepted = query_integer(db, decision, decision_args)? != 0;
+    if accepted {
+        run(db, body, body_args, None)?;
+        run(db, clock, clock_args, None)?;
+    }
+    result.reserve_exact(1);
+    result.push(accepted as u8);
+    Ok(())
 }

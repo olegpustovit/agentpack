@@ -69,6 +69,7 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 		answer := PeerHello{Node: Node{ID: peer.ID, Schema: schema}, VaultSecrets: &VaultReaderCapability{SecretCapability: local, ReaderRevision: VaultReaderRevision}}
 		switch peer.ID {
 		case "ready":
+			answer.VaultSecrets.AuthorityPin = "fake-pin"
 		case "legacy":
 			answer.VaultSecrets = nil
 		case "mcp-only":
@@ -88,7 +89,11 @@ func TestVaultReadinessProbesOnlyAllowedEnrolledPeers(t *testing.T) {
 	}
 	config := SharingConfig{Enabled: true}
 	enrolled := []string{"ready", "legacy", "mcp-only", "unguarded", "offline", "wrong-key", "wrong-schema", "wrong-id", "disallowed", "non-tailnet", "absent"}
-	verified, err := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe)
+	verified, err := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe, "")
+	bound, errBound := probeVaultReaders(t.Context(), status, config, enrolled, schema, probe, "fake-pin")
+	if errBound != nil || len(bound) != 1 || bound["ready"] != local {
+		t.Fatalf("authority probe accepted an unbound reader: %v", errBound)
+	}
 	if err != nil || len(verified) != 2 || verified["ready"] != local || verified["wrong-key"] != wrong {
 		t.Fatalf("unexpected verified peer set: %v", err)
 	}

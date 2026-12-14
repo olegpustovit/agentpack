@@ -43,3 +43,15 @@ func retryAtomicRename(rename func() error) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func replaceAtomic(source, target string) error {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		err := os.Rename(source, target)
+		// Concurrent replacements or open readers can briefly deny a rename.
+		if !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

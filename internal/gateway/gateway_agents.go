@@ -150,6 +150,10 @@ func (g *Gateway) registerAgents(mux routeRegistrar) {
 		if event != nil {
 			event.Set("harness", name)
 		}
+		if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
+			fail(w, r, err)
+			return
+		}
 		flow, err := agent.Login.Login(input.Method)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

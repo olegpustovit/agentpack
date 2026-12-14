@@ -1,11 +1,13 @@
 package grok
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/artifacts"
@@ -38,14 +40,33 @@ func nativeUserRoots(home string) []string {
 
 var nativePlan = base.NativePlanFor(base.Grok)
 
-func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
-	flags := nativePlan(1)
+type commandPlan struct {
+	Argv []string `json:"argv"`
+	Env  []string `json:"env"`
+}
+
+func readCommandPlan(result []string) (commandPlan, bool) {
+	var plan commandPlan
+	if len(result) != 1 || json.Unmarshal([]byte(result[0]), &plan) != nil {
+		return plan, false
+	}
+	return plan, len(plan.Argv) > 0 && len(plan.Env) > 0
+}
+
+func launchCommandPlan(ctx base.LaunchContext, home string, plan func(uint32, ...string) []string) commandPlan {
+	workspace := ctx.WorkspaceRoot
+	if workspace == "" && !base.HasFlagValue(ctx.Arguments, "--cwd") {
+		workspace = base.WorkspaceRoot(ctx.ProjectRoot)
+	}
+	if command, ok := readCommandPlan(plan(8, append([]string{home, workspace, strconv.FormatBool(ctx.Yolo)}, ctx.Arguments...)...)); ok {
+		return command
+	}
+	flags := plan(1)
 	if len(flags) != 2 {
 		flags = []string{"--cwd", "--always-approve"}
 	}
 	arguments := append([]string(nil), ctx.Arguments...)
 	if !base.HasFlagValue(arguments, flags[0]) {
-		workspace := ctx.WorkspaceRoot
 		if workspace == "" {
 			workspace = base.WorkspaceRoot(ctx.ProjectRoot)
 		}
@@ -54,6 +75,10 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if ctx.Yolo {
 		arguments = base.PrependOnce(arguments, flags[1])
 	}
+	return commandPlan{Argv: arguments, Env: []string{"GROK_HOME=" + home}}
+}
+
+func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	binary, err := base.Grok.Resolve()
 	if err != nil {
 		return nil, nil, err
@@ -65,8 +90,9 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if err := loadSharedCredentials(home); err != nil {
 		return nil, nil, err
 	}
-	command := exec.Command(binary, arguments...)
-	command.Env = append(os.Environ(), "GROK_HOME="+home)
+	plan := launchCommandPlan(ctx, home, nativePlan)
+	command := exec.Command(binary, plan.Argv...)
+	command.Env = append(os.Environ(), plan.Env...)
 	return command, func() error { return persistCredentials(home) }, nil
 }
 func stagedRoot(ctx base.StageContext) (string, error) {

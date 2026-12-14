@@ -6,6 +6,7 @@ fn main() -> ExitCode {
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
         [command, root] if command == "verify-installed" => {
             libraries::verify_installed(Some(Path::new(root)))
@@ -30,7 +31,7 @@ fn main() -> ExitCode {
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
                 .into(),
         ),
     };
@@ -40,7 +41,7 @@ fn main() -> ExitCode {
             eprintln!("ap-host: {error}");
             if args
                 .first()
-                .is_some_and(|command| command == "state-cutover-status")
+                .is_some_and(|command| command == "state-cutover-status" || command == "lib")
             {
                 ExitCode::from(2)
             } else {

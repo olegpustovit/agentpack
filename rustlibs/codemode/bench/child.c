@@ -2,12 +2,48 @@
 #include "quickjs.h"
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 
 #define MIB (1024UL * 1024)
+
+#if defined(__x86_64__)
+#define CELL_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define CELL_ARCH AUDIT_ARCH_AARCH64
+#else
+#error Unsupported benchmark architecture
+#endif
+
+#define ALLOW(name) \
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 1), \
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+
+static void confine(void) {
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CELL_ARCH, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        ALLOW(read), ALLOW(write), ALLOW(exit), ALLOW(exit_group), ALLOW(rt_sigreturn),
+        ALLOW(brk), ALLOW(mmap), ALLOW(munmap), ALLOW(mremap), ALLOW(madvise),
+        ALLOW(clock_gettime), ALLOW(getrandom),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+    };
+    struct sock_fprog program = {sizeof(filter) / sizeof(filter[0]), filter};
+    assert(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0);
+    assert(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0);
+}
 
 static JSValue finish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
@@ -29,16 +65,6 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const struct rlimit limit = {96 * MIB, 96 * MIB};
     assert(setrlimit(RLIMIT_AS, &limit) == 0);
-    char request[16];
-    assert(fgets(request, sizeof(request), stdin));
-    if (strcmp(request, "limit\n") == 0) {
-        errno = 0;
-        void *block = malloc(128 * MIB);
-        assert(!block && errno == ENOMEM);
-        puts("ENOMEM");
-        return 0;
-    }
-    assert(strcmp(request, "return\n") == 0);
 
     char source[16384];
     FILE *prelude = fopen(argv[1], "rb");
@@ -53,6 +79,45 @@ int main(int argc, char **argv) {
     JS_SetMemoryLimit(runtime, 64 * MIB);
     JSContext *ctx = JS_NewContext(runtime);
     assert(ctx);
+
+    assert(setvbuf(stdin, NULL, _IONBF, 0) == 0);
+    assert(setvbuf(stdout, NULL, _IONBF, 0) == 0);
+    confine();
+    char request[16];
+    assert(fgets(request, sizeof(request), stdin));
+    if (strcmp(request, "limit\n") == 0) {
+        errno = 0;
+        void *block = malloc(128 * MIB);
+        assert(!block && errno == ENOMEM);
+        puts("ENOMEM");
+        return 0;
+    }
+    if (strcmp(request, "confine\n") == 0) {
+        assert(open(argv[1], O_RDONLY | O_CLOEXEC) == -1 && errno == EPERM);
+        assert(socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EPERM);
+        puts("EPERM");
+        return 0;
+    }
+    if (strcmp(request, "heap\n") == 0) {
+        JSValue result = eval(ctx, "new Uint8Array(60 * 1024 * 1024).byteLength === 60 * 1024 * 1024");
+        assert(JS_ToBool(ctx, result) == 1);
+        JS_FreeValue(ctx, result);
+        const char over[] = "const a = new Uint8Array(33 * 1024 * 1024);"
+                            "const b = new Uint8Array(33 * 1024 * 1024); a.byteLength + b.byteLength";
+        result = JS_Eval(ctx, over, sizeof(over) - 1, "<heap fixture>", JS_EVAL_TYPE_GLOBAL);
+        assert(JS_IsException(result));
+        JSValue exception = JS_GetException(ctx);
+        const char *message = JS_ToCString(ctx, exception);
+        assert(message && strstr(message, "out of memory"));
+        JS_FreeCString(ctx, message);
+        JS_FreeValue(ctx, exception);
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(runtime);
+        puts("heap capped");
+        return 0;
+    }
+    assert(strcmp(request, "return\n") == 0);
+
     JSValue global = JS_GetGlobalObject(ctx);
     assert(JS_SetPropertyStr(ctx, global, "__cell_finish", JS_NewCFunction(ctx, finish, "finish", 2)) == 1);
     JS_FreeValue(ctx, global);

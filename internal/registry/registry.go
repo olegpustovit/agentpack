@@ -10,11 +10,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/vaultfence"
 )
 
 const (
@@ -34,9 +36,10 @@ var ErrNotFound = errors.New("registry item not found")
 var ErrPreviewChanged = errors.New("the project changed. Review the change again")
 
 type Store struct {
-	root    string
-	sql     *state.Store
-	ownsSQL bool
+	root           string
+	sql            *state.Store
+	ownsSQL        bool
+	vaultAuthority atomic.Pointer[vaultfence.Client]
 	// memo holds one validated object per kind and digest, stamped with its conflict position.
 	memo       sync.Map
 	stamps     stampCache

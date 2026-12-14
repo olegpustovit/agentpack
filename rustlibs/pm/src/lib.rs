@@ -11,8 +11,9 @@ pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_LINK,
-    OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
-    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_RESOLVE_CANDIDATE,
+    OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES,
+    OP_PM_STAGE_SNAPSHOT,
 };
 use std::{ffi::c_void, path::Path, ptr, slice};
 
@@ -21,20 +22,19 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SNAPSHOT - OP_PM_CACHE_VERIFY) as u16;
-// Windows executable metadata support for the existing digest/verify operations.
+const PM_ABI_MINOR: u16 = (OP_PM_RESOLVE_CANDIDATE - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
-const PM_CAPS: u64 =
-    ((1 << if cfg!(target_os = "linux") {
-        OP_PM_STAGE_SNAPSHOT
+const PM_CAPS: u64 = (((1 << OP_PM_RESOLVE_CANDIDATE) - 1)
+    & !(if cfg!(target_os = "linux") {
+        0
     } else {
-        OP_PM_STAGE_CLASSIFY
-    }) - 1)
-        | if cfg!(windows) {
-            PM_WINDOWS_EXECUTABLE_STREAM
-        } else {
-            0
-        };
+        1 << (OP_PM_STAGE_SNAPSHOT - 1)
+    }))
+    | if cfg!(windows) {
+        PM_WINDOWS_EXECUTABLE_STREAM
+    } else {
+        0
+    };
 
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
@@ -56,6 +56,9 @@ pub unsafe extern "C" fn ap_pm_abi(out: *mut AbiInfo) -> i32 {
     ERR_OK
 }
 
+// PM calls keep scratch in the thread and return independently owned buffers.
+static HANDLE: u8 = 0;
+
 /// # Safety
 /// out must be null or writable for one handle pointer.
 #[no_mangle]
@@ -63,10 +66,7 @@ pub unsafe extern "C" fn ap_pm_open(out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    let h = Box::new(0u8);
-    unsafe {
-        out.write(Box::into_raw(h).cast());
-    }
+    unsafe { out.write(ptr::from_ref(&HANDLE).cast_mut().cast()) };
     ERR_OK
 }
 
@@ -83,13 +83,17 @@ pub unsafe extern "C" fn ap_pm_call(
     nout: usize,
 ) -> i32 {
     let (need_in, need_out) = match op {
-        OP_PM_DIGEST | OP_PM_STAGE_FILES | OP_PM_RESOLVE_WAVE | OP_PM_STAGE_SNAPSHOT => (1, 1),
+        OP_PM_DIGEST
+        | OP_PM_STAGE_FILES
+        | OP_PM_RESOLVE_WAVE
+        | OP_PM_STAGE_SNAPSHOT
+        | OP_PM_RESOLVE_CANDIDATE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_RESOLVE_EDGE | OP_PM_ARCHIVE_ENTRY | OP_PM_STAGE_CLASSIFY => (2, 1),
         _ => return ERR_UNSUPPORTED,
     };
-    if h.is_null()
+    if !ptr::eq(h.cast_const(), ptr::from_ref(&HANDLE).cast())
         || nin != need_in
         || nout != need_out
         || inn.is_null()
@@ -124,6 +128,16 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_OK
         } else {
             ERR_CACHE_MISMATCH
+        };
+    }
+    if op == OP_PM_RESOLVE_CANDIDATE {
+        return match resolve::candidate(first) {
+            Ok(Some(index)) => {
+                unsafe { write_output(out, Box::new(index.to_le_bytes())) };
+                ERR_OK
+            }
+            Ok(None) => ERR_UNSUPPORTED,
+            Err(()) => ERR_FAILED,
         };
     }
     if op == OP_PM_RESOLVE_EDGE {
@@ -256,11 +270,7 @@ pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
 /// # Safety
 /// h must be null or an open handle with no concurrent or future callers.
 #[no_mangle]
-pub unsafe extern "C" fn ap_pm_close(h: *mut c_void) {
-    if !h.is_null() {
-        drop(unsafe { Box::from_raw(h.cast::<u8>()) });
-    }
-}
+pub unsafe extern "C" fn ap_pm_close(_h: *mut c_void) {}
 
 #[no_mangle]
 pub extern "C" fn ap_pm_alloc_count() -> u64 {

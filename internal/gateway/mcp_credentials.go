@@ -440,6 +440,13 @@ func (g *Gateway) refreshMCPToken(ctx context.Context, id string, failedGenerati
 	// Rotation can invalidate the saved refresh token before the DB writes.
 	// Hold the same fence from before the provider call through the commit.
 	ctx = context.WithoutCancel(ctx)
+	authority, err := g.vaultAuthority(ctx)
+	if err != nil {
+		return credential, err
+	}
+	if authority != nil {
+		return g.rotateMCPWithAuthority(ctx, authority, credential)
+	}
 	if !credential.sealed {
 		return g.rotateMCPToken(ctx, credential, nil)
 	}
@@ -467,12 +474,7 @@ func (g *Gateway) rotateMCPToken(ctx context.Context, credential mcpCredential, 
 	if token == nil || token.RefreshToken == "" {
 		return g.markNeedsLogin(ctx, credential, seal)
 	}
-	config := oauth2.Config{ClientID: credential.Client.ClientID, ClientSecret: credential.Client.ClientSecret, Scopes: credential.Client.Scopes, RedirectURL: credential.Client.RedirectURL,
-		Endpoint: oauth2.Endpoint{AuthURL: credential.Client.AuthURL, TokenURL: credential.Client.TokenURL, AuthStyle: oauth2.AuthStyle(credential.Client.AuthStyle)}}
-	refreshCtx, cancel := context.WithTimeout(context.WithValue(ctx, oauth2.HTTPClient, mcpOutboundClient()), 30*time.Second)
-	defer cancel()
-	// shortcut: the refresh omits RFC 8707 resource; add it if a server requires it on refresh.
-	refreshed, err := config.TokenSource(refreshCtx, &oauth2.Token{RefreshToken: token.RefreshToken, Expiry: time.Unix(1, 0)}).Token()
+	refreshed, err := requestMCPRotation(ctx, credential)
 	if err != nil {
 		var retrieve *oauth2.RetrieveError
 		if !errors.As(err, &retrieve) || retrieve.Response == nil || retrieve.Response.StatusCode >= 500 {
@@ -481,16 +483,8 @@ func (g *Gateway) rotateMCPToken(ctx context.Context, credential mcpCredential, 
 		}
 		return g.markNeedsLogin(ctx, credential, seal)
 	}
-	nextState := credential.State
-	nextState.Generation++
-	nextState.Status = mcpStatusConnected
-	next := mcpToken{AccessToken: refreshed.AccessToken, TokenType: refreshed.TokenType, RefreshToken: refreshed.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: refreshed.Expiry.UTC()}
-	if next.RefreshToken == "" {
-		next.RefreshToken = token.RefreshToken
-	}
-	nextState.Token = &next
-	// The machine that renews becomes the renewer, as with agent sign-ins.
-	if nextState.Renewer, err = g.store.NodeID(ctx); err != nil {
+	nextState, err := g.mcpRotatedState(ctx, credential, refreshed)
+	if err != nil {
 		return credential, err
 	}
 	if err := g.persistMCPState(ctx, id, nextState, seal); err != nil {
@@ -498,6 +492,30 @@ func (g *Gateway) rotateMCPToken(ctx context.Context, credential mcpCredential, 
 	}
 	// A login saved during the refresh outranks it.
 	return g.loadMCPCredential(ctx, id)
+}
+
+func requestMCPRotation(ctx context.Context, credential mcpCredential) (*oauth2.Token, error) {
+	config := oauth2.Config{ClientID: credential.Client.ClientID, ClientSecret: credential.Client.ClientSecret, Scopes: credential.Client.Scopes, RedirectURL: credential.Client.RedirectURL,
+		Endpoint: oauth2.Endpoint{AuthURL: credential.Client.AuthURL, TokenURL: credential.Client.TokenURL, AuthStyle: oauth2.AuthStyle(credential.Client.AuthStyle)}}
+	refreshCtx, cancel := context.WithTimeout(context.WithValue(ctx, oauth2.HTTPClient, mcpOutboundClient()), 30*time.Second)
+	defer cancel()
+	// shortcut: the refresh omits RFC 8707 resource; add it if a server requires it on refresh.
+	return config.TokenSource(refreshCtx, &oauth2.Token{RefreshToken: credential.State.Token.RefreshToken, Expiry: time.Unix(1, 0)}).Token()
+}
+
+func (g *Gateway) mcpRotatedState(ctx context.Context, credential mcpCredential, refreshed *oauth2.Token) (mcpCredentialState, error) {
+	nextState := credential.State
+	nextState.Generation++
+	nextState.Status = mcpStatusConnected
+	next := mcpToken{AccessToken: refreshed.AccessToken, TokenType: refreshed.TokenType, RefreshToken: refreshed.RefreshToken, IssuedAt: time.Now().UTC(), Expiry: refreshed.Expiry.UTC()}
+	if next.RefreshToken == "" {
+		next.RefreshToken = credential.State.Token.RefreshToken
+	}
+	nextState.Token = &next
+	// The machine that renews becomes the renewer, as with agent sign-ins.
+	renewer, err := g.store.NodeID(ctx)
+	nextState.Renewer = renewer
+	return nextState, err
 }
 
 func (g *Gateway) markNeedsLogin(ctx context.Context, credential mcpCredential, seal state.MCPSeal) (mcpCredential, error) {
@@ -944,6 +962,10 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	})
 	// After a machine leaves the mesh: revoke every OAuth login it may hold a copy of, so each needs a fresh sign-in.
 	mux.HandleFunc("POST /api/mcp/credentials/revoke-all", func(w http.ResponseWriter, r *http.Request) {
+		if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
+			credentialFailure(w, r, err)
+			return
+		}
 		_, account, ok := credentialAccount(r)
 		if !ok {
 			http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
@@ -975,6 +997,12 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 		credential, _, ok := g.ownedMCPCredential(w, r)
 		if !ok {
 			return
+		}
+		if credential.Kind == mcp.CredentialOAuth {
+			if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
+				credentialFailure(w, r, err)
+				return
+			}
 		}
 		if err := g.deleteMCPCredential(r.Context(), credential.ID); err != nil {
 			credentialFailure(w, r, err)

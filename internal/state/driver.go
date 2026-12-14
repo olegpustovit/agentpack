@@ -61,7 +61,7 @@ type dbLibrary struct {
 	sessionOwner                                                            func(uint32, int64, int64, int64) int32
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
-	archiveJournal, completeReplay                                          bool
+	archiveJournal, completeReplay, eventApply                              bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -129,6 +129,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.migrationPolicy = info.caps&128 != 0
 	lib.archiveJournal = info.caps&256 != 0
 	lib.completeReplay = info.caps&512 != 0
+	lib.eventApply = info.caps&1024 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -188,6 +189,7 @@ const (
 	dbMigrationPolicy     = 34
 	dbApplyArchiveJournal = 35
 	dbApplyCompleteReplay = 36
+	dbApplyEvent          = 37
 )
 
 type dbConnector struct {
@@ -399,6 +401,21 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		}
 		_, err = c.call(ctx, dbApplyCompleteReplay, input, false)
 		return dbResult{}, err
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyEvent && c.lib.eventApply {
+		input := make([][]byte, 0, 3+len(args))
+		input, err := dbParameters(append(input, []byte(eventApplyDecision), []byte(query), []byte(eventApplyClock)), args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := c.call(ctx, dbApplyEvent, input, true)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != 1 || data[0] > 1 {
+			return nil, errDBRows
+		}
+		return dbResult{changes: int64(data[0])}, nil
 	}
 	if len(args) != 0 {
 		return nil, sqldriver.ErrSkip

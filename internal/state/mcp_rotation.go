@@ -42,10 +42,16 @@ func (c Credentials) MCPRotation(ctx context.Context, id string) (MCPRotation, e
 // ReserveMCPRotation records the epoch supplied by the caller. A future
 // distributed authority must validate and hold that epoch around this API.
 func (c Credentials) ReserveMCPRotation(ctx context.Context, id string, generation, epoch int64) (MCPRotation, error) {
-	if id == "" || generation <= 0 || generation == math.MaxInt64 || epoch <= 0 {
+	return c.ReserveMCPRotationForOperation(ctx, id, generation, epoch, rand.Text())
+}
+
+// ReserveMCPRotationForOperation records the durable authority operation ID so
+// an unresolved dispatch can be matched on both sides after restart.
+func (c Credentials) ReserveMCPRotationForOperation(ctx context.Context, id string, generation, epoch int64, operation string) (MCPRotation, error) {
+	if id == "" || operation == "" || len(operation) > 256 || generation <= 0 || generation == math.MaxInt64 || epoch <= 0 {
 		return MCPRotation{}, errors.New("invalid MCP rotation reservation")
 	}
-	r := MCPRotation{CredentialID: id, OperationID: rand.Text(), Generation: generation, MembershipEpoch: epoch}
+	r := MCPRotation{CredentialID: id, OperationID: operation, Generation: generation, MembershipEpoch: epoch}
 	err := Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
 		_, cell, err := readMCPRotationCredential(ctx, tx, id)
 		if err != nil {
