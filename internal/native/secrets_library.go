@@ -95,6 +95,9 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		for i, input := range inputs {
 			buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
 		}
+		// Return the buffer to the same Rust thread-local scratch that supplied it.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		var out apBuf
 		status := call(handle, op, &buffers[0], uintptr(count), &out, 1)
 		runtime.KeepAlive(inputs)
