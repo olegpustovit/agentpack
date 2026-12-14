@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# < 1 || $# > 2 ]]; then
-    echo "usage: $0 LIBRARY_TAG [REPORT_DIRECTORY]" >&2
+if [[ $# < 1 || $# > 3 ]]; then
+    echo "usage: $0 LIBRARY_TAG [REPORT_DIRECTORY] [BUILT_PM_LIBRARY]" >&2
     exit 2
 fi
 selection=$(python3 scripts/release-native.py select "$1")
 library=$(awk -F= '$1 == "library" { print $2 }' <<< "$selection")
+if [[ $library == pm ]]; then
+    pm_library=${3:-}
+    if [[ ! -f $pm_library || ! -s $pm_library ]]; then
+        echo "PM qualification requires the built release library: ${pm_library:-missing path}" >&2
+        exit 1
+    fi
+    pm_library=$(cd "$(dirname "$pm_library")" && pwd)/$(basename "$pm_library")
+fi
 reports=${2:-.release-assets/qualification}
 mkdir -p "$reports"
 reports=$(cd "$reports" && pwd)
@@ -33,8 +41,18 @@ require_tests() {
 
 case "$library" in
     pm)
+        shasum -a 256 "$pm_library" | tee "$reports/pm-artifact.sha256"
         require_tests pm-abi ./internal/native TestPMCargoLibrary
         require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
+        export AGENTPACK_LIB_PM="$pm_library"
+        for dispatch in native fallback; do
+            export AGENTPACK_IMPL_PM=
+            if [[ $dispatch == fallback ]]; then
+                export AGENTPACK_IMPL_PM=go
+            fi
+            AGENTPACK_TEST_PM_STAGE_OVERLAY="$dispatch" require_tests "pm-overlay-$dispatch" ./internal/staging TestPackOverlayParity
+            AGENTPACK_TEST_PM_LOCK_PINS="$dispatch" require_tests "pm-lock-pins-$dispatch" ./internal/cache TestNativeLockPinsParity
+        done
         ;;
     db)
         ./scripts/check-db-backends.sh "$reports"

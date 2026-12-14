@@ -90,7 +90,7 @@ func TestReleaseRequiresPlatformGates(t *testing.T) {
 	for job, dependencies := range map[string][]string{
 		"codex-windows":        nil,
 		"native-build":         {"native-selection"},
-		"native-qualification": {"native-selection"},
+		"native-qualification": {"native-selection", "native-build"},
 		"native-pin":           {"native-build", "native-qualification"},
 		"goreleaser":           {"native-pin"},
 		"smoke":                {"goreleaser"},
@@ -225,6 +225,20 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 		return strings.Contains(s.Run, `qualify-release-lib.sh "$NATIVE_RELEASE_TAG"`)
 	}) {
 		t.Fatal("dispatch must exercise Go qualification on Linux and Intel macOS")
+	}
+	pmArtifactPath := ""
+	for _, s := range qualify.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.If == "needs.native-selection.outputs.library == 'pm'" &&
+			strings.Contains(s.With["name"], "'native-darwin-amd64' || 'native-linux-amd64'") {
+			pmArtifactPath = s.With["path"]
+		}
+		if strings.Contains(s.Run, "qualify-release-lib.sh") {
+			if pmArtifactPath == "" || !strings.Contains(s.Run, `"$PM_LIBRARY"`) ||
+				!strings.Contains(s.Env["PM_LIBRARY"], pmArtifactPath+"/libap_pm-darwin_amd64.dylib") ||
+				!strings.Contains(s.Env["PM_LIBRARY"], pmArtifactPath+"/libap_pm-linux_amd64.so") {
+				t.Fatal("PM parity must run against the release library downloaded for its runner")
+			}
+		}
 	}
 	if !slices.ContainsFunc(workflow.Jobs["native-build"].Steps, func(s step) bool {
 		return strings.Contains(s.Run, "build-release-lib.sh") &&

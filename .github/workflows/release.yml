@@ -203,7 +203,7 @@ jobs:
           if-no-files-found: error
 
   native-qualification:
-    needs: [native-selection]
+    needs: [native-selection, native-build]
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')) ||
       (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification')
@@ -217,16 +217,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Download the built PM for this runner
+        if: needs.native-selection.outputs.library == 'pm'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.runner == 'macos-26-intel' && 'native-darwin-amd64' || 'native-linux-amd64' }}
+          path: .release-assets/qualification-native
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
       - name: Compare native library and Go behavior
         shell: bash
+        env:
+          PM_LIBRARY: ${{ needs.native-selection.outputs.library == 'pm' && (matrix.runner == 'macos-26-intel' && '.release-assets/qualification-native/libap_pm-darwin_amd64.dylib' || '.release-assets/qualification-native/libap_pm-linux_amd64.so') || '' }}
         run: |
           mkdir -p .release-assets/qualification
           set -o pipefail
-          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification 2>&1 | tee .release-assets/qualification/run.log
+          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification "$PM_LIBRARY" 2>&1 | tee .release-assets/qualification/run.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

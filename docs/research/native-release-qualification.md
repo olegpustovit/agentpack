@@ -6,11 +6,17 @@ The library-tag job runs source parity against the tagged revision on Linux amd6
 
 Run from the checkout root with the repository's Go and Rust toolchains and jq. Use a fresh report directory for each run. The script's tag argument selects the suite. Check out the tag to test its source revision.
 
-    for library in pm db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
-      version=0.1.0
-      if [ "$library" = pm ]; then version=0.1.1; fi
+PM qualification takes the built release library and records its SHA-256. It
+requires overlay planning and lock pin validation to dispatch through that
+library and to match the forced-Go path. For example, on Linux amd64:
+
+    ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
+    ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \
+      .release-assets/native-input/libap_pm-linux_amd64.so
+
+    for library in db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
       report=$(echo "$library" | tr / _)
-      ./scripts/qualify-release-lib.sh "lib/$library/v$version" ".release-assets/reports/$report" || break
+      ./scripts/qualify-release-lib.sh "lib/$library/v0.1.0" ".release-assets/reports/$report" || break
     done
 
 With verified product downloads in `$dist`, use a scratch directory. The extraction and manifest checks can run on any host for all five targets. Run the ABI and UI smokes on a matching host. The last command adds glibc loader evidence on Linux amd64. It also accepts the absolute path to the executable from the installer.
