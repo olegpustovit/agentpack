@@ -26,32 +26,32 @@ can be compared during staging without exposing key bytes. The codec accepts
 one key at a time. Rotation requires retaining the old key for reads until all
 of its ciphertext has been replaced and older replication entries are gone.
 
-Encrypted writes require the Phase 2 typed storage operations and a read path
-on every enrolled peer, including the Go rollback build. Keep the existing
-legacy path active until these prerequisites are verified. Preserve credential
-revision conflict semantics and keep decryption at the credential-use boundary
-when wiring storage into gateway callers. This branch provides the codec and
-ABI interoperability checks, key-file loading and a peer preflight check.
-Key delivery, startup and peer wiring, credential CRUD and live mesh
-verification remain integration work.
+## MCP storage and peer integration
 
-## State and peer integration
+The gateway reads both legacy MCP rows and sealed MCP rows. A sealed row has
+an empty client column and a single state JSON cell containing seal_format,
+seal_revision, generation, public listing metadata, and the ciphertext. The
+ciphertext holds the OAuth client and full credential state, including client
+secrets, tokens, header values, and environment values. The renewed state cell
+replicates atomically with the existing generation conflict policy. Same-generation
+status updates advance seal_revision and authenticate it with the account and
+row ID. The metadata list needs no key and projects only names, status, expiry,
+issuer and the existing credential metadata and approvals from SQLite.
 
-- The typed store needs scoped get, conditional put, delete and metadata-only
-  list. A get returns the explicit payload format, opaque bytes, canonical table,
-  scope, row key and immutable seal revision. A conditional put takes the same
-  identity, explicit format, opaque bytes, clear conflict metadata and the
-  expected current row version. Make the payload, format and revision one
-  replication unit and return a conflict on a stale write so callers can reread
-  and reseal. Legacy rows keep their existing interpretation. Once a row uses
-  the sealed format, use Go to open or seal it during a native-library rollback.
-- Keep agent rev and sign-out, Git generation, and MCP generation available to
-  the DB for conflict resolution. Preserve the MCP same-generation status update
-  and use a separate seal revision if the conflict generation is unchanged.
-  Include MCP OAuth client secrets in the sealed material along with tokens,
-  headers and environment values. Leave names and other listing metadata clear.
-  Use a stable mesh-wide scope for shared agent sign-ins, which lack an account
-  column. Use the existing account ID for MCP and Git rows.
+Existing legacy rows continue to use their existing format, including on
+replacement. Only newly created credentials can start sealed. This avoids
+introducing a sealed row under a primary key with an older plaintext client
+field in the replication log. A sealed row cannot be updated through the
+legacy writer. The gateway's Go codec reads sealed rows without the native
+library. A pre-feature gateway cannot participate in sealed storage.
+
+The sealed writer and peer advertisement are inactive in production. Wire
+an explicit membership fence around the entire write transaction before
+allowing a sealed write. A refresh holds that same fence across the rotating
+OAuth request and the commit. A complete rollout still needs verified peer
+capabilities, independent key delivery, and live mesh qualification. Agent
+sign-ins and Git identities retain their legacy storage paths.
+
 - Add optional vault_secrets to the verified mesh-only /peer response alongside
   schema_version. Its fields are version (currently 1) and key_id (the lowercase
   hex envelope key ID). Omit it until storage and the key are usable. Preflight
