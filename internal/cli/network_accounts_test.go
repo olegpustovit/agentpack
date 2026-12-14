@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/obs"
+	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/vaultfence"
 )
 
 func TestGatewayAccountsOfflineListDisableAndReset(t *testing.T) {
@@ -196,5 +199,40 @@ func TestGatewayWhoamiBindsAnEnabledAccountOffline(t *testing.T) {
 	var email string
 	if err := store.Reader.QueryRow("SELECT account_email FROM local_node WHERE id=1").Scan(&email); err != nil || email != "member@example.com" {
 		t.Fatalf("binding: %q %v", email, err)
+	}
+}
+
+func TestGatewayJoinCannotBypassStagedVaultAuthority(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	store, err := state.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.BindNode(ctx, "local-node"); err != nil {
+		t.Fatal(err)
+	}
+	library, err := registry.NewWithStore(store, filepath.Join(home, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := vaultfence.NewClient("https://unused.invalid", "pin", "local-node", vaultfence.Reader{}, &tls.Config{}, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := library.StageMeshAuthority(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	runner := Runner{Stdin: strings.NewReader("trust\n"), Stdout: io.Discard, Stderr: io.Discard}
+	if code, err := runner.runGatewayJoin(ctx, home, []string{"source"}); code == 0 || !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("offline CLI bypassed authority: %d %v", code, err)
+	}
+	var pending string
+	if err := store.Reader.QueryRowContext(ctx, "SELECT join_peer FROM local_node WHERE id=1").Scan(&pending); err != nil || pending != "" {
+		t.Fatalf("denied join changed claim window: %q %v", pending, err)
+	}
+	if peer, err := library.Peer("source"); err != nil || peer.Node != "" {
+		t.Fatalf("denied join enrolled a peer: %+v %v", peer, err)
 	}
 }

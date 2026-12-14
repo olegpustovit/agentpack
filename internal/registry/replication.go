@@ -19,6 +19,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/vaultfence"
 )
 
 type Tombstone struct {
@@ -70,7 +71,7 @@ func (s *Store) EnrollMeshPeer(ctx context.Context, node string, mode MeshEnroll
 		return errors.New("invalid mesh enrollment mode")
 	}
 	automatic := mode == EnrollOnContact || mode == EnrollDiscoveredOwner
-	return state.Transaction(ctx, s.sql.DB, func(tx *sql.Tx) error {
+	return s.changeMesh(ctx, node, vaultfence.Membership, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO registry_peers(node_id,mesh,removed) VALUES (?,1,0)
  ON CONFLICT(node_id) DO UPDATE SET mesh=1,removed=0 WHERE NOT ? OR registry_peers.removed=0`, node, automatic)
 		if err != nil {
@@ -95,13 +96,13 @@ func (s *Store) EnrollMeshPeer(ctx context.Context, node string, mode MeshEnroll
 			return nil
 		}
 		if hasAccounts {
-			return errors.New("gateway already has accounts; enroll it through the owner's replication settings")
+			return errJoinHasAccounts
 		}
 		if node == local {
-			return errors.New("cannot join this machine to itself")
+			return errJoinSelf
 		}
 		if pending != "" && pending != node {
-			return errors.New("a join to another peer is already pending")
+			return errJoinPending
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE local_node SET join_peer=? WHERE id=1", node)
 		return err
@@ -144,12 +145,17 @@ func (s *Store) Peer(node string) (PeerReplica, error) {
 }
 
 func (s *Store) RemovePeer(node string) error {
+	return s.RemoveMeshPeer(context.Background(), node)
+}
+
+func (s *Store) RemoveMeshPeer(ctx context.Context, node string) error {
 	if err := ValidatePeer(node); err != nil {
 		return err
 	}
-	_, err := s.sql.DB.Exec(`INSERT INTO registry_peers(node_id,removed) VALUES (?,1)
- ON CONFLICT(node_id) DO UPDATE SET removed=1,mesh=0`, node)
-	return err
+	return s.changeMesh(ctx, node, vaultfence.Removal, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO registry_peers(node_id,removed) VALUES (?,1) ON CONFLICT(node_id) DO UPDATE SET removed=1,mesh=0", node)
+		return err
+	})
 }
 
 type importedObject struct {

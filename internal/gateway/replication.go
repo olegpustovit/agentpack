@@ -66,7 +66,7 @@ func (g *Gateway) registerRegistryReplication(mux routeRegistrar) {
 		projectartifacts.WriteLibraryResponse(w, map[string]bool{"enrolled": err == nil}, err)
 	})
 	mux.HandleFunc("DELETE "+replicationPrefix+"peers/{peer}", func(w http.ResponseWriter, r *http.Request) {
-		err := store.RemovePeer(r.PathValue("peer"))
+		err := store.RemoveMeshPeer(r.Context(), r.PathValue("peer"))
 		if err == nil {
 			g.emitEvent(eventMessage{Topic: "replication"})
 		}

@@ -54,7 +54,8 @@ const VaultReaderRevision = 3
 
 type VaultReaderCapability struct {
 	native.SecretCapability
-	ReaderRevision uint8 `json:"reader_revision,omitempty"`
+	ReaderRevision uint8  `json:"reader_revision,omitempty"`
+	AuthorityPin   string `json:"authority_pin,omitempty"`
 }
 
 // PeerHello carries capabilities only on the verified tailnet /peer route.

@@ -194,6 +194,57 @@ peers or reach a provider during a partition. Restoration of an older database
 can also discard local reservations. Future activation must fence those paths
 and old binaries outside this primitive before allowing provider dispatch.
 
+## Staged fixed authority
+
+The staged authority uses an independent SQLite database on a fixed machine.
+Its HTTPS protocol requires a verified machine certificate and pins the
+server public key as well as the authority ID. Browser sessions and a member
+certificate from another machine on the same account confer no authority.
+The authority operator installs a roster from verified reader evidence. Members
+cannot edit that roster over the protocol.
+
+The database stores at most one unresolved operation at a time. A roster
+change and every staged enrollment or removal use the same ordering as
+credential publication and MCP rotation. A grant binds the machine identity,
+operation ID, subject, expected generation, and membership epoch. A successful
+membership change advances the epoch. Finished rotation receipts prevent
+another machine from rotating the same credential generation with a fresh
+operation ID while its local replica is behind. Completed operation IDs remain
+closed across restart.
+
+The staging binding persists on each member before it resumes serving. First
+contact, discovery, owner Add and Remove, and CLI account join all go through
+the registry boundary. A separately reopened registry that lacks the pinned
+client cannot mutate membership. A staged source also requires the verified
+recipient to advertise the same authority binding and consults the authority
+before serving a sealed page or chunk. Legacy-only pages keep their existing
+route and log behavior. Removing a machine from the authority roster blocks
+sealed serving through other staged relays, even while their local peer rows
+still exist.
+
+Before a staged MCP rotation, the gateway records the authority operation ID
+in the local journal and commits both dispatch transitions. It checks the
+authority again after the provider result and before committing the next
+sealed generation. A partition before dispatch prevents the provider call.
+A partition after the provider call and before publication authorization
+leaves the operation for reconciliation. The authority keeps the grant unresolved and denies other
+rotations and membership changes across restart. Neither a timeout nor a
+restart retries an ambiguous provider request. The operator must reconcile the
+provider and local journal before finishing the authority grant. A failed
+membership write with an uncertain commit likewise leaves its grant unresolved.
+
+No startup code provisions or attaches this authority. Its tests use fake
+machine certificates and OAuth providers. The staged path refuses provider
+operations outside the qualified MCP refresh path, including legacy refresh,
+interactive login and revocation. Production activation still needs a
+provisioning and recovery procedure that quiesces older binaries and external
+provider writers before admission. Backend rollback within the fence-aware
+binary keeps the SQLite journals. A stale snapshot of the authority database or
+a second authority using the same private key can invalidate its guarantees.
+The fixed authority therefore has no automatic failover or restore from an
+older snapshot. Separate stage tables leave the schema and replicated wire
+versions unchanged.
+
 ## RustCrypto dependency exception
 
 ap_gate allows exactly chacha20poly1305 0.11.0 with default features disabled

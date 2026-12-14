@@ -92,6 +92,9 @@ func (b *mcpBroker) takeLoginByState(state string) *mcpLogin {
 }
 
 func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin, string, error) {
+	if err := g.requireUnstagedVaultProvider(context.Background()); err != nil {
+		return nil, "", err
+	}
 	match, err := mcp.CanonicalURL(input.URL)
 	if err != nil {
 		return nil, "", err

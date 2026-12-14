@@ -1,0 +1,378 @@
+//go:build linux || darwin
+
+package gateway
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"database/sql"
+	"errors"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/registry"
+	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/vaultfence"
+	"golang.org/x/oauth2"
+)
+
+var fenceTestKey = [32]byte{107, 14}
+
+type fenceFixture struct {
+	t         *testing.T
+	home      string
+	reader    vaultfence.Reader
+	store     *state.Store
+	authority atomic.Pointer[vaultfence.Authority]
+	partition atomic.Bool
+	roots     *x509.CertPool
+	issue     func(string, x509.ExtKeyUsage) tls.Certificate
+	endpoint  string
+	pin       [32]byte
+}
+
+func startFenceFixture(t *testing.T) *fenceFixture {
+	t.Helper()
+	ctx := t.Context()
+	f := &fenceFixture{t: t, home: t.TempDir(), reader: vaultfence.Reader{SecretCapability: native.MeshSecretCapability(&fenceTestKey, true), Revision: mesh.VaultReaderRevision}}
+	caPublic, caKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fake mesh CA"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, caPublic, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.roots = x509.NewCertPool()
+	f.roots.AddCert(root)
+	var serial int64 = 1
+	f.issue = func(id string, usage x509.ExtKeyUsage) tls.Certificate {
+		t.Helper()
+		serial++
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: id, Organization: []string{"same fake account"}}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage}}
+		leaf, err := x509.CreateCertificate(rand.Reader, tpl, root, pub, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := x509.ParseCertificate(leaf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tls.Certificate{Certificate: [][]byte{leaf}, PrivateKey: key, Leaf: parsed}
+	}
+	f.store, err = state.Open(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vaultfence.Open(ctx, f.store, "authority", f.reader); err == nil {
+		t.Fatal("ordinary open bootstrapped authority")
+	}
+	a, err := vaultfence.Initialize(ctx, f.store, "authority", f.reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ReplaceMembers(ctx, 1, []vaultfence.Member{{ID: "a", Reader: f.reader}, {ID: "b", Reader: f.reader}, {ID: "c", Reader: f.reader}}); err != nil {
+		t.Fatal(err)
+	}
+	f.authority.Store(a)
+	t.Cleanup(func() { _ = f.store.Close() })
+	server := f.server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.partition.Load() {
+			http.Error(w, "partition", http.StatusServiceUnavailable)
+			return
+		}
+		f.authority.Load().ServeHTTP(w, r)
+	}))
+	f.endpoint = server.URL
+	f.pin = sha256.Sum256(server.TLS.Certificates[0].Leaf.RawSubjectPublicKeyInfo)
+	return f
+}
+
+func (f *fenceFixture) server(handler http.Handler) *httptest.Server {
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{f.issue("authority", x509.ExtKeyUsageServerAuth)}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.roots}
+	server.StartTLS()
+	f.t.Cleanup(server.Close)
+	return server
+}
+
+func (f *fenceFixture) client(cert, actor, endpoint string, pin [32]byte) *vaultfence.Client {
+	f.t.Helper()
+	client, err := vaultfence.NewClient(endpoint, "authority", actor, f.reader, &tls.Config{RootCAs: f.roots, Certificates: []tls.Certificate{f.issue(cert, x509.ExtKeyUsageClientAuth)}}, pin)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return client
+}
+
+func (f *fenceFixture) restart() {
+	f.t.Helper()
+	if err := f.store.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	var err error
+	f.store, err = state.Open(f.home)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	a, err := vaultfence.Open(f.t.Context(), f.store, "authority", f.reader)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.authority.Store(a)
+}
+
+func stageFenceGateway(t *testing.T, f *fenceFixture, id string) (*Gateway, *vaultfence.Client) {
+	t.Helper()
+	g, home := startCredentialGateway(t)
+	if err := g.store.BindNode(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	provisionVaultFixture(t, home, fenceTestKey)
+	library, err := registry.NewWithStore(g.store, filepath.Join(home, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.options.Library.Store = library
+	client := f.client(id, id, f.endpoint, f.pin)
+	if err := library.StageMeshAuthority(t.Context(), client); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.store.Credentials().PrepareMCPRotations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return g, client
+}
+
+func TestVaultAuthorityPeerIdentityAndReplay(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	a := f.client("a", "a", f.endpoint, f.pin)
+	b := f.client("b", "b", f.endpoint, f.pin)
+	impostor := f.client("b", "a", f.endpoint, f.pin)
+	var fakeCalled atomic.Bool
+	spoof := f.server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fakeCalled.Store(true)
+		f.authority.Load().ServeHTTP(w, r)
+	}))
+	wrongServer := f.client("a", "a", spoof.URL, f.pin)
+	op := vaultfence.NewOperation(vaultfence.Rotation, "mcp:fake", 1)
+	if _, err := wrongServer.Begin(ctx, op); !errors.Is(err, vaultfence.ErrUnavailable) || fakeCalled.Load() {
+		t.Fatalf("same CA replaced pinned authority: %v", err)
+	}
+	g, err := a.Begin(ctx, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := impostor.Start(ctx, g); err == nil {
+		t.Fatal("same-account node impersonated holder")
+	}
+	if err := b.Start(ctx, g); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("member reused another member's lease: %v", err)
+	}
+	wrong := g
+	wrong.Epoch++
+	if err := a.Start(ctx, wrong); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("wrong epoch dispatched: %v", err)
+	}
+	if err := a.Start(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	f.restart()
+	if err := a.Start(ctx, g); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("restart allowed redispatch: %v", err)
+	}
+	if err := a.Cancel(ctx, g); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("canceled ambiguous dispatch: %v", err)
+	}
+	if err := a.Authorize(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Finish(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Authorize(ctx, g); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("finished lease could publish again: %v", err)
+	}
+	if _, err := b.Begin(ctx, vaultfence.NewOperation(vaultfence.Rotation, "mcp:fake", 1)); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("stale replica began a fresh lease: %v", err)
+	}
+	if replay, err := a.Begin(ctx, op); err != nil || replay.Phase != vaultfence.Finished {
+		t.Fatalf("completed ID reopened: %+v %v", replay, err)
+	}
+}
+
+func TestVaultAuthorityFencesEnrollmentPaths(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	b, _ := stageFenceGateway(t, f, "b")
+	a := f.client("a", "a", f.endpoint, f.pin)
+	lib := b.options.Library.Store
+	wrongPin := f.pin
+	wrongPin[0] ^= 1
+	if err := lib.StageMeshAuthority(ctx, f.client("b", "b", f.endpoint, wrongPin)); !errors.Is(err, vaultfence.ErrDenied) {
+		t.Fatalf("staged binding was repinned: %v", err)
+	}
+	detached, err := registry.NewWithStore(b.store, filepath.Join(b.options.Home, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := detached.EnrollMeshPeer(ctx, "c", registry.EnrollAccountJoin); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("unconfigured CLI handle bypassed the durable binding: %v", err)
+	}
+	if err := detached.RemovePeer("c"); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("unconfigured handle removed a peer: %v", err)
+	}
+	grant, err := a.Begin(ctx, vaultfence.NewOperation(vaultfence.Rotation, "mcp:fake", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	if mesh.EnrollContact(ctx, lib, "c", func() { t.Error("first contact bypassed active rotation") }) {
+		t.Fatal("first contact admitted during rotation")
+	}
+	mesh.EnrollDiscovered(ctx, lib, []mesh.Node{{ID: "c", Claimed: true}}, func() { t.Error("discovery bypassed active rotation") })
+	for _, mode := range []registry.MeshEnrollment{registry.EnrollOwnerAdd, registry.EnrollAccountJoin} {
+		if err := lib.EnrollMeshPeer(ctx, "c", mode); !errors.Is(err, vaultfence.ErrBusy) {
+			t.Fatalf("enrollment mode %d bypassed rotation: %v", mode, err)
+		}
+	}
+	if err := lib.RemoveMeshPeer(ctx, "c"); !errors.Is(err, vaultfence.ErrBusy) {
+		t.Fatalf("removal bypassed rotation: %v", err)
+	}
+	if err := f.authority.Load().ReplaceMembers(ctx, 2, []vaultfence.Member{{ID: "a", Reader: f.reader}}); !errors.Is(err, vaultfence.ErrBusy) {
+		t.Fatalf("roster change bypassed rotation: %v", err)
+	}
+	if err := a.Finish(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	f.partition.Store(true)
+	if err := lib.EnrollMeshPeer(ctx, "c", registry.EnrollOwnerAdd); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("partition admitted a peer: %v", err)
+	}
+	f.partition.Store(false)
+	if err := lib.EnrollMeshPeer(ctx, "unqualified", registry.EnrollOwnerAdd); !errors.Is(err, vaultfence.ErrDenied) {
+		t.Fatalf("owner Add bypassed the authority roster: %v", err)
+	}
+	if err := lib.EnrollMeshPeer(ctx, "c", registry.EnrollOwnerAdd); err != nil {
+		t.Fatal(err)
+	}
+	b.vault.probeReaders = func(context.Context, mesh.SharingConfig, []string, int) (map[string]native.SecretCapability, error) {
+		return map[string]native.SecretCapability{"c": f.reader.SecretCapability}, nil
+	}
+	peerCtx := context.WithValue(ctx, replicaPeerKey{}, "c")
+	if err := b.authorizeVaultHistory(peerCtx, "c", f.reader.SecretCapability); err != nil {
+		t.Fatal(err)
+	}
+	f.partition.Store(true)
+	if err := b.authorizeVaultHistory(peerCtx, "c", f.reader.SecretCapability); !errors.Is(err, errVaultHistoryReader) {
+		t.Fatalf("partition served sealed history: %v", err)
+	}
+	f.partition.Store(false)
+	if err := f.authority.Load().ReplaceMembers(ctx, 3, []vaultfence.Member{{ID: "a", Reader: f.reader}, {ID: "b", Reader: f.reader}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.authorizeVaultHistory(peerCtx, "c", f.reader.SecretCapability); !errors.Is(err, errVaultHistoryReader) {
+		t.Fatalf("removed roster member still served by relay: %v", err)
+	}
+	if err := lib.RemoveMeshPeer(ctx, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if b.MeshPeer("c") {
+		t.Fatal("approved removal did not clear local mesh enrollment")
+	}
+
+}
+
+func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	g, a := stageFenceGateway(t, f, "a")
+	b := f.client("b", "b", f.endpoint, f.pin)
+	provider := newFakeMCPAuthServer(t)
+	provider.refresh = "rt"
+	id := "fake-staged-mcp"
+	c := g.store.Credentials()
+	if err := g.withVaultReader(func(codec vaultCodec) error {
+		_, err := c.SaveMCP(ctx, state.MCPCredential{Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fixture", Client: "{\"client_id\":\"fake\",\"token_url\":\"" + provider.URL + "/token\",\"auth_style\":" + "1" + "}", State: "{\"generation\":1,\"renewer\":\"a\",\"token\":{\"refresh_token\":\"rt\"}}"}, id, func(previous, next state.MCPCredential) (string, error) { return sealMCP(codec, previous, next) })
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := g.loadMCPCredential(ctx, id)
+	if err != nil || initial.Client.AuthStyle != int(oauth2.AuthStyleInParams) {
+		t.Fatalf("invalid fake OAuth fixture: %v", err)
+	}
+	f.partition.Store(true)
+	if _, err := g.refreshMCPToken(ctx, id, 1); !errors.Is(err, vaultfence.ErrUnavailable) || provider.refreshAttempts.Load() != 0 {
+		t.Fatalf("provider touched before authority dispatch: %v", err)
+	}
+	f.partition.Store(false)
+	if _, err := g.refreshMCPToken(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := g.loadMCPCredential(ctx, id); err != nil || row.State.Generation != 2 || provider.refreshAttempts.Load() != 1 {
+		t.Fatalf("successful rotation did not publish once: %v", err)
+	}
+	provider.mu.Lock()
+	provider.onRefresh = func() { f.partition.Store(true) }
+	provider.mu.Unlock()
+	if _, err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("partition after provider allowed commit: %v", err)
+	}
+	if row, err := g.loadMCPCredential(ctx, id); err != nil || row.State.Generation != 2 || provider.refreshAttempts.Load() != 2 {
+		t.Fatalf("ambiguous response advanced credential: %v", err)
+	}
+	if r, err := c.MCPRotation(ctx, id); err != nil || !r.Dispatched {
+		t.Fatalf("lost local dispatch: %+v %v", r, err)
+	}
+	f.restart()
+	f.partition.Store(false)
+	holder, pending, err := f.authority.Load().Pending(ctx)
+	r, rerr := c.MCPRotation(ctx, id)
+	if err != nil || rerr != nil || holder != "a" || pending.Phase != vaultfence.Started || pending.ID != r.OperationID {
+		t.Fatalf("restart lost linked operations: %+v %+v %v %v", pending, r, err, rerr)
+	}
+	if _, err := b.Begin(ctx, vaultfence.NewOperation(vaultfence.Rotation, "mcp:"+id, 2)); !errors.Is(err, vaultfence.ErrBusy) {
+		t.Fatalf("competing node took ambiguous refresh: %v", err)
+	}
+	if err := a.Cancel(ctx, pending); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("ambiguous refresh canceled: %v", err)
+	}
+	if _, err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrBusy) || provider.refreshAttempts.Load() != 2 {
+		t.Fatalf("ambiguous refresh retried: %v", err)
+	}
+	if _, err := c.MCPRotation(ctx, "never-reserved"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+}

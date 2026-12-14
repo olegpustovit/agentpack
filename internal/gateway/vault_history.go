@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -88,14 +89,28 @@ func (g *Gateway) authorizeVaultHistory(ctx context.Context, peer string, requir
 	if err != nil {
 		return err
 	}
-	probe := g.vault.probeReaders
-	if probe == nil {
-		probe = mesh.ProbeVaultReaders
+	client, err := g.vaultAuthority(ctx)
+	if err != nil {
+		return errVaultHistoryReader
 	}
-	readers, err := probe(ctx, config, []string{peer}, replicationVersion)
+	var pin string
+	if client != nil {
+		fingerprint := client.Pin()
+		pin = hex.EncodeToString(fingerprint[:])
+	}
+	var readers map[string]native.SecretCapability
+	if probe := g.vault.probeReaders; probe != nil {
+		readers, err = probe(ctx, config, []string{peer}, replicationVersion)
+	} else {
+		readers, err = mesh.ProbeVaultAuthorityReaders(ctx, config, []string{peer}, replicationVersion, pin)
+	}
 	if err != nil || readers[peer] != required || !g.MeshPeer(peer) {
 		return errVaultHistoryReader
 	}
+	if client != nil && (client.Reader().SecretCapability != required || client.Reader().Revision != mesh.VaultReaderRevision || client.Serve(ctx, peer) != nil) {
+		return errVaultHistoryReader
+	}
+
 	return nil
 }
 

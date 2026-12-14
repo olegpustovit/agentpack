@@ -216,6 +216,9 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, target harness.Target
 		}
 		// Hold the write fence before a provider can invalidate the saved token.
 		ctx := context.WithoutCancel(ctx)
+		if err := g.requireUnstagedVaultProvider(ctx); err != nil {
+			return false, err
+		}
 		if !shared.sealed {
 			return g.renewAgentCredential(ctx, target, login, key, path, node, shared, local, late, nil)
 		}
@@ -349,6 +352,11 @@ func (g *Gateway) persistAgentCredential(ctx context.Context, key string, creden
 // stopSharingAgentCredential publishes a newer signed-out row. An explicit
 // sign-in is required before a machine can publish a file it still holds.
 func (g *Gateway) stopSharingAgentCredential(ctx context.Context, target harness.Target, login *harness.LoginSpec, logout func(context.Context) error) error {
+	if logout != nil {
+		if err := g.requireUnstagedVaultProvider(ctx); err != nil {
+			return err
+		}
+	}
 	if login.Credential == nil || login.Credential() == "" {
 		if logout != nil {
 			return logout(ctx)
