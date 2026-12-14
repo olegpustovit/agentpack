@@ -86,8 +86,17 @@ try {
     $InstalledUI = Join-Path $InstallDir 'ui'
     New-Item -ItemType Directory -Force -Path $InstalledUI | Out-Null
     $InstalledBundle = Join-Path $InstalledUI $UIHash
+    if (-not (Test-Path -LiteralPath $InstalledBundle -PathType Container)) {
+        $PendingBundle = Join-Path $InstalledUI ('.pending-' + [guid]::NewGuid().ToString('N'))
+        try {
+            Copy-Item -LiteralPath $UIBundle -Destination $PendingBundle -Recurse
+            Move-Item -LiteralPath $PendingBundle -Destination $InstalledBundle
+        } finally {
+            if (Test-Path -LiteralPath $PendingBundle) { Remove-Item -LiteralPath $PendingBundle -Recurse -Force }
+        }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $InstalledBundle 'index.html') -PathType Leaf)) {
-        Move-Item -LiteralPath $UIBundle -Destination $InstalledBundle
+        throw 'Installed UI bundle is incomplete'
     }
     $InstalledPointer = Join-Path $InstallDir 'ui.current'
     Move-Item -LiteralPath $UIPointer -Destination "$InstalledPointer.new" -Force

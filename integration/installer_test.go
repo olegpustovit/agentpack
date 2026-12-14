@@ -80,14 +80,24 @@ func TestReleaseInstallerDownloadsVerifiesAndInstalls(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(installDir, aliasName), []byte("old service binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	command := installerCommand(t)
-	command.Env = installerEnvironment(
-		"AGENTPACK_VERSION="+installerFixtureVersion,
-		"AGENTPACK_DOWNLOAD_URL="+server.URL,
-		"AGENTPACK_INSTALL_DIR="+installDir,
-	)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("installer failed: %v\n%s", err, output)
+	for attempt := range 2 {
+		command := installerCommand(t)
+		command.Env = installerEnvironment(
+			"AGENTPACK_VERSION="+installerFixtureVersion,
+			"AGENTPACK_DOWNLOAD_URL="+server.URL,
+			"AGENTPACK_INSTALL_DIR="+installDir,
+		)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("installer attempt %d failed: %v\n%s", attempt+1, err, output)
+		}
+	}
+	uiHash := strings.Repeat("a", 64)
+	pointer, err := os.ReadFile(filepath.Join(installDir, "ui.current"))
+	if err != nil || strings.TrimSpace(string(pointer)) != uiHash {
+		t.Fatalf("installed UI pointer = %q, err %v", pointer, err)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "ui", uiHash, "index.html")); err != nil {
+		t.Fatal(err)
 	}
 	binaryName := "ap"
 	if runtime.GOOS == "windows" {

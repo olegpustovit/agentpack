@@ -42,7 +42,7 @@ fail() {
     exit 1
 }
 
-for command in uname mktemp mkdir mv chmod awk cp; do
+for command in uname mktemp mkdir mv chmod awk cp rmdir; do
     command -v "$command" >/dev/null 2>&1 || fail "required command not found: $command"
 done
 
@@ -87,7 +87,8 @@ else
 fi
 
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/agentpack-install.XXXXXX")
-trap 'rm -rf "$temporary"' EXIT HUP INT TERM
+pending_bundle=
+trap 'rm -rf "$temporary"; if [ -n "$pending_bundle" ]; then rm -rf "$pending_bundle"; fi' EXIT HUP INT TERM
 
 download() {
     source_url=$1
@@ -155,6 +156,10 @@ case "$version" in
     ''|[!0-9]*|*[!0-9A-Za-z.+-]*) fail "invalid PM version in release manifest" ;;
 esac
 expected=$(awk -F '"' -v target="$os/$arch" '$2 == target { print $4 }' "$manifest")
+case "$expected" in
+    *[!0-9a-f]*) fail "invalid PM hash in release manifest" ;;
+esac
+[ "${#expected}" -eq 64 ] || fail "invalid PM hash in release manifest"
 case "$os" in
     darwin) library=libap_pm.dylib ;;
     linux) library=libap_pm.so ;;
@@ -171,9 +176,14 @@ esac
 [ "${#ui_hash}" -eq 64 ] && [ -f "$unpacked/ui/$ui_hash/index.html" ] || fail "UI bundle is missing from $archive"
 
 mkdir -p "$install_dir/ui"
-if [ ! -f "$install_dir/ui/$ui_hash/index.html" ]; then
-    mv "$unpacked/ui/$ui_hash" "$install_dir/ui/$ui_hash"
+if [ ! -d "$install_dir/ui/$ui_hash" ]; then
+    pending_bundle=$(mktemp -d "$install_dir/ui/.pending.XXXXXX")
+    cp -R "$unpacked/ui/$ui_hash" "$pending_bundle/bundle"
+    mv "$pending_bundle/bundle" "$install_dir/ui/$ui_hash"
+    rmdir "$pending_bundle"
+    pending_bundle=
 fi
+[ -f "$install_dir/ui/$ui_hash/index.html" ] || fail "installed UI bundle is incomplete"
 mv "$unpacked/ui.current" "$install_dir/ui.current.new"
 mv -f "$install_dir/ui.current.new" "$install_dir/ui.current"
 
