@@ -2,4 +2,4 @@
 
 package agy
 
-func nativeACPArguments(bool) []string { return nil }
+func nativePlan(uint32, ...string) []string { return nil }

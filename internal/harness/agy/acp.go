@@ -2,6 +2,7 @@ package agy
 
 import (
 	"bytes"
+	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -29,10 +30,10 @@ func acpArguments(codeMode bool) []string {
 }
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	return launchACP(ctx, acpArguments(ctx.CodeMode))
+	return launchACP(ctx, acpArguments(ctx.CodeMode), launch, adaptAgentLine)
 }
 
-func launchACP(ctx base.LaunchContext, args []string) (base.ACPLaunch, error) {
+func launchACP(ctx base.LaunchContext, args []string, launch func(base.LaunchContext) (*exec.Cmd, func() error, error), adapt func([]byte) base.AgentAdaptResult) (base.ACPLaunch, error) {
 	ctx.Arguments = args
 	command, finish, err := launch(ctx)
 	if err != nil {
@@ -41,7 +42,7 @@ func launchACP(ctx base.LaunchContext, args []string) (base.ACPLaunch, error) {
 	return base.ACPLaunch{
 		Cmd:                    command,
 		Finish:                 finish,
-		AdaptAgent:             adaptAgentLine,
+		AdaptAgent:             adapt,
 		ClientPermissionBypass: true,
 		UnpromptedUsageSettle:  unpromptedUsageSettle,
 		PromptSteers:           supportsPromptSteering,
@@ -59,6 +60,24 @@ func adaptAgentLine(line []byte) base.AgentAdaptResult {
 		return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
 	}
 	return base.AgentAdaptResult{}
+}
+
+func adaptNativeAgentLine(line []byte) base.AgentAdaptResult {
+	if !bytes.Contains(line, []byte("quota reached")) {
+		return base.AgentAdaptResult{}
+	}
+	text, ok := base.AgentMessageText(line)
+	if !ok {
+		return base.AgentAdaptResult{}
+	}
+	decision := nativePlan(5, text)
+	if len(decision) != 1 {
+		return adaptAgentLine(line)
+	}
+	if decision[0] == "0" {
+		return base.AgentAdaptResult{}
+	}
+	return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
 }
 
 func supportsPromptSteering(info base.ACPInitializeInfo) bool {

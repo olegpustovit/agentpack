@@ -38,25 +38,77 @@ pub unsafe extern "C" fn libap_harness_agy_open(out: *mut *mut c_void) -> i32 {
     ERR_OK
 }
 
+unsafe fn input_bytes(buf: &ApBuf) -> &[u8] {
+    if buf.len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(buf.ptr, buf.len) }
+    }
+}
+
 /// Operations 1 and 2 return read-only, NUL-separated plain and code-mode ACP arguments.
 ///
 /// # Safety
-/// `out` must be null or writable for one buffer descriptor. The caller must not modify the bytes.
+/// `out` must be null or writable for one buffer descriptor. Input descriptors and nonempty buffers must be readable. The caller must not modify output bytes.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_agy_call(
     handle: *mut c_void,
     op: u32,
-    _inn: *const ApBuf,
+    inn: *const ApBuf,
     nin: usize,
     out: *mut ApBuf,
     nout: usize,
 ) -> i32 {
-    let args = match op {
+    if handle.is_null() || out.is_null() || nout != 1 || (nin != 0 && inn.is_null()) {
+        return ERR_FAILED;
+    }
+    let input = if nin == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(inn, nin) }
+    };
+    let args: &[u8] = match op {
         OP_ACP_ARGS => acp_arguments(false),
         OP_CODE_MODE_ACP_ARGS => acp_arguments(true),
+        3 => b"agentpack-agy-login-\0Select login method\0\r\0url",
+        4 if !input.is_empty() => {
+            let (mode, argv) = input.split_first().unwrap();
+            let workspace = !argv.iter().enumerate().any(|(i, arg)| {
+                let arg = unsafe { input_bytes(arg) };
+                arg.starts_with(b"--add-dir=") || (arg == b"--add-dir" && i + 1 < argv.len())
+            });
+            let skip = (unsafe { input_bytes(mode) }) == b"yolo"
+                && !argv
+                    .iter()
+                    .any(|arg| (unsafe { input_bytes(arg) }) == b"--dangerously-skip-permissions");
+            match (workspace, skip) {
+                (true, true) => b"1\x001",
+                (true, false) => b"1\x000",
+                (false, true) => b"0\x001",
+                (false, false) => b"0\x000",
+            }
+        }
+        5 if input.len() == 1 => {
+            let Ok(text) = std::str::from_utf8(unsafe { input_bytes(&input[0]) }) else {
+                return ERR_FAILED;
+            };
+            let whitespace = [' ', '\t', '\n', '\r', '\x0c'];
+            if text
+                .trim_start_matches(whitespace)
+                .strip_prefix('⚠')
+                .is_some_and(|s| {
+                    s.trim_start_matches(whitespace)
+                        .starts_with("Individual quota reached")
+                })
+            {
+                b"1"
+            } else {
+                b"0"
+            }
+        }
         _ => return ERR_UNSUPPORTED,
     };
-    if handle.is_null() || nin != 0 || out.is_null() || nout != 1 {
+    if op <= 3 && nin != 0 {
         return ERR_FAILED;
     }
     unsafe {
