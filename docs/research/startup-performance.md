@@ -29,6 +29,24 @@ for pm_backend in '' go; do
 done
 ```
 
+## Native PM graph and archive decisions (2026-12-14)
+
+Repeated the commands above at `f06a09b0` after the test suites finished, on
+Linux amd64 (Core i9-12900K). Values are medians, in milliseconds.
+
+| Benchmark | Previous native | Native | Go |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.398 | 0.435 | 0.430 |
+| `BenchmarkCodexSetup/cold` | 9.383 | 26.170 | 36.547 |
+| `BenchmarkCodexSetup/warm` | 0.146 | 0.150 | 0.155 |
+| `BenchmarkCodexSetup/warm-packages` | 6.296 | 7.487 | 6.854 |
+
+Cold medians exceeded 20 ms with both backends. Cold runs ranged from 19 to
+43 ms with native PM and 13 to 77 ms with Go. The cold fixture has no packages
+and cannot exercise either new decision. The warm fixtures reuse their staged
+generation. Neither fixture isolates archive or graph performance. The Linux
+ARM64 reference host was unavailable.
+
 ## Crew turn sandbox (2026-12-07)
 
 Five alternating baseline (`5a8cf8b4`) and changed runs, using prebuilt test binaries,
