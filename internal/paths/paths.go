@@ -382,5 +382,5 @@ func WriteAtomic(path string, data []byte, mode os.FileMode, durability ...Atomi
 	if len(durability) > 0 && durability[0] == SyncFileAndParent {
 		return RenameDurable(temporary.Name(), path, true)
 	}
-	return os.Rename(temporary.Name(), path)
+	return replaceAtomic(temporary.Name(), path)
 }

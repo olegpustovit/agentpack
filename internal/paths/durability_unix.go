@@ -21,3 +21,5 @@ func RenameDurable(source, target string, replace bool) error {
 	}
 	return errors.Join(dir.Sync(), dir.Close())
 }
+
+func replaceAtomic(source, target string) error { return os.Rename(source, target) }
