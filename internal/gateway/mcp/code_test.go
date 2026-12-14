@@ -792,6 +792,31 @@ func TestWaitCellOverMCP(t *testing.T) {
 	}
 }
 
+func TestCodeModeEngineSelection(t *testing.T) {
+	store, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, value := range []string{"", "shipping", "quickjs-ng", "typo"} {
+		t.Setenv("AGENTPACK_CODEMODE_ENGINE", value)
+		m, err := New(store, t.TempDir(), testOrigin, &recordingHost{})
+		if value == "typo" {
+			if err == nil || !strings.Contains(err.Error(), "AGENTPACK_CODEMODE_ENGINE") {
+				t.Fatalf("invalid engine: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		options := m.codeMode.runtimeOptions(t.Context())
+		if options.QuickJSNG != (value == "quickjs-ng") || !options.CacheExportedFunctions {
+			t.Fatalf("engine selection %q: candidate=%t, reuse=%t", value, options.QuickJSNG, options.CacheExportedFunctions)
+		}
+	}
+}
+
 func TestConcurrentCodeCellsKeepGuestAndToolsSeparate(t *testing.T) {
 	m, _ := testCodeServer(t)
 	ctxA := withChatActor(t, m, "cell-a")

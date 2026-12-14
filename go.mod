@@ -5,7 +5,6 @@ go 1.27.3
 require (
 	charm.land/lipgloss/v2 v2.0.6
 	filippo.io/age v1.3.2
-	github.com/FourCoreLabs/qjs v0.1.2
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/charmbracelet/fang v1.0.0

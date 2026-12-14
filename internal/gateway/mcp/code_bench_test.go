@@ -7,27 +7,25 @@ import (
 	"flag"
 	"testing"
 
-	"github.com/FourCoreLabs/qjs"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/third_party/qjs"
 	"github.com/tetratelabs/wazero/api"
 )
 
 var codeCellCacheHome = flag.String("code-cell-cache-home", "", "retain the Code Mode compilation cache across benchmark processes")
 
 func TestCodeCellLinearMemoryLimit(t *testing.T) {
-	configureCodeVM()
+	m, _ := testCodeServer(t)
 	// Capture the instance through a benign callback to test its actual memory
 	// limit independently of QuickJS's heap allocator.
 	var memory api.Memory
 	var undefined uint64
-	rt, err := qjs.New(qjs.Option{
-		Context: t.Context(), CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
-		CacheDir: t.TempDir(), MemoryLimit: codeMemoryLimit,
-		ProxyFunction: func(_ context.Context, module api.Module, _ uint32, _ uint64, _, _ uint32) uint64 {
-			memory = module.Memory()
-			return undefined
-		},
-	})
+	options := m.codeMode.runtimeOptions(t.Context())
+	options.ProxyFunction = func(_ context.Context, module api.Module, _ uint32, _ uint64, _, _ uint32) uint64 {
+		memory = module.Memory()
+		return undefined
+	}
+	rt, err := qjs.New(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +97,8 @@ func BenchmarkCodeCell(b *testing.B) {
 
 // BenchmarkCodeVM matches the native engine-only benchmark in rustlibs/codemode/bench.
 func BenchmarkCodeVM(b *testing.B) {
-	configureCodeVM()
-	options := qjs.Option{
-		Context: b.Context(), CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
-		CacheDir: b.TempDir(), MemoryLimit: codeMemoryLimit,
-	}
+	m, _ := testCodeServer(b)
+	options := m.codeMode.runtimeOptions(b.Context())
 	warm, err := qjs.New(options)
 	if err != nil {
 		b.Fatal(err)

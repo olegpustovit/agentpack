@@ -58,6 +58,9 @@ archives:
     files:
       - LICENSE
       - README.md
+      - src: third_party/qjs/LICENSE*
+        dst: licenses/qjs
+        strip_parent: true
       - src: .release-assets/payload/release-manifest.json
         strip_parent: true
       - src: .release-assets/payload/{{ .Os }}_{{ .Arch }}/agentpack-libs

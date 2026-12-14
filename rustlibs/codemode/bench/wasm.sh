@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-opt=${3:--O3}
+opt=${3:--Os}
 if [[ $# -lt 2 || $# -gt 3 || ( $opt != -O3 && $opt != -Os && $opt != -Oz ) ]]; then
     echo "Usage: $0 QUICKJS_NG_CHECKOUT WASI_SDK [-O3|-Os|-Oz]" >&2
     exit 2
@@ -15,11 +15,8 @@ mkdir -p .build
 scratch=$(mktemp -d "$PWD/.build/codemode-wasm.XXXXXX")
 echo "Qualification outputs: $scratch"
 
-export CGO_ENABLED=0 GOMAXPROCS=2
-go mod download github.com/FourCoreLabs/qjs
-shipping=$(go list -m -f '{{.Dir}}' github.com/FourCoreLabs/qjs)
-cp -R "$shipping" "$scratch/qjs"
-chmod -R u+w "$scratch/qjs"
+mkdir "$scratch/qjs"
+cp -R third_party/qjs/qjswasm "$scratch/qjs/"
 bridge=$scratch/qjs/qjswasm
 mkdir "$bridge/quickjs"
 git -C "$engine" archive "$revision" | tar -xf - -C "$bridge/quickjs"
@@ -41,26 +38,8 @@ cmake -S "$bridge/quickjs" -B "$scratch/wasm-build" \
     -DQJS_BUILD_LIBC=ON -DQJS_BUILD_CLI_WITH_MIMALLOC=OFF
 cmake --build "$scratch/wasm-build" --target qjswasm --parallel 2
 wasm-opt "$opt" "$scratch/wasm-build/qjswasm" -o "$scratch/qjs/qjs.wasm"
-sha256sum "$shipping/qjs.wasm" "$scratch/qjs/qjs.wasm"
+sha256sum third_party/qjs/qjs.wasm "$scratch/qjs/qjs.wasm"
 
-cp go.mod "$scratch/candidate.mod"
-cp go.sum "$scratch/candidate.sum"
-go mod edit -modfile="$scratch/candidate.mod" -replace=github.com/FourCoreLabs/qjs="$scratch/qjs"
-go test -c -p 2 -o "$scratch/shipping" ./internal/gateway/mcp
-go test -c -p 2 -modfile="$scratch/candidate.mod" -o "$scratch/candidate" ./internal/gateway/mcp
-
-# Run from the package directory so fixture paths match go test.
-cd internal/gateway/mcp
-for variant in shipping candidate; do
-    echo "MCP tests: $variant"
-    "$scratch/$variant" -test.timeout=60s
-done
-
-for pair in 'shipping candidate' 'candidate shipping' 'shipping candidate' 'candidate shipping' 'shipping candidate'; do
-    for variant in $pair; do
-        echo "Cold: $variant"
-        "$scratch/$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=60s
-        echo "Warm: $variant"
-        "$scratch/$variant" -test.run='^TestCodeCellLinearMemoryLimit$' -test.bench='^BenchmarkCodeCell$' -test.benchtime=750ms -test.timeout=60s
-    done
-done
+if [[ $opt == -Os ]]; then
+    cmp "$scratch/qjs/qjs.wasm" third_party/qjs/qjs-ng.wasm
+fi

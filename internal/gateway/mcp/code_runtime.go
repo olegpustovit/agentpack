@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/FourCoreLabs/qjs"
+	"github.com/olegpustovit/agentpack/third_party/qjs"
 )
 
 const (
@@ -37,6 +37,15 @@ type codeStore struct {
 	bytes  int
 }
 
+func (e *codeEngine) runtimeOptions(ctx context.Context) qjs.Option {
+	configureCodeVM()
+	return qjs.Option{
+		Context: ctx, CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
+		CacheDir: filepath.Join(e.m.home, "cache", "qjs"), MemoryLimit: codeMemoryLimit,
+		QuickJSNG: e.quickJSNG, CacheExportedFunctions: true,
+	}
+}
+
 // run owns every QuickJS call for the cell, including promise settlement.
 func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 	ctx, stop := context.WithCancel(c.ctx)
@@ -57,11 +66,7 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 		return cellError("Invalid script source", "")
 	}
 
-	configureCodeVM()
-	rt, err := qjs.New(qjs.Option{
-		Context: ctx, CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
-		CacheDir: filepath.Join(c.e.m.home, "cache", "qjs"), MemoryLimit: codeMemoryLimit,
-	})
+	rt, err := qjs.New(c.e.runtimeOptions(ctx))
 	if err != nil {
 		return cellError("Could not start script runtime", "")
 	}

@@ -1,4 +1,61 @@
-# Phase 6 QuickJS-NG experiment
+# Phase 6 QuickJS-NG qualification
+
+## Selectable gateway engine
+
+The normal build embeds both pinned Wasm images. The original image remains the
+default. Set `AGENTPACK_CODEMODE_ENGINE=quickjs-ng` in the gateway's environment
+before starting it to select QuickJS-NG. Set it to `shipping` or unset it to use
+the default. See [the pinned sources and build](../../../third_party/qjs/README.md).
+
+Both engines reuse their immutable compiled modules and retain Wasm export
+handles within the cell that owns them. Each cell starts a fresh Wasm instance,
+QuickJS runtime and actor-scoped tool registry. Both enforce the 64 MiB Wasm
+linear-memory cap and the same cancellation, authorization and tool budgets.
+
+To reproduce the paired run, build one MCP test binary from
+`d512ec1502aef3e0a9488342935aa7bac62982c9` and one from the selectable revision.
+Run `reuse.sh` on the target from `internal/gateway/mcp` or a scratch directory
+with its `testdata`. The same selectable binary runs with each engine.
+
+```sh
+CGO_ENABLED=0 go test -c -o /absolute/path/to/mcp.test ./internal/gateway/mcp
+cd /absolute/path/to/mcp-test-fixtures
+bash /absolute/path/to/reuse.sh /absolute/path/to/shipped.test /absolute/path/to/selectable.test
+```
+
+The runner executes the MCP suite for all three variants, then measures five
+samples per condition with alternating variant order. The empty-cache and
+prepared-disk measurements start a fresh test process and time its first cell.
+Warm runs prime the in-process compilation cache and create a fresh cell per
+iteration. Tools are in-memory fixtures. Times below are medians in ms with
+minimum and maximum in parentheses.
+
+### Linux ARM64 paired results
+
+December 14, 2026 on Neoverse N1, Linux 6.8.0-1067-oracle, Go 1.27.3,
+CGO disabled, GOMAXPROCS=2. All three MCP suites passed.
+
+| Cell | Shipped | Shipping with reuse | QuickJS-NG `-Os` with reuse |
+|---|---:|---:|---:|
+| First return, empty cache | 874.489 (869.468–877.747) | 873.769 (867.063–894.785) | 530.278 (518.947–591.222) |
+| First return, prepared disk cache | 114.111 (112.044–119.352) | 110.033 (108.455–113.772) | 72.785 (71.883–85.100) |
+| Warm return | 10.874 (10.764–11.116) | 8.579 (8.386–8.835) | 8.656 (8.601–9.553) |
+| Warm catalog and two echoes | 11.918 (11.850–11.960) | 9.388 (9.194–11.781) | 9.912 (9.476–10.692) |
+
+Against shipping with reuse, QuickJS-NG cut the empty-cache and prepared-disk
+medians by 39% and 34%. Its warm return and parallel medians were 0.9% and 5.6%
+higher. The default engine with reuse improved both warm medians over shipped.
+
+Native macOS ARM64 and Windows AMD64 passed seven targeted checks per engine,
+covering engine selection, both memory ceilings, sandbox globals, actor and
+guest isolation, and running-code and nested-tool cancellation. The macOS
+AMD64 MCP test binary cross-compiled. Execution on that target and qualification
+of packaged release artifacts remain open.
+
+## Historical experiments
+
+The following procedures and measurements refer to pre-integration revisions.
+Use revision `d512ec15` for the historical `reuse.patch` and script arguments.
 
 The repository and cached Go module contain the production Wasm image. The
 module declares QuickJS-NG as a source submodule, which is absent from the Go

@@ -1,60 +1,41 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 ]]; then
-    echo "Usage: $0 LOCALLY_BUILT_QUICKJS_NG_WASM" >&2
+if [[ $# != 2 ]]; then
+    echo "Usage: $0 SHIPPED_MCP_TEST_BINARY SELECTABLE_MCP_TEST_BINARY" >&2
     exit 2
 fi
 
-candidate=$(realpath "$1")
-cd "$(git rev-parse --show-toplevel)"
-mkdir -p .build
-scratch=$(mktemp -d "$PWD/.build/codemode-reuse.XXXXXX")
-echo "Qualification outputs: $scratch"
-export CGO_ENABLED=0 GOMAXPROCS=2
+shipped=$(realpath "$1")
+selectable=$(realpath "$2")
+scratch=$(mktemp -d)
+echo "Compilation caches: $scratch"
+export GOMAXPROCS=2
 
-go mod download github.com/FourCoreLabs/qjs
-read -r version shipping < <(go list -m -f '{{.Version}} {{.Dir}}' github.com/FourCoreLabs/qjs)
-if [[ $version != v0.1.2 ]]; then
-    echo "reuse.patch requires FourCoreLabs/qjs v0.1.2" >&2
-    exit 1
-fi
-sha256sum "$shipping/qjs.wasm" "$candidate"
+# Run from the package directory or a scratch directory with its testdata.
+run() {
+    local variant=$1
+    shift
+    case $variant in
+        shipped) AGENTPACK_CODEMODE_ENGINE=shipping "$shipped" "$@" ;;
+        optimized) AGENTPACK_CODEMODE_ENGINE=shipping "$selectable" "$@" ;;
+        candidate) AGENTPACK_CODEMODE_ENGINE=quickjs-ng "$selectable" "$@" ;;
+    esac
+}
 
-go test -c -p 2 -o "$scratch/shipping" ./internal/gateway/mcp
-for variant in candidate shipping-reuse candidate-reuse; do
-    copy=$scratch/qjs-$variant
-    cp -R "$shipping" "$copy"
-    chmod -R u+w "$copy"
-    if [[ $variant == candidate* ]]; then
-        cp "$candidate" "$copy/qjs.wasm"
-    fi
-    cp go.mod "$scratch/$variant.mod"
-    cp go.sum "$scratch/$variant.sum"
-    go mod edit -modfile="$scratch/$variant.mod" -replace=github.com/FourCoreLabs/qjs="$copy"
-    if [[ $variant == *-reuse ]]; then
-        patch -d "$copy" -p1 --fuzz=0 < rustlibs/codemode/bench/reuse.patch
-        go test -p 2 -modfile="$scratch/$variant.mod" github.com/FourCoreLabs/qjs -run '^TestCellFunctionReentry$' -timeout 60s
-    fi
-    go test -c -p 2 -modfile="$scratch/$variant.mod" -o "$scratch/$variant" ./internal/gateway/mcp
-done
-
-cd internal/gateway/mcp
-for variant in shipping candidate shipping-reuse candidate-reuse; do
+for variant in shipped optimized candidate; do
     echo "MCP tests: $variant"
-    "$scratch/$variant" -test.timeout=60s
-    "$scratch/$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=60s -code-cell-cache-home="$scratch/cache-$variant" > "$scratch/$variant-prime.log"
+    run "$variant" -test.timeout=90s
+    run "$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=90s -code-cell-cache-home="$scratch/cache-$variant" > "$scratch/$variant-prime.log"
 done
 
-forward='shipping candidate shipping-reuse candidate-reuse'
-reverse='candidate-reuse shipping-reuse candidate shipping'
-for order in "$forward" "$reverse" "$forward" "$reverse" "$forward"; do
+for order in 'shipped optimized candidate' 'candidate optimized shipped' 'shipped optimized candidate' 'candidate optimized shipped' 'shipped optimized candidate'; do
     for variant in $order; do
         echo "Cold: $variant"
-        "$scratch/$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=60s
+        run "$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=90s
         echo "Disk: $variant"
-        "$scratch/$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=60s -code-cell-cache-home="$scratch/cache-$variant"
+        run "$variant" -test.run='^$' -test.bench='^BenchmarkCodeCell$/^return$' -test.benchtime=1x -test.timeout=90s -code-cell-cache-home="$scratch/cache-$variant"
         echo "Warm: $variant"
-        "$scratch/$variant" -test.run='^TestCodeCellLinearMemoryLimit$' -test.bench='^BenchmarkCodeCell$' -test.benchtime=750ms -test.timeout=60s
+        run "$variant" -test.run='^TestCodeCellLinearMemoryLimit$' -test.bench='^BenchmarkCodeCell$' -test.benchtime=750ms -test.timeout=90s
     done
 done

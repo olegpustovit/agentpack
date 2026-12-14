@@ -51,9 +51,10 @@ var (
 )
 
 type codeEngine struct {
-	m     *Server
-	mu    sync.Mutex
-	cells map[string]*codeCell // id -> cell
+	quickJSNG bool
+	m         *Server
+	mu        sync.Mutex
+	cells     map[string]*codeCell // id -> cell
 	// shortcut: the store is lost on restart, persist it when cells must survive restarts
 	store      map[string]*codeStore
 	storeBytes int

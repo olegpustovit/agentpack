@@ -72,6 +72,8 @@ sips -s format icns "$root/ui/public/icon-512.png" --out "$app/Contents/Resource
 framework=$app/Contents/Frameworks/Sparkle.framework
 ditto "$sparkle/Sparkle.framework" "$framework"
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+mkdir -p "$app/Contents/Resources/licenses/qjs"
+cp "$root"/third_party/qjs/LICENSE* "$app/Contents/Resources/licenses/qjs/"
 "$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
 
 for arch in amd64 arm64; do
@@ -139,6 +141,7 @@ app=$mount/Agentpack.app
 [[ -f $app/Contents/Library/LaunchAgents/$launch_agent ]]
 [[ -s $app/Contents/Resources/Agentpack.icns ]]
 [[ -s $app/Contents/Resources/Sparkle-LICENSE.txt ]]
+[[ -s $app/Contents/Resources/licenses/qjs/LICENSE.quickjs-ng ]]
 framework=$app/Contents/Frameworks/Sparkle.framework
 [[ -L $framework/Versions/Current && -x $framework/Versions/B/Autoupdate ]]
 for arch in x86_64 arm64; do

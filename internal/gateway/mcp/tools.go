@@ -298,6 +298,13 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 	}
 	m := &Server{store: store, home: home, loopback: loopback, host: host}
 	m.codeMode = newCodeEngine(m)
+	switch os.Getenv("AGENTPACK_CODEMODE_ENGINE") {
+	case "", "shipping":
+	case "quickjs-ng":
+		m.codeMode.quickJSNG = true
+	default:
+		return nil, errors.New("AGENTPACK_CODEMODE_ENGINE must be shipping or quickjs-ng")
+	}
 	m.stdCat = newCatalog()
 	m.stdMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
 	m.buildMCPServer(m.stdMCP, m.stdCat, false, false)
