@@ -30,7 +30,7 @@ func prepareRotationFixture(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := t.Context()
 	var table bool
-	if err := store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mcp_rotation_reservations')").Scan(&table); err != nil || table {
+	if err := store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN ('mcp_rotation_reservations','mcp_rotation_commits'))").Scan(&table); err != nil || table {
 		t.Fatalf("ordinary startup prepared reservations: %t %v", table, err)
 	}
 	if err := store.Credentials().PrepareMCPRotations(ctx); err != nil {
@@ -121,6 +121,17 @@ func TestMCPRotationSurvivesProcessExitAndGoReopen(t *testing.T) {
 				t.Fatalf("failed commit consumed unknown outcome: %+v %v", pending, err)
 			}
 			executeSQL(t, store, "DROP TRIGGER test_fail_rotation")
+			executeSQL(t, store, "CREATE TRIGGER test_fail_receipt BEFORE INSERT ON mcp_rotation_commits BEGIN SELECT RAISE(ABORT, 'fake receipt failure'); END")
+			if err := c.CommitMCPRotation(ctx, r, "{}", seal); err == nil {
+				t.Fatal("credential committed without its receipt")
+			}
+			if row, err := c.MCP(ctx, rotationCredential); err != nil || row.State != rotationCell(1) {
+				t.Fatalf("receipt failure changed credential: %v", err)
+			}
+			if pending, err := c.MCPRotation(ctx, rotationCredential); err != nil || pending != r {
+				t.Fatalf("receipt failure consumed reservation: %v", err)
+			}
+			executeSQL(t, store, "DROP TRIGGER test_fail_receipt")
 			if err := c.CommitMCPRotation(ctx, r, "{}", seal); err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +145,7 @@ func TestMCPRotationSurvivesProcessExitAndGoReopen(t *testing.T) {
 				t.Fatalf("committed twice: %v", err)
 			}
 			var count int
-			if err := store.Reader.QueryRowContext(ctx, "SELECT count(*) FROM sync_log WHERE \"table\"='mcp_rotation_reservations'").Scan(&count); err != nil || count != 0 {
+			if err := store.Reader.QueryRowContext(ctx, "SELECT count(*) FROM sync_log WHERE \"table\" IN ('mcp_rotation_reservations','mcp_rotation_commits')").Scan(&count); err != nil || count != 0 {
 				t.Fatalf("local journal entered mesh log: %d %v", count, err)
 			}
 			version, err := replicationVersion(ctx, store.Reader)

@@ -1,8 +1,10 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -20,8 +22,8 @@ type MCPRotation struct {
 	Dispatched                  bool
 }
 
-// PrepareMCPRotations explicitly creates the staging table. Ordinary startup
-// leaves it untouched. This table is outside capture policy.
+// PrepareMCPRotations explicitly creates the local journal and receipt tables.
+// Ordinary startup leaves them untouched. Both stay outside capture policy.
 func (c Credentials) PrepareMCPRotations(ctx context.Context) error {
 	_, err := c.s.DB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mcp_rotation_reservations (
  credential_id TEXT NOT NULL PRIMARY KEY,
@@ -29,6 +31,13 @@ func (c Credentials) PrepareMCPRotations(ctx context.Context) error {
  generation INTEGER NOT NULL CHECK (generation>0),
  membership_epoch INTEGER NOT NULL CHECK (membership_epoch>0),
  dispatched INTEGER NOT NULL DEFAULT 0 CHECK (dispatched IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS mcp_rotation_commits (
+ credential_id TEXT NOT NULL PRIMARY KEY,
+ operation_id TEXT NOT NULL,
+ generation INTEGER NOT NULL,
+ membership_epoch INTEGER NOT NULL,
+ sealed_hash BLOB NOT NULL CHECK(length(sealed_hash)=32)
 )`)
 	return err
 }
@@ -134,8 +143,32 @@ func (c Credentials) finishMCPRotation(ctx context.Context, r MCPRotation, next 
 		if json.Unmarshal([]byte(body), &after) != nil || after.Generation != before.Generation+1 || after.Format != before.Format || after.Revision <= before.Revision {
 			return errors.New("MCP rotation did not produce the next sealed generation")
 		}
-		return mcpRotationOne(tx.ExecContext(ctx, "UPDATE mcp_credentials SET state=? WHERE id=?", body, next.ID))
+		if err := mcpRotationOne(tx.ExecContext(ctx, "UPDATE mcp_credentials SET state=? WHERE id=?", body, next.ID)); err != nil {
+			return err
+		}
+		digest := sha256.Sum256([]byte(body))
+		return mcpRotationOne(tx.ExecContext(ctx, "INSERT INTO mcp_rotation_commits(credential_id,operation_id,generation,membership_epoch,sealed_hash) VALUES(?,?,?,?,?) ON CONFLICT(credential_id) DO UPDATE SET operation_id=excluded.operation_id,generation=excluded.generation,membership_epoch=excluded.membership_epoch,sealed_hash=excluded.sealed_hash", r.CredentialID, r.OperationID, r.Generation, r.MembershipEpoch, digest[:]))
 	})
+}
+
+// CommittedMCPRotation finds local proof of publication with no newer local reservation.
+// A replicated credential, a lost provider response, and an altered cell supply no proof.
+func (c Credentials) CommittedMCPRotation(ctx context.Context, account, id string) (MCPRotation, error) {
+	r := MCPRotation{CredentialID: id, Dispatched: true}
+	var cell string
+	var digest []byte
+	err := c.s.Reader.QueryRowContext(ctx, `SELECT receipt.operation_id,receipt.generation,receipt.membership_epoch,receipt.sealed_hash,c.state
+ FROM mcp_rotation_commits receipt JOIN mcp_credentials c ON c.id=receipt.credential_id
+ WHERE c.id=? AND c.account=? AND c.client='' AND NOT EXISTS
+ (SELECT 1 FROM mcp_rotation_reservations pending WHERE pending.credential_id=c.id)`, id, account).Scan(&r.OperationID, &r.Generation, &r.MembershipEpoch, &digest, &cell)
+	if err != nil {
+		return MCPRotation{}, err
+	}
+	current := sha256.Sum256([]byte(cell))
+	if !bytes.Equal(current[:], digest) {
+		return MCPRotation{}, sql.ErrNoRows
+	}
+	return r, nil
 }
 
 type mcpRotationCell struct {

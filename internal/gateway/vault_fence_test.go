@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -46,6 +47,7 @@ type fenceFixture struct {
 	reader        vaultfence.Reader
 	store         *state.Store
 	authority     atomic.Pointer[vaultfence.Authority]
+	dropFinish    atomic.Bool
 	partition     atomic.Bool
 	rootDER       []byte
 	roots         *x509.CertPool
@@ -118,6 +120,18 @@ func startQualifiedFenceFixture(t *testing.T, verify func(context.Context, []str
 		if f.partition.Load() {
 			http.Error(w, "partition", http.StatusServiceUnavailable)
 			return
+		}
+		if f.dropFinish.Load() {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "fixture", http.StatusBadRequest)
+				return
+			}
+			if bytes.Contains(body, []byte(`"Action":"finish"`)) {
+				http.Error(w, "partition", http.StatusServiceUnavailable)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		f.authority.Load().QualifiedHandler(f.verifyRollout).ServeHTTP(w, r)
 	}))
@@ -384,6 +398,9 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 	if _, err := g.refreshMCPToken(ctx, id, 2); !errors.Is(err, vaultfence.ErrBusy) || provider.refreshAttempts.Load() != 2 {
 		t.Fatalf("ambiguous refresh retried: %v", err)
 	}
+	if _, err := c.CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("an earlier commit masked the unknown provider outcome: %v", err)
+	}
 	if _, err := c.MCPRotation(ctx, "never-reserved"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
@@ -591,5 +608,73 @@ func TestVaultAuthorityRejectsReadinessFromChangedEpoch(t *testing.T) {
 	}
 	if _, _, err := f.authority.Load().Pending(ctx); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("stale readiness created a reservation: %v", err)
+	}
+}
+
+func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	g, a := stageFenceGateway(t, f, "a")
+	other, b := stageFenceGateway(t, f, "b")
+	provider := newFakeMCPAuthServer(t)
+	provider.refresh = "rt"
+	credential := mcpCredential{
+		Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake recovered rotation",
+		Client: mcpOAuthClient{ClientID: "fake", TokenURL: provider.URL + "/token", AuthStyle: int(oauth2.AuthStyleInParams)},
+		State:  mcpCredentialState{Generation: 1, Renewer: "a", Token: &mcpToken{RefreshToken: "rt"}},
+	}
+	id, err := g.saveMCPCredential(ctx, credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.dropFinish.Store(true)
+	if _, err := g.refreshMCPToken(ctx, id, 1); !errors.Is(err, vaultfence.ErrUnavailable) {
+		t.Fatalf("expected lost finish: %v", err)
+	}
+	f.restart()
+	f.dropFinish.Store(false)
+	_, pending, err := f.authority.Load().Pending(ctx)
+	if err != nil || pending.Generation != 1 || pending.Phase != vaultfence.Started {
+		t.Fatalf("authority lost pending commit: %v %v", pending, err)
+	}
+	restarted, err := state.Open(g.options.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.Close() })
+	receipt, err := restarted.Credentials().CommittedMCPRotation(ctx, testBrowserEmail, id)
+	if err != nil || receipt.OperationID != pending.ID || receipt.MembershipEpoch != pending.Epoch {
+		t.Fatalf("local receipt failed reopen: %v %v", receipt, err)
+	}
+	if _, err := restarted.Credentials().CommittedMCPRotation(ctx, "other@example.test", id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("receipt exposed to another account: %v", err)
+	}
+	var cursor int64
+	relayVaultFixture(t, g, other, &cursor, "mcp_credentials", func(state.Change) {})
+	if _, err := other.store.Credentials().CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("replication conferred recovery authority: %v", err)
+	}
+	if _, err := b.Begin(ctx, vaultfence.NewOperation(vaultfence.Rotation, "mcp:"+id, 2)); !errors.Is(err, vaultfence.ErrBusy) {
+		t.Fatalf("competing node bypassed pending recovery: %v", err)
+	}
+	path := "/api/mcp/credentials/" + id + "/finish-rotation"
+	var reply struct {
+		Operation  string `json:"operation_id"`
+		Generation int64  `json:"reserved_generation"`
+	}
+	for range 2 {
+		localCall(t, g.options.Home, http.MethodPost, path, nil, &reply)
+		if reply.Operation != pending.ID || reply.Generation != 1 {
+			t.Fatalf("unexpected recovery receipt: %+v", reply)
+		}
+	}
+	if _, _, err := f.authority.Load().Pending(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("recovered operation still pending: %v", err)
+	}
+	if _, err := a.Begin(ctx, vaultfence.NewOperation(vaultfence.Rotation, "mcp:"+id, 1)); !errors.Is(err, vaultfence.ErrState) {
+		t.Fatalf("recovered generation reopened: %v", err)
+	}
+	if got, err := g.loadMCPCredential(ctx, id); err != nil || got.State.Generation != 2 || provider.refreshAttempts.Load() != 1 {
+		t.Fatalf("recovery altered credential or replayed provider: %v", err)
 	}
 }

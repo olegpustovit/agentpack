@@ -113,6 +113,22 @@ func (a *VaultAuthority) RotateMCP(ctx context.Context, capability native.Secret
 	return a.client.Finish(ctx, grant)
 }
 
+// FinishCommittedMCP releases only the original grant proven by a local commit receipt.
+func (a *VaultAuthority) FinishCommittedMCP(ctx context.Context, capability native.SecretCapability, account, credential string) (state.MCPRotation, error) {
+	if !a.allows(capability) {
+		return state.MCPRotation{}, vaultfence.ErrDenied
+	}
+	receipt, err := a.store.Credentials().CommittedMCPRotation(ctx, account, credential)
+	if err != nil {
+		return state.MCPRotation{}, err
+	}
+	grant := vaultfence.Grant{
+		Operation: vaultfence.Operation{ID: receipt.OperationID, Kind: vaultfence.Rotation, Subject: "mcp:" + receipt.CredentialID, Generation: receipt.Generation},
+		Epoch:     receipt.MembershipEpoch,
+	}
+	return receipt, a.client.Finish(ctx, grant)
+}
+
 // ReaderRoster reports the complete local enrollment only for a matching attached authority.
 func (a *VaultAuthority) ReaderRoster(capability native.SecretCapability) string {
 	if !a.allows(capability) {

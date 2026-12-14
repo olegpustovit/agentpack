@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -82,6 +84,19 @@ func (runner Runner) runGateway(ctx context.Context, invocation Invocation) (int
 			return 2, errors.New("expected gateway vault-init PROVISION_FILE NODE_ID [NODE_ID...]")
 		}
 		if err := mesh.InitializeVaultProvision(ctx, home, arguments[1], arguments[2:]); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	}
+	if arguments[0] == "vault-finish-rotation" {
+		if len(arguments) != 2 || arguments[1] == "" || arguments[1] == "." || arguments[1] == ".." {
+			return 2, errors.New("expected gateway vault-finish-rotation CREDENTIAL_ID")
+		}
+		body, err := gateway.NodeRequest(ctx, home, http.MethodPost, "/api/mcp/credentials/"+url.PathEscape(arguments[1])+"/finish-rotation")
+		if err != nil {
+			return 1, err
+		}
+		if _, err := fmt.Fprintln(runner.Stdout, string(body)); err != nil {
 			return 1, err
 		}
 		return 0, nil

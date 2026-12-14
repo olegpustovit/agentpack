@@ -236,3 +236,31 @@ func TestGatewayJoinCannotBypassStagedVaultAuthority(t *testing.T) {
 		t.Fatalf("denied join enrolled a peer: %+v %v", peer, err)
 	}
 }
+
+func TestGatewayVaultFinishRotation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENTPACK_HOME", home)
+	secret := strings.Repeat("s", 64)
+	const receipt = `{"operation_id":"fake","reserved_generation":1}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/mcp/credentials/mcpc-fake/finish-rotation" || r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "unexpected recovery request", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, receipt)
+	}))
+	defer server.Close()
+	dir := filepath.Join(home, "network")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]string{"address": server.Listener.Addr().String(), "secret": secret})
+	if err := os.WriteFile(filepath.Join(dir, "node.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	runner := Runner{Stdout: &output, Stderr: io.Discard, Stdin: strings.NewReader("")}
+	if code, err := runner.Execute(t.Context(), []string{"gateway", "vault-finish-rotation", "mcpc-fake"}); code != 0 || err != nil || strings.TrimSpace(output.String()) != receipt {
+		t.Fatalf("recovery CLI failed: %d %v %q", code, err, output.String())
+	}
+}

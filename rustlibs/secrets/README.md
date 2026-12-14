@@ -169,7 +169,8 @@ After an ambiguous provider outcome, pause operation and reconcile the
 provider result and local journal. Interactive provider flows currently
 refuse while staged, and existing legacy OAuth records have no automatic
 sealed conversion. The current operator command initializes a new roster.
-There is no online roster replacement or ambiguous rotation recovery command.
+There is no online roster replacement. Recovery is limited to rotations with
+a local commit receipt.
 
 The log server checks the exact page or oversized batch snapshot for sealed
 records, including retained changes for deleted credentials and relayed origins.
@@ -262,6 +263,24 @@ within the fence-aware binary keeps the SQLite journals. A stale snapshot
 or a second authority using the same private key can invalidate its grants.
 The authority has no automatic failover or restore from an older snapshot.
 Separate local tables leave the schema and replication versions unchanged.
+
+### Recover a committed MCP rotation
+
+If the rotating gateway committed the credential but the authority missed
+its finish request or response, run `ap gateway vault-finish-rotation
+CREDENTIAL_ID` on the gateway that performed the rotation. The running
+local gateway must have its usual Vault provisioning and the local account
+must own the connection. The command returns the operation ID and reserved
+generation. It can be repeated after a lost response.
+
+The gateway matches the current sealed row to a local receipt written in
+the credential transaction. The original authority validates the operation,
+member certificate and epoch before releasing the grant. Receipts stay local
+and contain no credentials. Recovery sends no provider requests. Earlier
+rotations made before receipt support and provider outcomes without a local
+commit remain unresolved. A fresh login or a provider-specific recovery
+procedure must establish the actual provider outcome before that grant can
+be released.
 
 ## RustCrypto dependency exception
 
