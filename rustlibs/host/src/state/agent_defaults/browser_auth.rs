@@ -166,7 +166,7 @@ pub(super) fn login(
     limits: &mut LoginLimits,
 ) -> Result<Reply, Failure> {
     let input = credentials(request, false)?;
-    let email = normalize_email(&input.email);
+    let email = accounts::normalize_email(&input.email).ok();
     let (address, local) = client_address(request);
     if let Some(reply) = limits.refuse(address, local, email.as_deref().unwrap_or("")) {
         return Ok(reply);
@@ -275,9 +275,9 @@ pub(super) fn logout(db: &mut Handle, request: &Request, all: bool) -> Result<Re
             .ok_or(LOGIN)?;
         if all {
             let email = text_param(&session.email);
-            exec(db, &[b"UPDATE users SET sessions_valid_after=max(?,sessions_valid_after+1, COALESCE((SELECT max(created_at)+1 FROM auth_sessions WHERE email=?),0)) WHERE email=?", &integer(now), &email, &email]).map_err(|_| unavailable)?;
-            exec(db, &[b"DELETE FROM auth_sessions WHERE email=?", &email])
-                .map_err(|_| unavailable)?;
+            if !accounts::revoke_sessions(db, &email, now).map_err(|_| unavailable)? {
+                return Err(LOGIN);
+            }
         } else {
             exec(
                 db,
@@ -374,42 +374,6 @@ impl<'de> serde_core::Deserialize<'de> for Credentials {
         }
         input.deserialize_any(Fields)
     }
-}
-
-fn normalize_email(email: &str) -> Option<String> {
-    let email = email.trim();
-    if email.is_empty() || email.len() > 254 {
-        return None;
-    }
-    let address = email
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(email);
-    let parsed = email_address::EmailAddress::parse_with_options(
-        address,
-        email_address::Options::default().without_display_text(),
-    )
-    .ok()?;
-    Some(parsed.email().to_lowercase())
-}
-
-pub(super) fn db_string(row: &mut &[u8]) -> Result<String, String> {
-    let [kind] = take::<1>(row)?;
-    let length = u32::from_le_bytes(take(row)?) as usize;
-    let (value, rest) = row
-        .split_at_checked(length)
-        .ok_or("invalid SQLite string")?;
-    *row = rest;
-    if !matches!(kind, 3 | 4) {
-        return Err("invalid SQLite string".into());
-    }
-    String::from_utf8(value.to_vec()).map_err(|_| "non-UTF-8 SQLite string".into())
-}
-
-pub(super) fn text_param(value: &str) -> Vec<u8> {
-    let mut parameter = vec![3];
-    parameter.extend_from_slice(value.as_bytes());
-    parameter
 }
 
 fn client_address(request: &Request) -> (IpAddr, bool) {

@@ -196,6 +196,15 @@ revocation on authenticated requests. The Go gateway owns live mesh join
 progress, auth event streaming, public TLS, CLI bearer authentication, and
 peer forwarding.
 
+## Manage local gateway users
+
+Use `ap-host gateway user list`, `gateway user add EMAIL`,
+`gateway user disable EMAIL`, or `gateway passwd EMAIL` with a verified DB pin
+and current local state. Adding a member requires a claimed gateway. The
+password commands prompt twice on an interactive terminal. Changing a
+password or disabling an account revokes that account's sessions in the same
+transaction as the user update. Listing opens the state database read-only.
+
 ## Read saved sessions on loopback
 
 The same listener serves `GET /api/sessions?history=1` and

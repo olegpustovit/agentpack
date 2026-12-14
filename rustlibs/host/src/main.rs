@@ -6,6 +6,10 @@ fn main() -> ExitCode {
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
+        [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
+        [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
+        [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
         [command, root] if command == "verify-installed" => {
@@ -34,7 +38,7 @@ fn main() -> ExitCode {
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-browser [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | state init | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
+            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-browser [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | gateway user <list|add EMAIL|disable EMAIL> | gateway passwd EMAIL | state init | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
                 .into(),
         ),
     };
@@ -52,6 +56,14 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+#[cfg(any(unix, windows))]
+fn account_email<'a>(
+    email: &'a std::ffi::OsStr,
+    command: impl FnOnce(&'a str) -> state::accounts::Command<'a>,
+) -> Result<(), String> {
+    state::accounts::run(command(email.to_str().ok_or("invalid email encoding")?))
 }
 
 #[cfg(not(any(unix, windows)))]

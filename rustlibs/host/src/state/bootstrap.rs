@@ -1,5 +1,6 @@
 use super::{CAP_OPEN_MODES, CAP_TYPED_READS, DB_EXEC, DB_OPEN, Handle, execute};
 use crate::libraries::{self, VerifiedLibrary};
+#[cfg(unix)]
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;

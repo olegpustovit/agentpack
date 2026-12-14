@@ -22,11 +22,7 @@ pub(in crate::state::agent_defaults) fn handle(
         return Err((403, "unrecognized gateway host"));
     }
     let input = credentials(request, true)?;
-    if !(1..=254).contains(&input.email.trim().len()) {
-        return Err((400, "email must contain 1 to 254 bytes"));
-    }
-    let email = normalize_email(&input.email)
-        .ok_or((400, "enter an email address without a display name"))?;
+    let email = accounts::normalize_email(&input.email).map_err(|error| (400, error))?;
     let (address, local) = client_address(request);
     if let Some(reply) = limits.refuse(address, local, &email) {
         return Ok(reply);
@@ -48,11 +44,9 @@ pub(in crate::state::agent_defaults) fn handle(
         hash
     } else {
         if !(12..=72).contains(&input.password.len()) {
-            return Err((400, "password must contain 12 to 72 bytes"));
+            return Err((400, accounts::PASSWORD_LENGTH_ERROR));
         }
-        bcrypt::hash_with_result(&input.password, bcrypt::DEFAULT_COST)
-            .map_err(|_| (500, "hash password"))?
-            .format_for_version(bcrypt::Version::TwoA)
+        accounts::hash_password(&input.password).map_err(|error| (500, error))?
     };
     let email_param = text_param(&email);
     let password_param = text_param(&password_hash);

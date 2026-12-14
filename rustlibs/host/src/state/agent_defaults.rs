@@ -2,13 +2,16 @@ mod browser_auth;
 mod conversation;
 mod saved_sessions;
 
-use super::{DB_EXEC, DB_PREPARE, Handle, bound_rows, current_schema, execute, take, take_integer};
+use super::{
+    DB_EXEC, DB_PREPARE, Handle, accounts, bound_rows, current_schema, db_string, execute, integer,
+    take, take_integer, text_param,
+};
 use crate::{libraries, ui};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 const ENDPOINT: &str = "/api/agents/defaults";
@@ -428,16 +431,7 @@ fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<
 }
 
 fn now_ms() -> Result<i64, Failure> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| UNAVAILABLE)?;
-    i64::try_from(elapsed.as_millis()).map_err(|_| UNAVAILABLE)
-}
-
-fn integer(value: i64) -> [u8; 9] {
-    let mut parameter = [1; 9];
-    parameter[1..].copy_from_slice(&value.to_le_bytes());
-    parameter
+    super::now_ms().map_err(|_| UNAVAILABLE)
 }
 
 fn exec(db: &mut Handle, input: &[&[u8]]) -> Result<(), Failure> {

@@ -1,6 +1,5 @@
 use super::*;
 use crate::state::{open_plain_read_only, scan_bound_rows};
-use browser_auth::{db_string, text_param};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::path::Path;

@@ -1,3 +1,4 @@
+pub(crate) mod accounts;
 pub(crate) mod agent_defaults;
 pub(crate) mod bootstrap;
 pub(crate) mod selfcheck;
@@ -5,6 +6,7 @@ use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // libap_db typed statement protocol. These reads have no caller-supplied SQL.
 const CAP_OPEN_MODES: u64 = 1;
@@ -302,4 +304,36 @@ fn take_id(row: &mut &[u8]) -> Result<String, String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+fn db_string(row: &mut &[u8]) -> Result<String, String> {
+    let [kind] = take::<1>(row)?;
+    let length = u32::from_le_bytes(take(row)?) as usize;
+    let (value, rest) = row
+        .split_at_checked(length)
+        .ok_or("invalid SQLite string")?;
+    *row = rest;
+    if !matches!(kind, 3 | 4) {
+        return Err("invalid SQLite string".into());
+    }
+    String::from_utf8(value.to_vec()).map_err(|_| "non-UTF-8 SQLite string".into())
+}
+
+fn text_param(value: &str) -> Vec<u8> {
+    let mut parameter = vec![3];
+    parameter.extend_from_slice(value.as_bytes());
+    parameter
+}
+
+fn now_ms() -> Result<i64, String> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?;
+    i64::try_from(elapsed.as_millis()).map_err(|error| error.to_string())
+}
+
+fn integer(value: i64) -> [u8; 9] {
+    let mut parameter = [1; 9];
+    parameter[1..].copy_from_slice(&value.to_le_bytes());
+    parameter
 }

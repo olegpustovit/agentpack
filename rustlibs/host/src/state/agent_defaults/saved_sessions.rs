@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::take_cell;
-use browser_auth::{db_string, text_param, BrowserSession};
+use browser_auth::BrowserSession;
 use serde::{Deserialize, Serialize};
 
 pub(super) const COLLECTION: &str = "/api/sessions";
