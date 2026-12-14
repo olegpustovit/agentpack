@@ -1,0 +1,52 @@
+package native
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+// FindInstalledLibrary tries libraries next to the executable and then in its
+// parent release directory. try opens the candidate, checks its ABI, and
+// returns true when the caller can retain it. Development overrides belong to
+// the caller and take precedence over installed discovery.
+func FindInstalledLibrary(name string, abiMajor uint16, try func(string) bool) bool {
+	if (runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows") ||
+		(runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		return false
+	}
+	exe, err := os.Executable()
+	return err == nil && findInstalledLibrary(exe, name, abiMajor, try)
+}
+
+func findInstalledLibrary(exe, name string, abiMajor uint16, try func(string) bool) bool {
+	filenames := []string{"libap_" + name + ".so"}
+	switch runtime.GOOS {
+	case "darwin":
+		filenames[0] = "libap_" + name + ".dylib"
+	case "windows":
+		filenames = []string{"libap_" + name + ".dll", "ap_" + name + ".dll"}
+	}
+	adjacent := filepath.Dir(exe)
+	for _, root := range []string{adjacent, filepath.Dir(adjacent)} {
+		dir := filepath.Join(root, "agentpack-libs", name)
+		manifest := filepath.Join(root, "release-manifest.json")
+		versions, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, version := range versions {
+			for _, filename := range filenames {
+				path := filepath.Join(dir, version.Name(), filename)
+				info, err := os.Stat(path)
+				if err != nil || !info.Mode().IsRegular() {
+					continue
+				}
+				if verifyLibraryManifest(manifest, path, name, version.Name(), abiMajor) == nil && try(path) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

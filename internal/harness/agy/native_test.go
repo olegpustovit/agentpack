@@ -17,7 +17,9 @@ func TestNativeACPArgumentsMatchGo(t *testing.T) {
 	if err != nil {
 		t.Skip("cargo is unavailable")
 	}
-	version, err := exec.Command(cargo, "--version").Output()
+	versionCmd := exec.Command(cargo, "--version")
+	versionCmd.Dir = "../../../rustlibs"
+	version, err := versionCmd.Output()
 	var major, minor int
 	if n, _ := fmt.Sscanf(string(version), "cargo %d.%d", &major, &minor); err != nil || n != 2 || major < 1 || major == 1 && minor < 99 {
 		t.Skipf("Rust workspace requires Cargo 1.99 or newer (got %q, %v)", version, err)
@@ -29,7 +31,8 @@ func TestNativeACPArgumentsMatchGo(t *testing.T) {
 	if got := base.FindNativePlan(base.Agy); got != nil {
 		t.Fatal("loaded missing Agy library")
 	}
-	build := exec.Command(cargo, "build", "--manifest-path", "../../../rustlibs/Cargo.toml", "-p", "ap_harness_agy", "--locked", "--offline", "--target-dir", target)
+	build := exec.Command(cargo, "build", "-p", "ap_harness_agy", "--locked", "--offline", "--target-dir", target)
+	build.Dir = versionCmd.Dir
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build libap_harness_agy: %v\n%s", err, output)
 	}

@@ -316,34 +316,12 @@ func findPM() *pmLibrary {
 	if pm := findUpgradedPM(); pm != nil {
 		return pm
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	dir := filepath.Dir(exe)
-	if pm := findInstalledPM(dir); pm != nil {
-		return pm
-	}
-	return findInstalledPM(filepath.Dir(dir))
-}
-
-func findInstalledPM(root string) *pmLibrary {
-	dir := filepath.Join(root, "agentpack-libs", "pm")
-	manifest := filepath.Join(root, "release-manifest.json")
-	versions, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	for _, version := range versions {
-		path := filepath.Join(dir, version.Name(), pmLibraryName())
-		if err := verifyLibraryManifest(manifest, path, "pm", version.Name(), pmABIMajor); err != nil {
-			continue
-		}
-		if pm, err := loadPM(path); err == nil {
-			return pm
-		}
-	}
-	return nil
+	var pm *pmLibrary
+	FindInstalledLibrary("pm", pmABIMajor, func(path string) bool {
+		pm, _ = loadPM(path)
+		return pm != nil
+	})
+	return pm
 }
 
 func pmLibraryName() string {
