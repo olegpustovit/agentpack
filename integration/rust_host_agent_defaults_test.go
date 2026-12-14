@@ -71,7 +71,8 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 	binary := filepath.Join(root, filepath.Base(host))
 	copyParityFile(t, host, binary, 0700)
-	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(library))
+	libName := map[string]string{"linux": "libap_db.so", "darwin": "libap_db.dylib", "windows": "libap_db.dll"}[runtime.GOOS]
+	libPath := filepath.Join(root, "agentpack-libs", "db", "1.2.3", libName)
 	if err := os.MkdirAll(filepath.Dir(libPath), 0700); err != nil {
 		t.Fatal(err)
 	}
