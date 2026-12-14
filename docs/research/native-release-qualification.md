@@ -1,6 +1,6 @@
 # Native release qualification
 
-The library-tag job runs source parity against the tagged revision on Linux amd64. It uploads the test events and command log as `qualification-evidence`, including on failure. The separate five-target build matrix records each release artifact's SHA-256, ABI and capability bits after an actual native call. A missing required test, skipped required test or failed comparison fails qualification. Ordinary product releases run the packaged PM and UI smokes.
+The library-tag job runs source parity against the tagged revision on Linux amd64. PM tags also run Windows linked marketplace parity on the built DLL. The jobs upload test events and command logs, including on failure. The separate five-target build matrix records each release artifact's SHA-256, ABI and capability bits after an actual native call. A missing required test, skipped required test or failed comparison fails qualification. Ordinary product releases run the packaged PM and UI smokes.
 
 ## Reproduce locally
 
@@ -16,6 +16,11 @@ catalog cannot materialize the overlay. For example, on Linux amd64:
     ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
     ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \
       .release-assets/native-input/libap_pm-linux_amd64.so
+
+On Windows amd64, pass the built `libap_pm-windows_amd64.dll` to the same
+script from Git Bash. It requires the op 22 capability, native linked output
+matching forced Go, and rejection of escaping links and NTFS junctions in both
+lanes. The runner must be able to create relative symlinks and junctions.
 
     for library in db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
       report=$(echo "$library" | tr / _)

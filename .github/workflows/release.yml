@@ -210,7 +210,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04", "macos-26-intel"]' || '["ubuntu-24.04"]') }}
+        runner: >-
+          ${{ fromJSON(needs.native-selection.outputs.library == 'pm' &&
+          (github.event_name == 'workflow_dispatch' && '["ubuntu-24.04", "macos-26-intel", "windows-latest"]' || '["ubuntu-24.04", "windows-latest"]') ||
+          (github.event_name == 'workflow_dispatch' && '["ubuntu-24.04", "macos-26-intel"]' || '["ubuntu-24.04"]')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -221,7 +224,7 @@ jobs:
         if: needs.native-selection.outputs.library == 'pm'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.runner == 'macos-26-intel' && 'native-darwin-amd64' || 'native-linux-amd64' }}
+          name: ${{ matrix.runner == 'macos-26-intel' && 'native-darwin-amd64' || matrix.runner == 'windows-latest' && 'native-windows-amd64' || 'native-linux-amd64' }}
           path: .release-assets/qualification-native
       - uses: actions/setup-go@v5
         with:
@@ -230,7 +233,7 @@ jobs:
       - name: Compare native library and Go behavior
         shell: bash
         env:
-          PM_LIBRARY: ${{ needs.native-selection.outputs.library == 'pm' && (matrix.runner == 'macos-26-intel' && '.release-assets/qualification-native/libap_pm-darwin_amd64.dylib' || '.release-assets/qualification-native/libap_pm-linux_amd64.so') || '' }}
+          PM_LIBRARY: ${{ needs.native-selection.outputs.library == 'pm' && (matrix.runner == 'macos-26-intel' && '.release-assets/qualification-native/libap_pm-darwin_amd64.dylib' || matrix.runner == 'windows-latest' && '.release-assets/qualification-native/libap_pm-windows_amd64.dll' || '.release-assets/qualification-native/libap_pm-linux_amd64.so') || '' }}
         run: |
           mkdir -p .release-assets/qualification
           set -o pipefail
@@ -238,7 +241,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ github.event_name == 'workflow_dispatch' && format('qualification-evidence-{0}', matrix.runner) || 'qualification-evidence' }}
+          name: ${{ (github.event_name == 'workflow_dispatch' || matrix.runner == 'windows-latest') && format('qualification-evidence-{0}', matrix.runner) || 'qualification-evidence' }}
           path: .release-assets/qualification/
           include-hidden-files: true
           if-no-files-found: error

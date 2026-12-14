@@ -210,10 +210,11 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 			} `yaml:"workflow_dispatch"`
 		}
 		Jobs map[string]struct {
-			If          string
-			Permissions map[string]string
-			Steps       []step
-			Strategy    struct{ Matrix map[string]any }
+			If             string
+			Permissions    map[string]string
+			Steps          []step
+			Strategy       struct{ Matrix map[string]any }
+			TimeoutMinutes int `yaml:"timeout-minutes"`
 		}
 	}
 	if err := yaml.Unmarshal(contents, &workflow); err != nil {
@@ -242,15 +243,23 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 	}) {
 		t.Fatal("dispatch must exercise Go qualification on Linux and Intel macOS")
 	}
+	if qualify.TimeoutMinutes != 30 ||
+		!strings.Contains(runners, "needs.native-selection.outputs.library == 'pm'") ||
+		!strings.Contains(runners, `'["ubuntu-24.04", "macos-26-intel", "windows-latest"]'`) ||
+		!strings.Contains(runners, `'["ubuntu-24.04", "windows-latest"]'`) {
+		t.Fatal("PM dispatch and tags must require bounded Windows qualification")
+	}
 	pmArtifactPath := ""
 	for _, s := range qualify.Steps {
 		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.If == "needs.native-selection.outputs.library == 'pm'" &&
-			strings.Contains(s.With["name"], "'native-darwin-amd64' || 'native-linux-amd64'") {
+			strings.Contains(s.With["name"], "matrix.runner == 'macos-26-intel' && 'native-darwin-amd64'") &&
+			strings.Contains(s.With["name"], "matrix.runner == 'windows-latest' && 'native-windows-amd64' || 'native-linux-amd64'") {
 			pmArtifactPath = s.With["path"]
 		}
 		if strings.Contains(s.Run, "qualify-release-lib.sh") {
 			if pmArtifactPath == "" || !strings.Contains(s.Run, `"$PM_LIBRARY"`) ||
 				!strings.Contains(s.Env["PM_LIBRARY"], pmArtifactPath+"/libap_pm-darwin_amd64.dylib") ||
+				!strings.Contains(s.Env["PM_LIBRARY"], "matrix.runner == 'windows-latest' && '"+pmArtifactPath+"/libap_pm-windows_amd64.dll'") ||
 				!strings.Contains(s.Env["PM_LIBRARY"], pmArtifactPath+"/libap_pm-linux_amd64.so") {
 				t.Fatal("PM parity must run against the release library downloaded for its runner")
 			}

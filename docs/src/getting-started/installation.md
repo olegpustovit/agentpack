@@ -227,7 +227,8 @@ For hosted qualification before tagging, dispatch Release with
 `mode=native-qualification` and the intended `native_tag`, such as
 `lib/db/v0.1.1` or `lib/harness/opencode/v0.1.0`. The workflow builds the
 selected library, runs its Rust tests and ABI smoke on all five targets, and
-compares native and Go behavior on Linux and Intel macOS. Download the unsigned
+compares native and Go behavior on Linux and Intel macOS. For PM, it also compares
+linked marketplace behavior using the built Windows DLL. Download the unsigned
 libraries from `native-*` and the Go reports from `qualification-evidence-*`.
 The dispatch uses read-only repository access. Signing and release publication
 require a native-library tag push.

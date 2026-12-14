@@ -18,10 +18,11 @@ fi
 reports=${2:-.release-assets/qualification}
 mkdir -p "$reports"
 reports=$(cd "$reports" && pwd)
+host_os=$(go env GOHOSTOS)
 printf '%s
-' "$selection" "revision=$(git rev-parse HEAD)" "target=$(go env GOHOSTOS)/$(go env GOHOSTARCH)" | tee "$reports/context.txt"
+' "$selection" "revision=$(git rev-parse HEAD)" "target=$host_os/$(go env GOHOSTARCH)" | tee "$reports/context.txt"
 
-if [[ $library == pm || -z $built_library ]]; then
+if [[ $library == pm && $host_os != windows || -z $built_library ]]; then
     cargo_path=$(cd rustlibs && rustup which cargo)
     export PATH="$(dirname "$cargo_path"):$PATH"
     (cd rustlibs && cargo fetch --locked)
@@ -51,20 +52,33 @@ require_tests() {
 
 case "$library" in
     pm)
-        require_tests pm-abi ./internal/native TestPMCargoLibrary
-        require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
+        linked_tests=(TestMarketplaceLinkedAssetsParity TestMarketplaceRefusesLinksLeavingCatalog)
+        if [[ $host_os == windows ]]; then
+            built_library=$(cygpath -am "$built_library")
+            linked_tests+=(TestMarketplaceWindowsReparseFallback)
+        fi
+        if [[ $host_os != windows ]]; then
+            require_tests pm-abi ./internal/native TestPMCargoLibrary
+            require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
+        fi
         export AGENTPACK_LIB_PM="$built_library"
+        if [[ $host_os == windows ]]; then
+            AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native require_tests pm-windows-abi ./internal/native TestPMWindowsLinkedMarketplaceABI
+        fi
         for dispatch in native fallback; do
             export AGENTPACK_IMPL_PM=
             if [[ $dispatch == fallback ]]; then
                 export AGENTPACK_IMPL_PM=go
+            fi
+            AGENTPACK_TEST_PM_LINKED_MARKETPLACE="$dispatch" require_tests "pm-linked-marketplace-$dispatch" ./internal/cache "${linked_tests[@]}"
+            if [[ $host_os == windows ]]; then
+                continue
             fi
             AGENTPACK_TEST_PM_STAGE_OVERLAY="$dispatch" require_tests "pm-overlay-$dispatch" ./internal/staging TestPackOverlayParity
             AGENTPACK_TEST_PM_LOCK_PINS="$dispatch" require_tests "pm-lock-pins-$dispatch" ./internal/cache TestNativeLockPinsParity
             AGENTPACK_TEST_PM_PREPARE_TREE="$dispatch" require_tests "pm-prepare-tree-$dispatch" ./internal/cache TestPrepareCacheTreeParity
             AGENTPACK_TEST_PM_PROJECT_PREPARE="$dispatch" require_tests "pm-prepare-project-$dispatch" ./internal/cache TestNormalizeProjectManifestParity
             AGENTPACK_TEST_PM_MARKETPLACE="$dispatch" require_tests "pm-marketplace-$dispatch" ./internal/cache TestMarketplaceMergesProvidersInDeterministicPriority
-            AGENTPACK_TEST_PM_LINKED_MARKETPLACE="$dispatch" require_tests "pm-linked-marketplace-$dispatch" ./internal/cache TestMarketplaceLinkedAssetsParity TestMarketplaceRefusesLinksLeavingCatalog
             AGENTPACK_TEST_PM_PROJECT_LOCK="$dispatch" require_tests "pm-project-lock-$dispatch" ./internal/lockfile TestNativeProjectLockParity
             AGENTPACK_TEST_PM_PROJECT_MANIFEST="$dispatch" require_tests "pm-project-manifest-$dispatch" ./internal/manifest TestNativeProjectManifestParity
         done
