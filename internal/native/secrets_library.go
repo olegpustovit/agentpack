@@ -123,5 +123,30 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		}
 	}
 
+	if info.caps&4 != 0 {
+		codec.oauthAuthorization = func(kind, access string) (string, error) {
+			buffers := [2]apBuf{
+				{ptr: unsafe.StringData(kind), len: uintptr(len(kind))},
+				{ptr: unsafe.StringData(access), len: uintptr(len(access))},
+			}
+			want := len(kind)
+			if want == 0 {
+				want = len("Bearer")
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretOAuthAuthorization, &buffers[0], uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(kind)
+			runtime.KeepAlive(access)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.ptr == nil || out.len != uintptr(want+1+len(access)) {
+				return "", errors.New("libap_secrets OAuth authorization operation failed")
+			}
+			return string(unsafe.Slice(out.ptr, out.len)), nil
+		}
+	}
 	return codec, nil
 }

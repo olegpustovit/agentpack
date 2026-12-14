@@ -54,6 +54,10 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	}
 	t.Run("native write Go read", func(t *testing.T) { checkSecretCodec(t, native, SecretCodec{}) })
 	t.Run("Go write native read", func(t *testing.T) { checkSecretCodec(t, SecretCodec{}, native) })
+	t.Run("OAuth authorization delivery", func(t *testing.T) {
+		t.Logf("native OAuth authorization = %t", native.oauthAuthorization != nil)
+		checkOAuthDelivery(t, native)
+	})
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
 	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
 	t.Run("native agent sign-in and Go delivery", func(t *testing.T) { checkAgentSignInDelivery(t, native, SecretCodec{}) })

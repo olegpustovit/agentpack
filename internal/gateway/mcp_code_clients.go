@@ -70,10 +70,7 @@ type codeMCPClient struct {
 }
 
 func (c *codeMCPClient) remember(secret mcpBridgeSecret) {
-	for _, header := range secret.Headers {
-		c.rememberValue(header)
-		c.rememberValue(strings.TrimPrefix(header, "Bearer "))
-	}
+	secret.Headers.VisitRedactions(c.rememberValue)
 }
 
 func (c *codeMCPClient) rememberValue(value string) {

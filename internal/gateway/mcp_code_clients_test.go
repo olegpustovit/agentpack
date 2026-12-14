@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -163,7 +164,7 @@ func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
 
 func TestCodeMCPCredentialFilter(t *testing.T) {
 	var client codeMCPClient
-	client.remember(mcpBridgeSecret{Headers: map[string]string{"Authorization": "Bearer at-1"}})
+	client.remember(mcpBridgeSecret{Headers: native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer at-1"})})
 	for _, row := range []struct {
 		json   string
 		secret bool

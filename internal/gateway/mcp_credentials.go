@@ -93,6 +93,7 @@ type mcpCredential struct {
 	State                                        mcpCredentialState
 	Plugins                                      []string
 	sealed                                       bool
+	bridgeHeaders                                native.MCPBridgeHeaders
 }
 
 // MCPCredentialInfo is what lists show: names of headers and variables, never values.
@@ -113,14 +114,14 @@ type MCPCredentialInfo struct {
 
 // mcpBridgeSecret is what a bridge needs to call its server; it only leaves the gateway to a same-user local CLI or the account's own mesh node.
 type mcpBridgeSecret struct {
-	Kind       string            `json:"kind"`
-	Label      string            `json:"label"`
-	Status     string            `json:"status"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Generation int64             `json:"generation"`
-	ExpiresAt  time.Time         `json:"expires_at,omitzero"`
-	ConnectURL string            `json:"connect_url"`
+	Kind       string                  `json:"kind"`
+	Label      string                  `json:"label"`
+	Status     string                  `json:"status"`
+	Headers    native.MCPBridgeHeaders `json:"headers,omitzero"`
+	Env        map[string]string       `json:"env,omitempty"`
+	Generation int64                   `json:"generation"`
+	ExpiresAt  time.Time               `json:"expires_at,omitzero"`
+	ConnectURL string                  `json:"connect_url"`
 }
 
 type mcpBroker struct {
@@ -291,13 +292,8 @@ func (credential mcpCredential) info() MCPCredentialInfo {
 
 func (g *Gateway) bridgeSecret(credential mcpCredential) mcpBridgeSecret {
 	secret := mcpBridgeSecret{Kind: credential.Kind, Label: credential.Label, Status: credential.State.Status, Generation: credential.State.Generation, ConnectURL: g.connectURL(),
-		Headers: credential.State.Headers, Env: credential.State.Env}
+		Headers: credential.bridgeHeaders, Env: credential.State.Env}
 	if token := credential.State.Token; token != nil && credential.Kind == mcp.CredentialOAuth {
-		kind := token.TokenType
-		if kind == "" || strings.EqualFold(kind, "bearer") {
-			kind = "Bearer"
-		}
-		secret.Headers = map[string]string{"Authorization": kind + " " + token.AccessToken}
 		secret.ExpiresAt = token.Expiry
 	}
 	g.mcpBroker.mu.Lock()

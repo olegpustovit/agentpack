@@ -10,6 +10,8 @@
 //! identity on both calls. The DB owns deletion and metadata listing.
 //! Keychain metadata (op 5) takes only attribute text in in[0] and returns
 //! the 14 ASCII UTC timestamp digits or an empty buffer.
+//! OAuth authorization (op 6) takes the token type and access token and returns
+//! the Authorization field value for an authorized MCP delivery.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -37,7 +39,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 3; // Authenticated record put/get and Keychain modification metadata.
+    info.caps = 0b111; // Record put/get, Keychain metadata, and OAuth authorization.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -68,7 +70,7 @@ pub unsafe extern "C" fn libap_secrets_call(
 ) -> i32 {
     let input_count = match op {
         1 => 3,
-        2 => 2,
+        2 | 6 => 2,
         3 => 4,
         4 => 3,
         5 => 1,
@@ -77,11 +79,12 @@ pub unsafe extern "C" fn libap_secrets_call(
     if nout != 1 || out.is_null() {
         return ERR_FAILED;
     }
-    unsafe {
+    let out = unsafe {
         out.write(ApBuf {
             ptr: ptr::null_mut(),
             len: 0,
-        })
+        });
+        &mut *out
     };
     if h.is_null() || nin != input_count || inn.is_null() {
         return ERR_FAILED;
@@ -98,13 +101,16 @@ pub unsafe extern "C" fn libap_secrets_call(
             return ERR_FAILED;
         };
         output.copy_from_slice(timestamp);
-        unsafe {
-            out.write(ApBuf {
-                ptr: Box::into_raw(output).cast(),
-                len: timestamp.len(),
-            })
+        return write_output(out, output);
+    }
+    if op == 6 {
+        let Some(access) = (unsafe { bytes(&inputs[1]) }) else {
+            return ERR_FAILED;
         };
-        return ERR_OK;
+        let Some(output) = oauth_authorization(payload, access) else {
+            return ERR_FAILED;
+        };
+        return write_output(out, output);
     }
     if inputs[1].len != KEY_LEN {
         return ERR_FAILED;
@@ -134,12 +140,30 @@ pub unsafe extern "C" fn libap_secrets_call(
     let Some(output) = output else {
         return ERR_FAILED;
     };
+    write_output(out, output)
+}
+
+fn write_output(out: &mut ApBuf, output: Box<[u8]>) -> i32 {
     if !output.is_empty() {
         let len = output.len();
         let ptr = Box::into_raw(output).cast();
-        unsafe { out.write(ApBuf { ptr, len }) };
+        *out = ApBuf { ptr, len };
     }
     ERR_OK
+}
+
+fn oauth_authorization(kind: &[u8], access: &[u8]) -> Option<Box<[u8]>> {
+    let scheme = if kind.is_empty() || kind.eq_ignore_ascii_case(b"bearer") {
+        b"Bearer"
+    } else {
+        kind
+    };
+    let mut output = buffer(scheme.len().checked_add(1)?.checked_add(access.len())?)?;
+    let (scheme_out, token_out) = output.split_at_mut(scheme.len());
+    scheme_out.copy_from_slice(scheme);
+    token_out[0] = b' ';
+    token_out[1..].copy_from_slice(access);
+    Some(output)
 }
 
 fn keychain_modified(attributes: &[u8]) -> Option<&[u8]> {

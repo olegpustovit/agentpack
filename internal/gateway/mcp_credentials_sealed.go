@@ -167,7 +167,9 @@ func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredentia
 		return mcpCredential{}, err
 	}
 	if row.Kind != mcp.CredentialOAuth {
-		return g.decodeMCPCredential(row)
+		credential, err := g.decodeMCPCredential(row)
+		credential.bridgeHeaders = native.NewMCPBridgeHeaders(credential.State.Headers)
+		return credential, err
 	}
 	var view native.OAuthDelivery
 	if !row.Sealed {
@@ -192,9 +194,10 @@ func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredentia
 		return mcpCredential{}, err
 	}
 	credential := mcpCredentialFromRow(row)
-	credential.State = mcpCredentialState{Generation: view.Generation, Status: view.Status, Renewer: view.Renewer, Headers: view.Headers, Env: view.Env}
+	credential.State = mcpCredentialState{Generation: view.Generation, Status: view.Status, Renewer: view.Renewer, Env: view.Env}
+	credential.bridgeHeaders = view.Headers
 	if token := view.Token; token != nil {
-		credential.State.Token = &mcpToken{AccessToken: token.Access, TokenType: token.Type, IssuedAt: token.IssuedAt, Expiry: token.Expiry}
+		credential.State.Token = &mcpToken{IssuedAt: token.IssuedAt, Expiry: token.Expiry}
 	}
 	return credential, nil
 }

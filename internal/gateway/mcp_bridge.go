@@ -133,9 +133,7 @@ func (t *bridgeTransport) RoundTrip(request *http.Request) (*http.Response, erro
 		for key, value := range t.headers {
 			out.Header.Set(key, value)
 		}
-		for key, value := range secret.Headers {
-			out.Header.Set(key, value)
-		}
+		secret.Headers.Apply(out.Header)
 		if t.version != nil && out.Header.Get("MCP-Protocol-Version") == "" {
 			if version := t.version(); version != "" {
 				out.Header.Set("MCP-Protocol-Version", version)

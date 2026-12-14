@@ -677,7 +677,7 @@ func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
 		t.Fatalf("peer did not receive the exact rotated ciphertext: %v", err)
 	}
 	peerSecret, err := other.freshMCPSecret(ctx, id, 0)
-	if err != nil || peerSecret.Generation != 2 || peerSecret.Headers["Authorization"] != "Bearer at-1" || provider.refreshAttempts.Load() != 1 {
+	if err != nil || peerSecret.Generation != 2 || bridgeAuthorization(peerSecret) != "Bearer at-1" || provider.refreshAttempts.Load() != 1 {
 		t.Fatalf("peer could not deliver the rotated access token: %v", err)
 	}
 	if _, err := other.store.Credentials().CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {

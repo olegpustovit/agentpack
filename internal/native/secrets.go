@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	secretPut              = 3
-	secretGet              = 4
-	secretKeychainModified = 5
-	secretFormatVersion    = 1
-	secretHeaderSize       = 1 + 16
+	secretPut                = 3
+	secretGet                = 4
+	secretKeychainModified   = 5
+	secretOAuthAuthorization = 6
+	secretFormatVersion      = 1
+	secretHeaderSize         = 1 + 16
 )
 
 // SecretRecord identifies an immutable version of a replicated credential.
@@ -30,8 +31,9 @@ type SecretRecord struct {
 // read native sealed writes during rollback. The caller supplies the mesh key
 // for record operations and dispatches legacy rows using their format field.
 type SecretCodec struct {
-	call             func(op uint32, payload, key, nonce, aad []byte) ([]byte, error)
-	keychainModified func([]byte) ([]byte, bool)
+	call               func(op uint32, payload, key, nonce, aad []byte) ([]byte, error)
+	keychainModified   func([]byte) ([]byte, bool)
+	oauthAuthorization func(kind, access string) (string, error)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.

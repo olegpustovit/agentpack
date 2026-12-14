@@ -46,10 +46,21 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials.go` builds local bridge and enrolled-refresher responses and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns both login paths, OAuth removal and bulk revocation, and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
-| Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
-| Agent sign-ins | Secrets holds the file and replicated sign-in bytes, applies harness validation and refresh callbacks, and installs the chosen credential. The gateway compares revisions and digests, selects the renewer, and receives borrowed access tokens for cross-harness lending. Browser status and shared-sign-in listings use metadata. |
+| MCP OAuth | The Secrets adapter owns both login exchanges, revocation, refresh, and the OAuth header projection for the local bridge and enrolled refresher. The gateway still receives the pre-registered client secret at login and can open full credentials for legacy conversion and generic credential reads. Static header and environment values still reach the gateway for validation and permitted delivery. Package approval and removal use database metadata. |
+| Git identities | The Secrets adapter owns the device token, outbound GitHub and Git operations, and generation, import, and local delivery of SSH keys. Gateway handlers handle public metadata and the existing authorized mesh transfer. |
+| Agent sign-ins | The Secrets adapter holds the file and replicated sign-in bytes, applies harness validation and refresh callbacks, and installs the chosen credential. The gateway compares revisions and digests, selects the renewer, and receives borrowed access tokens for cross-harness lending. Browser status and shared-sign-in listings use metadata. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
+| Other gateway credentials | Code Mode redacts values sent on authorized MCP calls. Crew memory screening compares against known legacy credentials. Web Push still uses the Go gateway's VAPID private key and subscription material. Gateway and MCP issuer credentials used for inbound authentication form a separate trust boundary. |
+
+OAuth bridge delivery uses ABI v1 operation 6 (capability bit 2). It receives the
+provider token type and access token from the Go Secrets adapter and produces
+the Authorization value. The adapter opens and decodes the existing record and
+passes opaque headers to the gateway. The authorized local and mesh responses
+keep the same JSON fields. They carry the access header and omit the OAuth
+client secret and refresh token. Installed v1 libraries without operation 6 and
+forced Go use the identical Go formatting rule. A failure from a library that
+advertises the operation fails delivery. The dependency gate and replicated
+record formats stay the same.
 
 Single OAuth removal gives the Secrets Go adapter the exact row selected by
 the deletion transaction. The adapter opens an authenticated sealed row via

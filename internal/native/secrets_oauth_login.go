@@ -270,7 +270,7 @@ func (c SecretCodec) VerifySealedOAuthLogin(record SecretRecord, key *[32]byte, 
 	if err != nil {
 		return err
 	}
-	if view.Token == nil || view.Token.Access == "" {
+	if !view.accessPresent {
 		return errors.New("sealed OAuth login has no access token")
 	}
 	return nil

@@ -729,7 +729,7 @@ func TestLegacyMCPRefreshProviderAndPeerParity(t *testing.T) {
 			}
 			data, err := NodeRequest(ctx, peerHome, http.MethodGet, "/api/mcp/credentials/"+id+"/secret")
 			var bridge mcpBridgeSecret
-			if err != nil || json.Unmarshal(data, &bridge) != nil || bridge.Generation != wantGeneration || bridge.Status != wantStatus || bridge.Headers["Authorization"] != "Bearer "+wantAccess {
+			if err != nil || json.Unmarshal(data, &bridge) != nil || bridge.Generation != wantGeneration || bridge.Status != wantStatus || bridgeAuthorization(bridge) != "Bearer "+wantAccess {
 				t.Fatalf("peer bridge did not deliver the expected access token: %v", err)
 			}
 			if bytes.Contains(data, []byte(wantToken)) || bytes.Contains(data, []byte(clientSecret)) || provider.refreshAttempts.Load() != 1 {

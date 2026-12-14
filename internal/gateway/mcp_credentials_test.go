@@ -227,6 +227,12 @@ func runTestBridge(t *testing.T, home, id, endpoint string) (next func() map[str
 		}
 }
 
+func bridgeAuthorization(secret mcpBridgeSecret) string {
+	header := make(http.Header)
+	secret.Headers.Apply(header)
+	return header.Get("Authorization")
+}
+
 func TestMCPCredentialOAuthReturnsToCrewWithoutPackageApproval(t *testing.T) {
 	fake := newFakeMCPAuthServer(t)
 	g, home := startCredentialGateway(t)
@@ -439,7 +445,7 @@ func TestMCPCredentialSecretStaysLocal(t *testing.T) {
 	}
 	var secret mcpBridgeSecret
 	localCall(t, home, http.MethodGet, "/api/mcp/credentials/"+created.ID+"/secret", nil, &secret)
-	if secret.Headers["Authorization"] != "Bearer ghp_secret" {
+	if bridgeAuthorization(secret) != "Bearer ghp_secret" {
 		t.Fatalf("local secret %+v", secret)
 	}
 	// Saving the same URL again replaces it in place, keeping the ID staging refers to.
@@ -812,7 +818,7 @@ func TestMCPBridgeReconnectsAfterLogin(t *testing.T) {
 			network.WriteJSON(w, mcpBridgeSecret{Label: "Fake", Status: mcpStatusNeedsLogin})
 			return
 		}
-		network.WriteJSON(w, mcpBridgeSecret{Status: mcpStatusConnected, Headers: map[string]string{"Authorization": "Bearer good"}, Generation: 1})
+		network.WriteJSON(w, mcpBridgeSecret{Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer good"}), Generation: 1})
 	}))
 	t.Cleanup(gateway.Close)
 	home := t.TempDir()
