@@ -40,7 +40,11 @@ func New() base.Harness {
 func NewWithNative() base.Harness {
 	harness := New()
 	harness.LaunchACP = func(ctx base.LaunchContext) (base.ACPLaunch, error) {
-		if args := nativeACPArguments(ctx.CodeMode); args != nil {
+		op := uint32(1)
+		if ctx.CodeMode {
+			op = 2
+		}
+		if args := nativePlan(op); args != nil {
 			return launchACP(ctx, args)
 		}
 		return acpLaunch(ctx)

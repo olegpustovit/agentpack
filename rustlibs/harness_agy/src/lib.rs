@@ -54,6 +54,7 @@ pub unsafe extern "C" fn libap_harness_agy_call(
     let args = match op {
         OP_ACP_ARGS => acp_arguments(false),
         OP_CODE_MODE_ACP_ARGS => acp_arguments(true),
+        3 => b"agentpack-agy-login-\0Select login method\0\r\0url",
         _ => return ERR_UNSUPPORTED,
     };
     if handle.is_null() || nin != 0 || out.is_null() || nout != 1 {

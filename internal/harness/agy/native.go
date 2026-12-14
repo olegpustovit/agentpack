@@ -13,25 +13,25 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-var processACPArguments = sync.OnceValue(findACPArguments)
+var processNativePlan = sync.OnceValue(findNativePlan)
 
-func nativeACPArguments(codeMode bool) []string {
+func nativePlan(op uint32) []string {
 	if os.Getenv("AGENTPACK_IMPL_HARNESS_AGY") == "go" {
 		return nil
 	}
-	if args := processACPArguments(); args != nil {
-		return args(codeMode)
+	if args := processNativePlan(); args != nil {
+		return args(op)
 	}
 	return nil
 }
 
-func findACPArguments() func(bool) []string {
+func findNativePlan() func(uint32) []string {
 	if override := os.Getenv("AGENTPACK_LIB_HARNESS_AGY"); override != "" {
 		path, err := filepath.Abs(override)
 		if err != nil {
 			return nil
 		}
-		args, _ := loadACPArguments(path)
+		args, _ := loadNativePlan(path)
 		return args
 	}
 	exe, err := os.Executable()
@@ -41,7 +41,7 @@ func findACPArguments() func(bool) []string {
 	dir := filepath.Join(filepath.Dir(exe), "..", "agentpack-libs", "harness_agy")
 	versions, _ := os.ReadDir(dir)
 	for _, version := range versions {
-		if args, _ := loadACPArguments(filepath.Join(dir, version.Name(), agyLibraryName())); args != nil {
+		if args, _ := loadNativePlan(filepath.Join(dir, version.Name(), agyLibraryName())); args != nil {
 			return args
 		}
 	}
@@ -59,7 +59,7 @@ func agyLibraryName() string {
 	}
 }
 
-func loadACPArguments(path string) (func(bool) []string, func()) {
+func loadNativePlan(path string) (func(uint32) []string, func()) {
 	lookup, unload := openAGYLibrary(path)
 	if lookup == nil {
 		return nil, nil
@@ -102,11 +102,7 @@ func loadACPArguments(path string) (func(bool) []string, func()) {
 		unload()
 		return nil, nil
 	}
-	return func(codeMode bool) []string {
-		var op uint32 = 1 // Plain ACP argv.
-		if codeMode {
-			op = 2 // Code-mode ACP argv.
-		}
+	return func(op uint32) []string {
 		var out apBuf
 		status := call(handle, op, nil, 0, &out, 1)
 		if out.ptr != nil {

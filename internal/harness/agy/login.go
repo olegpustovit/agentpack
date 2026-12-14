@@ -29,16 +29,22 @@ func Account(ctx context.Context) base.Account {
 	return account
 }
 
+var loginPlan = []string{"agentpack-agy-login-", "Select login method", "\r", "url"}
+
 // Login drives agy's own sign-in screen: agy has no login command, and its ACP sign-in refuses to
 // run without a local browser. The screen offers Google sign-in first, prints the link, and takes
 // the address the browser lands on (antigravity.google/oauth-callback?…) pasted back.
 func Login(string) (base.LoginFlow, error) {
+	plan := nativePlan(3)
+	if len(plan) != len(loginPlan) {
+		plan = loginPlan
+	}
 	exe, err := base.Agy.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
 	// An empty folder, so the chat agy opens after sign-in sees no project.
-	dir, err := os.MkdirTemp("", "agentpack-agy-login-")
+	dir, err := os.MkdirTemp("", plan[0])
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
@@ -46,8 +52,8 @@ func Login(string) (base.LoginFlow, error) {
 	command.Dir = dir
 	return base.LoginFlow{
 		Command: command,
-		Answers: []base.LoginAnswer{{Screen: "Select login method", Keys: "\r"}},
-		Input:   "url",
+		Answers: []base.LoginAnswer{{Screen: plan[1], Keys: plan[2]}},
+		Input:   plan[3],
 		Verify:  func(ctx context.Context) bool { return Account(ctx).SignedIn },
 		Cleanup: func() { _ = os.RemoveAll(dir) },
 	}, nil
