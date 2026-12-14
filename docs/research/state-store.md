@@ -6,6 +6,41 @@ Baseline checkout: `0bd1c5b` (v0.13.9). No application state had been migrated a
 Completed and deployed as v0.14.0 on 2026-11-15. The final publication and
 deployment entry below supersedes the remaining gates in historical checkpoints.
 
+## Phase 2 DB test ownership (2026-12-14)
+
+The gateway profile exposed three session-store cases that call only the
+session persistence API and SQL. They cover metadata round-trip and
+preservation of user edits, empty-chat visibility after ending a session,
+and rollback when a visibility write fails. The test bodies moved unchanged
+into `internal/session`. Both `make test` and `make db-qualification` include
+those tests, and qualification runs them against native DB and the Go fallback.
+
+The slow cases exercise gateway behavior. Project artifact move and restore
+(2.49 s) exercises an HTTP/Git transaction, oversized archived edits (2.02 s)
+and bounded trace pages (1.56 s) exercise peer transport, and preventing an
+automatic resume after close (1.41 s) exercises worker lifecycle. Account
+lifecycle and revocation also stay in the gateway suite. Direct SQL assertions
+in these tests verify outcomes of gateway behavior.
+
+On Linux amd64 with Go 1.27.3, the three moved cases took 0.09 s each in
+the baseline gateway run. Uncached test results before and after showed 465
+and 462 top-level cases respectively, including skips. The JSON test names
+differed by exactly the three moved cases. Package elapsed times were 93.273 s
+and 101.312 s in one run per revision. The timing does not demonstrate a host
+speedup. An 8 s host target cannot be inferred by subtracting the gateway
+suite.
+
+`make test` passed with the Go backend forced and cgo disabled. The full
+`make db-qualification` run passed with the freshly built native DB, then with
+the Go backend forced.
+
+```sh
+AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 GOMAXPROCS=2 \
+  go test -count=1 -json ./internal/gateway
+make test
+make db-qualification
+```
+
 ## Baseline — P0.1
 
 Measured 2026-11-14 on Linux amd64, Intel Core i9-12900K, Go 1.27.3.
