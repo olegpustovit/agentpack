@@ -7,7 +7,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
@@ -38,7 +37,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("AGENTPACK_STAGING_ROOT", root)
 	// the lock tests serve npm metadata from stand-in registries; npm itself is never started
-	mcp.ResolveTree = func(context.Context, string, string, string, string) ([]lockfile.NPMTreeEntry, string, error) {
+	mcp.ResolveTree = func(context.Context, string, string, string, string) ([]mcp.NPMTreeEntry, string, error) {
 		return nil, "", mcp.ErrNoNPM
 	}
 	code := m.Run()

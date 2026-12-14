@@ -16,7 +16,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness/grok"
 	"github.com/olegpustovit/agentpack/internal/harness/opencode"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
 )
@@ -117,7 +116,7 @@ func preloadACPAdapters(t *testing.T) {
 		body := fmt.Sprintf(`{"version":%q,"dist":{"integrity":"sha512-YWJj"}}`, version)
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 	})}
-	mcp.ResolveTree = func(context.Context, string, string, string, string) ([]lockfile.NPMTreeEntry, string, error) {
+	mcp.ResolveTree = func(context.Context, string, string, string, string) ([]mcp.NPMTreeEntry, string, error) {
 		return nil, "cli.js", nil
 	}
 	t.Cleanup(func() {

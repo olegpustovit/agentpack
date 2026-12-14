@@ -3,6 +3,7 @@ package lockfile
 import (
 	"errors"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -193,9 +194,9 @@ func TestVersion3RoundTripsContentHashesAndMCPServers(t *testing.T) {
 	root := t.TempDir()
 	lock := EmptyForProject(root)
 	lock.Packages = []Package{{Module: "github.com/acme/demo", Kind: PackageSkill, CacheKey: "k", ContentHash: ContentHashPrefix + strings.Repeat("a", 64)}}
-	lock.MCPServers = []MCPServer{
-		{Name: "playwright", Source: "plugin", Launcher: "npm", Status: MCPPinned, Definition: "sha256:d", Requested: "@playwright/mcp@latest", Package: "@playwright/mcp", Version: "1.2.3", Integrity: "sha512-x", Registry: "https://registry.npmjs.org"},
-		{Name: "linear", Source: "plugin", Launcher: "remote", Status: MCPUnpinnable, Definition: "sha256:e", Host: "mcp.linear.app"},
+	lock.MCPServers = []mcp.LockedServer{
+		{Name: "playwright", Source: "plugin", Launcher: "npm", Status: mcp.Pinned, Definition: "sha256:d", Requested: "@playwright/mcp@latest", Package: "@playwright/mcp", Version: "1.2.3", Integrity: "sha512-x", Registry: "https://registry.npmjs.org"},
+		{Name: "linear", Source: "plugin", Launcher: "remote", Status: mcp.Unpinnable, Definition: "sha256:e", Host: "mcp.linear.app"},
 	}
 	if err := lock.Save(root); err != nil {
 		t.Fatal(err)

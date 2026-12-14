@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 )
 
@@ -43,7 +42,7 @@ func TestEnsureACPAdapterReusesResolvedSpecWithoutRegistry(t *testing.T) {
 	})}
 	t.Cleanup(func() { http.DefaultClient = previousClient })
 	previousResolver := mcp.ResolveTree
-	mcp.ResolveTree = func(context.Context, string, string, string, string) ([]lockfile.NPMTreeEntry, string, error) {
+	mcp.ResolveTree = func(context.Context, string, string, string, string) ([]mcp.NPMTreeEntry, string, error) {
 		return nil, "cli.js", nil
 	}
 	t.Cleanup(func() { mcp.ResolveTree = previousResolver })

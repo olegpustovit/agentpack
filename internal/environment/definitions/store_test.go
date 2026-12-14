@@ -1,4 +1,4 @@
-package environment
+package definitions
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -32,10 +32,10 @@ func TestInitUseExportImportRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	if err := SaveBinding(Binding{Environment: "team", DefinitionRoot: created, WorkspaceRoot: workspace}); err != nil {
+	if err := environment.SaveBinding(environment.Binding{Environment: "team", DefinitionRoot: created, WorkspaceRoot: workspace}); err != nil {
 		t.Fatal(err)
 	}
-	binding, found, err := LoadBinding(workspace)
+	binding, found, err := environment.LoadBinding(workspace)
 	if err != nil || !found || binding.DefinitionRoot != created {
 		t.Fatalf("binding = %#v found=%v err=%v", binding, found, err)
 	}
@@ -55,18 +55,6 @@ func TestInitUseExportImportRoundTrip(t *testing.T) {
 	}
 }
 
-func TestExternalCapabilityMarksOverlayTargets(t *testing.T) {
-	t.Parallel()
-	status, _ := ExternalCapability(base.Cursor)
-	if status != "workspace-write" {
-		t.Fatalf("cursor status = %q", status)
-	}
-	status, _ = ExternalCapability(base.Claude)
-	if status != "external" {
-		t.Fatalf("claude status = %q", status)
-	}
-}
-
 func TestInitDoesNotWriteWorkspaceCheckout(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
@@ -78,7 +66,7 @@ func TestInitDoesNotWriteWorkspaceCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveBinding(Binding{Environment: "portable", DefinitionRoot: created, WorkspaceRoot: workspace}); err != nil {
+	if err := environment.SaveBinding(environment.Binding{Environment: "portable", DefinitionRoot: created, WorkspaceRoot: workspace}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(workspace)

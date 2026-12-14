@@ -63,7 +63,8 @@ func WithPeerCache(ctx context.Context, home string, library *registry.Store, re
 }
 
 func FetchCache(ctx context.Context, home string, pkg lockfile.Package, destination string, request RequestStream) error {
-	if !cache.ValidKey(pkg.CacheKey) || !lockfile.ValidContentHash(pkg.ContentHash) {
+	path, valid := CachePath(pkg.CacheKey)
+	if !valid || !lockfile.ValidContentHash(pkg.ContentHash) {
 		return errors.New("peer fetch requires a verified cache key")
 	}
 	file, err := os.CreateTemp(filepath.Dir(destination), ".peer-cache-*.tar")
@@ -71,7 +72,7 @@ func FetchCache(ctx context.Context, home string, pkg lockfile.Package, destinat
 		return err
 	}
 	defer func() { file.Close(); os.Remove(file.Name()) }()
-	path := "/api/cache/" + pkg.CacheKey + "?hash=" + url.QueryEscape(pkg.ContentHash)
+	path += "?hash=" + url.QueryEscape(pkg.ContentHash)
 	if err := request(ctx, home, http.MethodGet, path, file, cache.MaxPeerTarBytes); err != nil {
 		return err
 	}

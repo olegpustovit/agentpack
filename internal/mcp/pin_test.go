@@ -7,8 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 func TestDescribeClassifiesLaunchersWithoutPretending(t *testing.T) {
@@ -17,32 +15,32 @@ func TestDescribeClassifiesLaunchersWithoutPretending(t *testing.T) {
 	remote := "https://mcp.linear.app/mcp"
 	for name, test := range map[string]struct {
 		server Server
-		want   lockfile.MCPServer
+		want   LockedServer
 	}{
-		"npx dist-tag":      {command("npx", "@playwright/mcp@latest"), lockfile.MCPServer{Launcher: LauncherNPM, Requested: "@playwright/mcp@latest", Package: "@playwright/mcp"}},
-		"npx flags no tag":  {command("npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"), lockfile.MCPServer{Launcher: LauncherNPM, Requested: "@modelcontextprotocol/server-filesystem", Package: "@modelcontextprotocol/server-filesystem"}},
-		"npx.cmd exact":     {command(`C:\node\npx.cmd`, "--yes", "left-pad@1.3.0"), lockfile.MCPServer{Launcher: LauncherNPM, Requested: "left-pad@1.3.0", Package: "left-pad"}},
-		"bunx":              {command("bunx", "some-mcp@next"), lockfile.MCPServer{Launcher: LauncherNPM, Requested: "some-mcp@next", Package: "some-mcp"}},
-		"pnpm dlx":          {command("pnpm", "dlx", "some-mcp"), lockfile.MCPServer{Launcher: LauncherNPM, Requested: "some-mcp", Package: "some-mcp"}},
-		"npx range":         {command("npx", "some-mcp@^1.2"), lockfile.MCPServer{Launcher: LauncherNPM, Status: lockfile.MCPUnpinned, Requested: "some-mcp@^1.2", Package: "some-mcp"}},
-		"npx git spec":      {command("npx", "github:acme/mcp"), lockfile.MCPServer{Launcher: LauncherNPM, Status: lockfile.MCPUnpinned, Requested: "github:acme/mcp"}},
-		"npx --package":     {command("npx", "--package", "some-mcp", "serve"), lockfile.MCPServer{Launcher: LauncherNPM, Status: lockfile.MCPUnpinned}},
-		"uvx":               {command("uvx", "mcp-retrieval"), lockfile.MCPServer{Launcher: LauncherPyPI, Status: lockfile.MCPUnpinned, Requested: "mcp-retrieval", Package: "mcp-retrieval"}},
-		"uvx exact":         {command("uvx", "mcp-retrieval==1.4.0"), lockfile.MCPServer{Launcher: LauncherPyPI, Status: lockfile.MCPUnpinned, Requested: "mcp-retrieval==1.4.0", Package: "mcp-retrieval", Version: "1.4.0"}},
-		"uvx --from":        {command("uvx", "--from", "git+https://example.test/x", "serve"), lockfile.MCPServer{Launcher: LauncherPyPI, Status: lockfile.MCPUnpinned, Requested: "git+https://example.test/x"}},
-		"uvx unknown flags": {command("uvx", "--python", "3.12", "mcp-retrieval"), lockfile.MCPServer{Launcher: LauncherPyPI, Status: lockfile.MCPUnpinned}},
-		"uv run script":     {command("uv", "run", "server.py"), lockfile.MCPServer{Launcher: LauncherCommand, Status: lockfile.MCPUnpinnable, Command: "uv"}},
-		"docker tag":        {command("docker", "run", "-i", "--rm", "-e", "TOKEN", "ghcr.io/acme/mcp:1"), lockfile.MCPServer{Launcher: LauncherDocker, Status: lockfile.MCPUnpinned, Requested: "ghcr.io/acme/mcp:1"}},
-		"docker digest":     {command("docker", "run", "-i", "ghcr.io/acme/mcp@sha256:abc"), lockfile.MCPServer{Launcher: LauncherDocker, Status: lockfile.MCPPinned, Requested: "ghcr.io/acme/mcp@sha256:abc", Package: "ghcr.io/acme/mcp", Integrity: "sha256:abc"}},
-		"docker odd flags":  {command("docker", "run", "--gpus", "all", "ghcr.io/acme/mcp:1"), lockfile.MCPServer{Launcher: LauncherDocker, Status: lockfile.MCPUnpinned}},
-		"remote":            {Server{URL: &remote}, lockfile.MCPServer{Launcher: LauncherRemote, Status: lockfile.MCPUnpinnable, Host: "mcp.linear.app"}},
-		"local command":     {command("/opt/tools/server", "--stdio"), lockfile.MCPServer{Launcher: LauncherCommand, Status: lockfile.MCPUnpinnable, Command: "/opt/tools/server"}},
+		"npx dist-tag":      {command("npx", "@playwright/mcp@latest"), LockedServer{Launcher: LauncherNPM, Requested: "@playwright/mcp@latest", Package: "@playwright/mcp"}},
+		"npx flags no tag":  {command("npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"), LockedServer{Launcher: LauncherNPM, Requested: "@modelcontextprotocol/server-filesystem", Package: "@modelcontextprotocol/server-filesystem"}},
+		"npx.cmd exact":     {command(`C:\node\npx.cmd`, "--yes", "left-pad@1.3.0"), LockedServer{Launcher: LauncherNPM, Requested: "left-pad@1.3.0", Package: "left-pad"}},
+		"bunx":              {command("bunx", "some-mcp@next"), LockedServer{Launcher: LauncherNPM, Requested: "some-mcp@next", Package: "some-mcp"}},
+		"pnpm dlx":          {command("pnpm", "dlx", "some-mcp"), LockedServer{Launcher: LauncherNPM, Requested: "some-mcp", Package: "some-mcp"}},
+		"npx range":         {command("npx", "some-mcp@^1.2"), LockedServer{Launcher: LauncherNPM, Status: Unpinned, Requested: "some-mcp@^1.2", Package: "some-mcp"}},
+		"npx git spec":      {command("npx", "github:acme/mcp"), LockedServer{Launcher: LauncherNPM, Status: Unpinned, Requested: "github:acme/mcp"}},
+		"npx --package":     {command("npx", "--package", "some-mcp", "serve"), LockedServer{Launcher: LauncherNPM, Status: Unpinned}},
+		"uvx":               {command("uvx", "mcp-retrieval"), LockedServer{Launcher: LauncherPyPI, Status: Unpinned, Requested: "mcp-retrieval", Package: "mcp-retrieval"}},
+		"uvx exact":         {command("uvx", "mcp-retrieval==1.4.0"), LockedServer{Launcher: LauncherPyPI, Status: Unpinned, Requested: "mcp-retrieval==1.4.0", Package: "mcp-retrieval", Version: "1.4.0"}},
+		"uvx --from":        {command("uvx", "--from", "git+https://example.test/x", "serve"), LockedServer{Launcher: LauncherPyPI, Status: Unpinned, Requested: "git+https://example.test/x"}},
+		"uvx unknown flags": {command("uvx", "--python", "3.12", "mcp-retrieval"), LockedServer{Launcher: LauncherPyPI, Status: Unpinned}},
+		"uv run script":     {command("uv", "run", "server.py"), LockedServer{Launcher: LauncherCommand, Status: Unpinnable, Command: "uv"}},
+		"docker tag":        {command("docker", "run", "-i", "--rm", "-e", "TOKEN", "ghcr.io/acme/mcp:1"), LockedServer{Launcher: LauncherDocker, Status: Unpinned, Requested: "ghcr.io/acme/mcp:1"}},
+		"docker digest":     {command("docker", "run", "-i", "ghcr.io/acme/mcp@sha256:abc"), LockedServer{Launcher: LauncherDocker, Status: Pinned, Requested: "ghcr.io/acme/mcp@sha256:abc", Package: "ghcr.io/acme/mcp", Integrity: "sha256:abc"}},
+		"docker odd flags":  {command("docker", "run", "--gpus", "all", "ghcr.io/acme/mcp:1"), LockedServer{Launcher: LauncherDocker, Status: Unpinned}},
+		"remote":            {Server{URL: &remote}, LockedServer{Launcher: LauncherRemote, Status: Unpinnable, Host: "mcp.linear.app"}},
+		"local command":     {command("/opt/tools/server", "--stdio"), LockedServer{Launcher: LauncherCommand, Status: Unpinnable, Command: "/opt/tools/server"}},
 	} {
 		got := Describe("server", Entry{Server: test.server, Source: Manifest})
 		if got.Name != "server" || got.Source != "manifest" || got.Definition != test.server.Definition() {
 			t.Errorf("%s: identity fields = %#v", name, got)
 		}
-		if (got.Status == "") != (got.Reason == "") && got.Status != lockfile.MCPPinned {
+		if (got.Status == "") != (got.Reason == "") && got.Status != Pinned {
 			t.Errorf("%s: status %q without a reason %q", name, got.Status, got.Reason)
 		}
 		got.Name, got.Source, got.Definition, got.Reason = "", "", "", ""
@@ -111,8 +109,8 @@ func TestApplyPinsRewritesOnlyCurrentPinnedNPMServers(t *testing.T) {
 	npx := "npx"
 	server := Server{Command: &npx, Args: []string{"-y", "@playwright/mcp@latest", "--headless"}}
 	entries := Entries{"playwright": {Server: server, Source: Plugin}}
-	record := lockfile.MCPServer{Name: "playwright", Launcher: LauncherNPM, Status: lockfile.MCPPinned, Definition: server.Definition(), Requested: "@playwright/mcp@latest", Package: "@playwright/mcp", Version: "0.0.41"}
-	pinned := ApplyPins(entries, []lockfile.MCPServer{record})
+	record := LockedServer{Name: "playwright", Launcher: LauncherNPM, Status: Pinned, Definition: server.Definition(), Requested: "@playwright/mcp@latest", Package: "@playwright/mcp", Version: "0.0.41"}
+	pinned := ApplyPins(entries, []LockedServer{record})
 	if got := strings.Join(pinned["playwright"].Server.Args, " "); got != "-y @playwright/mcp@0.0.41 --headless" {
 		t.Fatalf("pinned args = %q", got)
 	}
@@ -121,16 +119,16 @@ func TestApplyPinsRewritesOnlyCurrentPinnedNPMServers(t *testing.T) {
 	}
 	stale, unpinned := record, record
 	stale.Definition = "sha256:older-definition"
-	unpinned.Status = lockfile.MCPUnpinned
-	for name, records := range map[string][]lockfile.MCPServer{"stale": {stale}, "unpinned": {unpinned}, "absent": nil} {
+	unpinned.Status = Unpinned
+	for name, records := range map[string][]LockedServer{"stale": {stale}, "unpinned": {unpinned}, "absent": nil} {
 		if got := ApplyPins(entries, records)["playwright"].Server.Args[1]; got != "@playwright/mcp@latest" {
 			t.Errorf("%s record rewrote the server to %q", name, got)
 		}
 	}
-	if names := Unrecorded(entries, []lockfile.MCPServer{stale}); len(names) != 1 || names[0] != "playwright" {
+	if names := Unrecorded(entries, []LockedServer{stale}); len(names) != 1 || names[0] != "playwright" {
 		t.Fatalf("Unrecorded(stale) = %v", names)
 	}
-	if names := Unrecorded(entries, []lockfile.MCPServer{record}); len(names) != 0 {
+	if names := Unrecorded(entries, []LockedServer{record}); len(names) != 0 {
 		t.Fatalf("Unrecorded(current) = %v", names)
 	}
 }

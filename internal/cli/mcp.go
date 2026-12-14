@@ -180,7 +180,7 @@ func mcpPinLabel(lock lockfile.PackLock, name string, entry mcp.Entry) string {
 	if !found || record.Definition != entry.Server.Definition() {
 		return " (not locked)"
 	}
-	if record.Status == lockfile.MCPPinned && record.Version != "" {
+	if record.Status == mcp.Pinned && record.Version != "" {
 		return fmt.Sprintf(" (%s %s@%s)", record.Status, record.Package, record.Version)
 	}
 	return " (" + record.Status + ")"

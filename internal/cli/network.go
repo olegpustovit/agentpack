@@ -430,7 +430,7 @@ func (runner Runner) serveGateway(ctx context.Context, home, executable, address
 		var logins mcp.ProjectLogins
 		if planErr == nil {
 			logins, _ = mcp.ReadProjectLogins(packContext.DefinitionRoot)
-			recorded := make(map[string]lockfile.MCPServer, len(locked.MCPServers))
+			recorded := make(map[string]mcp.LockedServer, len(locked.MCPServers))
 			for _, server := range locked.MCPServers {
 				recorded[server.Name] = server
 			}

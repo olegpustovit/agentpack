@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"iter"
-
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 func UpgradeLibrary(context.Context, string, string) error {
@@ -16,7 +14,7 @@ func UpgradeLibrary(context.Context, string, string) error {
 
 func TreeDigest(string) (string, error) { return "", nil }
 
-func CheckLockEntries(lockfile.PackLock) bool { return false }
+func CheckLock(func() ([]byte, error)) bool { return false }
 
 func VerifyPackage(string, string) (bool, bool) { return false, false }
 

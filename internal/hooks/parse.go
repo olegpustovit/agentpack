@@ -35,7 +35,7 @@ func parseEventGroups(sourcePath string, root map[string]any, base Origin, codex
 	for eventIndex, eventName := range eventNames {
 		event, found := ParseEvent(eventName)
 		if !found || !event.Claude() {
-			bundle.skip(base, sourcePath, "skipping its %s hooks: %q is not a hook event of Claude Code or Codex", eventName, eventName)
+			bundle.Skip(base, sourcePath, "skipping its %s hooks: %q is not a hook event of Claude Code or Codex", eventName, eventName)
 			continue
 		}
 		entries, ok := root[eventName].([]any)
@@ -94,7 +94,7 @@ func ParseCursor(sourcePath string, value any, base Origin) (Bundle, error) {
 	for eventIndex, eventName := range sortedKeys(events) {
 		event, found := ParseCursorEvent(eventName)
 		if !found {
-			bundle.skip(base, sourcePath, "skipping its %s hooks: %q is not a Cursor hook event", eventName, eventName)
+			bundle.Skip(base, sourcePath, "skipping its %s hooks: %q is not a Cursor hook event", eventName, eventName)
 			continue
 		}
 		entries, ok := events[eventName].([]any)
@@ -148,7 +148,8 @@ type unsupportedHandler struct{ kind string }
 
 func (err unsupportedHandler) Error() string { return "unsupported hook type " + err.kind }
 
-func (bundle *Bundle) skip(origin Origin, sourcePath, format string, arguments ...any) {
+// Skip records an unreadable or unsupported source while collection continues.
+func (bundle *Bundle) Skip(origin Origin, sourcePath, format string, arguments ...any) {
 	bundle.Skipped = append(bundle.Skipped, Diagnostic{Level: "skipped", Source: fmt.Sprintf("%s (%s)", origin.Module, sourcePath), Message: fmt.Sprintf(format, arguments...)})
 }
 
@@ -159,7 +160,7 @@ func (bundle *Bundle) skipUnsupported(origin Origin, sourcePath, eventName strin
 	if !errors.As(err, &unsupported) {
 		return false
 	}
-	bundle.skip(origin, sourcePath, "skipping a %s hook: hooks of type %q are not run by agentpack", eventName, unsupported.kind)
+	bundle.Skip(origin, sourcePath, "skipping a %s hook: hooks of type %q are not run by agentpack", eventName, unsupported.kind)
 	return true
 }
 

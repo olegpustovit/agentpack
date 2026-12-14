@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -570,7 +571,7 @@ func TestSourceIdentityIncludesLockedMCPDependencyTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock.MCPServers = []lockfile.MCPServer{{Name: "search", Launcher: "npm", Status: lockfile.MCPPinned, Package: "@team/search", Version: "1.2.3", TreeDigest: "sha256:tree-a", Tree: []lockfile.NPMTreeEntry{{Path: "node_modules/@team/search", Version: "1.2.3", Integrity: "sha512:package-a"}}}}
+	lock.MCPServers = []mcp.LockedServer{{Name: "search", Launcher: "npm", Status: mcp.Pinned, Package: "@team/search", Version: "1.2.3", TreeDigest: "sha256:tree-a", Tree: []mcp.NPMTreeEntry{{Path: "node_modules/@team/search", Version: "1.2.3", Integrity: "sha512:package-a"}}}}
 	one, err := sourceIdentity(root, lock)
 	if err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-package environment
+package definitions
 
 import (
 	"archive/tar"
@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -249,7 +250,7 @@ func validatePortableDefinition(root string) error {
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(root, "contract.json")); err == nil {
-		if _, err := LoadContract(filepath.Join(root, "contract.json")); err != nil {
+		if _, err := environment.LoadContract(filepath.Join(root, "contract.json")); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {

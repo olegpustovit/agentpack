@@ -3,6 +3,7 @@ package sync
 import (
 	"errors"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"os"
 	"path/filepath"
 	"sort"
@@ -113,7 +114,7 @@ func appendOverlayFindings(report *environment.Report, options PreflightOptions)
 func appendMCPFindings(report *environment.Report, lock lockfile.PackLock, project *manifest.Manifest) {
 	for _, server := range lock.MCPServers {
 		switch server.Status {
-		case lockfile.MCPUnpinned, lockfile.MCPUnpinnable:
+		case mcp.Unpinned, mcp.Unpinnable:
 			severity := environment.SeverityWarning
 			if report.Policy == environment.PolicyCI {
 				severity = environment.SeverityViolation

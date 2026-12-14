@@ -1,4 +1,4 @@
-package environment
+package definitions
 
 import (
 	"errors"
@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -134,7 +135,7 @@ func Init(name, destination, fromProject string) (string, error) {
 		return "", err
 	}
 	if paths.IsRegularFile(filepath.Join(temporary, "contract.json")) {
-		if _, err := LoadContract(filepath.Join(temporary, "contract.json")); err != nil {
+		if _, err := environment.LoadContract(filepath.Join(temporary, "contract.json")); err != nil {
 			return "", err
 		}
 	}
@@ -215,20 +216,4 @@ func ResolveRef(ref string) (string, error) {
 		return "", fmt.Errorf("unknown environment %q (expected %s)", ref, dir)
 	}
 	return dir, nil
-}
-
-// InitializeMissingDefinition creates the project files that are absent. The caller
-// holds the definition lock when initializing a shared root.
-func InitializeMissingDefinition(root, name, version string) error {
-	if !paths.IsRegularFile(paths.ManifestPath(root)) {
-		if err := manifest.WriteStub(root, name, version); err != nil {
-			return err
-		}
-	}
-	if !paths.IsRegularFile(paths.LockPath(root)) {
-		if err := lockfile.Init(root, name, version); err != nil {
-			return err
-		}
-	}
-	return nil
 }

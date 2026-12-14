@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/environment/definitions"
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
@@ -445,7 +446,7 @@ func resolveInvocationContext(invocation Invocation, allowMissing bool) (paths.C
 		if definitionRoot != "" {
 			return paths.Context{}, fmt.Errorf("use either --env or --definition-root, not both")
 		}
-		resolved, err := environment.ResolveRef(invocation.Global.Env)
+		resolved, err := definitions.ResolveRef(invocation.Global.Env)
 		if err != nil {
 			return paths.Context{}, err
 		}

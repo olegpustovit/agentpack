@@ -403,7 +403,7 @@ func (pipeline Pipeline) PlanHooks() ([]hooks.TargetPlan, error) {
 }
 
 func (pipeline Pipeline) collectHooks(harnesses []registry.Entry) (hooks.Bundle, error) {
-	var seeds []hooks.Seed
+	var seeds []HookSeed
 	for _, candidate := range harnesses {
 		if candidate.SeededHooks == "" {
 			continue
@@ -412,9 +412,9 @@ func (pipeline Pipeline) collectHooks(harnesses []registry.Entry) (hooks.Bundle,
 		if err != nil {
 			return hooks.Bundle{}, err
 		}
-		seeds = append(seeds, hooks.Seed{Target: candidate.Target, Path: filepath.Join(home, filepath.FromSlash(candidate.SeededHooks))})
+		seeds = append(seeds, HookSeed{Target: candidate.Target, Path: filepath.Join(home, filepath.FromSlash(candidate.SeededHooks))})
 	}
-	return hooks.Collect(pipeline.workspace(), pipeline.Lock, seeds, pipeline.Mode)
+	return CollectHooks(pipeline.workspace(), pipeline.Lock, seeds, pipeline.Mode)
 }
 
 func planHookTargets(bundle hooks.Bundle, ctx base.StageContext, harnesses []registry.Entry) ([]hooks.TargetPlan, error) {

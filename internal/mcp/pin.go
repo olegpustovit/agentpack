@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 )
 
 const (
@@ -71,11 +70,11 @@ func (server Server) Definition() string {
 // Describe classifies a server by what launches it and returns the lock record
 // that can be written without network access. An npm registry package comes
 // back with an empty Status: it still needs ResolveNPM.
-func Describe(name string, entry Entry) lockfile.MCPServer {
+func Describe(name string, entry Entry) LockedServer {
 	server := entry.Server
-	record := lockfile.MCPServer{Name: name, Source: string(entry.Source), Definition: server.Definition()}
+	record := LockedServer{Name: name, Source: string(entry.Source), Definition: server.Definition()}
 	if server.IsRemote() {
-		record.Launcher, record.Status = LauncherRemote, lockfile.MCPUnpinnable
+		record.Launcher, record.Status = LauncherRemote, Unpinnable
 		if parsed, err := url.Parse(*server.URL); err == nil {
 			record.Host = parsed.Host
 		}
@@ -83,7 +82,7 @@ func Describe(name string, entry Entry) lockfile.MCPServer {
 		return record
 	}
 	if server.Command == nil {
-		record.Launcher, record.Status = LauncherCommand, lockfile.MCPUnpinnable
+		record.Launcher, record.Status = LauncherCommand, Unpinnable
 		record.Reason = "no command or url"
 		return record
 	}
@@ -91,42 +90,42 @@ func Describe(name string, entry Entry) lockfile.MCPServer {
 	if index, isNPM := npmPackageArgument(program, server.Args); isNPM {
 		record.Launcher = LauncherNPM
 		if index < 0 {
-			record.Status, record.Reason = lockfile.MCPUnpinned, "could not find the package argument"
+			record.Status, record.Reason = Unpinned, "could not find the package argument"
 			return record
 		}
 		record.Requested = server.Args[index]
 		name, spec, ok := splitNPMSpec(record.Requested)
 		if !ok {
-			record.Status, record.Reason = lockfile.MCPUnpinned, "not an npm registry package spec"
+			record.Status, record.Reason = Unpinned, "not an npm registry package spec"
 			return record
 		}
 		record.Package = name
 		if _, err := semver.StrictNewVersion(spec); err != nil && !npmDistTag.MatchString(spec) {
-			record.Status, record.Reason = lockfile.MCPUnpinned, "version ranges are not resolved; use an exact version or a dist-tag"
+			record.Status, record.Reason = Unpinned, "version ranges are not resolved; use an exact version or a dist-tag"
 		}
 		return record
 	}
 	requested, isPyPI := pypiRequested(program, server.Args)
 	switch {
 	case isPyPI:
-		record.Launcher, record.Status = LauncherPyPI, lockfile.MCPUnpinned
+		record.Launcher, record.Status = LauncherPyPI, Unpinned
 		record.Reason = "PyPI version and hash resolution is not implemented"
 		record.Requested = requested
 		if match := pypiRequest.FindStringSubmatch(requested); match != nil {
 			record.Package, record.Version = match[1], match[4]
 		}
 	case program == "docker" || program == "podman":
-		record.Launcher, record.Status = LauncherDocker, lockfile.MCPUnpinned
+		record.Launcher, record.Status = LauncherDocker, Unpinned
 		record.Reason = "image digest resolution is not implemented"
 		if image := dockerImage(server.Args); image != "" {
 			record.Requested = image
 			if repository, digest, found := strings.Cut(image, "@"); found && strings.HasPrefix(digest, "sha256:") {
 				record.Package, record.Integrity = repository, digest
-				record.Status, record.Reason = lockfile.MCPPinned, ""
+				record.Status, record.Reason = Pinned, ""
 			}
 		}
 	default:
-		record.Launcher, record.Status = LauncherCommand, lockfile.MCPUnpinnable
+		record.Launcher, record.Status = LauncherCommand, Unpinnable
 		record.Command = *server.Command
 		record.Reason = "local command: agentpack does not manage what it runs"
 	}
@@ -201,7 +200,7 @@ func NPMRegistry(server Server) string {
 }
 
 // NPMSpec returns the version or dist-tag part of a record's requested spec.
-func NPMSpec(record lockfile.MCPServer) string {
+func NPMSpec(record LockedServer) string {
 	_, spec, _ := splitNPMSpec(record.Requested)
 	return spec
 }
@@ -209,12 +208,12 @@ func NPMSpec(record lockfile.MCPServer) string {
 // ApplyPins rewrites each npm server that the lock pins so it launches the
 // exact locked version. A record made for a different definition is ignored:
 // the server then runs as written until `agentpack lock` records it again.
-func ApplyPins(entries Entries, records []lockfile.MCPServer) Entries {
+func ApplyPins(entries Entries, records []LockedServer) Entries {
 	pinned := make(Entries, len(entries))
 	for name, entry := range entries {
 		pinned[name] = entry
 		record, found := recordFor(records, name)
-		if !found || record.Status != lockfile.MCPPinned || record.Launcher != LauncherNPM || record.Definition != entry.Server.Definition() || entry.Server.Command == nil {
+		if !found || record.Status != Pinned || record.Launcher != LauncherNPM || record.Definition != entry.Server.Definition() || entry.Server.Command == nil {
 			continue
 		}
 		index, _ := npmPackageArgument(programName(*entry.Server.Command), entry.Server.Args)
@@ -231,7 +230,7 @@ func ApplyPins(entries Entries, records []lockfile.MCPServer) Entries {
 
 // Unrecorded names the servers that have no lock record for their current
 // definition.
-func Unrecorded(entries Entries, records []lockfile.MCPServer) []string {
+func Unrecorded(entries Entries, records []LockedServer) []string {
 	var names []string
 	for _, name := range entries.Names() {
 		record, found := recordFor(records, name)
@@ -242,13 +241,13 @@ func Unrecorded(entries Entries, records []lockfile.MCPServer) []string {
 	return names
 }
 
-func recordFor(records []lockfile.MCPServer, name string) (lockfile.MCPServer, bool) {
+func recordFor(records []LockedServer, name string) (LockedServer, bool) {
 	for _, record := range records {
 		if record.Name == name {
 			return record, true
 		}
 	}
-	return lockfile.MCPServer{}, false
+	return LockedServer{}, false
 }
 
 func programName(command string) string {

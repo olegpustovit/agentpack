@@ -1,6 +1,7 @@
 package environment
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,5 +43,21 @@ func TestExportSupportCapsuleRedactsPaths(t *testing.T) {
 	}
 	if !strings.Contains(text, `<private>`) && !strings.Contains(text, `\u003cprivate\u003e`) {
 		t.Fatalf("expected redacted path, got %s", text)
+	}
+}
+
+func TestSupportCapsuleOmitsArbitraryNativeSecrets(t *testing.T) {
+	receipt := Receipt{ReceiptID: "private-receipt", Mode: "private-team", Target: ReceiptTarget{Adapter: "codex", NativeVersion: "codex-cli 0.159.3"}, Findings: []Finding{{Code: "NATIVE_PROBE_FAILED", Message: "failed: bearer sentinel-secret at /Users/private/work", Remedy: "token=sentinel-secret", Source: "/Users/private/work", Winner: "private-skill"}}, Properties: []ObservedProperty{{ArtifactID: "private-skill", Property: "secret_property", Value: map[string]any{"token": "sentinel-secret"}, Reason: "sentinel-secret", EvidenceRef: "/Users/private/evidence"}}}
+	data, err := json.Marshal(ExportSupportCapsule(receipt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"sentinel-secret", "/Users/private", "private-skill", "private-team", "private-receipt"} {
+		if strings.Contains(string(data), secret) {
+			t.Fatalf("capsule leaked %s: %s", secret, data)
+		}
+	}
+	if !strings.Contains(string(data), "0.159.3") {
+		t.Fatal("public version omitted")
 	}
 }

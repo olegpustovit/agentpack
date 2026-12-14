@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/environment/definitions"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
@@ -60,7 +61,7 @@ func (runner Runner) envInit(args []string, name, dir, from string, quiet bool) 
 	if name == "" && dir == "" {
 		return fmt.Errorf("env init requires a name or --dir")
 	}
-	created, err := environment.Init(name, dir, from)
+	created, err := definitions.Init(name, dir, from)
 	if err != nil {
 		return err
 	}
@@ -74,7 +75,7 @@ func (runner Runner) envUse(workspace string, args []string, quiet bool) error {
 	if len(args) != 1 {
 		return fmt.Errorf("env use requires an environment name or path")
 	}
-	definition, err := environment.ResolveRef(args[0])
+	definition, err := definitions.ResolveRef(args[0])
 	if err != nil {
 		return err
 	}
@@ -110,21 +111,21 @@ func (runner Runner) envUnuse(workspace string, args []string, quiet bool) error
 }
 
 func (runner Runner) envList(quiet bool) error {
-	names, err := environment.List()
+	names, err := definitions.List()
 	if err != nil {
 		return err
 	}
 	if quiet {
 		return nil
 	}
-	root, _ := environment.Root()
+	root, _ := definitions.Root()
 	if len(names) == 0 {
 		fmt.Fprintf(runner.Stdout, "No environments under %s\n", root)
 		return nil
 	}
 	fmt.Fprintln(runner.Stdout, "NAME\tPATH")
 	for _, name := range names {
-		dir, _ := environment.Dir(name)
+		dir, _ := definitions.Dir(name)
 		fmt.Fprintf(runner.Stdout, "%s\t%s\n", name, dir)
 	}
 	return nil
@@ -152,7 +153,7 @@ func (runner Runner) envStatus(workspace string, quiet bool) error {
 
 func (runner Runner) envExport(definition, workspace string, args []string, from string, quiet bool) (err error) {
 	if from != "" {
-		definition, err = environment.ResolveRef(from)
+		definition, err = definitions.ResolveRef(from)
 		if err != nil {
 			return err
 		}
@@ -167,7 +168,7 @@ func (runner Runner) envExport(definition, workspace string, args []string, from
 	if len(args) != 1 {
 		return fmt.Errorf("env export requires a destination bundle path")
 	}
-	if err := environment.ExportBundle(definition, args[0]); err != nil {
+	if err := definitions.ExportBundle(definition, args[0]); err != nil {
 		return err
 	}
 	if !quiet {
@@ -188,12 +189,12 @@ func (runner Runner) envImport(args []string, name, dir string, quiet bool) (err
 			base = strings.TrimSuffix(base, ".tgz")
 			name = base
 		}
-		dir, err = environment.Dir(name)
+		dir, err = definitions.Dir(name)
 		if err != nil {
 			return err
 		}
 	}
-	imported, err := environment.ImportBundle(args[0], dir)
+	imported, err := definitions.ImportBundle(args[0], dir)
 	if err != nil {
 		return err
 	}
