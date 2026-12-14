@@ -1,5 +1,34 @@
 # Home-workspace startup performance
 
+## Native PM follow-up (2026-12-14)
+
+Five runs of 20 iterations on Linux amd64 (Core i9-12900K), using the 32 MiB
+history fixture. The baseline uses the native library at `e109c8ac`. The final
+revision is `19ac33c5`. All values are medians, in milliseconds.
+
+| Benchmark | Baseline native | Final native | Final Go |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.406 | 0.398 | 0.410 |
+| `BenchmarkCodexSetup/cold` | 15.813 | 9.383 | 10.103 |
+| `BenchmarkCodexSetup/warm` | 0.146 | 0.146 | 0.147 |
+| `BenchmarkCodexSetup/warm-packages` | 5.982 | 6.296 | 6.703 |
+
+An intermediate run measured 7.707 ms for warm packages, so the timings vary
+across batches. The cold fixture has no packages. The warm-package fixture
+checks reuse of the staged generation after the timer starts. These figures
+measure startup and do not isolate the cost of the new package operations.
+The Linux ARM64 reference host was unavailable.
+
+```sh
+(cd rustlibs && cargo build --locked -p ap_pm)
+export AGENTPACK_LIB_PM="$PWD/rustlibs/target/debug/libap_pm.so"
+for pm_backend in '' go; do
+  AGENTPACK_IMPL_PM="$pm_backend" go test ./internal/sync -run '^$' \
+    -bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' \
+    -cpu=2 -benchtime=20x -count=5
+done
+```
+
 ## Crew turn sandbox (2026-12-07)
 
 Five alternating baseline (`5a8cf8b4`) and changed runs, using prebuilt test binaries,
