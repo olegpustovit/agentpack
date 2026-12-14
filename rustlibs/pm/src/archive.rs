@@ -44,6 +44,42 @@ pub(crate) fn entry(flags: u8, parent: &[u8], target: &[u8]) -> u8 {
     action | ((flags & 8) >> 1)
 }
 
+// Select a canonical tar member and classify it relative to the extracted root.
+// The host handles unusual path spellings and validates destinations before I/O.
+pub(crate) fn header(flags: u8, name: &[u8], prefix: &[u8], target: &[u8]) -> Option<(usize, u8)> {
+    let name = name.strip_suffix(b"/").unwrap_or(name);
+    if name.contains(&b'\\') || name.starts_with(b"./") {
+        return None;
+    }
+    let Some(wrapper) = name.iter().position(|&b| b == b'/') else {
+        return Some((0, 0));
+    };
+    let start = wrapper + 1;
+    let relative = &name[start..];
+    let offset = if prefix.is_empty() {
+        start
+    } else if relative
+        .strip_prefix(prefix)
+        .is_some_and(|tail| tail.starts_with(b"/"))
+    {
+        start + prefix.len() + 1
+    } else {
+        return Some((0, 0));
+    };
+    let selected = &name[offset..];
+    if selected
+        .split(|&b| b == b'/')
+        .any(|part| matches!(part, b"" | b"." | b".."))
+    {
+        return None;
+    }
+    let parent = selected
+        .iter()
+        .rposition(|&b| b == b'/')
+        .map_or(&b""[..], |end| &selected[..end]);
+    Some((offset, entry(flags, parent, target)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::entry;

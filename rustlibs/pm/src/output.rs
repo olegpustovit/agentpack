@@ -1,9 +1,11 @@
-use crate::Digest;
+use crate::{Digest, ARCHIVE_HEADER_BYTES};
 use ap_abi::ApBuf;
 use std::{
     cell::UnsafeCell,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+const DIGEST_BYTES: usize = size_of::<Digest>();
 
 struct Slot {
     in_use: AtomicBool,
@@ -20,7 +22,10 @@ static SLOTS: [Slot; 8] = [const {
     }
 }; 8];
 
-pub(crate) fn take(digest: Digest) -> Option<ApBuf> {
+pub(crate) fn take(bytes: &[u8]) -> Option<ApBuf> {
+    if !matches!(bytes.len(), ARCHIVE_HEADER_BYTES | DIGEST_BYTES) {
+        return None;
+    }
     for slot in &SLOTS {
         if slot.in_use.load(Ordering::Relaxed)
             || slot
@@ -30,11 +35,11 @@ pub(crate) fn take(digest: Digest) -> Option<ApBuf> {
         {
             continue;
         }
-        let bytes = slot.bytes.get();
-        unsafe { bytes.write(digest) };
+        let destination = slot.bytes.get().cast::<u8>();
+        unsafe { destination.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
         return Some(ApBuf {
-            ptr: bytes.cast(),
-            len: digest.len(),
+            ptr: destination,
+            len: bytes.len(),
         });
     }
     None
@@ -42,7 +47,7 @@ pub(crate) fn take(digest: Digest) -> Option<ApBuf> {
 
 // The caller owns the buffer and must have finished all accesses before freeing it.
 pub(crate) unsafe fn release(buf: &ApBuf) -> bool {
-    if buf.len != size_of::<Digest>() {
+    if !matches!(buf.len, ARCHIVE_HEADER_BYTES | DIGEST_BYTES) {
         return false;
     }
     for slot in &SLOTS {

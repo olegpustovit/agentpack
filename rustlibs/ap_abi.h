@@ -21,8 +21,8 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–12 introduced minor
-   revisions 1–9 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–13 introduced minor
+   revisions 1–10 respectively. Op 10 is advertised only on Linux.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -46,7 +46,12 @@ typedef struct {
            12 archive_package_root (in[0] NUL-terminated candidate directory paths, deepest
               first with empty record for repository root; in[1] NUL-terminated archive paths
               relative to repository root. Out[0] little-endian uint64 first marked directory's
-              index, or the candidate count when no directory matches).
+              index, or the candidate count when no directory matches),
+           13 archive_header (in[0] op 8 type/execute flags followed by the tar name,
+              in[1] selected repository-relative prefix, in[2] link target. Out[0] action
+              as in op 8, followed by little-endian uint64 offset into the tar name,
+              excluding the flags byte. Skip has offset 0. Strip one trailing slash
+              from selected names. Return 1 for paths requiring host canonicalization).
    PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.

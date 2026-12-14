@@ -1,4 +1,4 @@
-use ap_abi::{ApBuf, ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
+use ap_abi::{ApBuf, ERR_OK, OP_PM_ARCHIVE_HEADER, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
 use ap_pm::{
     ap_pm_call, ap_pm_close, ap_pm_free, ap_pm_open, tree_files_digest, ERR_CACHE_MISMATCH,
 };
@@ -16,6 +16,49 @@ fn input(data: &[u8]) -> ApBuf {
     ApBuf {
         ptr: data.as_ptr().cast_mut(),
         len: data.len(),
+    }
+}
+
+#[test]
+fn warm_archive_header_allocates_nothing_with_output_space() {
+    let inputs = [input(b"\x08repo/pkg/bin/run"), input(b"pkg"), input(b"")];
+    let mut handle = ptr::null_mut();
+    let mut first = input(&[]);
+    let mut second = input(&[]);
+    unsafe {
+        assert_eq!(ap_pm_open(&mut handle), ERR_OK);
+        assert_eq!(
+            ap_pm_call(
+                handle,
+                OP_PM_ARCHIVE_HEADER,
+                inputs.as_ptr(),
+                3,
+                &mut first,
+                1
+            ),
+            ERR_OK
+        );
+        ap_mem::reset();
+        let status = ap_pm_call(
+            handle,
+            OP_PM_ARCHIVE_HEADER,
+            inputs.as_ptr(),
+            3,
+            &mut second,
+            1,
+        );
+        let allocated = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+        ap_pm_close(handle);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(allocated, (0, 0));
+        assert_ne!(first.ptr, second.ptr);
+        for result in [first, second] {
+            assert_eq!(
+                std::slice::from_raw_parts(result.ptr, result.len),
+                &[6, 9, 0, 0, 0, 0, 0, 0, 0]
+            );
+            ap_pm_free(result);
+        }
     }
 }
 

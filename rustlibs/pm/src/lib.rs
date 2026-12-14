@@ -1,7 +1,7 @@
 mod archive;
-mod digest_output;
 mod lock;
 mod normalize;
+mod output;
 mod resolve;
 mod sha256;
 mod staging;
@@ -11,10 +11,10 @@ pub use normalize::normalize_plugin_layout;
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
-    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_LINK,
-    OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_LOCK_CHECK,
-    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY,
-    OP_PM_STAGE_FILES, OP_PM_STAGE_SNAPSHOT,
+    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
+    OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
+    OP_PM_LOCK_CHECK, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
+    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_SNAPSHOT,
 };
 use std::{ffi::c_void, path::Path, ptr, slice};
 
@@ -23,10 +23,11 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_ARCHIVE_PACKAGE_ROOT - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_ARCHIVE_HEADER - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
-const PM_CAPS: u64 = (((1 << OP_PM_ARCHIVE_PACKAGE_ROOT) - 1)
+const ARCHIVE_HEADER_BYTES: usize = 9;
+const PM_CAPS: u64 = (((1 << OP_PM_ARCHIVE_HEADER) - 1)
     & !(if cfg!(target_os = "linux") {
         0
     } else {
@@ -92,6 +93,7 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_RESOLVE_CANDIDATE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
+        OP_PM_ARCHIVE_HEADER => (3, 1),
         OP_PM_RESOLVE_EDGE
         | OP_PM_ARCHIVE_ENTRY
         | OP_PM_STAGE_CLASSIFY
@@ -177,6 +179,21 @@ pub unsafe extern "C" fn ap_pm_call(
         unsafe { write_output(out, Box::new([decision])) };
         return ERR_OK;
     }
+    if op == OP_PM_ARCHIVE_HEADER {
+        let Some((&flags, name)) = first.split_first() else {
+            return ERR_FAILED;
+        };
+        let (Some(prefix), Some(target)) = (unsafe { (bytes(&input[1]), bytes(&input[2])) }) else {
+            return ERR_FAILED;
+        };
+        let Some((offset, action)) = archive::header(flags, name, prefix, target) else {
+            return ERR_UNSUPPORTED;
+        };
+        let mut result = [action; ARCHIVE_HEADER_BYTES];
+        result[1..].copy_from_slice(&(offset as u64).to_le_bytes());
+        unsafe { write_fixed_output(out, result) };
+        return ERR_OK;
+    }
     if op == OP_PM_RESOLVE_WAVE {
         let Some(pending) = first.strip_suffix(b"\0") else {
             return ERR_FAILED;
@@ -253,12 +270,16 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_CACHE_MISMATCH
         };
     }
-    if let Some(buf) = digest_output::take(digest) {
+    unsafe { write_fixed_output(out, digest) };
+    ERR_OK
+}
+
+unsafe fn write_fixed_output<const N: usize>(out: *mut ApBuf, result: [u8; N]) {
+    if let Some(buf) = output::take(&result) {
         unsafe { out.write(buf) };
     } else {
-        unsafe { write_output(out, Box::new(digest)) };
+        unsafe { write_output(out, Box::new(result)) };
     }
-    ERR_OK
 }
 
 unsafe fn write_output(out: *mut ApBuf, bytes: Box<[u8]>) {
@@ -281,7 +302,7 @@ unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
 /// buf must be an outstanding output from ap_pm_call, or an empty buffer.
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && !unsafe { digest_output::release(&buf) } {
+    if !buf.ptr.is_null() && !unsafe { output::release(&buf) } {
         drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) });
     }
 }

@@ -31,6 +31,7 @@ const (
 	pmOpStageSnapshot         = 10
 	pmOpResolveCandidate      = 11
 	pmOpArchivePackageRoot    = 12
+	pmOpArchiveHeader         = 13
 	pmOK                      = 0
 	pmUnsupported             = 1
 	pmMismatch                = 3
@@ -136,6 +137,38 @@ func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// ArchiveHeader selects and classifies a tar member. An empty path with ok
+// means the member is outside the package.
+func ArchiveHeader(flags byte, name, prefix, target string) (string, ArchiveAction, bool) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpArchiveHeader-1)) == 0 {
+		return "", 0, false
+	}
+	if runtime.GOOS == "windows" && flags&ArchiveIsSymlink != 0 && filepath.VolumeName(target) != "" {
+		return "", 0, false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpArchiveHeader, &output, append([]byte{flags}, name...), []byte(prefix), []byte(target))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len != 9 {
+		return "", 0, false
+	}
+	wire := unsafe.Slice(output.ptr, 9)
+	action, offset := ArchiveAction(wire[0]), binary.LittleEndian.Uint64(wire[1:])
+	switch action {
+	case ArchiveSkip:
+		return "", action, offset == 0
+	case ArchiveFile, ArchiveFile | ArchiveExecutable, ArchiveDirectory, ArchiveSymlink, ArchiveSymlink | ArchiveExecutable:
+		name = strings.TrimSuffix(name, "/")
+		if offset > 0 && offset < uint64(len(name)) && name[offset-1] == '/' {
+			return name[offset:], action, true
+		}
+	}
+	return "", 0, false
 }
 
 // StageFiles lists a regular package tree. Go handles links and walk errors.
@@ -322,7 +355,7 @@ func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, 
 		return status, fmt.Errorf("open libap_pm: status %d", status)
 	}
 
-	var buffers [2]apBuf
+	var buffers [3]apBuf
 	for i, input := range inputs {
 		buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
 	}

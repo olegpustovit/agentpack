@@ -108,14 +108,14 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	caps := uint64(1<<pmOpArchivePackageRoot) - 1
+	caps := uint64(1<<pmOpArchiveHeader) - 1
 	if runtime.GOOS != "linux" {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
 	if runtime.GOOS == "windows" {
 		caps |= pmWindowsExecutableStream | pmWindowsStageFiles
 	}
-	if pm.info.minor != pmOpArchivePackageRoot-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmOpArchiveHeader-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -218,6 +218,32 @@ content_hash = "` + emptyTree + `"
 	})
 
 	checkArchiveEntry(t)
+	for _, tc := range []struct {
+		name, prefix, target, relative string
+		flags                          byte
+		action                         ArchiveAction
+		ok                             bool
+	}{
+		{"repo/pkg/tools/run", "pkg", "../README.md", "tools/run", ArchiveIsSymlink | ArchiveIsExecutable, ArchiveSymlink | ArchiveExecutable, true},
+		{"repo/pkg/tools/", "pkg", "", "tools", ArchiveIsDirectory, ArchiveDirectory, true},
+		{"repo/pkg-other/run", "pkg", "", "", 0, ArchiveSkip, true},
+		{"repo/pkg/", "pkg", "", "", ArchiveIsDirectory, ArchiveSkip, true},
+		{"repo/README.md", "", "", "README.md", 0, ArchiveFile, true},
+		{"repo/pkg/tools/../run", "pkg", "", "", 0, ArchiveSkip, false},
+		{"repo/pkg/../../outside", "pkg", "", "", 0, ArchiveSkip, false},
+		{"repo/pkg//absolute", "pkg", "", "", 0, ArchiveSkip, false},
+		{"./repo/pkg/tools/run", "pkg", "", "", 0, ArchiveSkip, false},
+		{`repo\pkg\run`, "pkg", "", "", 0, ArchiveSkip, false},
+	} {
+		if relative, action, ok := ArchiveHeader(tc.flags, tc.name, tc.prefix, tc.target); relative != tc.relative || action != tc.action || ok != tc.ok {
+			t.Errorf("ArchiveHeader(%q, %q) = %q, %d, %t; want %q, %d, %t", tc.name, tc.prefix, relative, action, ok, tc.relative, tc.action, tc.ok)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if _, _, ok := ArchiveHeader(ArchiveIsSymlink, "repo/pkg/link", "pkg", "C:README.md"); ok {
+			t.Fatal("ArchiveHeader handled a Windows volume instead of using Go path policy")
+		}
+	}
 
 	if runtime.GOOS != "windows" {
 		if allowed, checked := ArchiveLink("scripts", "../README.md"); !allowed || !checked {
@@ -397,6 +423,9 @@ func TestPMRelease011(t *testing.T) {
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
 	checkArchiveEntry(t)
+	if index, checked := ResolveCandidate(1, slices.Values([]ResolveVersion{{Index: 0, Major: 2}})); !checked || index != 0 {
+		t.Fatalf("PM 0.1.1 candidate selection = %d, %t; want 0, true", index, checked)
+	}
 	if runtime.GOOS == "windows" {
 		if files, ok := StageFiles(t.TempDir()); ok {
 			t.Fatalf("PM 0.1.1 advertised Windows staging support: %q", files)
@@ -404,6 +433,9 @@ func TestPMRelease011(t *testing.T) {
 	}
 	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
+	}
+	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
+		t.Fatal("PM 0.1.1 unexpectedly handled archive header planning")
 	}
 	root := t.TempDir()
 	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -460,6 +492,9 @@ func checkOptionalPMFallback(t *testing.T, root string) {
 	}
 	if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "../README.md"); ok {
 		t.Fatal("ArchiveEntry succeeded without falling back")
+	}
+	if _, _, ok := ArchiveHeader(0, "repo/README.md", "", ""); ok {
+		t.Fatal("ArchiveHeader succeeded without falling back")
 	}
 	if _, checked := ArchiveLink("scripts", "../README.md"); checked {
 		t.Fatal("ArchiveLink succeeded without falling back")

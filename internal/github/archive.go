@@ -62,19 +62,32 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 		if err != nil {
 			return 0, fmt.Errorf("read archive: %w", err)
 		}
-		relative, ok := repoRelative(header.Name)
-		if !ok {
-			continue
-		}
-		extractRelative, ok := stripRepoPrefix(relative, prefix)
-		if !ok {
-			continue
+		flags := archiveEntryFlags(header)
+		extractRelative, action, planned := native.ArchiveHeader(flags, header.Name, prefix, header.Linkname)
+		if planned {
+			if action == native.ArchiveSkip {
+				continue
+			}
+		} else {
+			relative, ok := repoRelative(header.Name)
+			if !ok {
+				continue
+			}
+			extractRelative, ok = stripRepoPrefix(relative, prefix)
+			if !ok {
+				continue
+			}
 		}
 		output, err := safeExtractPath(destination, extractRelative)
 		if err != nil {
 			return 0, err
 		}
-		action := archiveEntryAction(header, extractRelative, belowLink(links, extractRelative))
+		below := belowLink(links, extractRelative)
+		if !planned {
+			action = archiveEntryAction(flags, extractRelative, header.Linkname, below)
+		} else if below {
+			continue
+		}
 		switch action &^ native.ArchiveExecutable {
 		case native.ArchiveSkip:
 			continue
@@ -118,11 +131,8 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 	}
 }
 
-func archiveEntryAction(header *tar.Header, relative string, below bool) native.ArchiveAction {
+func archiveEntryFlags(header *tar.Header) byte {
 	var flags byte
-	if below {
-		flags |= native.ArchiveBelowLink
-	}
 	if header.FileInfo().IsDir() {
 		flags |= native.ArchiveIsDirectory
 	}
@@ -132,8 +142,15 @@ func archiveEntryAction(header *tar.Header, relative string, below bool) native.
 	if header.Mode&0o111 != 0 {
 		flags |= native.ArchiveIsExecutable
 	}
+	return flags
+}
+
+func archiveEntryAction(flags byte, relative, target string, below bool) native.ArchiveAction {
+	if below {
+		flags |= native.ArchiveBelowLink
+	}
 	if parent, ok := archiveLinkParent(relative); ok {
-		if action, ok := native.ArchiveEntry(flags, parent, header.Linkname); ok {
+		if action, ok := native.ArchiveEntry(flags, parent, target); ok {
 			return action
 		}
 	}
@@ -144,7 +161,7 @@ func archiveEntryAction(header *tar.Header, relative string, below bool) native.
 		return native.ArchiveDirectory
 	}
 	action := native.ArchiveFile
-	if flags&native.ArchiveIsSymlink != 0 && LinkStaysInside(relative, header.Linkname) {
+	if flags&native.ArchiveIsSymlink != 0 && LinkStaysInside(relative, target) {
 		action = native.ArchiveSymlink
 	}
 	if flags&native.ArchiveIsExecutable != 0 {
