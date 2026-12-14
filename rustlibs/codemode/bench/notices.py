@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-MANIFEST = ROOT / "rustlibs/codemode/qualification/Cargo.toml"
+MANIFEST = ROOT / "rustlibs/codemode/runtime/Cargo.toml"
 GUEST = ROOT / "third_party/qjs/qjs-ng.wasm"
 WINDOWS = "x86_64-pc-windows-msvc"
 TARGETS = {

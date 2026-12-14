@@ -260,6 +260,8 @@ pub extern "C" fn libap_codemode_qualification_fixture(operation: u32) -> i32 {
 mod tests {
     use super::*;
 
+    mod allocations;
+
     #[test]
     fn fresh_guest_and_memory_cap() -> wasmtime::Result<()> {
         let candidate = Candidate::load()?;

@@ -22,12 +22,18 @@ wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p
 wiggle = { version = "=48.0.11", default-features = false }
 tokio = { version = "=1.54.2", default-features = false, features = ["sync"] }
 
+[dev-dependencies]
+ap_mem = { path = "../../ap_mem" }
+
 [profile.dev]
 opt-level = 1
 debug = 0
 incremental = true
 codegen-units = 256
 overflow-checks = true
+
+[profile.dev.package.ap_codemode_runtime]
+opt-level = 0
 
 [profile.release]
 codegen-units = 16

@@ -32,11 +32,16 @@ name = "ap_codemode_runtime"
 version = "0.1.0"
 dependencies = [
  "ap_abi",
+ "ap_mem",
  "tokio",
  "wasmtime",
  "wasmtime-wasi",
  "wiggle",
 ]
+
+[[package]]
+name = "ap_mem"
+version = "0.1.0"
 
 [[package]]
 name = "async-trait"

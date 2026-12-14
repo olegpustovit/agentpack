@@ -17,8 +17,8 @@ import notices
 
 ROOT = notices.ROOT
 BENCH = Path(__file__).resolve().parent
-RUNTIME = BENCH.parent / "runtime" / "Cargo.toml"
-PRODUCER = notices.MANIFEST
+RUNTIME = notices.MANIFEST
+PRODUCER = BENCH.parent / "qualification" / "Cargo.toml"
 VERSION = tomllib.loads(RUNTIME.read_text())["package"]["version"]
 TOOLCHAIN = tomllib.loads((ROOT / "rustlibs/rust-toolchain.toml").read_text())["toolchain"]["channel"]
 NATIVE = runpy.run_path(str(ROOT / "scripts/release-native.py"))
@@ -85,7 +85,7 @@ def sums(hashes):
 def build_inputs():
     return {path.relative_to(ROOT).as_posix(): NATIVE["digest"](path) for path in (
         ROOT / "third_party/qjs/qjs-ng.wasm", PRODUCER.with_name("Cargo.lock"),
-        PRODUCER.with_name("build.rs"), PRODUCER.parent / "src/engine_config.rs",
+        PRODUCER, PRODUCER.parent / "src/precompile.rs", PRODUCER.parent / "src/engine_config.rs",
         PRODUCER.parent / "src/wasi_wait.wat", RUNTIME.with_name("Cargo.lock"),
     )}
 
@@ -139,9 +139,11 @@ def prepare(target, work, cache):
         records = output("cargo", subcommand, "--manifest-path", str(manifest), *args, *options, env=env)
         return [json.loads(line) for line in records.splitlines()]
 
-    producer_id = output("cargo", "pkgid", "--locked", "--manifest-path", str(PRODUCER))
-    out, = (Path(record["out_dir"]) for record in cargo("build", PRODUCER, "--lib", "--target", triple)
-            if record["reason"] == "build-script-executed" and record["package_id"] == producer_id)
+    producer, = (Path(record["executable"]) for record in cargo("build", PRODUCER, "--bin", "ap_codemode_precompile")
+                 if record["reason"] == "compiler-artifact" and record["target"]["name"] == "ap_codemode_precompile")
+    out = work / "prepared"
+    out.mkdir()
+    subprocess.run((str(producer), triple, str(out)), cwd=ROOT, check=True)
     aot = {name: NATIVE["digest"](out / name) for name in AOT}
     env = os.environ | {"AP_CODEMODE_AOT_DIR": str(out)}
     # Use the product's glibc floor for the library and run the test executable on the native runner.

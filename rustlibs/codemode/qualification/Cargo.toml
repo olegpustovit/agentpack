@@ -5,23 +5,17 @@ edition = "2021"
 license = "MIT"
 publish = false
 rust-version = "1.99"
+autolib = false
 
 # Research workspace. Shipped packages must not depend on it.
 [workspace]
 resolver = "2"
 
-[lib]
-name = "ap_codemode"
-crate-type = ["cdylib", "rlib"]
+[[bin]]
+name = "ap_codemode_precompile"
+path = "src/precompile.rs"
 
 [dependencies]
-ap_abi = { path = "../../ap_abi" }
-wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "runtime"] }
-wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p1"] }
-wiggle = { version = "=48.0.11", default-features = false }
-tokio = { version = "=1.54.2", default-features = false, features = ["sync"] }
-
-[build-dependencies]
 wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "cranelift", "all-arch", "wat"] }
 
 [profile.dev]
