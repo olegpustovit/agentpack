@@ -230,6 +230,14 @@ def verify_source_maps(root, bundle, pin=None):
     return result
 
 
+def verify_ui_run(run, repository):
+    if (run['event'] != 'workflow_dispatch' or run['conclusion'] != 'success'
+            or run['head_repository']['full_name'] != repository
+            or run['repository']['full_name'] != repository
+            or run['path'].split('@', 1)[0] != '.github/workflows/release.yml'):
+        raise ValueError('UI artifact must come from a successful same-repository Release dispatch')
+
+
 def stage_pinned_ui(root, maps, ui_pin, maps_pin):
     bundle = verify_ui(root, ui_pin)
     verify_source_maps(maps, bundle, maps_pin)
@@ -283,6 +291,8 @@ if __name__ == "__main__":
             smoke_library(asset(Path(root), target, name), target, name)
         case ["pin-macos-bundle", root]:
             pin_macos_bundle(Path(root))
+        case ["verify-ui-run", repository]:
+            verify_ui_run(json.load(sys.stdin), repository)
         case ["ui-digests", root, maps]:
             bundle = verify_ui(Path(root))
             print(f'ui_sha256={bundle.name}')
@@ -292,4 +302,4 @@ if __name__ == "__main__":
         case ["ui-copy", root, pin, output]:
             copy_pinned_ui(Path(root), pin, Path(output))
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | verify-ui-run REPOSITORY | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT")

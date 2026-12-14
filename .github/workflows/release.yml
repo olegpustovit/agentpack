@@ -61,6 +61,14 @@ jobs:
           cp ui/dist/assets/*.map .release-assets/ui-maps/
           python3 scripts/release-native.py ui-digests .release-assets/ui-input .release-assets/ui-maps | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Run standalone UI tests
+        working-directory: ui
+        run: bun run test
+      - name: Run standalone browser tests
+        working-directory: ui
+        run: |
+          bun run playwright install --with-deps chromium webkit
+          bun run e2e
       - uses: actions/upload-artifact@v4
         with:
           name: standalone-ui
@@ -248,10 +256,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ $UI_RUN_ID =~ ^[0-9]+$ && $UI_SHA256 =~ ^[0-9a-f]{64}$ && $MAPS_SHA256 =~ ^[0-9a-f]{64}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UI_RUN_ID" | jq -e '
-            .event == "workflow_dispatch" and .conclusion == "success" and
-            .head_repository.full_name == .repository.full_name and
-            (.path | split("@")[0]) == ".github/workflows/release.yml"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UI_RUN_ID" | python3 scripts/release-native.py verify-ui-run "$GITHUB_REPOSITORY"
+        shell: bash
       - uses: actions/download-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:
