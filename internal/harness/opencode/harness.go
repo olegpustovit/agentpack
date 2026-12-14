@@ -32,6 +32,8 @@ func New() base.Harness {
 	}}
 }
 
+var nativePlan = base.NativePlanFor(base.OpenCode)
+
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if nativeMajor() < 0 {
 		return nil, nil, fmt.Errorf("unsupported OpenCode major version; use a tested OpenCode 1 or 2 release")
@@ -46,9 +48,13 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	}
 	command := exec.Command(binary, ctx.Arguments...)
 	major := nativeMajor()
+	flags := nativePlan(1)
+	if len(flags) != 2 {
+		flags = []string{"OPENCODE_CONFIG_DIR=", "OPENCODE_CONFIG_CONTENT="}
+	}
 	command.Env = os.Environ()
 	if major != 1 && major != 2 {
-		command.Env = append(command.Env, "OPENCODE_CONFIG_DIR="+root)
+		command.Env = append(command.Env, flags[0]+root)
 	}
 	if ctx.Yolo || ctx.CodeMode || major == 1 || packConfigPath(root) != filepath.Join(root, "opencode.json") {
 		value := make(map[string]any)
@@ -130,7 +136,7 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 			encoded, _ := json.Marshal(placeholder)
 			content = bytes.ReplaceAll(content, encoded, []byte(original))
 		}
-		command.Env = append(command.Env, "OPENCODE_CONFIG_CONTENT="+string(content))
+		command.Env = append(command.Env, flags[1]+string(content))
 	}
 	// OpenCode gives its model the lsp tool only with this variable set;
 	// a package's language servers are staged so that the agent uses them.

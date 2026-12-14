@@ -89,10 +89,19 @@ func Login(method string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	arguments := []string{"auth", "login", "--provider", method}
-	if nativeMajor() == 2 {
-		arguments = []string{"auth", "login", method}
+	major := nativeMajor()
+	version := "1"
+	if major == 2 {
+		version = "2"
 	}
+	arguments := nativePlan(2, version)
+	if len(arguments) < 2 {
+		arguments = []string{"auth", "login"}
+		if major != 2 {
+			arguments = append(arguments, "--provider")
+		}
+	}
+	arguments = append(arguments, method)
 	flow := base.LoginFlow{
 		Command: exec.Command(exe, arguments...),
 		// v1 asks "Login method", v2 "Select login method".

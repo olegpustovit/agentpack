@@ -179,10 +179,16 @@ func rewriteSessionOptions(configure func(map[string]any)) func([]byte) []byte {
 		if err := json.Unmarshal(line, &envelope); err != nil {
 			return line
 		}
-		switch envelope.Method {
-		case "session/new", "session/load", "session/resume", "session/fork":
-		default:
-			return line
+		if result := nativePlan(3, envelope.Method); len(result) == 1 {
+			if result[0] != "configure" {
+				return line
+			}
+		} else {
+			switch envelope.Method {
+			case "session/new", "session/load", "session/resume", "session/fork":
+			default:
+				return line
+			}
 		}
 		params := map[string]any{}
 		if len(envelope.Params) > 0 {

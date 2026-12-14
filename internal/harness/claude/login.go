@@ -150,13 +150,17 @@ func Login(method string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	flag := "--claudeai"
-	if method == "console" {
-		flag = "--console"
+	plan := nativePlan(2, method)
+	if len(plan) != 4 {
+		flag := "--claudeai"
+		if method == "console" {
+			flag = "--console"
+		}
+		plan = []string{"auth", "login", flag, "code"}
 	}
-	command := exec.Command(exe, "auth", "login", flag)
+	command := exec.Command(exe, plan[:3]...)
 	command.Env = append(os.Environ(), "BROWSER=true")
-	return base.LoginFlow{Command: command, Input: "code"}, nil
+	return base.LoginFlow{Command: command, Input: plan[3]}, nil
 }
 
 // CredentialFile is Claude Code's sign-in file. On macOS Claude prefers the keychain and reads this

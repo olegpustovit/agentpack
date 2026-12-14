@@ -1,0 +1,100 @@
+use std::ffi::c_void;
+
+use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
+
+#[global_allocator]
+static ALLOC: ap_mem::Count = ap_mem::Count;
+
+/// # Safety
+/// `out` must be null or writable for one ABI record.
+#[no_mangle]
+pub unsafe extern "C" fn libap_harness_claude_abi(out: *mut AbiInfo) -> i32 {
+    if out.is_null() {
+        return ERR_FAILED;
+    }
+    unsafe { out.write(ap_abi::info()) };
+    ERR_OK
+}
+
+/// # Safety
+/// `out` must be null or writable for one handle pointer.
+#[no_mangle]
+pub unsafe extern "C" fn libap_harness_claude_open(out: *mut *mut c_void) -> i32 {
+    if out.is_null() {
+        return ERR_FAILED;
+    }
+    unsafe { out.write(std::ptr::dangling_mut()) };
+    ERR_OK
+}
+
+unsafe fn input_bytes(buf: &ApBuf) -> &[u8] {
+    if buf.len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(buf.ptr, buf.len) }
+    }
+}
+
+/// # Safety
+/// Input descriptors and nonempty buffers must be readable, and out writable.
+#[no_mangle]
+pub unsafe extern "C" fn libap_harness_claude_call(
+    handle: *mut c_void,
+    op: u32,
+    inn: *const ApBuf,
+    nin: usize,
+    out: *mut ApBuf,
+    nout: usize,
+) -> i32 {
+    if handle.is_null() || out.is_null() || nout != 1 || (nin != 0 && inn.is_null()) {
+        return ERR_FAILED;
+    }
+    let input = if nin == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(inn, nin) }
+    };
+    let output: Vec<u8> = match (op, input) {
+        (1, []) => b"--dangerously-skip-permissions\0--settings\0--plugin-dir".to_vec(),
+        (2, [method]) if (unsafe { input_bytes(method) }) == b"console" => {
+            b"auth\0login\0--console\0code".to_vec()
+        }
+        (2, [_]) => b"auth\0login\0--claudeai\0code".to_vec(),
+        (3, [method]) => match unsafe { input_bytes(method) } {
+            b"session/new" | b"session/load" | b"session/resume" | b"session/fork" => {
+                b"configure".to_vec()
+            }
+            _ => b"unchanged".to_vec(),
+        },
+        _ => return ERR_UNSUPPORTED,
+    };
+    let bytes = Box::leak(output.into_boxed_slice());
+    unsafe {
+        out.write(ApBuf {
+            ptr: bytes.as_mut_ptr(),
+            len: bytes.len(),
+        })
+    };
+    ERR_OK
+}
+
+/// # Safety
+/// The buffer must have been returned by this library and not already freed.
+#[no_mangle]
+pub unsafe extern "C" fn libap_harness_claude_free(buf: ApBuf) {
+    if !buf.ptr.is_null() {
+        unsafe {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                buf.ptr, buf.len,
+            )))
+        };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn libap_harness_claude_close(_h: *mut c_void) {}
+
+#[no_mangle]
+pub extern "C" fn libap_harness_claude_alloc_count() -> u64 {
+    ap_mem::alloc_count()
+}
