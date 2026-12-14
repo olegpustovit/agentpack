@@ -1335,3 +1335,25 @@ runs used two scheduler threads, 20 iterations, and the 32 MiB history fixture.
 | CodexSetup/cold | 19.514 ms | 19.165 ms | <20 ms |
 | CodexSetup/warm | 0.454 ms | 0.379 ms | <1 ms |
 | CodexSetup/warm-packages | 17.273 ms | 17.258 ms | — |
+
+### Windows regular staging listing
+
+On Windows, PM capability bit 33 enables the regular-file listing. The list is
+sorted by slash-separated relative path, and reparse points or names that Rust
+cannot represent as UTF-8 use the Go walk. Go still fingerprints metadata and
+reads executable streams when planning file copies. PM 0.1.1 uses the Go list.
+Windows MSVC testing exercised an NTFS directory junction, slash-path ordering,
+PM 0.1.1 fallback, and native/forced-Go staging plan equality with an executable
+support file. The offline MSVC build used a scratch workspace containing PM, its
+local dependencies, and the harness fixture.
+
+Five alternating runs on Linux ARM64 used the same Go sync test executable,
+with the library from d7928bca as baseline. Each run used two scheduler threads,
+20 iterations and the 32 MiB history fixture.
+
+| Benchmark | Baseline | Candidate | Budget |
+| --- | ---: | ---: | ---: |
+| MaterializationHome | 0.637 ms | 0.632 ms | <1 ms |
+| CodexSetup/cold | 18.830 ms | 18.903 ms | <20 ms |
+| CodexSetup/warm | 0.355 ms | 0.389 ms | <1 ms |
+| CodexSetup/warm-packages | 17.131 ms | 17.150 ms | — |
