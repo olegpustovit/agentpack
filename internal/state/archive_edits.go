@@ -91,26 +91,40 @@ func (r *Replicator) preserveArchiveEdit(ctx context.Context, tx *sql.Tx, c rece
 		return false, false, "", err
 	}
 	key := archivedValueHash(string(metadata) + "\x00" + body)
-	var acknowledged bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM field_clock WHERE "table"='archive_edits'
-	AND pk=CAST(json_array(?) AS BLOB) AND "column"='-1' AND deleted)
-	OR EXISTS(SELECT 1 FROM sync_log WHERE "table"='archive_edits' AND pk=CAST(json_array(?) AS BLOB) AND op='delete')`, key, key).Scan(&acknowledged)
-	if err != nil || acknowledged {
-		return c.Op != "prune", false, "", err
+	inserted, err := r.recordArchiveEdit(ctx, tx, key, string(metadata), body)
+	return c.Op != "prune", inserted, "", err
+}
+
+const archiveApplyModeSQL = "UPDATE sync_meta SET applying=? WHERE id=1"
+
+const archiveEditInsertSQL = `INSERT OR IGNORE INTO archive_edits(id,edit,body)
+ SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM field_clock WHERE "table"='archive_edits'
+ AND pk=CAST(json_array(?1) AS BLOB) AND "column"='-1' AND deleted)
+ AND NOT EXISTS(SELECT 1 FROM sync_log WHERE "table"='archive_edits' AND pk=CAST(json_array(?1) AS BLOB) AND op='delete')`
+
+func (r *Replicator) recordArchiveEdit(ctx context.Context, tx *sql.Tx, key, metadata, body string) (bool, error) {
+	// The journal entry is local work even when its cause is a replicated mutation.
+	driver, native := r.s.DB.Driver().(dbConnector)
+	if native && driver.lib.archiveJournal && ctx.Value(dbApplyKey{}) == true {
+		result, err := tx.ExecContext(withDBOp(ctx, dbApplyArchiveJournal), archiveEditInsertSQL, key, metadata, body)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		return count > 0, err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET applying=0 WHERE id=1"); err != nil {
-		return false, false, "", err
+	if _, err := tx.ExecContext(ctx, archiveApplyModeSQL, 0); err != nil {
+		return false, err
 	}
-	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO archive_edits(id,edit,body) VALUES (?,?,?)", key, string(metadata), body)
+	result, err := tx.ExecContext(ctx, archiveEditInsertSQL, key, metadata, body)
 	if err != nil {
-		return false, false, "", err
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, archiveApplyModeSQL, 1); err != nil {
+		return false, err
 	}
 	count, err := result.RowsAffected()
-	if err != nil {
-		return false, false, "", err
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE sync_meta SET applying=1 WHERE id=1")
-	return c.Op != "prune", count > 0, "", err
+	return count > 0, err
 }
 
 // DrainArchiveEdits acknowledges a relayed edit only after archive.db has durably committed it.

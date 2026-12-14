@@ -486,10 +486,23 @@ func TestArchiveLateCoalescingStaleGossipAndMainHandover(t *testing.T) {
 }
 
 func TestArchivePendingHandoverRetainsUnacknowledgedWorkerEdit(t *testing.T) {
+	t.Run("current backend", func(t *testing.T) {
+		backend := os.Getenv("AGENTPACK_IMPL_DB")
+		testArchivePendingHandover(t, backend, backend)
+	})
+	if os.Getenv("AGENTPACK_LIB_DB") != "" && os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		t.Run("Go worker and native Main", func(t *testing.T) { testArchivePendingHandover(t, "", "go") })
+		t.Run("native worker and Go Main", func(t *testing.T) { testArchivePendingHandover(t, "go", "") })
+	}
+}
+
+func testArchivePendingHandover(t *testing.T, mainBackend, workerBackend string) {
+	t.Setenv("AGENTPACK_IMPL_DB", mainBackend)
 	main, _ := identityGateway(t, t.TempDir(), nil)
+	next, _ := identityGateway(t, t.TempDir(), nil)
+	t.Setenv("AGENTPACK_IMPL_DB", workerBackend)
 	worker, _ := identityGateway(t, t.TempDir(), nil)
 	gossip, _ := identityGateway(t, t.TempDir(), nil)
-	next, _ := identityGateway(t, t.TempDir(), nil)
 	for node, g := range map[string]*Gateway{"main": main, "worker": worker, "next": next} {
 		if err := g.store.BindNode(t.Context(), node); err != nil {
 			t.Fatal(err)

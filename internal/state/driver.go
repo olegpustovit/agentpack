@@ -61,6 +61,7 @@ type dbLibrary struct {
 	sessionOwner                                                            func(uint32, int64, int64, int64) int32
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
+	archiveJournal                                                          bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -126,6 +127,7 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.migrationRange = info.caps&8 != 0
 	lib.captureInstall = info.caps&16 != 0
 	lib.migrationPolicy = info.caps&128 != 0
+	lib.archiveJournal = info.caps&256 != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -172,17 +174,18 @@ func withDBOp(ctx context.Context, op dbStatementOp) context.Context {
 }
 
 const (
-	dbOpen            = 1
-	dbExec            = 3
-	dbPrepare         = 4
-	dbBind            = 5
-	dbStep            = 6
-	dbReset           = 7
-	dbFinalize        = 8
-	dbAutocommit      = 9
-	dbMigrate         = 32
-	dbInstallCapture  = 33
-	dbMigrationPolicy = 34
+	dbOpen                = 1
+	dbExec                = 3
+	dbPrepare             = 4
+	dbBind                = 5
+	dbStep                = 6
+	dbReset               = 7
+	dbFinalize            = 8
+	dbAutocommit          = 9
+	dbMigrate             = 32
+	dbInstallCapture      = 33
+	dbMigrationPolicy     = 34
+	dbApplyArchiveJournal = 35
 )
 
 type dbConnector struct {
@@ -374,6 +377,18 @@ func (c *dbConn) finish(sql string) error {
 func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
 	if err := c.checkTx(); err != nil {
 		return nil, err
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyArchiveJournal && c.lib.archiveJournal {
+		input := [][]byte{[]byte(archiveApplyModeSQL), []byte(query)}
+		for _, arg := range args {
+			value, ok := arg.Value.(string)
+			if !ok || arg.Name != "" {
+				return nil, errors.New("archive journal requires positional text parameters")
+			}
+			input = append(input, append([]byte{3}, value...))
+		}
+		data, err := c.call(ctx, dbApplyArchiveJournal, input, true)
+		return dbResultFrom(data, err)
 	}
 	if len(args) != 0 {
 		return nil, sqldriver.ErrSkip

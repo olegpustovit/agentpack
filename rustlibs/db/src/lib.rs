@@ -175,7 +175,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).caps = 0b1111_1111;
+    (*out).caps = 0b1_1111_1111;
     ERR_OK
 }
 
@@ -204,7 +204,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=34) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=35) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -243,6 +243,9 @@ pub unsafe extern "C" fn ap_db_call(
         (32, Some(version)) if !db.is_null() => migrations::apply(db, version, &input[1..]),
         (33, Some([])) if !db.is_null() => migrations::capture(db, &input[1..]),
         (34, Some([])) if !db.is_null() => migrations::policy(db, &input[1..]),
+        (35, Some(mode)) if !db.is_null() && nin == 5 => {
+            archive_journal(db, mode, &input[1..], &mut result)
+        }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())
@@ -272,6 +275,36 @@ pub unsafe extern "C" fn ap_db_call(
     } else {
         ERR_FAILED
     }
+}
+
+unsafe fn archive_journal(
+    db: *mut Db,
+    mode: &[u8],
+    input: &[ApBuf],
+    result: &mut Vec<u8>,
+) -> Result<(), Vec<u8>> {
+    if sqlite3_get_autocommit(db) != 0 {
+        return Err(b"archive journal requires a transaction".to_vec());
+    }
+    let insert = buf_bytes(&input[0]).ok_or_else(|| b"missing archive insert SQL".to_vec())?;
+    let apply = |value: u8| {
+        let param = [1, value, 0, 0, 0, 0, 0, 0, 0];
+        run(
+            db,
+            mode,
+            &[ApBuf {
+                ptr: param.as_ptr() as *mut u8,
+                len: param.len(),
+            }],
+            None,
+        )
+    };
+    apply(0)?;
+    sqlite3_set_last_insert_rowid(db, 0);
+    run(db, insert, &input[1..], None)?;
+    result.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
+    result.extend(sqlite3_changes64(db).to_le_bytes());
+    apply(1)
 }
 
 unsafe fn buf_bytes(buf: &ApBuf) -> Option<&[u8]> {

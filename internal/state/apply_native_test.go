@@ -1,7 +1,10 @@
 package state
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -115,5 +118,66 @@ func TestNativeApplyPersistenceMatchesGo(t *testing.T) {
 	}
 	if native.relay != string(wire) || native.cursor != cursor || native.origin != cursor || native.batches != 2 || native.quarantine != 1 || native.tombstones != 1 || native.hlc != 200_000_000_000_000_002 {
 		t.Fatalf("unexpected committed replication state: %#v", native)
+	}
+}
+
+func TestArchiveJournalAcknowledgementAndRollback(t *testing.T) {
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" && os.Getenv("AGENTPACK_LIB_DB") != "" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		if lib := stateDBLibrary(); lib == nil || !lib.archiveJournal {
+			t.Fatal("qualification library lacks native archive journal apply")
+		}
+	}
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		ctx = context.WithValue(ctx, dbApplyKey{}, true)
+	}
+	abort := errors.New("abort archive apply")
+	apply := func(key string, want bool, finish error) {
+		t.Helper()
+		err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, archiveApplyModeSQL, 1); err != nil {
+				return err
+			}
+			inserted, err := s.Replicator().recordArchiveEdit(ctx, tx, key, "{}", "")
+			if err != nil {
+				return err
+			}
+			if inserted != want {
+				t.Fatalf("journal insert for %q = %t, want %t", key, inserted, want)
+			}
+			var applying int
+			if err := tx.QueryRowContext(ctx, "SELECT applying FROM sync_meta").Scan(&applying); err != nil {
+				return err
+			}
+			if applying != 1 {
+				t.Fatalf("capture mode after journal write = %d", applying)
+			}
+			if _, err := tx.ExecContext(ctx, archiveApplyModeSQL, 0); err != nil {
+				return err
+			}
+			return finish
+		})
+		if !errors.Is(err, finish) {
+			t.Fatalf("archive transaction: %v", err)
+		}
+	}
+	apply("rolled-back", true, abort)
+	var count int
+	if err := s.Reader.QueryRow("SELECT count(*) FROM sync_log WHERE \"table\"='archive_edits'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("rollback retained %d capture entries: %v", count, err)
+	}
+	apply("retained", true, nil)
+	apply("retained", false, nil)
+	executeSQL(t, s, "DELETE FROM archive_edits WHERE id='retained'")
+	apply("retained", false, nil)
+	executeSQL(t, s, "DELETE FROM field_clock WHERE \"table\"='archive_edits'")
+	apply("retained", false, nil)
+	if err := s.Reader.QueryRow("SELECT count(*) FROM archive_edits").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("retained %d rolled-back or acknowledged journal entries: %v", count, err)
 	}
 }
