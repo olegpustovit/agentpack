@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -38,7 +39,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		if actor, found := session.ActorFrom(ctx); ok && found {
 			g.noteNamedSecrets(ctx, actor, info, prompt.Text)
 			// The worker proxy reads them from the request; a prompt queued here carries them itself.
-			if prompt.Mentions = g.promptMentions(ctx, actor, info, prompt.Text); len(prompt.Mentions) > 0 {
+			if prompt.Mentions = crew.PromptMentions(ctx, g.store, actor, info, prompt.Text); len(prompt.Mentions) > 0 {
 				r = r.WithContext(network.WithPromptMentions(r.Context(), prompt.Mentions))
 			}
 		}

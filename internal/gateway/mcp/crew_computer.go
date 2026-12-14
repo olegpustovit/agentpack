@@ -139,7 +139,7 @@ func addComputerTool[In any](m *Server, server *mcp.Server, cat *catalog, comput
 				}
 			}()
 			actor, _ := session.ActorFrom(ctx)
-			host, ok := m.host.(crewTurnHost)
+			provider, ok := m.host.(interface{ CrewTurns() CrewTurns })
 			if !ok || actor.Chat == "" {
 				return computerFailure("invalid_binding", "not_sent")
 			}
@@ -147,7 +147,11 @@ func addComputerTool[In any](m *Server, server *mcp.Server, cat *catalog, comput
 			if err != nil || info.CrewLink == nil || !info.CrewLink.TurnChat || !info.CanRead(actor) {
 				return computerFailure("invalid_binding", "not_sent")
 			}
-			ctx, binding, done, err := host.BindCrewSessionTurn(ctx, actor, *info.CrewLink)
+			host := provider.CrewTurns()
+			if host == nil {
+				return computerFailure("invalid_binding", "not_sent")
+			}
+			ctx, binding, done, err := host.BindSessionTurn(ctx, actor, *info.CrewLink)
 			if err != nil {
 				return computerFailure("invalid_binding", "not_sent")
 			}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"io"
 	"io/fs"
 	"net/http"
@@ -647,7 +648,7 @@ func (g *Gateway) claimChatStart(ctx context.Context, actor session.Actor, input
 		images = append(images, acp.PromptImage{Sha: hex.EncodeToString(sum[:]),
 			Name: network.SanitizePromptImageName(image.Name), Width: image.Width, Height: image.Height})
 	}
-	mentions := g.promptMentions(ctx, actor, info, input.FirstMessage)
+	mentions := crew.PromptMentions(ctx, g.store, actor, info, input.FirstMessage)
 	claim := fingerprint[:]
 	if input.GitHub != nil || input.Worktree != "" || input.forkSessionID != "" {
 		// The transcript owns the prompt and blobs. Keep the workspace and fork source for retries.

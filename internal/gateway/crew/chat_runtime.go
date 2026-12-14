@@ -1,4 +1,4 @@
-package gateway
+package crew
 
 import (
 	"bytes"
@@ -15,15 +15,27 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	runtimecrew "github.com/olegpustovit/agentpack/internal/crew"
-	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
-func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harness, model string, admit func(context.Context, string, string) (string, []runtimecrew.Image, error), binding runtimecrew.Binding) (out runtimecrew.Result, err error) {
-	if err := g.store.ValidateCrewBinding(ctx, binding); err != nil {
+// ChatRuntime runs Crew turns and relays replies using the gateway's session lifecycle.
+type ChatRuntime struct {
+	Store            *state.Store
+	Home             string
+	StartTimeout     time.Duration
+	Start            func(context.Context, session.Actor, session.SessionInfo) (session.SessionInfo, error)
+	Resume           func(context.Context, string, string, string) (session.SessionInfo, error)
+	StopAndWait      func(context.Context, session.SessionInfo) (session.SessionInfo, error)
+	WorkerRecord     func(context.Context, string) (network.WorkerRecord, error)
+	SupportsCodeMode func(string) bool
+	MachineNames     func(context.Context) (display, dns string)
+}
+
+func (g ChatRuntime) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harness, model string, admit func(context.Context, string, string) (string, []runtimecrew.Image, error), binding runtimecrew.Binding) (out runtimecrew.Result, err error) {
+	if err := g.Store.ValidateCrewBinding(ctx, binding); err != nil {
 		return out, err
 	}
 	info, err := g.crewChat(ctx, binding, agent.Name, harness)
@@ -32,13 +44,13 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 	}
 	out.SessionID = info.ID
 	// Startup has its own budget. The prompt runs until it finishes or Crew cancels it.
-	ready, stopWaiting := context.WithTimeout(ctx, sessionStartTimeout)
+	ready, stopWaiting := context.WithTimeout(ctx, g.StartTimeout)
 	defer stopWaiting()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	var record network.WorkerRecord
 	for {
-		info, err = session.StoredSession(ready, g.store.Reader, info.ID)
+		info, err = session.StoredSession(ready, g.Store.Reader, info.ID)
 		if err != nil {
 			return out, err
 		}
@@ -46,7 +58,7 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 			return out, errors.New("crew chat ended before accepting a prompt")
 		}
 		if info.ConversationState != "starting" {
-			record, err = g.workerRecord(ready, info.ID)
+			record, err = g.WorkerRecord(ready, info.ID)
 			if err != nil {
 				return out, fmt.Errorf("locate crew chat worker: %w", err)
 			}
@@ -80,7 +92,7 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 		path, body = "/conversation/prompt/images", map[string]any{"text": prompt, "images": files}
 	}
 	var cursor int64
-	if err := g.store.Reader.QueryRowContext(ctx, "SELECT last_seq FROM sessions WHERE id=?", info.ID).Scan(&cursor); err != nil {
+	if err := g.Store.Reader.QueryRowContext(ctx, "SELECT last_seq FROM sessions WHERE id=?", info.ID).Scan(&cursor); err != nil {
 		return out, err
 	}
 	startCursor := cursor
@@ -115,53 +127,48 @@ func (g *Gateway) RunCrewTurn(ctx context.Context, agent state.CrewAgent, harnes
 }
 
 // crewWhere tells a crew agent which machine its tools act on, so it does the work instead of handing it back.
-func (g *Gateway) crewWhere(ctx context.Context) string {
-	self := g.selfIdentity(ctx)
-	where := fmt.Sprintf("%q", self.displayName())
-	if self.DNS != "" && self.DNS != self.displayName() {
-		where += fmt.Sprintf(" (Tailscale name %q)", self.DNS)
+func (g ChatRuntime) crewWhere(ctx context.Context) string {
+	name, dns := g.MachineNames(ctx)
+	where := fmt.Sprintf("%q", name)
+	if dns != "" && dns != name {
+		where += fmt.Sprintf(" (Tailscale name %q)", dns)
 	}
 	return "You run in an Agentpack code-mode chat on the machine " + where + ". In execute, tools.sh runs shell commands on this machine as the owner, " +
 		"Agentpack tools take node to act on another mesh machine. Coordinate project work through the Build workflow below. " +
 		"Use your tools for other work and ask the owner when you need their decision.\n\n"
 }
 
-func (g *Gateway) crewChat(ctx context.Context, b runtimecrew.Binding, name, harness string) (session.SessionInfo, error) {
+func (g ChatRuntime) crewChat(ctx context.Context, b runtimecrew.Binding, name, harness string) (session.SessionInfo, error) {
 	actor := session.BrowserActor("")
 	actor.Account, actor.Incarnation = true, b.AccountID
-	if err := g.store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0 AND role='owner'", b.AccountID).Scan(&actor.User); err != nil {
+	if err := g.Store.Reader.QueryRowContext(ctx, "SELECT email FROM users WHERE incarnation=? AND disabled=0 AND role='owner'", b.AccountID).Scan(&actor.User); err != nil {
 		return session.SessionInfo{}, fmt.Errorf("resolve crew owner: %w", err)
 	}
-	if !harnessHasCodeMode(harness) {
+	if !g.SupportsCodeMode(harness) {
 		return session.SessionInfo{}, errors.New("crew harness does not support code mode")
 	}
-	directory, err := crew.EnsureWorkspace(g.options.Home, b.AgentID)
+	directory, err := EnsureWorkspace(g.Home, b.AgentID)
 	if err != nil {
 		return session.SessionInfo{}, fmt.Errorf("prepare crew workspace: %w", err)
 	}
 	link := &session.CrewLink{ThreadID: b.ThreadID, AgentID: b.AgentID, TurnChat: true}
 	var id string
 	// Resume only a chat that started; a failed start leaves a row without a native session.
-	err = g.store.Reader.QueryRowContext(ctx, "SELECT id FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND directory=? AND harness=? AND crew_link=? AND archived_at=0 AND agent_session_id!=''"+sessionVisibilityFilter+" ORDER BY started_at DESC LIMIT 1",
+	err = g.Store.Reader.QueryRowContext(ctx, "SELECT id FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND directory=? AND harness=? AND crew_link=? AND archived_at=0 AND agent_session_id!=''"+" AND "+session.VisibleSessionSQL+" ORDER BY started_at DESC LIMIT 1",
 		directory, harness, string(network.MustRawJSON(link)), b.AccountID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		info := session.SessionInfo{Directory: directory, Harness: harness, Name: name, Transport: "acp", CrewLink: link}
-		tools := true
-		if err := g.applyAgentDefaults(ctx, &info, &tools); err != nil {
-			return info, err
-		}
-		info.CodeMode, info.ReplaceShell = true, true
-		return g.startSession(ctx, actor, info, "")
+		return g.Start(ctx, actor, info)
 	}
 	if err != nil {
 		return session.SessionInfo{}, err
 	}
-	info, err := session.StoredSession(ctx, g.store.Reader, id)
+	info, err := session.StoredSession(ctx, g.Store.Reader, id)
 	if err != nil {
 		return info, err
 	}
 	if !info.EndedAt.IsZero() {
-		return g.resumeSession(session.WithActor(ctx, actor), id, "", "")
+		return g.Resume(session.WithActor(ctx, actor), id, "", "")
 	}
 	if !info.ClosedAt.IsZero() {
 		return info, errors.New("crew chat is closing")
@@ -185,9 +192,9 @@ func crewWorkerRequest(ctx context.Context, record network.WorkerRecord, method,
 	return response.StatusCode, nil
 }
 
-func (g *Gateway) configureCrewModel(ctx context.Context, record network.WorkerRecord, want string) (string, error) {
+func (g ChatRuntime) configureCrewModel(ctx context.Context, record network.WorkerRecord, want string) (string, error) {
 	var raw string
-	err := g.store.Reader.QueryRowContext(ctx, "SELECT json_extract(body,'$.payload') FROM conversation_events WHERE session_id=? AND kind='agent_configuration' ORDER BY seq DESC LIMIT 1", record.ID).Scan(&raw)
+	err := g.Store.Reader.QueryRowContext(ctx, "SELECT json_extract(body,'$.payload') FROM conversation_events WHERE session_id=? AND kind='agent_configuration' ORDER BY seq DESC LIMIT 1", record.ID).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
@@ -316,7 +323,7 @@ func (r *crewChatReply) apply(entry acp.LogEntry) (done bool) {
 }
 
 // finalCrewReply rereads the turn: streamed message rows grow in place after they are first read.
-func (g *Gateway) finalCrewReply(ctx context.Context, id, queueID string, from int64) crewChatReply {
+func (g ChatRuntime) finalCrewReply(ctx context.Context, id, queueID string, from int64) crewChatReply {
 	final := crewChatReply{queueID: queueID}
 	for {
 		last := from
@@ -327,9 +334,9 @@ func (g *Gateway) finalCrewReply(ctx context.Context, id, queueID string, from i
 	}
 }
 
-func (g *Gateway) readCrewReply(ctx context.Context, id string, cursor *int64, reply *crewChatReply) (bool, error) {
+func (g ChatRuntime) readCrewReply(ctx context.Context, id string, cursor *int64, reply *crewChatReply) (bool, error) {
 	// Drain in forward order so even a busy turn can't push the prompt out of the replay window.
-	rows, err := g.store.Reader.QueryContext(ctx, "SELECT body FROM conversation_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT 128", id, *cursor)
+	rows, err := g.Store.Reader.QueryContext(ctx, "SELECT body FROM conversation_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT 128", id, *cursor)
 	if err != nil {
 		return false, err
 	}
@@ -355,7 +362,7 @@ func (g *Gateway) readCrewReply(ctx context.Context, id string, cursor *int64, r
 		return false, err
 	}
 	var ended, latest int64
-	if err := g.store.Reader.QueryRowContext(ctx, "SELECT ended_at,last_seq FROM sessions WHERE id=?", id).Scan(&ended, &latest); err != nil {
+	if err := g.Store.Reader.QueryRowContext(ctx, "SELECT ended_at,last_seq FROM sessions WHERE id=?", id).Scan(&ended, &latest); err != nil {
 		return false, err
 	}
 	if ended != 0 && *cursor >= latest {
@@ -364,7 +371,7 @@ func (g *Gateway) readCrewReply(ctx context.Context, id string, cursor *int64, r
 	return false, nil
 }
 
-func (g *Gateway) stopCrewPrompt(ctx context.Context, record network.WorkerRecord, queueID string, cursor int64) error {
+func (g ChatRuntime) stopCrewPrompt(ctx context.Context, record network.WorkerRecord, queueID string, cursor int64) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
 	status, err := crewWorkerRequest(ctx, record, http.MethodDelete, "/conversation/queue/"+queueID, "", nil)
@@ -396,11 +403,11 @@ func (g *Gateway) stopCrewPrompt(ctx context.Context, record network.WorkerRecor
 	// A wedged adapter must release this turn before another attempt can use the chat.
 	cleanup, end := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer end()
-	info, err := session.StoredSession(cleanup, g.store.Reader, record.ID)
+	info, err := session.StoredSession(cleanup, g.Store.Reader, record.ID)
 	if err != nil || !info.EndedAt.IsZero() {
 		return err
 	}
-	_, err = g.stopAndWait(cleanup, info)
+	_, err = g.StopAndWait(cleanup, info)
 	if err != nil {
 		return fmt.Errorf("drain stopped crew prompt: %w", err)
 	}
@@ -408,9 +415,9 @@ func (g *Gateway) stopCrewPrompt(ctx context.Context, record network.WorkerRecor
 }
 
 // copyCrewImages puts a thread's attachments in the agent chat's blob store, where its prompt reads them.
-func (g *Gateway) copyCrewImages(ctx context.Context, thread, sessionID string, images []runtimecrew.Image) error {
-	from := runtimecrew.ThreadBlobDir(g.options.Home, thread)
-	to := filepath.Join(g.options.Home, "network", "sessions", sessionID)
+func (g ChatRuntime) copyCrewImages(ctx context.Context, thread, sessionID string, images []runtimecrew.Image) error {
+	from := runtimecrew.ThreadBlobDir(g.Home, thread)
+	to := filepath.Join(g.Home, "network", "sessions", sessionID)
 	for _, image := range images {
 		data, err := network.ReadSessionBlob(from, image.Sha)
 		if err != nil {
@@ -419,7 +426,7 @@ func (g *Gateway) copyCrewImages(ctx context.Context, thread, sessionID string, 
 		if _, err := network.StoreSessionBlob(to, data); err != nil {
 			return fmt.Errorf("copy crew attachment: %w", err)
 		}
-		if err := network.AdvertiseBlob(ctx, g.store, sessionID, image.Sha, int64(len(data))); err != nil {
+		if err := network.AdvertiseBlob(ctx, g.Store, sessionID, image.Sha, int64(len(data))); err != nil {
 			return err
 		}
 	}
@@ -429,8 +436,8 @@ func (g *Gateway) copyCrewImages(ctx context.Context, thread, sessionID string, 
 // crewRelayLookback is how far back a crew chat is reread when the gateway first sees it; op IDs make rereads idempotent.
 const crewRelayLookback = 2000
 
-// relayCrewWakes posts what a crew turn chat says when it wakes on its own, such as after a helper replies, to its thread.
-func (g *Gateway) relayCrewWakes(ctx context.Context, every time.Duration) {
+// RunRelay posts what a crew turn chat says when it wakes on its own, such as after a helper replies, to its thread.
+func (g ChatRuntime) RunRelay(ctx context.Context, every time.Duration) {
 	seen := map[string]int64{}
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -448,13 +455,13 @@ func (g *Gateway) relayCrewWakes(ctx context.Context, every time.Duration) {
 	}
 }
 
-func (g *Gateway) relayCrewWakesOnce(ctx context.Context, seen map[string]int64) error {
+func (g ChatRuntime) relayCrewWakesOnce(ctx context.Context, seen map[string]int64) error {
 	type chat struct {
 		id, link string
 		last     int64
 	}
 	var chats []chat
-	rows, err := g.store.Reader.QueryContext(ctx, "SELECT id,crew_link,last_seq FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND crew_link<>'' AND archived_at=0")
+	rows, err := g.Store.Reader.QueryContext(ctx, "SELECT id,crew_link,last_seq FROM sessions WHERE node_id="+state.LocalNodeSQL+" AND crew_link<>'' AND archived_at=0")
 	if err != nil {
 		return err
 	}
@@ -495,13 +502,13 @@ func (g *Gateway) relayCrewWakesOnce(ctx context.Context, seen map[string]int64)
 // relayCrewChat posts each finished turn after from that a crew prompt did not start, and returns where to resume:
 // before an unfinished one, so its reply is read whole once it ends, and before an unfinished crew turn, so a
 // prompt steered into it is still recognized after the next read.
-func (g *Gateway) relayCrewChat(ctx context.Context, id string, link session.CrewLink, from int64) (int64, error) {
+func (g ChatRuntime) relayCrewChat(ctx context.Context, id string, link session.CrewLink, from int64) (int64, error) {
 	const page = 512
 	var reply, crewTurn *crewChatReply
 	var promptSeq int64
 	resume, cursor := from, from
 	for {
-		rows, err := g.store.Reader.QueryContext(ctx, "SELECT body FROM conversation_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?", id, cursor, page)
+		rows, err := g.Store.Reader.QueryContext(ctx, "SELECT body FROM conversation_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?", id, cursor, page)
 		if err != nil {
 			return resume, err
 		}
@@ -554,20 +561,20 @@ func (g *Gateway) relayCrewChat(ctx context.Context, id string, link session.Cre
 	}
 }
 
-func (g *Gateway) postCrewWake(ctx context.Context, id string, link session.CrewLink, promptSeq int64, reply *crewChatReply) error {
+func (g ChatRuntime) postCrewWake(ctx context.Context, id string, link session.CrewLink, promptSeq int64, reply *crewChatReply) error {
 	text := strings.TrimSpace(strings.ToValidUTF8(reply.message.String(), "�"))
 	if reply.failure != nil || text == "" {
 		return nil
 	}
 	var account string
-	if err := g.store.Reader.QueryRowContext(ctx, "SELECT account FROM crew_threads WHERE id=?", link.ThreadID).Scan(&account); err != nil {
+	if err := g.Store.Reader.QueryRowContext(ctx, "SELECT account FROM crew_threads WHERE id=?", link.ThreadID).Scan(&account); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		return err
 	}
 	text = text[:min(len(text), 32<<10)]
-	_, err := g.store.AppendItem(ctx, account, state.CrewItem{ThreadID: link.ThreadID, AuthorKind: "agent", AuthorID: link.AgentID, Kind: "message",
+	_, err := g.Store.AppendItem(ctx, account, state.CrewItem{ThreadID: link.ThreadID, AuthorKind: "agent", AuthorID: link.AgentID, Kind: "message",
 		Body: network.MustRawJSON(map[string]string{"text": strings.ToValidUTF8(text, "")}), OpID: fmt.Sprintf("wake:%s:%d", id, promptSeq)})
 	// A thread that moved, closed or dropped the agent keeps the reply in the chat only.
 	if errors.Is(err, state.ErrCrewNotFound) || errors.Is(err, state.ErrCrewConflict) || errors.Is(err, state.ErrCrewThreadOffline) {

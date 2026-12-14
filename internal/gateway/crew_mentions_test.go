@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"github.com/olegpustovit/agentpack/internal/gateway/crew"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,7 +43,7 @@ func TestTellAgentNeedsThePersonsOwnMention(t *testing.T) {
 	}
 
 	owner := *info.StartedBy
-	if got := g.promptMentions(ctx, owner, info, "can u tell @blurg to fix that?"); len(got) != 1 || got[0] != (acp.PromptMention{ID: blurg.ID, Name: "Blurg"}) {
+	if got := crew.PromptMentions(ctx, g.store, owner, info, "can u tell @blurg to fix that?"); len(got) != 1 || got[0] != (acp.PromptMention{ID: blurg.ID, Name: "Blurg"}) {
 		t.Fatalf("person's mention = %+v", got)
 	}
 	fromAgent := network.WithPromptFrom(ctx, &acp.PromptFrom{Session: "session-other", Task: "t", Kind: "ask"})
@@ -50,10 +51,10 @@ func TestTellAgentNeedsThePersonsOwnMention(t *testing.T) {
 	crewChat.CrewLink = &session.CrewLink{AgentID: blurg.ID, ThreadID: thread.ID}
 	mcpActor := session.Actor{Kind: "mcp", User: owner.User, Incarnation: account}
 	for name, got := range map[string][]acp.PromptMention{
-		"agent message": g.promptMentions(fromAgent, owner, info, "@Blurg do it"),
-		"crew chat":     g.promptMentions(ctx, owner, crewChat, "@Blurg do it"),
-		"mcp actor":     g.promptMentions(ctx, mcpActor, info, "@Blurg do it"),
-		"no mention":    g.promptMentions(ctx, owner, info, "mail oleg@Blurg.dev"),
+		"agent message": crew.PromptMentions(fromAgent, g.store, owner, info, "@Blurg do it"),
+		"crew chat":     crew.PromptMentions(ctx, g.store, owner, crewChat, "@Blurg do it"),
+		"mcp actor":     crew.PromptMentions(ctx, g.store, mcpActor, info, "@Blurg do it"),
+		"no mention":    crew.PromptMentions(ctx, g.store, owner, info, "mail oleg@Blurg.dev"),
 	} {
 		if got != nil {
 			t.Fatalf("%s gave mentions %+v", name, got)
