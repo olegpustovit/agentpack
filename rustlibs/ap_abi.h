@@ -24,6 +24,12 @@ typedef struct {
            4 stage_files (in[0] directory, out[0] NUL-terminated relative paths),
            5 archive_link (in[0] clean relative parent, in[1] target; 3 reject),
            6 resolve_wave (in[0] NUL-terminated pending module IDs, out[0] unique IDs).
+   secrets ops (libap_secrets_ prefix):
+           1 seal (plaintext, key, nonce), 2 open (sealed, key),
+           3 record put (plaintext, key, nonce, aad),
+           4 record get (sealed, key, aad). Capability bit 0 advertises 3/4.
+           Key: 32 bytes. Nonce: 24 random bytes, unique per key.
+           Sealed: nonce || ciphertext || tag. Record AAD must be nonempty.
    out buffers belong to the lib until ap_<name>_free.
 */
 #endif

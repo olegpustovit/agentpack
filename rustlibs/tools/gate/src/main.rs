@@ -55,11 +55,23 @@ fn dependency_table(name: &str) -> bool {
     )
 }
 
-fn check_dependency(root: &Path, directory: &Path, line: &str) -> Result<(), String> {
+// The only crypto exception is the pinned, zeroizing AEAD in the secrets runtime.
+// See secrets/README.md for the measured cost and compile ceiling.
+const SECRETS_AEAD: &str =
+    r#"{ version = "=0.11.0", default-features = false, features = ["zeroize"] }"#;
+
+fn check_dependency(root: &Path, directory: &Path, table: &str, line: &str) -> Result<(), String> {
     let (name, spec) = line
         .split_once('=')
         .ok_or("expected a dependency assignment")?;
     let name = key(name);
+    if name == "chacha20poly1305"
+        && directory == root.join("secrets")
+        && table == "[dependencies]"
+        && spec.trim() == SECRETS_AEAD
+    {
+        return Ok(());
+    }
     if !matches!(name, "ap_abi" | "ap_mem" | "cc") {
         return Err(format!("dependency {name} is outside the allowlist"));
     }
@@ -107,7 +119,7 @@ fn check_dependency(root: &Path, directory: &Path, line: &str) -> Result<(), Str
 
 fn check_manifest(root: &Path, directory: &Path, manifest: &str) -> Result<(), String> {
     // shortcut: dependencies use single-line assignments in explicit tables; extend for multiline or dotted declarations.
-    let mut in_dependencies = false;
+    let mut dependencies = None;
     let mut at_root = true;
     for (index, line) in manifest.lines().enumerate() {
         let error_at = |error| {
@@ -133,14 +145,14 @@ fn check_manifest(root: &Path, directory: &Path, manifest: &str) -> Result<(), S
             } else {
                 &parts[..]
             };
-            in_dependencies = dependency_table(section[0]);
-            if in_dependencies && (section.len() != 1 || line.starts_with("[[")) {
+            dependencies = dependency_table(section[0]).then_some(line);
+            if dependencies.is_some() && (section.len() != 1 || line.starts_with("[[")) {
                 return Err(error_at(
                     "use dependency assignments in the dependency table".into(),
                 ));
             }
-        } else if in_dependencies {
-            check_dependency(root, directory, line).map_err(error_at)?;
+        } else if let Some(table) = dependencies {
+            check_dependency(root, directory, table, line).map_err(error_at)?;
         } else if at_root {
             let first = fields(line.split_once('=').map_or(line, |(left, _)| left), '.')
                 .next()
@@ -196,6 +208,40 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_crypto_exception_to_secrets_runtime() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let dir = root.join("secrets");
+        let dependency = format!("chacha20poly1305 = {SECRETS_AEAD}");
+        let approved = format!(
+            "[dependencies]
+{dependency}"
+        );
+        assert!(check_manifest(&root, &dir, &approved).is_ok());
+        assert!(check_manifest(&root, &root.join("pm"), &approved).is_err());
+        for table in ["[dev-dependencies]", "[target.'cfg(unix)'.dependencies]"] {
+            assert!(check_manifest(
+                &root,
+                &dir,
+                &format!(
+                    "{table}
+{dependency}"
+                )
+            )
+            .is_err());
+        }
+        for spec in ["'0.11'", "{ path = '../ap_mem' }", "{ git = 'fixture' }"] {
+            let manifest = format!(
+                "[dependencies]
+chacha20poly1305 = {spec}"
+            );
+            assert!(check_manifest(&root, &dir, &manifest).is_err());
+        }
+    }
 
     #[test]
     fn checks_names_and_paths() {
