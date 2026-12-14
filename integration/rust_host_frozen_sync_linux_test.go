@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gofrs/flock"
 	"github.com/olegpustovit/agentpack/internal/cache"
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/harness"
@@ -170,6 +172,105 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		t.Fatalf("private restore changed the shared cache: %v", err)
 	}
 	assertOriginalLock()
+
+	t.Run("canonical unpublished generation", func(t *testing.T) {
+		t.Setenv("AGENTPACK_HOME", goHome)
+		root, release, err := paths.LeaseStagingRoot(project, mode.DefaultName, "")
+		if err != nil || release == nil || filepath.Join(root, "plugins", "agentpack-bundle") != goBundle {
+			t.Fatalf("borrow real Go generation: %q, %v", root, err)
+		}
+		defer release()
+		modes := filepath.Dir(root)
+		state, err := paths.ProjectStateDir(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(path string) []byte {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		files := func(path string) []string {
+			t.Helper()
+			entries, err := os.ReadDir(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			return names
+		}
+		beforeModes, beforeState := files(modes), files(state)
+		selected := filepath.Join(modes, "default.current")
+		materialized := filepath.Join(state, "materialized-default-claude.json")
+		inventory := filepath.Join(root, ".staged.json")
+		beforePointer, beforeRecord, beforeInventory := read(selected), read(materialized), read(inventory)
+		check := func(want int) []byte {
+			t.Helper()
+			output, err := exec.CommandContext(t.Context(), binary, "pm", "frozen-sync", "--check-generation", project).CombinedOutput()
+			status := 0
+			if failure, ok := err.(*exec.ExitError); ok {
+				status = failure.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != want {
+				t.Fatalf("generation check exited %d, want %d: %s", status, want, output)
+			}
+			if !slices.Equal(beforeModes, files(modes)) || !slices.Equal(beforeState, files(state)) ||
+				!bytes.Equal(beforePointer, read(selected)) || !bytes.Equal(beforeRecord, read(materialized)) || !bytes.Equal(beforeInventory, read(inventory)) {
+				t.Fatal("generation check changed the Go publication or leaked scratch")
+			}
+			assertOriginalLock()
+			return output
+		}
+		for _, path := range []string{filepath.Join(state, "mutation.lock"), filepath.Join(state, "staging-default.lock"), selected + ".lock"} {
+			guard := flock.New(path)
+			if err := guard.Lock(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = guard.Close() })
+			if output := check(1); !bytes.Contains(output, []byte(path)) {
+				t.Fatalf("wrong guard refused the build: %s", output)
+			}
+			if err := guard.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		journal := filepath.Join(goHome, "registry", "transactions", filepath.Base(state)+".json")
+		write(journal, "pending fixture", 0600)
+		if output := check(2); !bytes.Contains(output, []byte("pending Go definition journal")) || string(read(journal)) != "pending fixture" {
+			t.Fatalf("generation check did not leave the Go journal for recovery: %s", output)
+		}
+		if err := os.Remove(journal); err != nil {
+			t.Fatal(err)
+		}
+		goOverlay := t.TempDir()
+		if err := os.CopyFS(filepath.Join(goOverlay, "skills"), os.DirFS(filepath.Join(goBundle, "skills"))); err != nil {
+			t.Fatal(err)
+		}
+		want, err := cache.TreeDigest(goOverlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidate struct{ LockDigest, StageDigest, CheckedGeneration string }
+		if output := check(0); json.Unmarshal(output, &candidate) != nil || candidate.StageDigest != want || candidate.LockDigest != receipt.LockDigest || !strings.HasPrefix(candidate.CheckedGeneration, "default-g-") {
+			t.Fatalf("unpublished Rust overlay differs from Go (%s): %s", want, output)
+		}
+		// A pin mismatch occurs during projection, after allocating the candidate.
+		bad := filepath.Join(goHome, "cache", lock.Packages[2].CacheKey, "SKILL.md")
+		original := read(bad)
+		t.Cleanup(func() { write(bad, string(original), 0644) })
+		write(bad, "changed", 0644)
+		if output := check(1); !bytes.Contains(output, []byte("expected sha256-tree-v2:")) || string(read(bad)) != "changed" {
+			t.Fatalf("generation check did not refuse drift in place: %s", output)
+		}
+	})
 
 	t.Run("tampered disabled entry", func(t *testing.T) {
 		file := filepath.Join(rustHome, "cache", lock.Packages[0].CacheKey, "SKILL.md")

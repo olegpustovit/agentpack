@@ -1,3 +1,4 @@
+mod generation;
 mod plugin;
 pub(crate) mod provenance;
 
@@ -101,8 +102,13 @@ struct Input<'a> {
     restore: bool,
 }
 
-pub(super) fn sync(project: &Path, destination: &Path) -> Result<serde_json::Value, Error> {
+pub(super) fn sync(project: &Path, destination: Option<&Path>) -> Result<serde_json::Value, Error> {
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
+    let builder = if destination.is_none() {
+        Some(generation::Builder::open(&project)?)
+    } else {
+        None
+    };
     let lock_path = project.join("pack.lock");
     let manifest_path = project.join("agentpack.toml");
     let raw_lock = required_document(&lock_path)?;
@@ -140,76 +146,119 @@ pub(super) fn sync(project: &Path, destination: &Path) -> Result<serde_json::Val
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
     let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &selections, mode_all)?;
-    let parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = match (destination, &builder) {
+        (Some(path), _) => path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+        (None, Some(builder)) => &builder.modes,
+        (None, None) => unreachable!("generation builder required"),
+    };
     let parent = fs::canonicalize(parent).map_err(|error| io_error(parent, error))?;
-    let name = destination
-        .file_name()
-        .ok_or_else(|| rejected("output directory must have a name"))?;
-    let destination = parent.join(name);
-    if exists(&destination)? {
-        return Err(rejected("output directory already exists"));
-    }
     if fs::canonicalize(&cache).is_ok_and(|cache| parent.starts_with(cache))
         || inputs.iter().any(|entry| parent.starts_with(&entry.source))
+        || builder.is_some() && parent.starts_with(&project)
     {
         return Err(rejected(
             "output directory lies within a package input or the cache",
         ));
     }
 
-    let scratch = tempfile::Builder::new()
-        .prefix(".ap-frozen-")
-        .tempdir_in(&parent)
-        .map_err(|error| io_error(&parent, error))?;
-    let stage = scratch.path().join("stage");
-    fs::create_dir(&stage).map_err(|error| io_error(&stage, error))?;
-    let mut staged = 0;
-    let mut staged_plugins = 0;
-    let mut restored = 0;
-    for entry in inputs {
-        if !entry.stage && !entry.restore {
-            continue;
-        }
-        let snapshot = tempfile::tempdir_in(scratch.path())
-            .map_err(|error| io_error(scratch.path(), error))?;
-        copy_input(&entry, snapshot.path())?;
-        if entry.restore {
-            prepare_local(&mut pm, snapshot.path(), entry.package)?;
-            restored += 1;
+    let reservation = builder
+        .as_ref()
+        .map(generation::Builder::reserve)
+        .transpose()?;
+    let result = (|| {
+        let destination = if let Some(reservation) = &reservation {
+            let plugins = reservation.root.join("plugins");
+            fs::create_dir(&plugins).map_err(|error| io_error(&plugins, error))?;
+            plugins.join("agentpack-bundle")
         } else {
-            // Verify the exact private bytes the projection will consume.
-            verify(&mut pm, snapshot.path(), &entry.package.content_hash)?;
+            parent.join(
+                destination
+                    .and_then(Path::file_name)
+                    .ok_or_else(|| rejected("output directory must have a name"))?,
+            )
+        };
+        if exists(&destination)? {
+            return Err(rejected("output directory already exists"));
         }
-        if entry.stage {
-            if entry.package.kind == "plugin" {
-                staged += plugin::stage(&mut pm, snapshot.path(), &stage, &entry.package.module)?;
-                staged_plugins += 1;
+        let scratch = tempfile::Builder::new()
+            .prefix(".ap-frozen-")
+            .tempdir_in(
+                reservation
+                    .as_ref()
+                    .map_or(parent.as_path(), |reservation| reservation.root.as_path()),
+            )
+            .map_err(|error| io_error(&destination, error))?;
+        let stage = scratch.path().join("stage");
+        fs::create_dir(&stage).map_err(|error| io_error(&stage, error))?;
+        let mut staged = 0;
+        let mut staged_plugins = 0;
+        let mut restored = 0;
+        for entry in inputs {
+            if !entry.stage && !entry.restore {
+                continue;
+            }
+            let snapshot = tempfile::tempdir_in(scratch.path())
+                .map_err(|error| io_error(scratch.path(), error))?;
+            copy_input(&entry, snapshot.path())?;
+            if entry.restore {
+                prepare_local(&mut pm, snapshot.path(), entry.package)?;
+                restored += 1;
             } else {
-                stage_skill(snapshot.path(), &stage, entry.package)?;
-                staged += 1;
+                // Verify the exact private bytes the projection will consume.
+                verify(&mut pm, snapshot.path(), &entry.package.content_hash)?;
+            }
+            if entry.stage {
+                if entry.package.kind == "plugin" {
+                    staged +=
+                        plugin::stage(&mut pm, snapshot.path(), &stage, &entry.package.module)?;
+                    staged_plugins += 1;
+                } else {
+                    stage_skill(snapshot.path(), &stage, entry.package)?;
+                    staged += 1;
+                }
             }
         }
+        if required_document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
+            return Err(rejected("project definition changed during frozen sync"));
+        }
+        let stage_digest = digest(&mut pm, stage.as_os_str().as_encoded_bytes())?;
+        renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
+            .map_err(|error| io_error(&destination, error.into()))?;
+        let lock_hex: String = Sha256::digest(&raw_lock)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let mut receipt = serde_json::json!({
+            "lockDigest": format!("sha256:{lock_hex}"),
+            "stageDigest": stage_digest,
+            "stagedSkills": staged,
+            "stagedPlugins": staged_plugins,
+            "localRestores": restored,
+        });
+        if let Some(reservation) = &reservation {
+            crate::pm::inventory::write_and_verify(
+                &reservation.root,
+                rustix::process::geteuid().as_raw(),
+            )
+            .map_err(|(code, error)| {
+                if code == 2 {
+                    unsupported(error)
+                } else {
+                    rejected(error)
+                }
+            })?;
+            receipt["checkedGeneration"] =
+                serde_json::json!(reservation.root.file_name().unwrap().to_str().unwrap());
+        }
+        Ok(receipt)
+    })();
+    if let Some(reservation) = reservation {
+        reservation.discard()?;
     }
-    if required_document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
-        return Err(rejected("project definition changed during frozen sync"));
-    }
-    let stage_digest = digest(&mut pm, stage.as_os_str().as_encoded_bytes())?;
-    renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
-        .map_err(|error| io_error(&destination, error.into()))?;
-    let lock_hex: String = Sha256::digest(&raw_lock)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(serde_json::json!({
-        "lockDigest": format!("sha256:{lock_hex}"),
-        "stageDigest": stage_digest,
-        "stagedSkills": staged,
-        "stagedPlugins": staged_plugins,
-        "localRestores": restored,
-    }))
+    result
 }
 
 fn required_document(path: &Path) -> Result<Vec<u8>, Error> {

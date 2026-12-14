@@ -5,7 +5,7 @@ pub(crate) use linux::provenance;
 
 use std::{path::Path, process::ExitCode};
 
-pub(crate) fn run(project: &Path, destination: &Path) -> ExitCode {
+pub(crate) fn run(project: &Path, destination: Option<&Path>) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
         match linux::sync(project, destination) {

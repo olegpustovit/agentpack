@@ -5,6 +5,12 @@ pub(crate) fn verify_prepared(generation: &Path, owner: u32, required: bool) -> 
     linux::verify_prepared(generation, owner, required).is_ok()
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn write_and_verify(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
+    linux::inventory(std::ffi::OsStr::new("write"), generation)?;
+    linux::verify_prepared(generation, owner, true)
+}
+
 pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
     #[cfg(target_os = "linux")]
     {

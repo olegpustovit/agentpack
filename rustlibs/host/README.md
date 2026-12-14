@@ -145,6 +145,22 @@ The parity command above includes the frozen skill and plugin fixtures. Set
 `AGENTPACK_RUST_PM_LEGACY` to the official Linux PM 0.1.2 library to exercise the
 older capability exit in the same fixture.
 
+## Check an unpublished frozen generation
+
+On Linux, `ap-host pm frozen-sync --check-generation PROJECT` uses an existing
+Go staging layout for the default mode. It takes the Go definition and publisher
+locks, reserves a generation and shared lease under the pointer guard, then
+builds the verified Claude package overlay in that generation. It writes and
+verifies a canonical staging inventory. The JSON receipt includes the checked
+generation name and the overlay digest. The check discards its generation and
+lease before returning.
+
+A busy Go lock refuses the check. A pending definition journal needs Go
+recovery. The check leaves the active pointer, durable sync records, project lock
+and package cache intact. It covers the same package inputs as offline frozen
+sync. Production publication still needs the complete harness and workspace
+outputs and their durable records.
+
 ## Record or verify a Claude staging generation
 
 On Linux, `ap-host pm stage-inventory write GENERATION` creates the canonical
