@@ -119,3 +119,12 @@ func TestCrewOfflineOwnerKeepsThreadHistoryReadable(t *testing.T) {
 		}
 	}
 }
+
+func TestForwardCrewRefusesOnlyPeerTransport(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/crew/threads/x/items", nil)
+	w := httptest.NewRecorder()
+	(&Gateway{}).ForwardCrew(w, r.WithContext(withCaller(r.Context(), callerPeer)), "other")
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "thread_offline") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}

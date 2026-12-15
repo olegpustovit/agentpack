@@ -159,11 +159,6 @@ func (s *Service) threadRoute(handler http.Handler, wakeRun bool) http.Handler {
 			handler.ServeHTTP(w, r)
 			return
 		}
-		actor, _ := session.ActorFrom(ctx)
-		if actor.Kind == "peer" {
-			writeError(w, r, state.ErrCrewThreadOffline)
-			return
-		}
 		s.host.ForwardCrew(w, r, thread.NodeID)
 	})
 }
