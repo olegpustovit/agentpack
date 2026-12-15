@@ -487,7 +487,7 @@ unsafe fn statement_op(
 ) -> Result<(), Vec<u8>> {
     let db = (*handle).db;
     if op == 9 {
-        out.push(sqlite3_get_autocommit(db) as u8);
+        *out = vec![sqlite3_get_autocommit(db) as u8];
         return Ok(());
     }
     let statements = &mut (*handle).statements;
@@ -514,17 +514,20 @@ unsafe fn statement_op(
             .position(Option::is_none)
             .unwrap_or(statements.len());
         let columns = sqlite3_column_count(stmt);
-        if columns == 0 {
-            out.reserve_exact(12);
-        }
-        out.extend((slot as u32).to_le_bytes());
-        out.extend((sqlite3_bind_parameter_count(stmt) as u32).to_le_bytes());
-        out.extend((columns as u32).to_le_bytes());
+        let mut header_len = 12;
         for col in 0..columns {
             let name = sqlite3_column_name(stmt, col);
             if name.is_null() {
                 return Err(sqlite_error(db));
             }
+            header_len += 4 + CStr::from_ptr(name).to_bytes().len();
+        }
+        out.reserve_exact(header_len);
+        out.extend((slot as u32).to_le_bytes());
+        out.extend((sqlite3_bind_parameter_count(stmt) as u32).to_le_bytes());
+        out.extend((columns as u32).to_le_bytes());
+        for col in 0..columns {
+            let name = sqlite3_column_name(stmt, col);
             field(out, CStr::from_ptr(name).to_bytes());
         }
         if slot == statements.len() {
@@ -566,8 +569,13 @@ unsafe fn statement_op(
         6 => match sqlite3_step(stmt) {
             SQLITE_DONE => (),
             SQLITE_ROW => {
+                let columns = sqlite3_column_count(stmt);
+                if columns == 1 && sqlite3_column_type(stmt, 0) == SQLITE_INTEGER.into() {
+                    // Row flag, cell type, payload length and integer payload.
+                    out.reserve_exact(1 + 1 + size_of::<u32>() + size_of::<i64>());
+                }
                 out.push(1);
-                for col in 0..sqlite3_column_count(stmt) {
+                for col in 0..columns {
                     cell(db, stmt, col, out)?;
                 }
             }

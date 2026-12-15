@@ -64,7 +64,7 @@ use super::{
     sqlite3_reset, sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_BLOB, SQLITE_DONE,
     SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW, SQLITE_TEXT,
 };
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::HashMap;
 use std::ptr::null_mut;
 
 pub(crate) const ARCHIVE_JOURNAL_INSERT: &[u8] = br#"INSERT OR IGNORE INTO archive_edits(id,edit,body)
@@ -564,8 +564,7 @@ unsafe fn apply_event_sql(
         run(db, body.0, body.1, None)?;
         run(db, clock.0, clock.1, None)?;
     }
-    result.reserve_exact(1);
-    result.push(accepted as u8);
+    *result = vec![accepted as u8];
     Ok(())
 }
 
@@ -661,14 +660,14 @@ pub(super) unsafe fn resolve_field_conflict(
     } else {
         (was_deleted == 1).then_some(row)
     };
-    result.push(decide_field(
+    *result = vec![decide_field(
         current,
         sqlite3_column_int64(clocks.0, 3),
         tombstone,
         incoming,
         incoming_revision,
         effective,
-    ));
+    )];
     Ok(())
 }
 
@@ -744,7 +743,7 @@ pub(super) unsafe fn resolve_session_owner(
     } else {
         decision as u8
     };
-    result.push(decision);
+    *result = vec![decision];
     Ok(())
 }
 
@@ -780,7 +779,7 @@ pub(super) unsafe fn resolve_crew_thread_owner(
             ELSE 0 END FROM main.crew_threads t WHERE t.id=?1),1)"#,
         input,
     )?;
-    result.push(allowed as u8);
+    *result = vec![allowed as u8];
     Ok(())
 }
 
@@ -842,10 +841,15 @@ pub(crate) unsafe fn apply_typed_field(
     // The writer lock keeps the schema stable for the lifetime of an apply page.
     let uncached;
     let schema = match page {
-        PageTransaction::Applying { schema, .. } => match schema.entry(table_name.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(FieldSchema::read(db, table, table_name)?),
-        },
+        PageTransaction::Applying { schema, .. } => {
+            if let Some(cached) = schema.get(table_name) {
+                cached
+            } else {
+                schema
+                    .entry(table_name.to_owned())
+                    .or_insert(FieldSchema::read(db, table, table_name)?)
+            }
+        }
         PageTransaction::Idle => {
             if query_integer(db, b"SELECT applying FROM sync_meta WHERE id=1", &[])? != 1 {
                 return Err(b"field mutation requires paused capture".to_vec());
@@ -1004,7 +1008,7 @@ unsafe fn finish_field(
     result: &mut Vec<u8>,
 ) -> Result<(), Vec<u8>> {
     if !written {
-        result.push(1);
+        *result = vec![1];
         return Ok(());
     }
     run(db, FIELD_CLOCK, clock, None)?;
