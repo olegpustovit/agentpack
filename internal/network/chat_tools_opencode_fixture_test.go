@@ -25,6 +25,8 @@ func TestOpenCodeCrewOriginFixture(t *testing.T) {
 	cs := NewConversationSession(nil, nil)
 	cs.crewAttempt, cs.crewPrompting, cs.delivering = first, true, 1
 	var upstreamCalls, attestations atomic.Int32
+	var initializations atomic.Int32
+	var recoveredCatalog atomic.Bool
 	var tools chatTools
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -47,17 +49,26 @@ func TestOpenCodeCrewOriginFixture(t *testing.T) {
 		var result any
 		switch req.Method {
 		case "initialize":
+			initializations.Add(1)
 			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}}
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 			return
 		case "tools/list":
+			if upstreamCalls.Load() == 1 && attestations.Load() == 2 {
+				recoveredCatalog.Store(true)
+			}
 			result = map[string]any{"tools": []any{map[string]any{"name": "echo", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"label": map[string]any{"type": "string"}}, "required": []string{"label"}, "additionalProperties": false}}}}
 		case "tools/call":
-			upstreamCalls.Add(1)
+			call := upstreamCalls.Add(1)
+			wantLabel := "current"
+			if call == 2 {
+				wantLabel = "follow-on"
+			}
 			proof := r.Header.Values(crewDeliveryHeader)
 			if len(proof) != 1 || proof[0] != signCrewDelivery(secret, tools.token, next) ||
-				req.Params.Name != "echo" || len(req.Params.Arguments) != 1 || req.Params.Arguments["label"] != "current" ||
+				req.Params.Name != "echo" || len(req.Params.Arguments) != 1 || req.Params.Arguments["label"] != wantLabel ||
+				call > 2 || (call == 2 && !recoveredCatalog.Load()) ||
 				req.Params.Meta[crewOriginKey] != nil || len(req.Params.Meta["ai.opencode/sessionID"]) == 0 {
 				t.Error("forwarded call lost its exact attempt, public metadata, or argument scope")
 				http.Error(w, "unexpected fixture call", http.StatusBadRequest)
@@ -123,8 +134,9 @@ func TestOpenCodeCrewOriginFixture(t *testing.T) {
 			fmt.Fprintf(os.Stdout, "counts %d %d\n", upstreamCalls.Load(), attestations.Load())
 			continue
 		case "done":
-			if upstreamCalls.Load() != 1 || attestations.Load() != 2 {
-				t.Error("expected only B upstream and an attestation check for late A")
+			if upstreamCalls.Load() != 2 || attestations.Load() != 3 || initializations.Load() != 1 || !recoveredCatalog.Load() {
+				t.Errorf("unexpected connection state: calls=%d attestations=%d initializes=%d recoveredCatalog=%t",
+					upstreamCalls.Load(), attestations.Load(), initializations.Load(), recoveredCatalog.Load())
 			}
 		default:
 			t.Fatal("invalid fixture command")
