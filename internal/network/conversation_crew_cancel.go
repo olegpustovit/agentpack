@@ -30,10 +30,31 @@ const crewDeliveryHeader = "Agentpack-Crew-Delivery"
 func (cs *ConversationSession) crewDeliveryProof(secret, token string) string {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if !cs.crewPrompting || cs.crewRevoked || cs.userCancelled || cs.delivering != 1 || cs.closedErr() != nil {
+	if !cs.canAttestCrewDelivery() {
 		return ""
 	}
 	return signCrewDelivery(secret, token, cs.crewAttempt)
+}
+
+func (cs *ConversationSession) crewOriginProof(secret, token, capability string) string {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if !cs.canAttestCrewDelivery() || !isCrewAttemptID(cs.crewAttempt) ||
+		!hmac.Equal([]byte(capability), []byte(crewOriginCapability(secret, token, cs.crewAttempt))) {
+		return ""
+	}
+	return signCrewDelivery(secret, token, cs.crewAttempt)
+}
+
+// canAttestCrewDelivery requires cs.mu.
+func (cs *ConversationSession) canAttestCrewDelivery() bool {
+	return cs.crewPrompting && !cs.crewRevoked && !cs.userCancelled && cs.delivering == 1 && cs.closedErr() == nil
+}
+
+func crewOriginCapability(secret, token, attempt string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("agentpack.crew.origin.v1\x00" + token + "\x00" + attempt))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func signCrewDelivery(secret, token, attempt string) string {
