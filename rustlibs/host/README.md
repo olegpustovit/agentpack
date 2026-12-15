@@ -29,8 +29,9 @@ with the glibc 2.17 target.
 The script packages the Cargo-built host as `ap` or `ap.exe`. It extracts the
 archive, compares the executable bytes and revision, checks PM verification,
 runs a state exchange with a scratch DB pin, and serves the pinned UI through
-the standalone listener. Production gateway startup and signing require
-separate checks.
+the standalone listener. With a DB pin supporting bootstrap op 39, add
+`--require-bootstrap` to serve the UI through a fresh managed gateway and
+reopen its state read-only after shutdown. Signing requires a separate check.
 
 ## Install and verify native libraries
 

@@ -364,54 +364,58 @@ def smoke_external_ui(root, target):
     bundle = verify_ui(root)
     binary = root / ('ap.exe' if target.startswith('windows/') else 'ap')
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('AGENTPACK_')}
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as log:
         home = Path(directory)
-        record = home / 'network' / 'node.json'
         env['AGENTPACK_HOME'] = directory
         subprocess.run([binary, 'gateway', 'sharing', 'off'], cwd=home, env=env,
                        stdout=log, stderr=log, check=True, timeout=10)
-        with subprocess.Popen([binary, 'gateway', 'serve', '--listen', '127.0.0.1:0'],
-                              cwd=home, env=env,
-                              stdout=log, stderr=log) as gateway:
-            try:
-                deadline = time.monotonic() + 15
-                while gateway.poll() is None and time.monotonic() < deadline:
-                    try:
-                        address = json.loads(record.read_text(encoding='utf-8'))['address']
-                    except (FileNotFoundError, json.JSONDecodeError):
-                        time.sleep(0.05)
-                        continue
-                    if not re.fullmatch(r'127[.]0[.]0[.]1:[0-9]+', address):
-                        raise ValueError('packaged gateway did not bind to loopback')
-                    base = 'http://' + address
-                    try:
-                        with opener.open(base + '/healthz', timeout=1):
-                            break
-                    except urllib.error.URLError:
-                        time.sleep(0.05)
-                else:
-                    log.seek(0)
-                    raise ValueError(f'packaged gateway failed to start: {log.read(4096)!r}')
-                # The marker exists only on disk and is removed after the request.
-                with tempfile.NamedTemporaryFile(dir=bundle, suffix='.txt', delete=False) as probe:
-                    probe.write(b'Agentpack external UI smoke')
-                probe_path = Path(probe.name)
-                try:
-                    check_served_ui(base, bundle)
-                    with opener.open(base + '/' + probe_path.name, timeout=5) as response:
-                        if response.read() != probe_path.read_bytes():
-                            raise ValueError('gateway did not serve the external UI marker')
-                finally:
-                    probe_path.unlink()
-            finally:
-                if gateway.poll() is None:
-                    gateway.terminate()
-                    try:
-                        gateway.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        gateway.kill()
+        smoke_gateway_ui(binary, home, env, bundle, log)
     print(f'{target} external UI {bundle.name} verified through the packaged host')
+
+
+def smoke_gateway_ui(binary, home, env, bundle, log):
+    record = home / 'network' / 'node.json'
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with subprocess.Popen([binary, 'gateway', 'serve', '--listen', '127.0.0.1:0'],
+                          cwd=home, env=env,
+                          stdout=log, stderr=log) as gateway:
+        try:
+            deadline = time.monotonic() + 15
+            while gateway.poll() is None and time.monotonic() < deadline:
+                try:
+                    address = json.loads(record.read_text(encoding='utf-8'))['address']
+                except (FileNotFoundError, json.JSONDecodeError):
+                    time.sleep(0.05)
+                    continue
+                if not re.fullmatch(r'127[.]0[.]0[.]1:[0-9]+', address):
+                    raise ValueError('packaged gateway did not bind to loopback')
+                base = 'http://' + address
+                try:
+                    with opener.open(base + '/healthz', timeout=1):
+                        break
+                except urllib.error.URLError:
+                    time.sleep(0.05)
+            else:
+                log.seek(0)
+                raise ValueError(f'packaged gateway failed to start: {log.read(4096)!r}')
+            # The marker exists only on disk and is removed after the request.
+            with tempfile.NamedTemporaryFile(dir=bundle, suffix='.txt', delete=False) as probe:
+                probe.write(b'Agentpack external UI smoke')
+            probe_path = Path(probe.name)
+            try:
+                check_served_ui(base, bundle)
+                with opener.open(base + '/' + probe_path.name, timeout=5) as response:
+                    if response.read() != probe_path.read_bytes():
+                        raise ValueError('gateway did not serve the external UI marker')
+            finally:
+                probe_path.unlink()
+        finally:
+            if gateway.poll() is None:
+                gateway.terminate()
+                try:
+                    gateway.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    gateway.kill()
 
 
 def verify_source_maps(root, bundle, pin=None):

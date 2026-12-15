@@ -53,7 +53,7 @@ def package(host, payload, target, version, dist):
     return Path(shutil.make_archive(str(dist / name), 'zip' if windows else 'gztar', stage))
 
 
-def qualify(payload, db, output):
+def qualify(payload, db, output, require_bootstrap):
     system = platform.system().lower()
     arch = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine().lower()]
     target = system + '/' + arch
@@ -97,15 +97,22 @@ def qualify(payload, db, output):
         print(run('verify-upgrade', home))
         if run('state-selfcheck') != 'ok':
             raise ValueError('state exchange failed')
-        with subprocess.Popen([binary, 'serve-ui'], env=env, cwd=home, text=True, stdout=subprocess.PIPE) as server:
-            try:
-                release['check_served_ui'](server.stdout.readline().strip(), release['verify_ui'](root))
-            finally:
-                server.terminate()
+        bundle = release['verify_ui'](root)
+        if require_bootstrap:
+            with tempfile.TemporaryFile() as log:
+                release['smoke_gateway_ui'](binary, home, env, bundle, log)
+            run('state', 'inspect')
+            print('Fresh managed gateway and state reopen passed')
+        else:
+            with subprocess.Popen([binary, 'serve-ui'], env=env, cwd=home, text=True, stdout=subprocess.PIPE) as server:
                 try:
-                    server.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    server.kill()
+                    release['check_served_ui'](server.stdout.readline().strip(), bundle)
+                finally:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
         archive.replace(output / archive.name)
         print(release['digest'](output / archive.name), archive.name)
 
@@ -115,5 +122,6 @@ if __name__ == '__main__':
     parser.add_argument('payload', type=Path)
     parser.add_argument('db', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--require-bootstrap', action='store_true', help='require fresh managed gateway startup with DB op 39')
     args = parser.parse_args()
-    qualify(args.payload.resolve(), args.db.resolve(), args.output.resolve())
+    qualify(args.payload.resolve(), args.db.resolve(), args.output.resolve(), args.require_bootstrap)
