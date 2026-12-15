@@ -181,7 +181,7 @@ func (g *Gateway) serveProjectApps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if spec != nil && spec.GitIdentity != "" {
-			if _, err := g.appGitHubToken(ctx, actor.User, spec.GitIdentity); err != nil {
+			if _, err := g.appGitIdentity(ctx, actor.User, spec.GitIdentity); err != nil {
 				appGitIdentityFailure(w, r, err)
 				return
 			}
@@ -456,16 +456,17 @@ func (g *Gateway) bindAppEnv(w http.ResponseWriter, r *http.Request, p appProjec
 	network.WriteJSON(w, appEnvView{Name: name, Secret: true, Bound: credential != nil})
 }
 
-var appGitHubTokenNames = [...]string{"GH_TOKEN", "GITHUB_TOKEN", "NODE_AUTH_TOKEN"}
-
 var errAppGitIdentity = errors.New("Choose a connected GitHub identity from this account using list_secrets or Settings → Vault")
 
-func (g *Gateway) appGitHubToken(ctx context.Context, account, id string) (string, error) {
+func (g *Gateway) appGitIdentity(ctx context.Context, account, id string) (state.GitIdentity, error) {
+	if id == "" {
+		return state.GitIdentity{}, nil
+	}
 	identity, err := g.store.Credentials().GitIdentity(ctx, account, id)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !validGitHubToken(identity.Secret.GHToken) {
-		return "", errAppGitIdentity
+		return state.GitIdentity{}, errAppGitIdentity
 	}
-	return identity.Secret.GHToken, err
+	return identity, err
 }
 
 func appGitIdentityFailure(w http.ResponseWriter, r *http.Request, err error) {
@@ -476,16 +477,10 @@ func appGitIdentityFailure(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (g *Gateway) appSecrets(ctx context.Context, p appProject, account, accountID, gitIdentity string) (map[string]string, []string, error) {
+func (g *Gateway) appSecrets(ctx context.Context, p appProject, account, accountID, gitToken string) (map[string]string, []string, error) {
 	values := make(map[string]string)
-	if gitIdentity != "" {
-		token, err := g.appGitHubToken(ctx, account, gitIdentity)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, name := range appGitHubTokenNames {
-			values[name] = token
-		}
+	if gitToken != "" {
+		values["GH_TOKEN"], values["GITHUB_TOKEN"] = gitToken, gitToken
 	}
 	bindings, err := g.store.ProjectAppBindings(ctx, p.key, accountID)
 	if err != nil {
@@ -534,10 +529,33 @@ func (g *Gateway) serveAppEnvironment(w http.ResponseWriter, r *http.Request) {
 		appFailure(w, r, 409, "App Git identity changed. Start the app again")
 		return
 	}
-	values, missing, err := g.appSecrets(ctx, project, account, a.AccountID, gitIdentity)
+	identity, err := g.appGitIdentity(ctx, account, gitIdentity)
+	if err != nil {
+		appGitIdentityFailure(w, r, err)
+		return
+	}
+	var gitEnv map[string]string
+	if gitIdentity != "" {
+		gitEnv, err = gitIdentityEnv(ctx, g.options.Home, "", "", identity)
+		if err != nil {
+			appFailure(w, r, 500, "Cannot prepare the app Git identity")
+			return
+		}
+	}
+	token := gitEnv["GH_TOKEN"]
+	values, missing, err := g.appSecrets(ctx, project, account, a.AccountID, token)
 	if err != nil || len(missing) != 0 {
 		appFailure(w, r, 409, "App Vault environment unavailable")
 		return
+	}
+	if token != "" {
+		for _, pair := range gitHubGitEnv("https://github.com/", "https://github.com/", token) {
+			name, value, _ := strings.Cut(pair, "=")
+			values[name] = value
+		}
+	}
+	if ssh := gitEnv["GIT_SSH_COMMAND"]; ssh != "" {
+		values["GIT_SSH_COMMAND"] = ssh
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	network.WriteJSON(w, values)
@@ -588,9 +606,14 @@ func (g *Gateway) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 		appFailure(w, r, 404, "App definition not found")
 		return
 	}
-	_, missing, err := g.appSecrets(ctx, p, actor.User, actor.Incarnation, spec.GitIdentity)
+	identity, err := g.appGitIdentity(ctx, actor.User, spec.GitIdentity)
 	if err != nil {
 		appGitIdentityFailure(w, r, err)
+		return
+	}
+	_, missing, err := g.appSecrets(ctx, p, actor.User, actor.Incarnation, identity.Secret.GHToken)
+	if err != nil {
+		appFailure(w, r, 500, "Cannot resolve app Vault bindings")
 		return
 	}
 	if len(missing) != 0 {
@@ -614,9 +637,7 @@ func (g *Gateway) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 		}
 	}
 	if spec.GitIdentity != "" {
-		for _, name := range appGitHubTokenNames {
-			launch.Secrets[name] = false
-		}
+		launch.Secrets["GH_TOKEN"], launch.Secrets["GITHUB_TOKEN"] = false, false
 	}
 	if a.Active() {
 		if err := g.stopProjectApp(ctx, a); err != nil {

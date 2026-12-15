@@ -3,7 +3,6 @@ package network
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,11 +221,6 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 		return 0, nil
 	}
 	env := appProcessEnvironment(a, port, secrets)
-	if a.Spec.GitIdentity != "" {
-		gitEnv, basicAuth := appGitEnvironment(secrets["GH_TOKEN"])
-		env = append(env, gitEnv...)
-		secrets["git authorization"] = basicAuth
-	}
 	if !a.SkipPrepare {
 		for i, step := range a.Spec.Prepare {
 			logs.append(fmt.Sprintf("Preparing (%d/%d)\n", i+1, len(a.Spec.Prepare)))
@@ -350,7 +344,7 @@ func appEnvironment(ctx context.Context, home string, record WorkerRecord, expec
 		return nil, err
 	}
 	for name := range values {
-		if _, ok := expected[name]; !ok {
+		if _, ok := expected[name]; !ok && !(gitIdentity != "" && (name == "GIT_SSH_COMMAND" || strings.HasPrefix(name, "GIT_CONFIG_"))) {
 			delete(values, name)
 		}
 	}
@@ -381,23 +375,6 @@ func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []s
 		}
 	}
 	return append(env, "PORT="+strconv.Itoa(port), "AGENTPACK_WORKTREE="+a.Worktree)
-}
-
-func appGitEnvironment(token string) ([]string, string) {
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	config := [...][2]string{
-		{"credential.https://github.com/.helper", ""},
-		{"http.https://github.com/.extraHeader", ""},
-		{"http.https://github.com/.extraHeader", "Authorization: Basic " + basic},
-		{"url.https://github.com/.insteadOf", "git@github.com:"},
-		{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
-		{"url.https://github.com/.insteadOf", "git://github.com/"},
-	}
-	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(config))}
-	for i, entry := range config {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, entry[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, entry[1]))
-	}
-	return env, basic
 }
 
 func runAppCommand(started, lifetime context.Context, childFile string, a AppLaunch, script string, env []string, secrets map[string]string, logs *appLog, probe func(context.Context) bool) (string, *int) {

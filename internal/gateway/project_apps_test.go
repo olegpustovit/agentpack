@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,20 +27,15 @@ func TestProjectAppGitIdentityAndWorktree(t *testing.T) {
 	const token = "fixture-github-app-token"
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	dependency := gitRepo(t)
-	git(t, dependency, "update-server-info")
-	files := http.StripPrefix("/dependency.git", http.FileServer(http.Dir(filepath.Join(dependency, ".git"))))
-	var denied, authorized atomic.Int32
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Basic "+basic {
-			denied.Add(1)
-			w.Header().Set("WWW-Authenticate", `Basic realm="Git fixture"`)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		authorized.Add(1)
-		files.ServeHTTP(w, r)
-	}))
-	defer remote.Close()
+	bin := t.TempDir()
+	ssh := filepath.Join(bin, "ssh")
+	if err := os.WriteFile(ssh, []byte(`#!/bin/sh
+test "$1" = -i && test -s "$2" && test "$GH_TOKEN" = fixture-github-app-token || exit 1
+exec git upload-pack "$APP_TEST_REPO"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	checkout := gitRepo(t)
 	write(t, filepath.Join(checkout, ".gitmodules"), "[submodule \"dependency\"]\n\tpath = dependency\n\turl = git@github.com:fixture/dependency.git\n")
 	git(t, checkout, "add", ".gitmodules")
@@ -81,16 +75,16 @@ func TestProjectAppGitIdentityAndWorktree(t *testing.T) {
 	}
 	prepare := `set -eu
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-header=$(git config --get-urlmatch http.extraHeader https://github.com/fixture/dependency.git || :)
+header=$(git config --get-urlmatch http.extraHeader https://github.com/fixture/dependency.git)
 if git config --get-urlmatch http.extraHeader https://example.invalid/fixture/dependency.git >/dev/null; then exit 90; fi
-printf 'prepare-token=%s\nprepare-basic=%s\n' "${GH_TOKEN:-}" "${header##* }"
-git -c 'url.REMOTE/.insteadOf=git@github.com:fixture/' -c "http.REMOTE/.extraHeader=$header" submodule update --init
-test "$(git ls-remote --get-url git@github.com:fixture/dependency.git)" = 'https://github.com/fixture/dependency.git'
-test "$(git ls-remote --get-url ssh://git@github.com/fixture/dependency.git)" = 'https://github.com/fixture/dependency.git'
+printf 'prepare-token=%s\nprepare-basic=%s\n' "$GH_TOKEN" "${header##* }"
+if (unset GH_TOKEN GIT_SSH_COMMAND; git submodule update --init) >/dev/null 2>&1; then exit 91; fi
+git submodule update --init
 test -s dependency/README.md`
 	app := map[string]any{
-		"prepare": []string{strings.ReplaceAll(prepare, "REMOTE", remote.URL)},
-		"run":     `set -eu; test -n "$GH_TOKEN"; test "$GH_TOKEN" = "$GITHUB_TOKEN"; test "$GH_TOKEN" = "$NODE_AUTH_TOKEN"; printf 'run-token=%s\n' "$GH_TOKEN"; APP_TEST_HTTP=1 exec '` + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppHTTPChild$",
+		"prepare": []string{prepare},
+		"env":     map[string]string{"APP_TEST_REPO": dependency},
+		"run":     `set -eu; test -n "$GH_TOKEN"; test "$GH_TOKEN" = "$GITHUB_TOKEN"; printf 'run-token=%s\n' "$GH_TOKEN"; APP_TEST_HTTP=1 exec '` + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppHTTPChild$",
 	}
 	define := map[string]any{"name": "demo", "app": app}
 	other, err := g.CreateGitIdentity(t.Context(), "other@example.com", GitIdentityInput{Name: "Other", Email: "other@example.com"}, state.GitIdentitySecret{GHToken: token})
@@ -101,7 +95,7 @@ test -s dependency/README.md`
 	if result, out := callTool(t, client, "define_app", define); !result.IsError || !strings.Contains(out, "this account") {
 		t.Fatal("an app must refuse another account's Git identity with a suggested fix")
 	}
-	mine, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "App", Email: testBrowserEmail}, state.GitIdentitySecret{GHToken: token})
+	mine, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "App", Email: testBrowserEmail, Key: "create"}, state.GitIdentitySecret{GHToken: token})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +111,7 @@ test -s dependency/README.md`
 		if strings.Contains(out, token) || strings.Contains(out, basic) {
 			t.Fatal("start returned a GitHub credential")
 		}
-		if result.IsError || json.Unmarshal([]byte(out), &run) != nil || run.State != "running" || run.Directory != worktree || run.URL == "" || authorized.Load() == 0 {
+		if result.IsError || json.Unmarshal([]byte(out), &run) != nil || run.State != "running" || run.Directory != worktree || run.URL == "" {
 			t.Fatalf("start bound in %s: %s", worktree, out)
 		}
 		res, err := (&http.Client{Timeout: 5 * time.Second}).Get(run.URL)
@@ -136,15 +130,6 @@ test -s dependency/README.md`
 		}
 		if config := git(t, filepath.Join(worktree, "dependency"), "config", "--local", "--list"); strings.Contains(config, token) || strings.Contains(config, basic) {
 			t.Fatal("the submodule's Git configuration contains credentials")
-		}
-	})
-	t.Run("unbound checkout", func(t *testing.T) {
-		delete(app, "git_identity")
-		if result, out := callTool(t, client, "define_app", map[string]any{"name": "unbound", "app": app}); result.IsError {
-			t.Fatalf("define unbound: %s", out)
-		}
-		if result, out := callTool(t, client, "start_app", map[string]any{"name": "unbound"}); result.IsError || !strings.Contains(out, `"error_code":"prepare_exit"`) || denied.Load() == 0 {
-			t.Fatalf("unbound prepare must fail at the Git remote: %s", out)
 		}
 	})
 }

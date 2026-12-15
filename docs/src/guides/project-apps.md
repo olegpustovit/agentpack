@@ -16,9 +16,9 @@ Add plain variables in the project's Environment section. For a secret, declare 
 
 The Vault sends values directly to the local app worker. The worker redacts exact secret values before retaining or streaming logs. Keep application debug output free of encoded or transformed secrets.
 
-Set `git_identity` on the app to the ID of a connected GitHub identity from your account. Find its ID with `list_secrets` or in Vault. Prepare and Run receive `GH_TOKEN`, `GITHUB_TOKEN`, and `NODE_AUTH_TOKEN` from that identity without a separate env connection. Git uses the token for HTTPS on `github.com` and rewrites `git@github.com:`, `ssh://git@github.com/`, and `git://github.com/` URLs to HTTPS. This applies to Git dependencies and submodules. The Git settings live in the app process environment.
+Set `git_identity` to a connected GitHub identity ID from `list_secrets` or Vault. Prepare and Run receive `GH_TOKEN` and `GITHUB_TOKEN`. Git uses the token for HTTPS on `github.com` and the identity's SSH key for SSH URLs, including submodules. Connect a key to the identity before using SSH dependencies.
 
-For GitHub Packages, configure the npm scope in the project's `.npmrc`, for example `@my-org:registry=https://npm.pkg.github.com` and `//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}`. The bound identity needs a token the registry accepts with `read:packages`.
+If the project's `.npmrc` expects `NODE_AUTH_TOKEN`, set it from `GITHUB_TOKEN` in Prepare using an identity with package read access.
 
 Project-level environment is shared across worktrees. To opt in to separate databases or resource names, derive them in Run from `AGENTPACK_WORKTREE`, which is empty in the main checkout. For example, use `DB_NAME=satdb_${AGENTPACK_WORKTREE:-main}`. Agentpack leaves database lifecycle to the project.
 

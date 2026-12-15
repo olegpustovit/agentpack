@@ -91,7 +91,7 @@
                 "git_identity": {
                   "type": "string",
                   "maxLength": 128,
-                  "description": "ID of a connected GitHub identity from list_secrets. Supplies GH_TOKEN, GITHUB_TOKEN, NODE_AUTH_TOKEN and GitHub Git authentication to prepare and run."
+                  "description": "ID of a connected GitHub identity from list_secrets. Supplies GH_TOKEN, GITHUB_TOKEN and Git credentials to prepare and run."
                 },
                 "env": {
                   "type": "object",

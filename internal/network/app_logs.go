@@ -213,7 +213,14 @@ func newAppRedactor(secrets map[string]string) *appRedactor {
 			f.printed.WriteByte(b)
 		}
 	}})
-	for _, value := range secrets {
+	for name, value := range secrets {
+		if strings.HasPrefix(name, "GIT_CONFIG_") {
+			var ok bool
+			value, ok = strings.CutPrefix(value, "Authorization: Basic ")
+			if !ok {
+				continue
+			}
+		}
 		value = acp.StripControls(value)
 		if value != "" {
 			f.byFirst[value[0]] = append(f.byFirst[value[0]], value)
