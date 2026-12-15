@@ -82,13 +82,13 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 			return
 		}
 		if originProof != nil {
-			proof, status := authorizeCrewMCP(w, r, token, originProof)
+			proof, status, deniedID := authorizeCrewMCP(w, r, token, originProof)
 			if status != 0 {
 				_, event := obs.Start(r.Context(), "worker", "authorize_crew_tool_call")
 				event.Set("status", status)
-				event.Fail(errors.New("crew tool call denied"))
+				event.Fail(errors.New(crewToolDenied))
 				event.End()
-				http.Error(w, "crew tool call denied", status)
+				writeCrewToolDenial(w, status, deniedID)
 				return
 			}
 			r.Header.Del(crewDeliveryHeader)

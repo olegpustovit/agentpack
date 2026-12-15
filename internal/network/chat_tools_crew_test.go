@@ -1,7 +1,9 @@
 package network
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestCrewOriginRelay(t *testing.T) {
@@ -30,6 +35,19 @@ func TestCrewOriginRelay(t *testing.T) {
 			t.Error(err)
 		}
 		seen <- forwarded{r.Header.Values(crewDeliveryHeader), body, r.Trailer, r.ContentLength}
+		if r.Header.Get(crewDeliveryHeader) != "" {
+			var call struct{ ID json.RawMessage }
+			if err := json.Unmarshal(body, &call); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": map[string]any{}}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(upstream.Close)
@@ -73,7 +91,7 @@ func TestCrewOriginRelay(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		return req
 	}
-	send := func(req *http.Request, status int) {
+	send := func(req *http.Request, status int) (contentType string, body []byte) {
 		t.Helper()
 		response, err := client.Do(req)
 		if err != nil {
@@ -83,8 +101,13 @@ func TestCrewOriginRelay(t *testing.T) {
 		if response.StatusCode != status {
 			t.Fatalf("relay status = %d, want %d", response.StatusCode, status)
 		}
+		body, err = io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.Header.Get("Content-Type"), body
 	}
-	assertForwarded := func(attempt string) {
+	assertForwarded := func(attempt, id string) {
 		t.Helper()
 		select {
 		case got := <-seen:
@@ -105,7 +128,7 @@ func TestCrewOriginRelay(t *testing.T) {
 			}
 			if err := json.Unmarshal(got.body, &call); err != nil || len(call.Params.Meta) != 2 || call.Params.Meta["progressToken"] != "fixture" ||
 				call.Params.Meta["ai.opencode/sessionID"] != "opencode-fixture" ||
-				call.Method != "tools/call" || string(call.ID) != "9007199254740993" || call.Params.Name != "read_fixture" ||
+				call.Method != "tools/call" || string(call.ID) != id || call.Params.Name != "read_fixture" ||
 				string(call.Params.Arguments) != `{"count":9007199254740993}` {
 				t.Fatal("relay changed public MCP fields")
 			}
@@ -113,13 +136,29 @@ func TestCrewOriginRelay(t *testing.T) {
 			t.Fatal("gateway did not receive the call")
 		}
 	}
-	assertBlocked := func(req *http.Request, status int) {
+	assertBlocked := func(req *http.Request, status int) (string, []byte) {
 		t.Helper()
-		send(req, status)
+		media, body := send(req, status)
 		select {
 		case <-seen:
 			t.Fatal("denied call reached the gateway")
 		default:
+		}
+		return media, body
+	}
+	assertDenied := func(req *http.Request, id string) {
+		t.Helper()
+		media, raw := assertBlocked(req, http.StatusForbidden)
+		var response struct {
+			JSONRPC string `json:"jsonrpc"`
+			ID      json.RawMessage
+			Error   jsonrpc.Error
+			Result  json.RawMessage
+		}
+		if media != "application/json" || json.Unmarshal(raw, &response) != nil ||
+			response.JSONRPC != "2.0" || string(response.ID) != id || len(response.Result) != 0 ||
+			response.Error.Code != -32000 || response.Error.Message != crewToolDenied || len(response.Error.Data) != 0 {
+			t.Fatal("denied call did not receive a request-matched JSON-RPC error")
 		}
 	}
 
@@ -157,13 +196,13 @@ func TestCrewOriginRelay(t *testing.T) {
 	accepted.Header.Add(crewDeliveryHeader, "forged")
 	accepted.ContentLength = -1
 	accepted.Trailer = http.Header{crewDeliveryHeader: {"forged trailer"}}
-	send(accepted, http.StatusNoContent)
-	assertForwarded(first)
+	send(accepted, http.StatusOK)
+	assertForwarded(first, "9007199254740993")
 
 	cs.mu.Lock()
 	cs.crewAttempt = next
 	cs.mu.Unlock()
-	assertBlocked(late, http.StatusForbidden)
+	assertDenied(late, "9007199254740993")
 	nextCap := crewOriginCapability(secret, tools.token, next)
 	for _, tc := range []struct {
 		name, body string
@@ -188,7 +227,11 @@ func TestCrewOriginRelay(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := request(tc.body)
 			r.Header.Set(crewDeliveryHeader, signCrewDelivery(secret, tools.token, next))
-			assertBlocked(r, tc.status)
+			if tc.status == http.StatusForbidden {
+				assertDenied(r, "9007199254740993")
+			} else {
+				assertBlocked(r, tc.status)
+			}
 		})
 	}
 	for _, headers := range []http.Header{
@@ -202,7 +245,9 @@ func TestCrewOriginRelay(t *testing.T) {
 		for k, v := range headers {
 			r.Header[k] = v
 		}
-		assertBlocked(r, http.StatusForbidden)
+		if media, _ := assertBlocked(r, http.StatusForbidden); strings.Contains(media, "json") {
+			t.Fatal("unauthenticated call received a request-matched error")
+		}
 	}
 	compressed := request(withCapability(nextCap))
 	compressed.Header["Content-Encoding"] = []string{"", "gzip"}
@@ -210,11 +255,49 @@ func TestCrewOriginRelay(t *testing.T) {
 	overLimit := request(strings.Repeat(" ", 1<<20) + withCapability(nextCap))
 	overLimit.ContentLength = -1
 	assertBlocked(overLimit, http.StatusRequestEntityTooLarge)
-	send(request(withCapability(nextCap)), http.StatusNoContent)
-	assertForwarded(next)
+	send(request(withCapability(nextCap)), http.StatusOK)
+	assertForwarded(next, "9007199254740993")
+	assertDenied(request(strings.Replace(withCapability(firstCap), "9007199254740993", `"late-call"`, 1)), `"late-call"`)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	transport := &mcp.StreamableClientTransport{
+		Endpoint: tools.URL, DisableStandaloneSSE: true,
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("Authorization", "Bearer "+tools.token)
+			return http.DefaultTransport.RoundTrip(r)
+		})},
+	}
+	conn, err := transport.Connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	sdkCall := func(capability, id string) jsonrpc.Message {
+		t.Helper()
+		msg, err := jsonrpc.DecodeMessage([]byte(strings.Replace(withCapability(capability), "9007199254740993", id, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	var rpcError *jsonrpc.Error
+	if err := conn.Write(ctx, sdkCall(firstCap, `"stale-sdk-call"`)); !errors.As(err, &rpcError) || rpcError.Code != -32000 || rpcError.Message != crewToolDenied {
+		t.Fatalf("Go MCP transport did not report the call error: %v", err)
+	}
+	if err := conn.Write(ctx, sdkCall(nextCap, `"next-sdk-call"`)); err != nil {
+		t.Fatalf("Go MCP transport did not accept the next call: %v", err)
+	}
+	if response, err := conn.Read(ctx); err != nil {
+		t.Fatalf("Go MCP transport did not read the next response: %v", err)
+	} else if response, ok := response.(*jsonrpc.Response); !ok || response.Error != nil {
+		t.Fatal("Go MCP transport did not receive a successful response")
+	}
+	assertForwarded(next, `"next-sdk-call"`)
 
 	cs.mu.Lock()
 	cs.crewRevoked = true
 	cs.mu.Unlock()
-	assertBlocked(request(withCapability(nextCap)), http.StatusForbidden)
+	assertDenied(request(withCapability(nextCap)), "9007199254740993")
 }
