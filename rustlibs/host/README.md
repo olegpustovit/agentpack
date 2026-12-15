@@ -17,6 +17,21 @@ libap_codemode abi_major=1
 
 A failed probe prints `abi_major=-` and the error. The probe checks all five libraries before exiting with a nonzero status if any check failed.
 
+## Qualify an unsigned Rust archive
+
+Run the following from a clean checkout on the target machine. Supply a staged
+product payload with the pinned PM and UI and the downloaded DB release
+directory containing its manifest and target library. Linux uses cargo-zigbuild
+with the glibc 2.17 target.
+
+    python3 scripts/qualify-rust-host.py .release-assets/payload DB_RELEASE_DIR OUTPUT_DIR
+
+The script packages the Cargo-built host as `ap` or `ap.exe`. It extracts the
+archive, compares the executable bytes and revision, checks PM verification,
+runs a state exchange with a scratch DB pin, and serves the pinned UI through
+the standalone listener. Production gateway startup and signing require
+separate checks.
+
 ## Install and verify native libraries
 
 Run `ap-host lib upgrade LIBRARY VERSION` to install a pinned native-library
