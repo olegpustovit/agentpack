@@ -7,7 +7,7 @@ pub(crate) fn engine_config() -> Config {
     config
         .wasm_multi_memory(false)
         .wasm_memory64(false)
-        .memory_reservation(GUEST_BYTES as u64)
+        .memory_reservation(1 << 32)
         .epoch_interruption(true);
     config
 }

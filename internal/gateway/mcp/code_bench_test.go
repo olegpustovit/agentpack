@@ -121,6 +121,49 @@ func BenchmarkCodeCellCap(b *testing.B) {
 			}
 		}
 	})
+	b.Run("first33MiB", func(b *testing.B) { benchmarkCodeCellAllocation(b, options, false) })
+	b.Run("second33MiB", func(b *testing.B) { benchmarkCodeCellAllocation(b, options, true) })
+}
+
+func benchmarkCodeCellAllocation(b *testing.B, options qjs.Option, timeRefusal bool) {
+	const first = "globalThis.first = new Uint8Array(33 * 1024 * 1024); first.byteLength"
+	const second = "new Uint8Array(33 * 1024 * 1024).byteLength"
+	b.StopTimer()
+	for range b.N {
+		rt, err := qjs.New(options)
+		if err != nil {
+			b.Fatal(err)
+		}
+		vm := rt.Context()
+		if !timeRefusal {
+			b.StartTimer()
+		}
+		value, err := vm.Eval("first allocation", qjs.Code(first))
+		b.StopTimer()
+		if err != nil {
+			rt.Close()
+			b.Fatal(err)
+		}
+		got := value.Int32()
+		value.Free()
+		if got != 33<<20 {
+			rt.Close()
+			b.Fatalf("first allocation = %d bytes", got)
+		}
+		if timeRefusal {
+			b.StartTimer()
+			value, err = vm.Eval("second allocation", qjs.Code(second))
+			b.StopTimer()
+			if value != nil {
+				value.Free()
+			}
+			if err == nil || !strings.Contains(err.Error(), "memory") {
+				rt.Close()
+				b.Fatalf("second allocation: %v", err)
+			}
+		}
+		rt.Close()
+	}
 }
 
 func BenchmarkCodeCell(b *testing.B) {

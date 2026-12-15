@@ -580,3 +580,26 @@ Measure the first allocation and the subsequent guest allocation failure
 independently before changing the cap path. Retain the exact page limit,
 per-cell state, and independent limiter fixture when measuring any change.
 Repeat on Linux ARM64 before applying the release gate.
+
+### First allocation and second refusal checkpoint
+
+The two phase benchmarks use a fresh runtime per iteration. The refusal
+benchmark keeps the first 33 MiB array live and times only the second eval.
+The initial run stopped during the fifth round. Earlier samples from that
+run put shipping wazero at 4.87 ms and 182 µs (five samples), QuickJS-NG on
+wazero at 5.14 ms and 174 µs (four), and QuickJS-NG on Wasmtime at 10.18 ms
+and 116 µs (four) for first allocation and second refusal respectively.
+
+Separate process profiles with 140 full over-cap cells and one prerequisite
+cap test recorded 119,834 minor faults on same-guest wazero and 1,246,819 on
+Wasmtime. System CPU time was 0.38 s and 2.39 s, respectively. Native user
+samples also showed a libc byte-fill instruction. This points to first-touch
+page cost as the main target for investigation. The profiles cover the whole
+test process and cannot assign all faults to the first allocation.
+
+This checkpoint tries a 4 GiB virtual reservation in the shared Wasmtime
+configuration. The 64 MiB per-Store limiter and guest bytes stay fixed. Only
+the experimental AOT inputs were produced. Native linkage, the independent
+cap and host-wait fixture checks, and the final paired benchmark are pending
+after a machine restart and the requested stop. Treat the configuration as an
+unqualified experiment.
