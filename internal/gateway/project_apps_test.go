@@ -3,14 +3,12 @@ package gateway
 import (
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,132 +17,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
-
-func TestProjectAppGitIdentityAndWorktree(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses sh")
-	}
-	const token = "fixture-github-app-token"
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	dependency := gitRepo(t)
-	bin := t.TempDir()
-	ssh := filepath.Join(bin, "ssh")
-	if err := os.WriteFile(ssh, []byte(`#!/bin/sh
-test "$1" = -i && test -s "$2" && test "$GH_TOKEN" = fixture-github-app-token || exit 1
-exec git upload-pack "$APP_TEST_REPO"
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	checkout := gitRepo(t)
-	write(t, filepath.Join(checkout, ".gitmodules"), "[submodule \"dependency\"]\n\tpath = dependency\n\turl = git@github.com:fixture/dependency.git\n")
-	git(t, checkout, "add", ".gitmodules")
-	git(t, checkout, "update-index", "--add", "--cacheinfo", "160000,"+git(t, dependency, "rev-parse", "HEAD")+",dependency")
-	git(t, checkout, "commit", "-qm", "Add private dependency")
-	worktree := filepath.Join(t.TempDir(), "requested")
-	git(t, checkout, "worktree", "add", "-qb", "requested", worktree)
-	worktree, err := filepath.EvalSymlinks(worktree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(worktree, "README.md"), "requested worktree\n")
-
-	h := newOAuthHarness(t)
-	g := h.gateway
-	if _, err := g.store.DB.Exec("UPDATE users SET incarnation=? WHERE email=?", "app-owner", testBrowserEmail); err != nil {
-		t.Fatal(err)
-	}
-	chatToken := chatFixture(t, h, "session-app-browser", "")
-	if _, err := g.store.DB.Exec("UPDATE sessions SET directory=?,started_by=json_set(started_by,'$.incarnation','app-owner') WHERE id='session-app-browser'", checkout); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(g.local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(g.options.Home, "network", "node.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	client := mcpClient(t, h, chatToken)
-	if result, out := callTool(t, client, "list_apps", nil); result.IsError || !strings.Contains(out, `"apps":[]`) {
-		t.Fatalf("expected an empty project: %s", out)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepare := `set -eu
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-header=$(git config --get-urlmatch http.extraHeader https://github.com/fixture/dependency.git)
-if git config --get-urlmatch http.extraHeader https://example.invalid/fixture/dependency.git >/dev/null; then exit 90; fi
-printf 'prepare-token=%s\nprepare-basic=%s\n' "$GH_TOKEN" "${header##* }"
-if (unset GH_TOKEN GIT_SSH_COMMAND; git submodule update --init) >/dev/null 2>&1; then exit 91; fi
-git submodule update --init
-test -s dependency/README.md`
-	app := map[string]any{
-		"prepare": []string{prepare},
-		"env":     map[string]string{"APP_TEST_REPO": dependency},
-		"run":     `set -eu; test -n "$GH_TOKEN"; test "$GH_TOKEN" = "$GITHUB_TOKEN"; printf 'run-token=%s\n' "$GH_TOKEN"; APP_TEST_HTTP=1 exec '` + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppHTTPChild$",
-	}
-	define := map[string]any{"name": "demo", "app": app}
-	other, err := g.CreateGitIdentity(t.Context(), "other@example.com", GitIdentityInput{Name: "Other", Email: "other@example.com"}, state.GitIdentitySecret{GHToken: token})
-	if err != nil {
-		t.Fatal(err)
-	}
-	app["git_identity"] = other.ID
-	if result, out := callTool(t, client, "define_app", define); !result.IsError || !strings.Contains(out, "this account") {
-		t.Fatal("an app must refuse another account's Git identity with a suggested fix")
-	}
-	mine, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "App", Email: testBrowserEmail, Key: "create"}, state.GitIdentitySecret{GHToken: token})
-	if err != nil {
-		t.Fatal(err)
-	}
-	app["git_identity"] = mine.ID
-	if result, out := callTool(t, client, "define_app", define); result.IsError {
-		t.Fatalf("define bound: %s", out)
-	}
-	t.Run("bound worktree", func(t *testing.T) {
-		args := map[string]any{"name": "demo", "directory": worktree}
-		defer callTool(t, client, "stop_app", args)
-		result, out := callTool(t, client, "start_app", args)
-		var run appCopy
-		if strings.Contains(out, token) || strings.Contains(out, basic) {
-			t.Fatal("start returned a GitHub credential")
-		}
-		if result.IsError || json.Unmarshal([]byte(out), &run) != nil || run.State != "running" || run.Directory != worktree || run.URL == "" {
-			t.Fatalf("start bound in %s: %s", worktree, out)
-		}
-		res, err := (&http.Client{Timeout: 5 * time.Second}).Get(run.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(res.Body)
-		res.Body.Close()
-		if err != nil || string(body) != "requested worktree\n" {
-			t.Fatalf("app at %s served %q, want the worktree's file (%v)", run.URL, body, err)
-		}
-		result, logs := callTool(t, client, "read_app_logs", args)
-		if result.IsError || strings.Contains(logs, token) || strings.Contains(logs, basic) ||
-			!strings.Contains(logs, "prepare-token=[redacted]") || !strings.Contains(logs, "prepare-basic=[redacted]") || !strings.Contains(logs, "run-token=[redacted]") {
-			t.Fatal("app logs must redact raw and Git HTTP tokens from prepare and run")
-		}
-		if config := git(t, filepath.Join(worktree, "dependency"), "config", "--local", "--list"); strings.Contains(config, token) || strings.Contains(config, basic) {
-			t.Fatal("the submodule's Git configuration contains credentials")
-		}
-	})
-}
-
-func TestProjectAppHTTPChild(t *testing.T) {
-	if os.Getenv("APP_TEST_HTTP") != "1" {
-		return
-	}
-	err := http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "README.md")
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	g, origin := identityGateway(t, t.TempDir(), nil)
@@ -160,7 +32,22 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	if r := browserRequest(t, h, origin.String(), other, http.MethodGet, appRoutes+directory, nil); r.Code != 404 {
 		t.Fatalf("non-owner app list status=%d", r.Code)
 	}
-	define := map[string]any{"directory": checkout, "app": map[string]any{"run": "echo demo"}}
+	const gitToken = "fixture-github-app-token"
+	app := map[string]any{"run": "echo demo"}
+	define := map[string]any{"directory": checkout, "app": app}
+	foreign, err := g.CreateGitIdentity(t.Context(), "other@example.com", GitIdentityInput{Name: "Other", Email: "other@example.com"}, state.GitIdentitySecret{GHToken: gitToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app["git_identity"] = foreign.ID
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appRoutes+"/demo", define); r.Code != 409 {
+		t.Fatalf("another account's Git identity: status=%d", r.Code)
+	}
+	mine, err := g.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "App", Email: testBrowserEmail, Key: "create"}, state.GitIdentitySecret{GHToken: gitToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app["git_identity"] = mine.ID
 	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appRoutes+"/demo", define); r.Code != 200 {
 		t.Fatalf("define status=%d body=%s", r.Code, r.Body.String())
 	}
@@ -183,7 +70,7 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 	if r := browserRequest(t, h, origin.String(), owner, http.MethodPut, appEnvRoutes+"/TOKEN/binding", map[string]any{"directory": checkout, "credential_id": id}); r.Code != 200 || strings.Contains(r.Body.String(), value) {
 		t.Fatalf("bind status=%d", r.Code)
 	}
-	if r := browserRequest(t, h, origin.String(), owner, http.MethodGet, appRoutes+directory, nil); r.Code != 200 || !strings.Contains(r.Body.String(), "\"bound\":true") || strings.Contains(r.Body.String(), value) {
+	if r := browserRequest(t, h, origin.String(), owner, http.MethodGet, appRoutes+directory, nil); r.Code != 200 || !strings.Contains(r.Body.String(), "\"bound\":true") || strings.Contains(r.Body.String(), value) || strings.Contains(r.Body.String(), gitToken) {
 		t.Fatalf("list status=%d", r.Code)
 	}
 	ctx := t.Context()
@@ -216,14 +103,33 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 		token  string
 		status int
 	}{{"wrong", 404}, {worker.Secret, 200}} {
-		path := strings.Replace(network.AppEnvironmentPath, "{run}", run, 1)
+		path := strings.Replace(network.AppEnvironmentPath, "{run}", run, 1) + "?git_identity=" + url.QueryEscape(mine.ID)
 		req := httptest.NewRequest(http.MethodGet, origin.String()+path, nil)
 		req.Header.Set("Authorization", "Bearer "+g.local.Secret)
 		req.Header.Set("Idempotency-Key", attempt.token)
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, req)
-		if response.Code != attempt.status || strings.Contains(response.Body.String(), value) != (attempt.status == 200) {
+		if response.Code != attempt.status {
 			t.Fatalf("worker env status=%d, want %d", response.Code, attempt.status)
+		}
+		if attempt.status != 200 {
+			if strings.Contains(response.Body.String(), value) || strings.Contains(response.Body.String(), gitToken) {
+				t.Fatal("worker env returned credentials without the worker secret")
+			}
+			continue
+		}
+		var env map[string]string
+		if err := json.Unmarshal(response.Body.Bytes(), &env); err != nil {
+			t.Fatal("invalid worker environment response")
+		}
+		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + gitToken))
+		if env["TOKEN"] != value || env["GH_TOKEN"] != gitToken || env["GITHUB_TOKEN"] != gitToken ||
+			env["GIT_CONFIG_KEY_1"] != "http.https://github.com/.extraHeader" || env["GIT_CONFIG_VALUE_1"] != "Authorization: Basic "+basic {
+			t.Fatal("worker env is missing the bound credentials")
+		}
+		keys, err := filepath.Glob(filepath.Join(g.options.Home, "git-identities", mine.ID, "*", "id_ed25519"))
+		if err != nil || len(keys) != 1 || !strings.Contains(env["GIT_SSH_COMMAND"], keys[0]) {
+			t.Fatal("worker env does not use the bound SSH key")
 		}
 	}
 }

@@ -9,13 +9,13 @@ import (
 )
 
 func TestAppLogRedactionAcrossChunks(t *testing.T) {
-	f := newAppRedactor(map[string]string{"TOKEN": "sec🛰ret", "SHORT": "sec"})
-	chunks := []string{"begin se", "c\x1b[3", "1m\xf0\x9f", "\x9b\xb0ret\x1b[0m\r\n", "done\n"}
+	f := newAppRedactor(map[string]string{"TOKEN": "sec🛰ret", "SHORT": "sec", "GIT_CONFIG_VALUE_1": "Authorization: Basic Zml4dHVyZQ=="})
+	chunks := []string{"begin se", "c\x1b[3", "1m\xf0\x9f", "\x9b\xb0ret\x1b[0m\r\n", "done\nhttp Zml4dHVyZQ==\n"}
 	var output strings.Builder
 	for i, chunk := range chunks {
 		output.WriteString(f.filter(chunk, i == len(chunks)-1))
 	}
-	if got := output.String(); got != "begin [redacted]\ndone\n" {
+	if got := output.String(); got != "begin [redacted]\ndone\nhttp [redacted]\n" {
 		t.Fatalf("unexpected tail %q", got)
 	}
 }

@@ -178,6 +178,11 @@ func TestToolCatalogMatchesList(t *testing.T) {
 					t.Fatalf("%s alwaysLoad=%v", tool.Name, loaded)
 				}
 			}
+			for _, tool := range []string{"list_apps", "define_app", "start_app", "read_app_logs"} {
+				if !strings.Contains(sess.InitializeResult().Instructions, tool) {
+					t.Fatalf("missing %s from app guidance", tool)
+				}
+			}
 			if hasGuide := strings.Contains(sess.InitializeResult().Instructions, "tools.sh("); hasGuide != (pair.name == "code") {
 				t.Fatalf("instructions: %q", sess.InitializeResult().Instructions)
 			}
