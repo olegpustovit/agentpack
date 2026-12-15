@@ -83,6 +83,11 @@ func (service Service) Preflight(definitionRoot string, options PreflightOptions
 	if err != nil {
 		return report, inputError(err)
 	}
+	releaseStage, err := paths.LockStagingPublicationRead(definitionRoot, effective.Name())
+	if err != nil {
+		return report, err
+	}
+	defer releaseStage()
 	report.Mode = effective.Name()
 	report.Skills = lock.SkillCount()
 	report.Plugins = lock.PluginCount()

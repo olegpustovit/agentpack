@@ -3,7 +3,7 @@ mod interaction;
 mod stream;
 
 use super::*;
-use crate::claude_acp::gateway::{Adapter, MAX_OPEN_TURN_ROWS, PromptEvent, PromptOutcome, Turn};
+use crate::claude_acp::gateway::{Adapter, PromptEvent, PromptOutcome, Turn, MAX_OPEN_TURN_ROWS};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -750,6 +750,27 @@ fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result
         let name = if name.is_empty() { "mode" } else { name };
         format!("{name}-{}", hex(&Sha256::digest(spec.mode.as_bytes())[..4]))
     };
+    let definition = if mode == "default" {
+        let state = home.join("projects").join(&digest);
+        let lock = match regular_owned(&state.join("mutation.lock"), owner) {
+            Ok(file) => {
+                file.try_lock_shared()?;
+                Some(file)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        match state
+            .join(crate::pm::frozen::PUBLICATION_JOURNAL)
+            .symlink_metadata()
+        {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(invalid()),
+        }
+        lock
+    } else {
+        None
+    };
     let guard = regular_owned(&modes.join(format!("{mode}.current.lock")), owner)?;
     guard.try_lock_shared()?;
     let pointer = regular_owned(&modes.join(format!("{mode}.current")), owner)?;
@@ -780,7 +801,6 @@ fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result
         &plugins.join("agentpack-bundle/agentpack-settings.json"),
         owner,
     )?;
-    drop(guard);
     let recorded = crate::pm::frozen::provenance::verify_claude(
         home, &project, workspace, &stage, &spec.mode, &mode, owner,
     )
@@ -788,6 +808,8 @@ fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result
         eprintln!("ap-host: prepared Claude stage provenance: {error}");
         invalid()
     })?;
+    drop(guard);
+    drop(definition);
     if !crate::pm::inventory::verify_prepared(&stage, owner, recorded) {
         eprintln!("ap-host: prepared Claude stage inventory verification failed");
         return Err(invalid());

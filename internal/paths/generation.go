@@ -17,6 +17,7 @@ const generationLeaseSuffix = ".lease"
 type GenerationSet struct {
 	Directory, Prefix, Pointer string
 	AbsolutePointer            bool
+	journal                    string
 }
 
 func (set GenerationSet) guard(options ...flock.Option) *flock.Flock {
@@ -37,6 +38,13 @@ func (set GenerationSet) matches(name string) bool {
 // Current reads the published path. Call LeaseCurrent before using a home
 // beyond the lifetime of the pointer read.
 func (set GenerationSet) Current() (string, error) {
+	if err := set.publicationReady(); err != nil {
+		return "", err
+	}
+	return set.current()
+}
+
+func (set GenerationSet) current() (string, error) {
 	data, err := os.ReadFile(set.Pointer)
 	if os.IsNotExist(err) {
 		return "", nil
@@ -62,7 +70,7 @@ func (set GenerationSet) Current() (string, error) {
 // LeaseCurrent returns the published root and a shared lease, or an empty root
 // if the pointer or its directory is absent. The caller releases the lease.
 func (set GenerationSet) LeaseCurrent() (string, *flock.Flock, error) {
-	return set.lease(set.Current)
+	return set.lease(set.current)
 }
 
 // Lease pins a previously published root when it still exists and no reclaimer
@@ -85,6 +93,9 @@ func (set GenerationSet) lease(read func() (string, error)) (string, *flock.Floc
 	}
 	defer guard.Unlock()
 
+	if err := set.publicationReady(); err != nil {
+		return "", nil, err
+	}
 	root, err := read()
 	if err != nil || root == "" {
 		return "", nil, err
@@ -124,6 +135,9 @@ func (set GenerationSet) Begin() (*Generation, error) {
 		return nil, err
 	}
 	defer guard.Unlock()
+	if err := set.publicationReady(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(set.Directory, 0o700); err != nil {
 		return nil, err
 	}
@@ -150,6 +164,9 @@ func (generation *Generation) Commit() error {
 		return err
 	}
 	defer guard.Unlock()
+	if err := generation.set.publicationReady(); err != nil {
+		return err
+	}
 	name := generation.root
 	if !generation.set.AbsolutePointer {
 		name = filepath.Base(name)

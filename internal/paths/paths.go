@@ -192,7 +192,7 @@ func StagedManifestPath(projectRoot, modeName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, err := selectStagingRoot(legacy)
+	root, err := selectStagingRoot(projectRoot, legacy)
 	if err != nil {
 		return "", err
 	}

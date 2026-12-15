@@ -22,8 +22,11 @@ pub(super) struct LeasedPair {
     pub(super) active: PathBuf,
     pub(super) candidate: PathBuf,
     _active: File,
-    _candidate: File,
+    _candidate: Option<File>,
+    _publication_guard: Option<File>,
 }
+
+pub(crate) const PUBLICATION_JOURNAL: &str = "staging-default.publish";
 
 pub(super) struct Reservation<'a> {
     pub(super) root: PathBuf,
@@ -73,7 +76,11 @@ impl Builder {
         })
     }
 
-    pub(super) fn lease_pair(&self, candidate: &std::ffi::OsStr) -> Result<LeasedPair, Error> {
+    pub(super) fn lease_pair(
+        &self,
+        candidate: &std::ffi::OsStr,
+        publish: bool,
+    ) -> Result<LeasedPair, Error> {
         fn generation_name(name: &str) -> bool {
             name.strip_prefix("default-g-").is_some_and(|suffix| {
                 !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
@@ -85,9 +92,13 @@ impl Builder {
             .ok_or_else(|| rejected("invalid default-mode generation name"))?;
         let guard_path = self.modes.join("default.current.lock");
         let guard = open_lock(&guard_path, self.owner, false)?;
-        guard
-            .try_lock_shared()
-            .map_err(|error| io_error(&guard_path, error.into()))?;
+        if publish {
+            guard.try_lock()
+        } else {
+            guard.try_lock_shared()
+        }
+        .map_err(|error| io_error(&guard_path, error.into()))?;
+        self.publication_ready()?;
         let pointer = self.modes.join("default.current");
         let mut active_name = String::new();
         open_lock(&pointer, self.owner, false)?
@@ -99,7 +110,7 @@ impl Builder {
         }
         let active = self.modes.join(active_name.trim());
         let candidate = self.modes.join(candidate);
-        if active == candidate {
+        if !publish && active == candidate {
             return Err(rejected(
                 "materialization record requires an inactive generation",
             ));
@@ -111,12 +122,15 @@ impl Builder {
         active_file
             .try_lock_shared()
             .map_err(|error| io_error(&active_lease, error.into()))?;
-        let candidate_file = exclusive(&candidate.with_extension("lease"), self.owner)?;
+        let candidate_file = (active != candidate)
+            .then(|| exclusive(&candidate.with_extension("lease"), self.owner))
+            .transpose()?;
         Ok(LeasedPair {
             active,
             candidate,
             _active: active_file,
             _candidate: candidate_file,
+            _publication_guard: publish.then_some(guard),
         })
     }
 
@@ -126,6 +140,7 @@ impl Builder {
         guard
             .try_lock_shared()
             .map_err(|error| io_error(&guard_path, error.into()))?;
+        self.publication_ready()?;
         // Go gives every generation a decimal suffix under the mode's pointer guard.
         for _ in 0..8 {
             let mut random = [0; 8];
@@ -158,6 +173,16 @@ impl Builder {
             });
         }
         Err(rejected("could not reserve a unique staging generation"))
+    }
+
+    fn publication_ready(&self) -> Result<(), Error> {
+        let journal = self.state.join(PUBLICATION_JOURNAL);
+        if super::exists(&journal)? {
+            return Err(rejected(
+                "staging publication was interrupted; run agentpack sync to recover it",
+            ));
+        }
+        Ok(())
     }
 }
 
