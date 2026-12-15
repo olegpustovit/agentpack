@@ -59,8 +59,10 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 			// Capture the delivery before the dialer waits for a new gateway address.
 			r.Out.Header.Del(crewDeliveryHeader)
 			if originProof != nil {
-				r.Out.Header.Set(crewDeliveryHeader, r.In.Header.Get(crewDeliveryHeader))
-			} else if crewProof != nil && crewToolCall(r.In, token) && len(r.Out.Header.Values("Authorization")) == 1 {
+				if proof := r.In.Header.Get(crewDeliveryHeader); proof != "" {
+					r.Out.Header.Set(crewDeliveryHeader, proof)
+				}
+			} else if crewProof != nil && r.In.Method == http.MethodPost && chatToolsAuthenticated(r.In, token) && len(r.Out.Header.Values("Authorization")) == 1 {
 				if proof := crewProof(token); proof != "" {
 					r.Out.Header.Set(crewDeliveryHeader, proof)
 				}
@@ -80,7 +82,7 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 			return
 		}
 		if originProof != nil {
-			proof, status := authorizeCrewToolCall(w, r, token, originProof)
+			proof, status := authorizeCrewMCP(w, r, token, originProof)
 			if status != 0 {
 				_, event := obs.Start(r.Context(), "worker", "authorize_crew_tool_call")
 				event.Set("status", status)
@@ -89,7 +91,10 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 				http.Error(w, "crew tool call denied", status)
 				return
 			}
-			r.Header.Set(crewDeliveryHeader, proof)
+			r.Header.Del(crewDeliveryHeader)
+			if proof != "" {
+				r.Header.Set(crewDeliveryHeader, proof)
+			}
 		}
 		relay.ServeHTTP(w, r)
 	})}
@@ -101,8 +106,8 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 	return tools
 }
 
-func crewToolCall(r *http.Request, token string) bool {
-	if r.Method != http.MethodPost || r.URL.RequestURI() != "/mcp" {
+func chatToolsAuthenticated(r *http.Request, token string) bool {
+	if r.URL.RequestURI() != "/mcp" {
 		return false
 	}
 	for _, header := range []string{"Origin", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
