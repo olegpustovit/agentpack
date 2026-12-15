@@ -26,7 +26,7 @@ type terminal struct {
 	job           windows.Handle
 }
 
-func startTerminal(command *exec.Cmd, rows, columns uint16) (_ *terminal, retErr error) {
+func startTerminal(command *exec.Cmd, rows, columns uint16, _ bool) (_ *terminal, retErr error) {
 	input, inputSlave, err := consolePipe()
 	if err != nil {
 		return nil, err

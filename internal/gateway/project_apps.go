@@ -744,7 +744,7 @@ func (g *Gateway) stopProjectApp(ctx context.Context, a state.AppInstance) error
 	if err := g.store.SetAppPhase(ctx, a.RunID, "stopping", "", nil); err != nil {
 		return err
 	}
-	result, err := network.LocalRequest(ctx, record, http.MethodPost, "/stop", "", 8*time.Second)
+	result, err := network.LocalRequest(ctx, record, http.MethodPost, "/stop", "", 15*time.Second)
 	if err != nil {
 		return err
 	}

@@ -4,7 +4,9 @@ Use Apps on a project page to save and run a development server in the current c
 
 ## Start, Restart and Stop
 
-Run is one foreground shell command. Set a URL path that answers with a 2xx status. If the app has a separate readiness endpoint, set `ready_path` so the worker checks both paths. Start runs each Prepare command in order before running the app. Restart replaces the process and skips Prepare. Stop ends the app's process group. The Logs panel follows new output while it is open.
+Run is one foreground shell command. Set a URL path that answers with a 2xx status. If the app has a separate readiness endpoint, set `ready_path` so the worker checks both paths. Start runs each Prepare command in order before running the app. Restart waits for the old process group to exit and skips Prepare. On macOS and Linux, Stop sends SIGTERM to the group and waits up to five seconds before sending SIGKILL. The Logs panel follows new output while it is open.
+
+Foreground `docker compose up` handles SIGTERM by stopping its containers. Set Compose's shutdown timeout below five seconds to leave time for it to finish. Docker Engine owns the containers, so they can keep running if Compose is killed before cleanup completes. Use `docker compose down` in the same project to remove its containers, including containers left stopped by `up`.
 
 Each app copy gets ten consecutive ports beginning at `$PORT`. Configure the foreground server to listen on `$PORT` and derive additional ports with shell arithmetic such as `$((PORT+1))`. Port pins the beginning of the block in the main checkout. Worktrees always use allocated blocks. Configure strict port binding so a collision is visible to the supervisor. For Open from another machine, bind the app to a tailnet-reachable interface and use the direct app address from a device on the tailnet.
 
