@@ -61,7 +61,7 @@ func TestCrewOriginRelay(t *testing.T) {
 	call := func(params string) string { return strings.Replace(envelope, "%s", params, 1) }
 	withMeta := func(meta string) string { return call("{" + args + `,"_meta":` + meta + "}") }
 	withCapability := func(capability string) string {
-		return withMeta(`{"progressToken":"fixture","` + crewOriginKey + `":"` + capability + `"}`)
+		return withMeta(`{"progressToken":"fixture","ai.opencode/sessionID":"opencode-fixture","` + crewOriginKey + `":"` + capability + `"}`)
 	}
 	request := func(body string) *http.Request {
 		t.Helper()
@@ -103,7 +103,8 @@ func TestCrewOriginRelay(t *testing.T) {
 					Meta      map[string]string `json:"_meta"`
 				}
 			}
-			if err := json.Unmarshal(got.body, &call); err != nil || len(call.Params.Meta) != 1 || call.Params.Meta["progressToken"] != "fixture" ||
+			if err := json.Unmarshal(got.body, &call); err != nil || len(call.Params.Meta) != 2 || call.Params.Meta["progressToken"] != "fixture" ||
+				call.Params.Meta["ai.opencode/sessionID"] != "opencode-fixture" ||
 				call.Method != "tools/call" || string(call.ID) != "9007199254740993" || call.Params.Name != "read_fixture" ||
 				string(call.Params.Arguments) != `{"count":9007199254740993}` {
 				t.Fatal("relay changed public MCP fields")
@@ -124,6 +125,32 @@ func TestCrewOriginRelay(t *testing.T) {
 
 	// The synthetic adapter freezes the capability before a call reaches the relay.
 	firstCap := crewOriginCapability(secret, tools.token, first)
+	for _, control := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"next"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"ping"}`,
+	} {
+		unauthorized := request(control)
+		unauthorized.Header.Del("Authorization")
+		assertBlocked(unauthorized, http.StatusForbidden)
+		authorized := request(control)
+		authorized.Header.Set(crewDeliveryHeader, signCrewDelivery(secret, tools.token, first))
+		send(authorized, http.StatusNoContent)
+		select {
+		case got := <-seen:
+			if len(got.proof) != 0 || string(got.body) != control {
+				t.Fatal("negotiation received a tool attestation or changed payload")
+			}
+		default:
+			t.Fatal("gateway did not receive negotiation")
+		}
+	}
+	controlWithCapability := strings.Replace(withCapability(firstCap), `"tools/call"`, `"tools/list"`, 1)
+	assertBlocked(request(controlWithCapability), http.StatusBadRequest)
+	get := request("")
+	get.Method = http.MethodGet
+	assertBlocked(get, http.StatusMethodNotAllowed)
 	late := request(withCapability(firstCap))
 	accepted := request(withCapability(firstCap))
 	accepted.Header.Add(crewDeliveryHeader, signCrewDelivery(secret, tools.token, next))
