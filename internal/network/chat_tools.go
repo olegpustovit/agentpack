@@ -35,6 +35,10 @@ type chatTools struct {
 // The agent gets a relay on its own worker rather than the gateway's address: the gateway may restart
 // on another port, and the address an agent was given at session/new never changes.
 func NewChatTools(home, id string, crewProof func(string) string) chatTools {
+	return newChatTools(home, id, crewProof, nil)
+}
+
+func newChatTools(home, id string, crewProof func(string) string, originProof func(token, capability string) string) chatTools {
 	if _, err := LoadNode(home); err != nil {
 		return chatTools{} // no gateway running: the chat starts without agentpack tools
 	}
@@ -54,7 +58,9 @@ func NewChatTools(home, id string, crewProof func(string) string) chatTools {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			// Capture the delivery before the dialer waits for a new gateway address.
 			r.Out.Header.Del(crewDeliveryHeader)
-			if crewProof != nil && crewToolCall(r, token) {
+			if originProof != nil {
+				r.Out.Header.Set(crewDeliveryHeader, r.In.Header.Get(crewDeliveryHeader))
+			} else if crewProof != nil && crewToolCall(r.In, token) && len(r.Out.Header.Values("Authorization")) == 1 {
 				if proof := crewProof(token); proof != "" {
 					r.Out.Header.Set(crewDeliveryHeader, proof)
 				}
@@ -73,6 +79,18 @@ func NewChatTools(home, id string, crewProof func(string) string) chatTools {
 			http.NotFound(w, r)
 			return
 		}
+		if originProof != nil {
+			proof, status := authorizeCrewToolCall(w, r, token, originProof)
+			if status != 0 {
+				_, event := obs.Start(r.Context(), "worker", "authorize_crew_tool_call")
+				event.Set("status", status)
+				event.Fail(errors.New("crew tool call denied"))
+				event.End()
+				http.Error(w, "crew tool call denied", status)
+				return
+			}
+			r.Header.Set(crewDeliveryHeader, proof)
+		}
 		relay.ServeHTTP(w, r)
 	})}
 	obs.Go("worker.chat_tools_relay", func() { _ = server.Serve(listener) })
@@ -83,16 +101,16 @@ func NewChatTools(home, id string, crewProof func(string) string) chatTools {
 	return tools
 }
 
-func crewToolCall(r *httputil.ProxyRequest, token string) bool {
-	if r.In.Method != http.MethodPost || r.In.URL.RequestURI() != "/mcp" {
+func crewToolCall(r *http.Request, token string) bool {
+	if r.Method != http.MethodPost || r.URL.RequestURI() != "/mcp" {
 		return false
 	}
 	for _, header := range []string{"Origin", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
-		if len(r.In.Header.Values(header)) != 0 {
+		if len(r.Header.Values(header)) != 0 {
 			return false
 		}
 	}
-	auth := r.Out.Header.Values("Authorization")
+	auth := r.Header.Values("Authorization")
 	return len(auth) == 1 && hmac.Equal([]byte(auth[0]), []byte("Bearer "+token))
 }
 
