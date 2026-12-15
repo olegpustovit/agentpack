@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -16,13 +17,12 @@ var (
 	codeVMColdStart   = flag.Bool("code-vm-cold-start", false, "skip in-process VM cache priming for single-iteration benchmarks")
 )
 
-func TestCodeCellLinearMemoryLimit(t *testing.T) {
-	m, _ := testCodeServer(t)
+func openCodeCellMemory(t testing.TB, options qjs.Option) (*qjs.Runtime, qjs.Memory) {
+	t.Helper()
 	// Capture the instance through a benign callback to test its actual memory
 	// limit independently of QuickJS's heap allocator.
 	var memory qjs.Memory
 	var undefined uint64
-	options := m.codeMode.runtimeOptions(t.Context())
 	options.ProxyFunction = func(_ context.Context, guest qjs.Memory, _ uint32, _ uint64, _, _ uint32) uint64 {
 		memory = guest
 		return undefined
@@ -31,20 +31,26 @@ func TestCodeCellLinearMemoryLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt.Close()
 	vm := rt.Context()
 	value := vm.NewUndefined()
-	defer value.Free()
 	undefined = value.Raw()
 	vm.SetFunc("capture", func(*qjs.This) (*qjs.Value, error) { return nil, nil })
 	result, err := vm.Eval("memory", qjs.Code("capture()"))
+	value.Free()
 	if err != nil {
+		rt.Close()
 		t.Fatal(err)
 	}
 	result.Free()
 	if memory == nil {
+		rt.Close()
 		t.Fatal("callback did not expose instance memory")
 	}
+	return rt, memory
+}
+
+func growCodeCellToCap(t testing.TB, memory qjs.Memory) {
+	t.Helper()
 	const limit = 64 << 20
 	const pageSize = 64 << 10
 	pages, ok := memory.Grow(0)
@@ -54,9 +60,67 @@ func TestCodeCellLinearMemoryLimit(t *testing.T) {
 	if _, ok := memory.Grow(limit/pageSize - pages); !ok || memory.Size() != limit {
 		t.Fatalf("could not grow guest to exactly 64 MiB: %d bytes", memory.Size())
 	}
+}
+
+func TestCodeCellLinearMemoryLimit(t *testing.T) {
+	m, _ := testCodeServer(t)
+	rt, memory := openCodeCellMemory(t, m.codeMode.runtimeOptions(t.Context()))
+	defer rt.Close()
+	growCodeCellToCap(t, memory)
+	const limit = 64 << 20
 	if _, ok := memory.Grow(1); ok || memory.Size() != limit {
 		t.Fatalf("guest grew past 64 MiB: %d bytes", memory.Size())
 	}
+}
+
+func BenchmarkCodeCellCap(b *testing.B) {
+	m, _ := testCodeServer(b)
+	options := m.codeMode.runtimeOptions(b.Context())
+	warm, _ := openCodeCellMemory(b, options)
+	warm.Close()
+	b.Run("grow", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			rt, memory := openCodeCellMemory(b, options)
+			b.StartTimer()
+			growCodeCellToCap(b, memory)
+			b.StopTimer()
+			rt.Close()
+		}
+	})
+	b.Run("reject", func(b *testing.B) {
+		rt, memory := openCodeCellMemory(b, options)
+		defer rt.Close()
+		growCodeCellToCap(b, memory)
+		for b.Loop() {
+			if _, ok := memory.Grow(1); ok {
+				b.Fatal("guest grew past 64 MiB")
+			}
+		}
+		if memory.Size() != 64<<20 {
+			b.Fatal("rejected growth changed the memory size")
+		}
+	})
+	b.Run("touched62MiB", func(b *testing.B) {
+		cat := newCatalog()
+		for b.Loop() {
+			cell := &codeCell{e: m.codeMode, ctx: b.Context()}
+			out := cell.run(cat, codeTouchNearCap)
+			if out.Error != "" || out.Result != float64(62<<20) {
+				b.Fatal(out)
+			}
+		}
+	})
+	b.Run("guestOOM", func(b *testing.B) {
+		cat := newCatalog()
+		for b.Loop() {
+			cell := &codeCell{e: m.codeMode, ctx: b.Context()}
+			out := cell.run(cat, codeExceedCap)
+			if !strings.Contains(out.Error, "memory") || out.Result != nil {
+				b.Fatal(out)
+			}
+		}
+	})
 }
 
 func BenchmarkCodeCell(b *testing.B) {

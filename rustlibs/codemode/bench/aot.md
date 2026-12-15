@@ -483,6 +483,21 @@ Wait for Release to clear the signing slot. Use the same clean, committed
 checkout on both native runners with Python 3.13 or newer and the Go version
 from go.mod. Each job needs a fresh output directory under RUNNER_TEMP.
 
+The repository owner can select these two lanes in Release with
+
+~~~sh
+gh workflow run release.yml --repo olegpustovit/agentpack --ref dev2-codemode-macos-dispatch \
+  -f mode=codemode-macos -f codemode_sha="$APPROVED_SHA"
+~~~
+
+Set APPROVED_SHA to the full reviewed commit on the named ref. Release requires
+the dispatch SHA and workflow SHA to match that input. Both the original actor
+and the triggering actor must be the repository owner. Only the signing step
+receives signing secrets. The fixture step uses the Developer ID team recorded
+by that step. This mode uploads only per-architecture qualification evidence.
+Run the local selection checks with Python and PyYAML using
+`python3 rustlibs/codemode/bench/test-macos-dispatch.py`.
+
 | Target | Runner | Rust target |
 | --- | --- | --- |
 | darwin/arm64 | macos-26 | aarch64-apple-darwin |
@@ -490,7 +505,7 @@ from go.mod. Each job needs a fresh output directory under RUNNER_TEMP.
 
 Use three steps so certificate credentials are confined to signing. Set
 MACOS_SIGNING_CERTIFICATE, MACOS_SIGNING_PASSWORD, and MACOS_SIGNING_IDENTITY
-in the sign step. Set MACOS_NOTARY_TEAM_ID in the sign and qualify steps.
+in the sign step along with MACOS_NOTARY_TEAM_ID.
 Use the Developer ID Application team of the release host. Run these commands
 from the checkout on each runner with TRIPLE set from the table:
 
@@ -523,3 +538,45 @@ selection. Re-run the paired start and cap benchmarks and release checks on
 that integrated configuration. The qualification library reports ABI 1.0 and
 zero capabilities and exposes the guest ABI used by the synthetic test loader.
 The production dependency gate and the wazero default stay in force.
+
+## 64 MiB cap benchmark
+
+Linux AMD64, i9-12900K, Go 1.27.3, wazero 1.9.0, and the split producer
+library at source 3691f0d56f6d78a24d1f306491069a8a2e05d3b8. Its SHA-256 is
+64f42c7f7ce068068b3e00ed4ce75558bd81f540a529154f68cc1dc9d07d6144.
+Each value is the median of five alternating runs at GOMAXPROCS=2. Growth and
+the two full cells ran for 30 iterations per sample. Host rejection repeated
+against one cell already at the cap, for 350 ms per sample. The cap tests passed
+on all three paths before timing.
+
+| Operation | Shipping wazero | Same QuickJS-NG guest on wazero | QuickJS-NG Wasmtime AOT |
+| --- | ---: | ---: | ---: |
+| Grow untouched linear memory to 64 MiB, fresh instance | 4.715 ms | 3.451 ms | 5.540 µs |
+| Reject one host-requested page at 64 MiB | 2.511 ns | 2.535 ns | 472.4 ns |
+| Fresh cell, allocate and touch 62 MiB | 26.287 ms | 23.257 ms | 22.885 ms |
+| Fresh cell, reject two live 33 MiB arrays | 9.038 ms | 9.361 ms | 11.864 ms |
+
+Build the MCP test binary with CGO_ENABLED=0 and -tags codemode_aot and
+run from internal/gateway/mcp. For each engine configuration, run these
+commands on the same binary. Use AGENTPACK_CODEMODE_ENGINE=shipping for the
+shipped image and quickjs-ng for the same-guest control. For the native lane,
+also pass -code-test-aot-library with the absolute library path.
+
+~~~sh
+GOMAXPROCS=2 "$MCP_TEST" -test.run='^TestCodeCell(Linear|Hard)MemoryLimit$' -test.bench='^BenchmarkCodeCellCap$/^(grow|touched62MiB|guestOOM)$' -test.benchtime=30x -test.benchmem
+GOMAXPROCS=2 "$MCP_TEST" -test.run='^$' -test.bench='^BenchmarkCodeCellCap$/^reject$' -test.benchtime=350ms -test.benchmem
+~~~
+
+Wasmtime's reserved mapping avoids the wazero Go backing-array allocation on
+untouched growth. The Go allocation difference was 560 bytes versus 64 MiB.
+The Go counters exclude native allocations and resident memory. Once the cell
+touches the pages, the same-guest timing ranges overlap. The host rejection
+row includes the native FFI, memory-export lookup, and error path. Its direct
+host call measures a different path from guest Wasm memory.grow.
+
+The over-cap cell is 2.83 ms slower than shipping wazero. A candidate needs
+to cut about 24% of its current OOM-cell time to match that baseline.
+Measure the first allocation and the subsequent guest allocation failure
+independently before changing the cap path. Retain the exact page limit,
+per-cell state, and independent limiter fixture when measuring any change.
+Repeat on Linux ARM64 before applying the release gate.

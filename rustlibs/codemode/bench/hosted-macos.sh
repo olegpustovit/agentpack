@@ -27,14 +27,21 @@ case $phase in
         rustup run "$toolchain" python3 -B "$bench/release.py" prepare "$target" "$dir" "$cache"
         ;;
     sign)
+        [[ -z $(git -C "$root" status --porcelain) ]]
+        build=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["target"], d["source_commit"])' "$dir/build.json")
+        [[ $build == "$target $(git -C "$root" rev-parse HEAD)" ]]
         cmp "$dir/UNSIGNED-SHA256SUMS" <(checksums)
         source "$root/scripts/setup-macos-signing.sh"
         "$root/scripts/sign-macos-library.sh" "$dir/$library"
         codesign --sign "$MACOS_SIGNING_IDENTITY" --keychain "$MACOS_SIGNING_KEYCHAIN" \
             --timestamp --options runtime --force "$dir/native.test" "$dir/mcp.test"
         checksums > "$dir/SIGNED-SHA256SUMS"
+        printf '%s\n' "$MACOS_NOTARY_TEAM_ID" > "$dir/signing-team"
         ;;
     qualify)
+        # Team ID is public signature metadata. The cert and key stay in the sign step.
+        MACOS_NOTARY_TEAM_ID=$(cat "$dir/signing-team")
+        export MACOS_NOTARY_TEAM_ID
         rustup run "$toolchain" python3 -B "$bench/release.py" qualify "$target" "$dir"
         rustup run "$toolchain" python3 -B "$bench/release.py" assemble "$dir/release" "$dir"
         tar -C "$dir/release" -czf "$dir/qualification.tar.gz" .
