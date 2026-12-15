@@ -358,6 +358,53 @@ exercise the default and rollback paths against an older installed pin, and
 review repeated empty, field-heavy and historical-page timings against the
 previous default.
 
+### Warm apply allocation budgets and WAL timing (2026-12-15)
+
+The release Rust fixture warms each operation before counting Rust allocations
+and SQLite allocator calls separately. Its assertions pin the Rust counts
+below. The typed field mutation reuses the schema entry for the rest of its
+writer page. Each byte count is total requested bytes.
+
+| Warm operation | Rust calls / bytes before | Rust calls / bytes after | SQLite calls / bytes |
+| --- | ---: | ---: | ---: |
+| Begin, finalize and commit an empty page (45/44/45) | 0 / 0 | 0 / 0 | 6 / 5,632 |
+| Typed field upsert (48) | 1 / 13 | 0 / 0 | 1,592 / 236,384 |
+| Typed field delete (48) | 1 / 13 | 0 / 0 | 269 / 68,880 |
+| Field conflict (49) | 2 / 9 | 1 / 1 | 4 / 4,256 |
+| Session owner proof (50) | 2 / 9 | 1 / 1 | 0 / 0 |
+| Crew owner proof (51) | 2 / 9 | 1 / 1 | 2 / 4,080 |
+| Empty-origin probe prepare through finalize (58) | 6 / 203 | 2 / 155 | 0 / 0 |
+| Cached integer statement row | 3 / 38 | 1 / 14 | 0 / 0 |
+| One-row origin batch read (17) | 13 / 1,010 | 8 / 762 | 23 / 8,744 |
+
+Replay visibility, relay reconciliation, batch persistence, savepoint release
+and tombstone collection also pass zero-Rust-allocation assertions. The
+library-wide zero gate remains open. The current ABI transfers ownership of
+its results to the caller, which requires an allocation for each nonempty
+buffer. The first field mutation per page loads its schema. The one-row origin
+batch read still grows its variable-width row buffer.
+
+On Linux amd64 WSL2 ext4, a disk-backed fixture measured advancing empty
+origin pages through ApplyLog on revision 44b1f23a with the same installed DB
+ABI 1.18 pin for both modes. It verified WAL, FULL synchronization, a 1,000-page
+autocheckpoint setting and the final cursor. Each of seven alternating pairs
+timed 512 commits after 48 warmups. The table shows medians of the per-run
+percentiles in milliseconds.
+
+| Apply / capture mode | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Explicit Go overrides | 1.306 | 6.264 | 8.239 |
+| Native with no overrides | 1.307 | 6.461 | 11.523 |
+
+The median of the paired native-minus-Go deltas was −0.008 ms at p50 and
+−0.314 ms at p99. Three pairs had higher native p99, with the largest increase
+at 34.510 ms. The virtual disk run shows similar median latency and variable
+tails. A representative physical-disk tail check remains open.
+
+```sh
+(cd rustlibs && cargo test --locked -p ap_db --release allocations:: -- --nocapture)
+```
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

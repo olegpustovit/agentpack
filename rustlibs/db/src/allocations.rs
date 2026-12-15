@@ -2,7 +2,8 @@ use super::tests::input;
 use super::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::Mutex;
+use std::mem::MaybeUninit;
+use std::sync::{Mutex, OnceLock};
 
 pub(super) static SQLITE_TEST: Mutex<()> = Mutex::new(());
 
@@ -13,6 +14,7 @@ static ALLOC: Count = Count;
 
 thread_local! {
     static COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static SQLITE_COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 unsafe impl GlobalAlloc for Count {
@@ -41,6 +43,67 @@ pub(super) fn measure_rust(work: impl FnOnce()) -> (u64, u64) {
 
 extern "C" {
     fn sqlite3_status64(op: c_int, current: *mut i64, high: *mut i64, reset: c_int) -> c_int;
+    fn sqlite3_shutdown() -> c_int;
+    fn sqlite3_config(op: c_int, ...) -> c_int;
+}
+
+type Malloc = unsafe extern "C" fn(c_int) -> *mut c_void;
+type Realloc = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
+
+#[repr(C)]
+struct SqliteAllocator {
+    malloc: Malloc,
+    free: unsafe extern "C" fn(*mut c_void),
+    realloc: Realloc,
+    size: unsafe extern "C" fn(*mut c_void) -> c_int,
+    roundup: unsafe extern "C" fn(c_int) -> c_int,
+    init: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    shutdown: Option<unsafe extern "C" fn(*mut c_void)>,
+    app: *mut c_void,
+}
+
+static SQLITE_ALLOCATOR: OnceLock<(Malloc, Realloc)> = OnceLock::new();
+
+fn count_sqlite_allocation(ptr: *mut c_void, bytes: c_int) -> *mut c_void {
+    if !ptr.is_null() {
+        let _ = SQLITE_COUNTS.try_with(|counts| {
+            let (calls, total) = counts.get();
+            counts.set((calls + 1, total + bytes as u64));
+        });
+    }
+    ptr
+}
+
+unsafe extern "C" fn sqlite_counted_malloc(bytes: c_int) -> *mut c_void {
+    count_sqlite_allocation((SQLITE_ALLOCATOR.get().unwrap().0)(bytes), bytes)
+}
+
+unsafe extern "C" fn sqlite_counted_realloc(ptr: *mut c_void, bytes: c_int) -> *mut c_void {
+    count_sqlite_allocation((SQLITE_ALLOCATOR.get().unwrap().1)(ptr, bytes), bytes)
+}
+
+// Every SQLite unit test holds SQLITE_TEST, so no handle is live at shutdown.
+unsafe fn install_sqlite_counter() {
+    const SQLITE_CONFIG_MALLOC: c_int = 4;
+    const SQLITE_CONFIG_GETMALLOC: c_int = 5;
+    if SQLITE_ALLOCATOR.get().is_none() {
+        assert_eq!(sqlite3_shutdown(), 0);
+        let mut methods = MaybeUninit::<SqliteAllocator>::uninit();
+        assert_eq!(
+            sqlite3_config(SQLITE_CONFIG_GETMALLOC, methods.as_mut_ptr()),
+            0
+        );
+        let mut methods = methods.assume_init();
+        SQLITE_ALLOCATOR
+            .set((methods.malloc, methods.realloc))
+            .unwrap();
+        methods.malloc = sqlite_counted_malloc;
+        methods.realloc = sqlite_counted_realloc;
+        assert_eq!(
+            sqlite3_config(SQLITE_CONFIG_MALLOC, &methods as *const SqliteAllocator),
+            0
+        );
+    }
 }
 
 fn sqlite_memory(reset: bool) -> (i64, i64) {
@@ -77,10 +140,14 @@ unsafe fn call(handle: *mut c_void, op: u32, args: &[ApBuf], verify: impl FnOnce
 
 fn sample(label: &str, work: impl FnOnce()) -> (u64, u64) {
     let (before, _) = sqlite_memory(true);
+    let (sqlite_calls, sqlite_bytes) = SQLITE_COUNTS.get();
     let (calls, bytes) = measure_rust(work);
+    let (after_calls, after_bytes) = SQLITE_COUNTS.get();
     let (after, peak) = sqlite_memory(false);
     println!(
-        "{label}: Rust {calls} allocs / {bytes} B, SQLite peak +{} B, net {:+} B",
+        "{label}: Rust {calls} allocs / {bytes} B, SQLite {} allocs / {} B, peak +{} B, net {:+} B",
+        after_calls - sqlite_calls,
+        after_bytes - sqlite_bytes,
         peak - before,
         after - before
     );
@@ -91,6 +158,7 @@ fn sample(label: &str, work: impl FnOnce()) -> (u64, u64) {
 fn warm_statement_and_replication_allocations() {
     let _sqlite = SQLITE_TEST.lock().unwrap();
     unsafe {
+        install_sqlite_counter();
         let mut handle = null_mut();
         assert_eq!(ap_db_open(&mut handle), ERR_OK);
         let empty = [input(&[])];
@@ -142,7 +210,7 @@ fn warm_statement_and_replication_allocations() {
         generic();
         assert_eq!(
             sample("generic prepare/finalize with reused slot", generic),
-            (4, 73)
+            (1, 17)
         );
         let id = stmt(4, &[input(b"SELECT 1 AS n")]);
         let generic_row = || {
@@ -156,7 +224,7 @@ fn warm_statement_and_replication_allocations() {
         generic_row();
         assert_eq!(
             sample("cached SELECT bind/row/done/reset", generic_row),
-            (3, 38)
+            (1, 14)
         );
         let cached_bind_reset = || {
             call(handle, 5, &[input(&id)], |out| assert!(out.is_empty()));
@@ -181,7 +249,7 @@ fn warm_statement_and_replication_allocations() {
         page();
         assert_eq!(
             sample("typed origin batch read (17) with one row", page),
-            (13, 1010)
+            (8, 762)
         );
         let apply = || {
             let id = stmt(25, &empty);
@@ -300,6 +368,271 @@ fn warm_statement_and_replication_allocations() {
             (0, 0)
         );
         sql(b"ROLLBACK");
+        ap_db_close(handle);
+    }
+}
+
+unsafe fn call_void(handle: *mut c_void, op: u32, args: &[ApBuf]) {
+    let mut error = input(&[]);
+    let status = ap_db_call(handle, op, args.as_ptr(), args.len(), &mut error, 1);
+    assert_eq!(
+        status,
+        ERR_OK,
+        "{}",
+        String::from_utf8_lossy(buf_bytes(&error).unwrap())
+    );
+    ap_db_free(error);
+}
+
+#[test]
+fn warm_apply_operations() {
+    let _sqlite = SQLITE_TEST.lock().unwrap();
+    unsafe {
+        install_sqlite_counter();
+        let mut handle = null_mut();
+        assert_eq!(ap_db_open(&mut handle), ERR_OK);
+        let sql = |sql: &[u8]| call_void(handle, 2, &[input(sql)]);
+        call_void(handle, 1, &[input(b":memory:")]);
+        call_void(handle, 39, &[input(b"")]);
+        let void = |op, args: &[ApBuf]| call_void(handle, op, args);
+        let begin = || void(45, &[input(b"BEGIN")]);
+        let rollback = || void(45, &[input(b"ROLLBACK")]);
+        let null = [SQLITE_NULL];
+        let integer = |n: u8| [SQLITE_INTEGER, n, 0, 0, 0, 0, 0, 0, 0];
+        let one = integer(1);
+        let two = integer(2);
+        let zero = integer(0);
+        let remote = [SQLITE_BLOB, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let complete = [input(b""), input(&one), input(&remote), input(&two)];
+        let page = || {
+            begin();
+            void(44, &complete);
+            void(45, &[input(b"COMMIT")]);
+        };
+        let warm = |name, expected, work: &dyn Fn()| {
+            work();
+            assert_eq!(sample(name, work), expected, "{name}");
+        };
+        warm("empty page begin/finalize/commit (45/44/45)", (0, 0), &page);
+        begin();
+        let batch = || {
+            void(57, &[input(b"BEGIN")]);
+            void(57, &[input(b"RELEASE"), input(&two)]);
+        };
+        warm("batch savepoint and HLC release (57)", (0, 0), &batch);
+        sql(b"INSERT INTO sync_batches(id,origin,seq) VALUES (10,X'09000000000000000000000000000000',1);
+              INSERT INTO sessions(id,node_id) VALUES ('chat','node');");
+        let ten = integer(10);
+        let key = b"\x04[\"setting\"]";
+        let table = b"\x03mesh_settings";
+        let field = b"\x03value";
+        let node = b"\x03node";
+        let put = || {
+            call(
+                handle,
+                48,
+                &[
+                    input(b"put"),
+                    input(table),
+                    input(key),
+                    input(field),
+                    input(&two),
+                    input(node),
+                    input(&remote),
+                    input(&ten),
+                    input(&zero),
+                    input(b"\x03setting"),
+                    input(b"\x03new"),
+                ],
+                |out| assert!(out.is_empty()),
+            )
+        };
+        warm("typed field put with warm schema (48)", (0, 0), &put);
+        let delete = || {
+            call(
+                handle,
+                48,
+                &[
+                    input(b"delete"),
+                    input(table),
+                    input(key),
+                    input(b"\x03-1"),
+                    input(&two),
+                    input(node),
+                    input(&remote),
+                    input(&ten),
+                    input(&zero),
+                    input(b"\x03setting"),
+                ],
+                |out| assert!(out.is_empty()),
+            )
+        };
+        delete();
+        put();
+        assert_eq!(
+            sample("typed field delete with warm schema (48)", delete),
+            (0, 0)
+        );
+        let field_conflict = || {
+            call(
+                handle,
+                49,
+                &[
+                    input(b""),
+                    input(table),
+                    input(key),
+                    input(field),
+                    input(&two),
+                    input(node),
+                    input(&ten),
+                    input(&zero),
+                    input(&two),
+                    input(node),
+                ],
+                |out| assert_eq!(out, &[2]),
+            )
+        };
+        warm("stored field conflict (49)", (1, 1), &field_conflict);
+        let session = || {
+            call(
+                handle,
+                50,
+                &[
+                    input(b""),
+                    input(b"\x03chat"),
+                    input(node),
+                    input(&zero),
+                    input(&two),
+                    input(&zero),
+                ],
+                |out| assert_eq!(out, &[1]),
+            )
+        };
+        warm("stored session proof (50)", (1, 1), &session);
+        let crew = || {
+            call(
+                handle,
+                51,
+                &[
+                    input(b""),
+                    input(b"\x03chat"),
+                    input(b"\x04[\"chat\"]"),
+                    input(node),
+                    input(&remote),
+                    input(b"\x03insert"),
+                    input(&zero),
+                ],
+                |out| assert_eq!(out, &[1]),
+            )
+        };
+        warm("stored Crew owner proof (51)", (1, 1), &crew);
+        let event = || {
+            call(
+                handle,
+                40,
+                &[
+                    input(b"put"),
+                    input(b"\x04[\"chat\",1]"),
+                    input(&two),
+                    input(node),
+                    input(&remote),
+                    input(&ten),
+                    input(b"\x03chat"),
+                    input(&one),
+                    input(b"\x03{\"seq\":1}"),
+                ],
+                |out| assert_eq!(out, &[1]),
+            )
+        };
+        warm("typed event upsert (40)", (1, 1), &event);
+        let persist = || {
+            void(
+                43,
+                &[
+                    input(b""),
+                    input(&ten),
+                    input(&remote),
+                    input(&one),
+                    input(&null),
+                    input(&null),
+                    input(table),
+                    input(key),
+                    input(field),
+                    input(b"\x03new"),
+                    input(&two),
+                    input(node),
+                    input(b"\x03"),
+                    input(&zero),
+                    input(b"\x03insert"),
+                ],
+            )
+        };
+        warm("typed batch persistence (43)", (0, 0), &persist);
+        let replay = || {
+            void(
+                36,
+                &[
+                    input(b""),
+                    input(&one),
+                    input(table),
+                    input(field),
+                    input(&null),
+                ],
+            )
+        };
+        warm("replay visibility completion (36)", (0, 0), &replay);
+        let reconcile = || {
+            void(
+                42,
+                &[
+                    input(b""),
+                    input(&ten),
+                    input(&remote),
+                    input(&one),
+                    input(&one),
+                    input(b"\x03test"),
+                ],
+            )
+        };
+        warm("replay relay reconciliation (42)", (0, 0), &reconcile);
+        let collect = || void(46, &[input(b""), input(&null), input(&remote), input(&one)]);
+        warm("tombstone collection (46)", (0, 0), &collect);
+        let journal = || {
+            call(
+                handle,
+                47,
+                &[
+                    input(b""),
+                    input(b"\x03archive"),
+                    input(b"\x03{}"),
+                    input(b"\x03body"),
+                ],
+                |out| assert_eq!(out.len(), 16),
+            )
+        };
+        warm("archive journal duplicate check (47)", (1, 16), &journal);
+        rollback();
+        let probe = || {
+            let mut id = [0; 4];
+            call(handle, 58, &[input(b"")], |out| {
+                id.copy_from_slice(&out[..4])
+            });
+            call(
+                handle,
+                5,
+                &[input(&id), input(&remote), input(&one)],
+                |out| assert!(out.is_empty()),
+            );
+            call(handle, 6, &[input(&id)], |out| {
+                assert_eq!(&out[6..], &0i64.to_le_bytes())
+            });
+            void(8, &[input(&id)]);
+        };
+        warm(
+            "empty origin probe prepare/bind/step/finalize (58)",
+            (2, 155),
+            &probe,
+        );
         ap_db_close(handle);
     }
 }
