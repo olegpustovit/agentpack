@@ -185,6 +185,20 @@ existing record. Publication still needs a transaction that installs the durable
 records and switches the pointer with recovery. This command leaves both the
 active pointer and the project-state materialization untouched.
 
+Run `ap pm stage-launch-state PROJECT WORKSPACE GENERATION GO_EXECUTABLE` after
+preparing the private materialization. It rechecks the leases, warm pins, bundle
+and materialization, then writes the canonical Claude launch state inside the
+inactive generation. Pass the Go Agentpack executable that will read the record.
+Its path, size and modification time are part of the digest, along with cache
+metadata; updating the executable or cache invalidates the record.
+
+The launch-state writer requires procfs and filesystem support for anonymous
+temporary files. It flushes and links the record without replacement, then
+flushes the generation directory. An interrupted write before linking leaves no
+partial file. A retry accepts identical bytes after reverifying the inputs.
+Production publication still needs recovery across the project-state records and
+the active pointer.
+
 On Linux, `ap-host pm stage-inventory write GENERATION` creates the canonical
 Go `.staged.json` for a caller-owned, unpublished Claude-only generation. The
 writer stages the record beside its destination and publishes it atomically

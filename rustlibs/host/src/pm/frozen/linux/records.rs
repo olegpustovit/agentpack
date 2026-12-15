@@ -2,7 +2,7 @@ use super::{
     check_pins, decode, decode_manifest, digest, document, exists, io_error, libraries, overlay,
     plan_inputs, rejected, required_document, staging_profile, unsupported, Lock,
 };
-use super::{claude, generation::Builder, provenance, Error};
+use super::{claude, generation::Builder, launch_state, provenance, Error};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use std::{
     ffi::OsStr,
@@ -19,6 +19,7 @@ pub(in crate::pm::frozen) fn stage(
     project: &Path,
     workspace: &Path,
     name: &OsStr,
+    executable: Option<&Path>,
 ) -> Result<(), Error> {
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
     let workspace = fs::canonicalize(workspace).map_err(|error| io_error(workspace, error))?;
@@ -28,7 +29,7 @@ pub(in crate::pm::frozen) fn stage(
     let builder = Builder::open(&project)?;
     let pair = builder.lease_pair(name)?;
     let dest = pair.candidate.join(RECORD);
-    if exists(&dest)? {
+    if executable.is_none() && exists(&dest)? {
         return Err(rejected("candidate materialization already exists"));
     }
     let verify_active = || -> Result<(), Error> {
@@ -67,21 +68,23 @@ pub(in crate::pm::frozen) fn stage(
         .transpose()?;
     let mode_all = staging_profile(&workspace, manifest.as_ref(), &lock)?;
     let flags = overlay(&mut pm, &lock)?;
-    let inputs = plan_inputs(
-        &mut pm,
-        &builder.home.join("cache"),
-        &lock.packages,
-        &flags,
-        mode_all,
-    )?;
+    let cache = builder.home.join("cache");
+    let launch_inputs = |executable: &Path| -> Result<_, Error> {
+        Ok((
+            launch_state::cache_stamp(&cache, &lock.packages)?,
+            launch_state::executable_stamp(executable)?,
+        ))
+    };
+    let before = executable.map(launch_inputs).transpose()?;
+    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &flags, mode_all)?;
     if inputs.iter().any(|entry| entry.restore) {
         return Err(unsupported(
             "record preparation requires verified warm cache entries",
         ));
     }
 
-    let active = verify_bundle(&pair.active, builder.owner)?;
-    let candidate = verify_bundle(&pair.candidate, builder.owner)?;
+    let active = verify_bundle(&pair.active, builder.owner, false)?;
+    let candidate = verify_bundle(&pair.candidate, builder.owner, executable.is_some())?;
     if digest(&mut pm, active.as_os_str().as_encoded_bytes())?
         != digest(&mut pm, candidate.as_os_str().as_encoded_bytes())?
     {
@@ -89,7 +92,7 @@ pub(in crate::pm::frozen) fn stage(
             "candidate bundle differs from the verified Go generation",
         ));
     }
-    let digest = provenance::materialized(
+    let (staged, digest) = provenance::fingerprints(
         &builder.home,
         &builder.state,
         &project,
@@ -98,13 +101,49 @@ pub(in crate::pm::frozen) fn stage(
         "default",
     )
     .map_err(rejected)?;
+    let record = provenance::Materialized { digest };
+    if let Some((executable, (cache_stamp, binary_stamp))) = executable.zip(before) {
+        let expected = serde_json::to_vec(&record).map_err(|error| rejected(error.to_string()))?;
+        if !exists(&dest)? || required_document(&dest)? != expected {
+            return Err(rejected(
+                "candidate requires current private materialization",
+            ));
+        }
+        let bytes = launch_state::encode(&staged, &cache_stamp, &binary_stamp, &pair.candidate)?;
+        verify_active()?;
+        if launch_inputs(executable)? != (cache_stamp, binary_stamp) {
+            return Err(rejected(
+                "cache metadata or launch executable changed during verification",
+            ));
+        }
+        let path = pair.candidate.join(launch_state::RECORD);
+        if exists(&path)? {
+            let info = path
+                .symlink_metadata()
+                .map_err(|error| io_error(&path, error))?;
+            if info.mode() & 0o7777 != 0o600 || required_document(&path)? != bytes.as_bytes() {
+                return Err(rejected(
+                    "candidate launch record already exists with different bytes or permissions",
+                ));
+            }
+            return File::open(&pair.candidate)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| io_error(&pair.candidate, error));
+        }
+        return launch_state::write(&pair.candidate, bytes.as_bytes());
+    }
     verify_active()?;
-    write_record(&pair.candidate, &dest, provenance::Materialized { digest })
+    write_record(&pair.candidate, &dest, record)
 }
 
-fn verify_bundle(root: &Path, owner: u32) -> Result<PathBuf, Error> {
+fn verify_bundle(root: &Path, owner: u32, private_records: bool) -> Result<PathBuf, Error> {
     let bundle = root.join(BUNDLE);
-    only_entries(root, &["plugins", ".staged.json"])?;
+    let allowed: &[&str] = if private_records {
+        &["plugins", ".staged.json", RECORD, launch_state::RECORD]
+    } else {
+        &["plugins", ".staged.json"]
+    };
+    only_entries(root, allowed)?;
     verify_regular_tree(root, owner)?;
     only_entries(&root.join("plugins"), &["agentpack-bundle"])?;
     only_entries(

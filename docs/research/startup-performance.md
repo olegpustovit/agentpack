@@ -1436,3 +1436,23 @@ order. Supply the binaries through `AGENTPACK_RUST_HOST` and keep
 `AGENTPACK_RUST_DB` and `AGENTPACK_RUST_CLAUDE` fixed. The fixture requires
 Node and synthetic ACP only. These HTTP launch measurements cover a separate
 path from the Linux ARM64 Go setup budgets.
+
+## Private Claude launch state on Linux amd64 (2026-12-15)
+
+Five alternating pairs used the release host from `0071b75b` and the same base
+with the private launch-state writer. Both arms used the same Go integration
+test binary, DB and Claude libraries, and synthetic Node ACP adapter. Run
+`TestRustGatewayClaudeLaunch` as above and also collect its `Claude Go-recorded
+launch` timing, which exercises the shared provenance check. All ten runs passed.
+
+| Launch | Baseline median (ms) | Candidate median (ms) |
+| --- | ---: | ---: |
+| Cold new session | 27.389 | 27.947 |
+| Warm adapter reuse | 0.415 | 0.426 |
+| Cold saved-session resume | 26.180 | 28.106 |
+| Go-recorded launch | 29.197 | 31.294 |
+
+Go-recorded samples in milliseconds were 29.197, 28.438, 29.050, 31.174 and
+138.916 before, and 29.331, 29.884, 37.114, 31.953 and 31.294 after. These are
+end-to-end HTTP and adapter startup timings. The private writer runs only from
+`ap pm stage-launch-state`.

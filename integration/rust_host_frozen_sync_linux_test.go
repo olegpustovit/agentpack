@@ -34,7 +34,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 	binary := installFrozenHost(t, host, library)
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(t.TempDir(), "stage <&>"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
@@ -63,6 +63,12 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		}
 		write(filepath.Join(source, "SKILL.md"), "---\nname: "+name+"\ndescription: Tests the frozen sync path\n---\n"+body, 0600)
 		write(filepath.Join(source, "bin", "run"), "#!/bin/sh\nexit 0\n", 0751)
+		if name == "disabled" {
+			write(filepath.Join(source, "bin.before"), "sibling of bin", 0600)
+			if err := os.Symlink("SKILL.md", filepath.Join(source, "linked")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		key, commit, _, digest, err := cache.CopyPackageDirToCache(source, "fixture:"+name)
 		if err != nil {
 			t.Fatal(err)
@@ -281,7 +287,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		}
 	})
 
-	t.Run("durable Claude materialization record", func(t *testing.T) {
+	t.Run("durable Claude materialization and launch records", func(t *testing.T) {
 		t.Setenv("AGENTPACK_HOME", goHome)
 		root := filepath.Dir(filepath.Dir(goBundle))
 		modes := filepath.Dir(root)
@@ -305,6 +311,21 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			}
 			return data
 		}
+		liveLaunch, err := paths.LaunchSyncStatePath(project, mode.DefaultName, string(target))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(liveLaunch); !os.IsNotExist(err) {
+			t.Fatalf("expected the frozen Go fixture to start without launch state: %v", err)
+		}
+		privateLaunch := filepath.Join(candidate, filepath.Base(liveLaunch))
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runLaunch := func(consumer string) ([]byte, error) {
+			return exec.CommandContext(t.Context(), binary, "pm", "stage-launch-state", project, project, filepath.Base(candidate), consumer).CombinedOutput()
+		}
 		pointer := filepath.Join(modes, "default.current")
 		beforePointer, beforeRecord := read(pointer), read(live)
 		run := func(workspace, generation string) ([]byte, error) {
@@ -315,7 +336,20 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			if !bytes.Equal(beforePointer, read(pointer)) || !bytes.Equal(beforeRecord, read(live)) {
 				t.Fatal("record preparation changed the published Go state")
 			}
+			if _, err := os.Lstat(liveLaunch); !os.IsNotExist(err) {
+				t.Fatalf("record preparation changed live launch state: %v", err)
+			}
 			assertOriginalLock()
+		}
+		refuseLaunch := func(reason string) {
+			t.Helper()
+			if output, err := runLaunch(executable); err == nil || !bytes.Contains(output, []byte(reason)) {
+				t.Fatalf("expected launch refusal %q, got %s (%v)", reason, output, err)
+			}
+			if _, err := os.Lstat(privateLaunch); !os.IsNotExist(err) {
+				t.Fatalf("failed check left a launch record: %v", err)
+			}
+			unchanged()
 		}
 		refuse := func(workspace, generation, reason string) {
 			t.Helper()
@@ -336,6 +370,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = lease.Close() })
 		refuse(project, generation, leasePath)
+		refuseLaunch(leasePath)
 		if err := lease.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -396,6 +431,42 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		if err != nil || len(entries) != 3 {
 			t.Fatalf("record preparation leaked temporary entries: %v (%v)", entries, err)
 		}
+		// An interrupted preparation may leave only materialization. A stale record
+		// must not authorize the launch companion until the current bytes are restored.
+		write(prepared, string(beforeRecord), 0600)
+		refuseLaunch("current private materialization")
+		write(prepared, string(data), 0600)
+		cacheSkill := filepath.Join(goHome, "cache", lock.Packages[2].CacheKey, "SKILL.md")
+		cached := read(cacheSkill)
+		write(cacheSkill, "unverified", 0644)
+		refuseLaunch("expected sha256-tree-v2:")
+		write(cacheSkill, string(cached), 0644)
+		if os.Geteuid() != 0 {
+			if err := os.Chmod(candidate, 0500); err != nil {
+				t.Fatal(err)
+			}
+			refuseLaunch("Permission denied")
+			if err := os.Chmod(candidate, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if output, err := runLaunch(executable); err != nil {
+			t.Fatalf("retry private launch preparation: %s (%v)", output, err)
+		}
+		launchData := read(privateLaunch)
+		if stat, err := os.Stat(privateLaunch); err != nil || stat.Mode().Perm() != 0600 {
+			t.Fatalf("launch record mode: %v (%v)", stat, err)
+		}
+		if output, err := runLaunch(executable); err != nil || !bytes.Equal(read(privateLaunch), launchData) {
+			t.Fatalf("retry after the launch record was committed: %s (%v)", output, err)
+		}
+		if output, err := runLaunch("/bin/true"); err == nil || !bytes.Contains(output, []byte("already exists")) || !bytes.Equal(read(privateLaunch), launchData) {
+			t.Fatalf("launch record was replaced for a different executable: %s (%v)", output, err)
+		}
+		if entries, err := os.ReadDir(candidate); err != nil || len(entries) != 4 {
+			t.Fatalf("launch preparation leaked temporary entries: %v (%v)", entries, err)
+		}
+		unchanged()
 		// Go preflight reads the ordinary project-state record for the selected generation.
 		if err := paths.SelectStagingGeneration(project, mode.DefaultName, candidate); err != nil {
 			t.Fatal(err)
@@ -405,6 +476,9 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 				t.Error(err)
 			}
 			if err := paths.WriteAtomic(live, beforeRecord, 0600); err != nil {
+				t.Error(err)
+			}
+			if err := os.Remove(liveLaunch); err != nil && !os.IsNotExist(err) {
 				t.Error(err)
 			}
 		}()
@@ -432,6 +506,36 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		preflight(false)
+		digest, err := packsync.LaunchFingerprint(project, project, mode.DefaultName, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := packsync.WriteLaunchDigest(project, mode.DefaultName, target, digest); err != nil {
+			t.Fatal(err)
+		}
+		if want := read(liveLaunch); !bytes.Equal(launchData, want) {
+			t.Fatalf("launch record differs from Go\nRust %s\nGo   %s", launchData, want)
+		}
+		if err := paths.WriteAtomic(liveLaunch, launchData, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, found, err := packsync.ReadLaunchDigest(project, mode.DefaultName, target); err != nil || !found || got != digest {
+			t.Fatalf("Go launch reader got %q, found %t (%v)", got, found, err)
+		}
+		if roots, err := packsync.RecordedStagingRoots(project, mode.DefaultName, target); err != nil || !slices.Contains(roots, candidate) {
+			t.Fatalf("Go did not retain the launch generation: %v (%v)", roots, err)
+		}
+		// Drop the manual selection and let Go select the root from the launch record.
+		if err := paths.SelectStagingGeneration(project, mode.DefaultName, root); err != nil {
+			t.Fatal(err)
+		}
+		if _, skipped, err := packsync.NewService().SyncForLaunchOptions(t.Context(), project, goSync); err != nil || !skipped {
+			t.Fatalf("Go did not reuse the prepared launch state: skipped %t (%v)", skipped, err)
+		}
+		if selected, err := paths.StagingRootForMode(project, mode.DefaultName); err != nil || selected != candidate || !bytes.Equal(beforePointer, read(pointer)) {
+			t.Fatalf("Go warm launch selected %q (%v), pointer %q", selected, err, read(pointer))
+		}
+		assertOriginalLock()
 	})
 
 	t.Run("Claude bundle producer and launch reader", func(t *testing.T) {

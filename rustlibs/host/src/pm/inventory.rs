@@ -144,12 +144,7 @@ mod linux {
         let actual = snapshot(&bundle, true)?;
         let json = serde_json::to_string(&BTreeMap::from([("claude", actual)]))
             .map_err(|error| fail(error.to_string()))?;
-        let json = json
-            .replace('<', "\\u003c")
-            .replace('>', "\\u003e")
-            .replace('&', "\\u0026")
-            .replace('\u{2028}', "\\u2028")
-            .replace('\u{2029}', "\\u2029");
+        let json = crate::pm::go_json_escapes(&json);
         if json.len() > MAX_RECORD {
             return Err(unsupported(
                 "stage inventory exceeds the native input limit",

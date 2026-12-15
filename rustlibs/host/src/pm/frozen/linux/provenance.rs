@@ -84,7 +84,7 @@ pub(crate) fn verify_claude(
     {
         return Err("invalid Claude materialization digest");
     }
-    let actual = materialized(home, &state, definition, workspace, stage, mode)?;
+    let (_, actual) = fingerprints(home, &state, definition, workspace, stage, mode)?;
     if recorded.digest != actual {
         return Err("Claude materialization inputs or generation changed");
     }
@@ -95,8 +95,28 @@ fn owned(info: &Metadata, owner: u32) -> bool {
     info.uid() == owner && info.mode() & 0o022 == 0
 }
 
-// Mirrors Go sync.Inputs.materialized for a Claude-target build.
-pub(super) fn materialized(
+// Mirrors Go sync.Inputs.staged and materialized for a Claude-target build.
+pub(super) fn fingerprints(
+    home: &Path,
+    state: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+) -> Result<(String, String), &'static str> {
+    let staged = staged(home, state, definition, workspace, stage, mode)?;
+    let ambient = ambient(workspace).map_err(|_| "cannot fingerprint workspace configuration")?;
+    let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
+    let materialized = format!(
+        "sha256:{}",
+        hex(&Sha256::digest(format!(
+            "{staged}\0ambient\0{ambient}\0attribution\0{attribution}"
+        )))
+    );
+    Ok((staged, materialized))
+}
+
+fn staged(
     home: &Path,
     state: &Path,
     definition: &Path,
@@ -142,14 +162,7 @@ pub(super) fn materialized(
         digest(manifest.as_deref()),
         hex(&context.finalize())
     )));
-    let ambient = ambient(workspace).map_err(|_| "cannot fingerprint workspace configuration")?;
-    let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
-    Ok(format!(
-        "sha256:{}",
-        hex(&Sha256::digest(format!(
-            "{staged}\0ambient\0{ambient}\0attribution\0{attribution}"
-        )))
-    ))
+    Ok(staged)
 }
 
 fn env_string(name: &str) -> Result<String, &'static str> {
@@ -316,28 +329,7 @@ fn visit(
         }
         Err(error) => return Err(error),
     };
-    let mut mode = String::new();
-    if info.is_dir() {
-        mode.push('d');
-    }
-    if info.is_symlink() {
-        mode.push('L');
-    }
-    for (bit, flag) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
-        if info.mode() & bit != 0 {
-            mode.push(flag);
-        }
-    }
-    if mode.is_empty() {
-        mode.push('-');
-    }
-    for (index, flag) in "rwxrwxrwx".chars().enumerate() {
-        mode.push(if info.mode() & (1 << (8 - index)) != 0 {
-            flag
-        } else {
-            '-'
-        });
-    }
+    let mode = go_mode(&info);
     hash.update(format!("{quoted} mode={mode} size={}\n", info.len()));
     if info.is_symlink() {
         hash.update(format!(
@@ -378,6 +370,32 @@ fn visit(
     }
 }
 
+pub(super) fn go_mode(info: &Metadata) -> String {
+    let mut mode = String::new();
+    if info.is_dir() {
+        mode.push('d');
+    }
+    if info.is_symlink() {
+        mode.push('L');
+    }
+    for (bit, flag) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
+        if info.mode() & bit != 0 {
+            mode.push(flag);
+        }
+    }
+    if mode.is_empty() {
+        mode.push('-');
+    }
+    for (index, flag) in "rwxrwxrwx".chars().enumerate() {
+        mode.push(if info.mode() & (1 << (8 - index)) != 0 {
+            flag
+        } else {
+            '-'
+        });
+    }
+    mode
+}
+
 fn go_quote(value: &std::ffi::OsStr) -> io::Result<String> {
     // shortcut: printable ASCII quotes match Go %q, extend when Unicode file names need native provenance.
     let value = value
@@ -415,6 +433,6 @@ fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

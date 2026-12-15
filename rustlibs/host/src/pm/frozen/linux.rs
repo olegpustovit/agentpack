@@ -1,5 +1,6 @@
 mod claude;
 mod generation;
+mod launch_state;
 mod plugin;
 pub(crate) mod provenance;
 pub(super) mod records;
@@ -495,14 +496,7 @@ fn plan_inputs<'a>(
 ) -> Result<Vec<Input<'a>>, Error> {
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
-        if entry.cache_key.len() != 64
-            || !entry
-                .cache_key
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(rejected(format!("invalid cache_key for {}", entry.module)));
-        }
+        validate_cache_key(entry)?;
         let stage = mode_all && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
@@ -573,6 +567,15 @@ fn plan_inputs<'a>(
         });
     }
     Ok(entries)
+}
+
+fn validate_cache_key(entry: &Package) -> Result<(), Error> {
+    if entry.cache_key.len() != 64
+        || !entry.cache_key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(rejected(format!("invalid cache_key for {}", entry.module)));
+    }
+    Ok(())
 }
 
 fn skill_folder(entry: &Package) -> Result<String, Error> {
