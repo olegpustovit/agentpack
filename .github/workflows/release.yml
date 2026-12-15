@@ -350,7 +350,7 @@ jobs:
         timeout-minutes: 30
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
-          AGENTPACK_TEST_SECRETS_REQUIRE_OP6: '1'
+          AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT: '1'
         run: |
           reports=.release-assets/qualification
           mkdir -p "$reports"
@@ -385,8 +385,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download the built PM for this runner
-        if: needs.native-selection.outputs.library == 'pm'
+      - name: Download the smoked library for this runner
         uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.runner == 'windows-latest' && 'native-windows-amd64' || 'native-linux-amd64' }}
@@ -398,11 +397,14 @@ jobs:
       - name: Compare native library and Go behavior
         shell: bash
         env:
-          PM_LIBRARY: ${{ needs.native-selection.outputs.library == 'pm' && (matrix.runner == 'windows-latest' && '.release-assets/qualification-native/libap_pm-windows_amd64.dll' || '.release-assets/qualification-native/libap_pm-linux_amd64.so') || '' }}
+          LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT: '1'
         run: |
           mkdir -p .release-assets/qualification
           set -o pipefail
-          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification "$PM_LIBRARY" 2>&1 | tee .release-assets/qualification/run.log
+          target=linux_amd64.so
+          if [[ $RUNNER_OS == Windows ]]; then target=windows_amd64.dll; fi
+          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification ".release-assets/qualification-native/libap_${LIBRARY}-$target" 2>&1 | tee .release-assets/qualification/run.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
