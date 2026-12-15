@@ -32,6 +32,7 @@ type WakeScheduler struct {
 	GitHubURL   string
 	GitHubToken func(context.Context, string, state.CrewWakeSchedule) (string, error)
 	CaughtUp    func() bool
+	OnClaim     func()
 	init        sync.Once
 	changed     chan struct{}
 }
@@ -168,7 +169,11 @@ func (s *WakeScheduler) claim(ctx context.Context, account string, wake state.Cr
 		Manual  bool   `json:"manual,omitempty"`
 		Session string `json:"session_id,omitempty"`
 	}{wake.Name, wake.ID, wake.Name, wake.Kind, key, slot.Status, slot.CIState, slot.Manual, build})
-	return s.Store.ClaimCrewWakeSlot(ctx, account, wake, slot, now, &state.CrewItem{Body: body})
+	claimed, err := s.Store.ClaimCrewWakeSlot(ctx, account, wake, slot, now, &state.CrewItem{Body: body})
+	if claimed && s.OnClaim != nil {
+		s.OnClaim()
+	}
+	return claimed, err
 }
 
 // Resolve a wall time by trying each actual offset near its day and round-tripping it.

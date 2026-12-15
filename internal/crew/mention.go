@@ -6,6 +6,12 @@ import (
 	"unicode/utf8"
 )
 
+// TellAgentInput is shared by the tool schema and the example a chat receives.
+type TellAgentInput struct {
+	Agent string `json:"agent" jsonschema:"The Crew agent's ID or name, as the @mention guidance gives it."`
+	Text  string `json:"text" jsonschema:"The whole message for the agent."`
+}
+
 // Mentioned returns the indexes of the names text names with @Name, in text order, each once.
 // It matches ui/src/features/threads/context.ts mentioned(): case-insensitive, the @ at the start
 // or after whitespace, the name not followed by an ASCII word character or hyphen, and the longer

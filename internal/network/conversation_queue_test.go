@@ -558,7 +558,7 @@ func TestPromptMentionsReachOnlyTheAgent(t *testing.T) {
 	if err != nil || len(blocks) != 1 || blocks[0].Text == nil {
 		t.Fatalf("blocks = %+v, %v", blocks, err)
 	}
-	if sent := blocks[0].Text.Text; !strings.HasPrefix(sent, "tell @Blurg to fix that\n\n[agentpack: @Blurg") || !strings.Contains(sent, `tell_agent tool with agent "AGENT1"`) {
+	if sent := blocks[0].Text.Text; !strings.HasPrefix(sent, "tell @Blurg to fix that\n\n[agentpack: @Blurg") || !strings.Contains(sent, `tell_agent {"agent":"AGENT1","text":"Write the whole message here"}`) {
 		t.Fatalf("agent got %q", sent)
 	}
 	r := httptest.NewRequest(http.MethodPost, "/conversation/prompt", nil)

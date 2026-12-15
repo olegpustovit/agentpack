@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const MaxCrewItemBodyBytes = 64 << 10
+
 type CrewItem struct {
 	ThreadID   string          `json:"thread_id"`
 	Seq        int64           `json:"seq"`
@@ -66,7 +68,7 @@ func (s *Store) CrewItems(ctx context.Context, account, thread string, after int
 }
 
 func appendCrewItem(ctx context.Context, tx *sql.Tx, account string, i CrewItem) (CrewItem, bool, error) {
-	if i.OpID == "" || len(i.OpID) > 256 || len(i.Body) > 64<<10 || !slices.Contains([]string{"owner", "agent", "system"}, i.AuthorKind) ||
+	if i.OpID == "" || len(i.OpID) > 256 || len(i.Body) > MaxCrewItemBodyBytes || !slices.Contains([]string{"owner", "agent", "system"}, i.AuthorKind) ||
 		!slices.Contains([]string{"message", "question", "answer", "handoff", "build", "build_request", "wake", "memory", "memory_used", "summary", "notice"}, i.Kind) {
 		return CrewItem{}, false, ErrCrewInvalid
 	}

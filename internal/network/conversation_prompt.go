@@ -17,6 +17,7 @@ import (
 
 	sdkacp "github.com/coder/acp-go-sdk"
 	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/crew"
 )
 
 const MaxPromptImages = 32
@@ -338,7 +339,8 @@ func PromptMentionsFromHeader(r *http.Request) []acp.PromptMention {
 func mentionGuidance(mentions []acp.PromptMention) string {
 	var b strings.Builder
 	for _, m := range mentions {
-		fmt.Fprintf(&b, "\n\n[agentpack: @%s in this message is the person's Crew agent %q. To pass something to it, call the agentpack tell_agent tool with agent %q and the whole message: resolve words like \"that\" from this chat, which %s cannot see. Its answer appears in its Crew thread.]", m.Name, m.Name, m.ID, m.Name)
+		example := MustRawJSON(crew.TellAgentInput{Agent: m.ID, Text: "Write the whole message here"})
+		fmt.Fprintf(&b, "\n\n[agentpack: @%s in this message is the person's Crew agent %q. To pass something to it, call agentpack tell_agent %s with the whole message, resolving words like \"that\" from this chat, which %s cannot see. Its answer appears in its Crew thread.]", m.Name, m.Name, example, m.Name)
 	}
 	return b.String()
 }

@@ -830,19 +830,30 @@ func (m *Server) sendFromAnswerer(ctx context.Context, message agentMessage, nod
 	return fmt.Errorf("task %s: %w", message.Task, err)
 }
 
-// RunTasks makes an agent task pass every interval until ctx ends.
+// RunTasks delivers pending agent task replies and Crew posts until ctx ends.
 func (m *Server) RunTasks(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
+	var tellRetry time.Time
+	for ctx.Err() == nil {
 		if err := m.TaskPass(ctx); err != nil && ctx.Err() == nil {
 			_, event := obs.Start(ctx, "gateway.agent_tasks", "pass")
 			event.Fail(err)
 			event.End()
 		}
+		if now := time.Now(); !now.Before(tellRetry) {
+			tellRetry = now.Add(agentTaskRetryDelay)
+			if err := m.retryTellPosts(ctx); err != nil && ctx.Err() == nil {
+				_, event := obs.Start(ctx, "crew", "read_pending_posts")
+				event.Fail(err)
+				event.End()
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.tellPostsWake:
+			tellRetry = time.Time{}
 		case <-ticker.C:
 		}
 	}
