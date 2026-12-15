@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +20,7 @@ func oauthDeliveryAuthorization(view OAuthDelivery) string {
 func TestGoOAuthDelivery(t *testing.T) {
 	checkOAuthDelivery(t, SecretCodec{})
 	checkSealedOAuthReaderCompatibility(t, SecretCodec{})
+	checkSealedOAuthProjection(t, SecretCodec{})
 }
 
 func TestGoMCPHeaderJSON(t *testing.T) {
@@ -105,6 +108,8 @@ func checkSealedOAuthReaderCompatibility(t *testing.T, codec SecretCodec) {
 		generation                int64
 		valid                     bool
 	}{
+		{"surrogate escaped access", `{"state":{"generation":3,"token":{"access_token":"fixture-\ud83e\udd80"}}}`, "Bearer fixture-🦀", 3, true},
+		{"oversized authenticated record", `{"client":"` + strings.Repeat("a", 64*1024) + `","state":{"generation":3,"token":{"access_token":"fixture-large"}}}`, "Bearer fixture-large", 3, true},
 		{"last state wins", `{"client":false,"state":true,"STATE":{"generation":3,"token":{"access_token":"fixture-current","refresh_token":["ignored"]}}}`, "Bearer fixture-current", 3, true},
 		{"state objects are not merged", `{"state":{"generation":3,"token":{"access_token":"fixture-previous"}},"state":{"generation":3}}`, "", 3, true},
 		{"null state at zero", `{"state":{"generation":3,"token":{"access_token":"fixture-previous"}},"state":null}`, "", 0, true},
@@ -122,5 +127,65 @@ func checkSealedOAuthReaderCompatibility(t *testing.T, codec SecretCodec) {
 				t.Fatalf("sealed reader changed its projection: %v", err)
 			}
 		})
+	}
+}
+
+func checkSealedOAuthProjection(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	goCodec := SecretCodec{}
+	key := [32]byte{18, 30}
+	record := SecretRecord{Table: "mcp_credentials", Account: "fixture-owner", Row: "fixture-credential", Revision: 5}
+	direct := codec
+	if direct.oauthDelivery != nil {
+		direct.callRecord = func(uint32, []byte, []byte, []byte, []byte, func([]byte) error) error {
+			t.Error("sealed native OAuth unexpectedly opened the full record")
+			return errors.New("unexpected fallback")
+		}
+		direct.oauthAuthorization = func(string, string) (string, error) {
+			t.Error("sealed native OAuth sent token fields back to Go")
+			return "", errors.New("unexpected operation")
+		}
+	}
+	for _, fixture := range []struct{ name, payload, wantHeader string }{
+		{"login", `{"client":{"client_secret":"never-deliver","scopes":["fixture"]},"state":{"generation":3,"status":"connected","renewer":"fixture-node","token":{"access_token":"fake-\u0026🦀","token_type":"bE\u0041RER","refresh_token":"never-deliver","issued_at":"2026-12-14T11:00:00Z","expiry":"2026-12-14T12:00:00Z"}}}`, "Bearer fake-&🦀"},
+		{"rotated", `{"client":null,"state":{"env":{"STATIC":"fixture-env"},"generation":3,"headers":{"X-Override":"never-deliver"},"renewer":"fixture-peer","status":"connected","token":{"access_token":"fake-rotated","token_type":"DPoP","issued_at":null}}}`, "DPoP fake-rotated"},
+		{"signed out", `{"state":{"generation":3,"headers":{"X-Fallback":"fixture-header"},"env":{},"token":null,"status":"needs_login"}}`, ""},
+		{"token with empty access", `{"state":{"generation":3,"token":{"access_token":null}}}`, "Bearer "},
+		{"invalid overridden headers", `{"state":{"generation":3,"headers":{"X-Invalid":false},"token":{"access_token":"fixture"}}}`, ""},
+		{"invalid time", `{"state":{"generation":3,"token":{"access_token":"fixture","expiry":"invalid"}}}`, ""},
+		{"invalid generation", `{"state":{"generation":3e0}}`, ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			sealed, err := goCodec.Seal(record, &key, []byte(fixture.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantErr := goCodec.SealedOAuthDelivery(record, &key, sealed, 3)
+			got, gotErr := direct.SealedOAuthDelivery(record, &key, sealed, 3)
+			if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(got, want) || oauthDeliveryAuthorization(got) != fixture.wantHeader {
+				t.Fatalf("Rust and Go projection differed on the fixture: %v", gotErr)
+			}
+		})
+	}
+	sealed, err := goCodec.Seal(record, &key, []byte(`{"state":{"generation":3,"token":{"access_token":"fixture"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := direct.SealedOAuthDelivery(record, &key, sealed, 4); !errors.Is(err, errSealedOAuthDelivery) || !reflect.DeepEqual(got, OAuthDelivery{}) {
+		t.Fatal("generation mismatch returned delivery or changed its error", err)
+	}
+	for _, changed := range []SecretRecord{
+		{Table: "other-table", Account: record.Account, Row: record.Row, Revision: record.Revision},
+		{Table: record.Table, Account: "other-account", Row: record.Row, Revision: record.Revision},
+		{Table: record.Table, Account: record.Account, Row: "other-row", Revision: record.Revision},
+		{Table: record.Table, Account: record.Account, Row: record.Row, Revision: record.Revision + 1},
+	} {
+		if got, err := direct.SealedOAuthDelivery(changed, &key, sealed, 3); err == nil || !reflect.DeepEqual(got, OAuthDelivery{}) {
+			t.Fatal("AAD mismatch returned OAuth delivery")
+		}
+	}
+	sealed[len(sealed)-1] ^= 1
+	if got, err := direct.SealedOAuthDelivery(record, &key, sealed, 3); err == nil || !reflect.DeepEqual(got, OAuthDelivery{}) {
+		t.Fatal("tampering returned OAuth delivery")
 	}
 }

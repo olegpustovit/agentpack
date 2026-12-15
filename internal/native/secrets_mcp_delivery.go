@@ -82,6 +82,8 @@ type sealedOAuthDeliveryState struct {
 	valid bool
 }
 
+var errSealedOAuthDelivery = errors.New("invalid sealed OAuth delivery payload")
+
 func (s *sealedOAuthDeliveryState) UnmarshalJSON(state []byte) error {
 	var wire oauthDeliveryWire
 	s.valid = json.Unmarshal(state, &wire) == nil
@@ -91,13 +93,26 @@ func (s *sealedOAuthDeliveryState) UnmarshalJSON(state []byte) error {
 }
 
 func (c SecretCodec) SealedOAuthDelivery(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (OAuthDelivery, error) {
+	if c.oauthDelivery != nil {
+		body, aad, err := sealedRecordInput(record, key, envelope)
+		if err != nil {
+			return OAuthDelivery{}, err
+		}
+		view, projected, err := c.oauthDelivery(body, key[:], aad, generation)
+		if err != nil {
+			return OAuthDelivery{}, err
+		}
+		if projected {
+			return view, nil
+		}
+	}
 	var wire oauthDeliveryWire
 	_, err := c.openRecord(record, key, envelope, func(data []byte) error {
 		var payload struct {
 			State sealedOAuthDeliveryState `json:"state"`
 		}
 		if json.Unmarshal(data, &payload) != nil || !payload.State.valid || payload.State.wire.Generation != generation {
-			return errors.New("invalid sealed OAuth delivery payload")
+			return errSealedOAuthDelivery
 		}
 		wire = payload.State.wire
 		return nil
@@ -107,7 +122,7 @@ func (c SecretCodec) SealedOAuthDelivery(record SecretRecord, key *[32]byte, env
 	}
 	view, err := c.finishOAuthDelivery(wire)
 	if err != nil {
-		return OAuthDelivery{}, errors.New("invalid sealed OAuth delivery payload")
+		return OAuthDelivery{}, errSealedOAuthDelivery
 	}
 	return view, nil
 }

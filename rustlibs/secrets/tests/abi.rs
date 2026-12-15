@@ -426,3 +426,69 @@ fn authenticates_and_projects_only_git_delivery_fields() {
     unsafe { libap_secrets_free(sealed) };
     libap_secrets_close(handle);
 }
+
+#[test]
+fn authenticates_and_projects_only_oauth_delivery_fields() {
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { ap_secrets::libap_secrets_abi(&mut abi) }, ERR_OK);
+    assert_eq!((abi.abi_major, abi.abi_minor), (1, 1));
+    assert_ne!(abi.caps & (1 << 9), 0);
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let key = [73; 32];
+    let aad = b"fixture-owned OAuth record";
+    let nonce = [65; 24];
+    let plaintext = br#"{"client":{"client_secret":"never-deliver"},"state":{"env":{"STATIC":"fixture-env"},"status":"connected","generation":7,"headers":{"X-Previous":"never-deliver"},"renewer":"fixture-peer","token":{"access_token":"fake-\u0026","token_type":"bEaReR","refresh_token":"never-deliver","issued_at":null}}}"#;
+    let (rc, sealed) = call(
+        handle,
+        3,
+        &[
+            descriptor(plaintext),
+            descriptor(&key),
+            descriptor(&nonce),
+            descriptor(aad),
+        ],
+    );
+    assert_eq!(rc, ERR_OK);
+    let project = |aad: &[u8], generation: i64| {
+        call(
+            handle,
+            13,
+            &[
+                descriptor(bytes(&sealed)),
+                descriptor(&key),
+                descriptor(aad),
+                descriptor(&generation.to_le_bytes()),
+            ],
+        )
+    };
+    let (rc, output) = project(aad, 7);
+    assert_eq!(rc, ERR_OK);
+    let mut expected = vec![1];
+    for value in [
+        b"Bearer fake-&".as_slice(),
+        b"connected",
+        b"fixture-peer",
+        b"",
+        br#"{"STATIC":"fixture-env"}"#,
+        b"null",
+        b"",
+    ] {
+        expected.extend((value.len() as u32).to_le_bytes());
+        expected.extend(value);
+    }
+    assert_eq!(bytes(&output), expected);
+    unsafe { libap_secrets_free(output) };
+    for (aad, generation, failure) in [
+        (aad.as_slice(), 6, 4),
+        (b"different owner".as_slice(), 7, ERR_FAILED),
+        (b"".as_slice(), 7, ERR_FAILED),
+    ] {
+        let (rc, output) = project(aad, generation);
+        assert_eq!(rc, failure);
+        assert!(output.ptr.is_null());
+        assert_eq!(output.len, 0);
+    }
+    unsafe { libap_secrets_free(sealed) };
+    libap_secrets_close(handle);
+}

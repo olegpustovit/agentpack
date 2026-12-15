@@ -52,17 +52,25 @@ copy those Keychain entries into Vault.
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
 | Other gateway credentials | Code Mode checks connector metadata before dispatch. The Secrets adapter screens Code Mode MCP output against values sent on authorized calls and filters echoed arguments and staged values from errors. Crew retains its account-scoped legacy lookup and generic detector, and Secrets returns only the legacy match decision. The Secrets adapter generates VAPID keys and sends encrypted Web Push notifications using opaque subscription material. The gateway handles consent, endpoint policy, recipient routing, and the public key. Web Push retains its legacy replication format. Gateway and MCP issuer credentials used for inbound authentication form a separate trust boundary. |
 
-OAuth bridge delivery uses ABI v1 operation 6 (capability bit 2). It receives the
-provider token type and access token from the Go Secrets adapter and produces
-the Authorization value. The adapter opens sealed delivery records with ABI v1
-operation 4 and projects only bridge fields while the decrypted bytes remain in
-the Rust buffer. The adapter releases and wipes that buffer before formatting the
-Authorization value and passes opaque headers to the gateway. The authorized
-local and mesh responses carry the access header and omit the OAuth
-client secret and refresh token. Installed v1 libraries without operation 6 and
-forced Go use the identical Go formatting rule. A failure from a library that
-advertises the operation fails delivery. The dependency gate and replicated
-record formats stay the same.
+ABI 1.1 adds sealed OAuth bridge delivery as operation 13 (capability bit 9).
+Rust authenticates the ciphertext against the record AAD, checks the expected
+generation, and decodes and formats the Authorization value. Rust wipes the
+decrypted record before returning the projection. The ABI result is an access
+presence byte followed by seven fields with little-endian 32-bit byte lengths.
+It carries the final Authorization value, status, renewer, static headers when
+there is no token, environment, and public issued-at and expiry JSON values.
+Go interprets the projected times with the existing time decoder and passes
+opaque headers to the gateway. The OAuth client secret and refresh token stay
+inside the decrypted record.
+
+ABI 1.0 pins, forced Go, and records outside the bounded native JSON reader
+use the existing sealed reader. The native reader accepts ordinary OAuth cells
+up to 64 KiB with up to 64 levels of nesting. Go handles unusual shapes such
+as case-folded and duplicate fields or surrogate escapes. Authentication,
+generation and ABI failures stop delivery. Legacy rows still use operation 6
+(capability bit 2) or Go to format parsed token fields. Record and gateway
+wire formats are unchanged. ABI 1.0 pins continue to advertise their original
+capabilities.
 
 GitHub diagnostic redaction uses ABI v1 operation 7 (capability bit 3).
 It accepts diagnostic bytes and the raw token. Rust derives the Basic-auth
@@ -98,9 +106,9 @@ Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
 authorization, tracking across credential rotation, and the separate masking of
 staged values and echoed arguments. There are no storage or wire changes.
 
-The Secrets source-build release gate requires ops 6 through 12. It checks both the
+The Secrets source-build release gate requires ops 6 through 13. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP12 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP13 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 

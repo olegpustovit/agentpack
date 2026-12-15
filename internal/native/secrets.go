@@ -22,6 +22,7 @@ const (
 	secretMCPVaultScreen     = 10
 	secretAgentSignInDecode  = 11
 	secretGitDelivery        = 12
+	secretOAuthDelivery      = 13
 	secretFormatVersion      = 1
 	secretHeaderSize         = 1 + 16
 )
@@ -46,6 +47,7 @@ type SecretCodec struct {
 	mcpVaultScreen     func(data []byte, sent [][]byte) (bool, error)
 	agentSignInDecode  func([]byte) ([]byte, error)
 	gitDelivery        func(payload, key, aad []byte, generation int64) (GitIdentityDelivery, bool, error)
+	oauthDelivery      func(payload, key, aad []byte, generation int64) (OAuthDelivery, bool, error)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.

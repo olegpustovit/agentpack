@@ -21,6 +21,8 @@
 //! Git identity delivery (op 12) authenticates a sealed record with its AAD
 //! and checks the little-endian i64 generation in in[3]. Only projected Git
 //! fields are returned. Status 3 requests the established cell reader.
+//! OAuth delivery (op 13) uses the same encrypted inputs and returns the
+//! finished Authorization value, delivery metadata and selected static values.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -29,13 +31,17 @@ use std::{cell::RefCell, ffi::c_void, ptr, slice};
 
 mod agent_sign_in;
 mod git_identity;
+mod json_cell;
 mod mcp_headers;
+mod oauth_delivery;
 mod redact;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const MAX_MESSAGE: u64 = u32::MAX as u64 * 64;
+const MAX_PROJECTED_RECORD: usize = 64 * 1024;
+const PROJECTION_COMPAT: i32 = 3;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -53,7 +59,8 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 0x1ff; // Record I/O, Keychain, OAuth authorization, GitHub redaction, MCP env, MCP headers, Vault screening, agent sign-in, Git delivery.
+    info.abi_minor = 1;
+    info.caps = 0x3ff; // Adds sealed OAuth delivery to the ABI 1.0 capabilities.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -85,7 +92,7 @@ pub unsafe extern "C" fn libap_secrets_call(
     let input_count = match op {
         1 => 3,
         2 | 6 | 7 | 8 => 2,
-        3 | 12 => 4,
+        3 | 12 | 13 => 4,
         4 => 3,
         5 | 11 => 1,
         9 | 10 => nin,
@@ -166,24 +173,29 @@ pub unsafe extern "C" fn libap_secrets_call(
     };
     let key = key.try_into().unwrap();
     let aad = match op {
-        3 | 4 | 12 => match unsafe { bytes(&inputs[if op == 3 { 3 } else { 2 }]) } {
+        3 | 4 | 12 | 13 => match unsafe { bytes(&inputs[if op == 3 { 3 } else { 2 }]) } {
             Some(aad) if !aad.is_empty() => aad,
             _ => return ERR_FAILED,
         },
         _ => &[],
     };
-    if op == 12 {
+    if matches!(op, 12 | 13) {
         let Some(generation) = (unsafe { bytes(&inputs[3]) }).and_then(|b| b.try_into().ok())
         else {
             return ERR_FAILED;
         };
-        if payload.len() > git_identity::MAX_RECORD + NONCE_LEN + TAG_LEN {
-            return git_identity::COMPAT;
+        if payload.len() > MAX_PROJECTED_RECORD + NONCE_LEN + TAG_LEN {
+            return PROJECTION_COMPAT;
         }
         let Some(mut body) = open(key, payload, aad) else {
             return ERR_FAILED;
         };
-        let projected = git_identity::project(&body, i64::from_le_bytes(generation));
+        let expected = i64::from_le_bytes(generation);
+        let projected = if op == 12 {
+            git_identity::project(&body, expected)
+        } else {
+            oauth_delivery::project(&body, expected)
+        };
         wipe(&mut body);
         return match projected {
             Ok(output) => write_output(out, output),

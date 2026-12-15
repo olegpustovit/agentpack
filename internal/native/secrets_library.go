@@ -4,6 +4,7 @@ package native
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -75,6 +76,10 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 	if abi(&info) != 0 || info.major != 1 || info.size != uint32(unsafe.Sizeof(info)) || info.caps&1 == 0 {
 		unload()
 		return SecretCodec{}, errors.New("incompatible libap_secrets ABI")
+	}
+	if info.caps&(1<<9) != 0 && info.minor < 1 {
+		unload()
+		return SecretCodec{}, errors.New("incompatible libap_secrets OAuth delivery ABI")
 	}
 	var handle uintptr
 	if status := open(&handle); status != 0 || handle == 0 {
@@ -273,51 +278,72 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			return data, nil
 		}
 	}
+	callProjection := func(op uint32, payload, key, aad []byte, generation int64, use func([]byte) error) (bool, error) {
+		const compatibility = 3
+		const invalidOAuthPayload = 4
+		var expected [8]byte
+		binary.LittleEndian.PutUint64(expected[:], uint64(generation))
+		inputs := [...][]byte{payload, key, aad, expected[:]}
+		var buffers [len(inputs)]apBuf
+		for i, input := range inputs {
+			buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
+		}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var out apBuf
+		status := call(handle, op, &buffers[0], uintptr(len(buffers)), &out, 1)
+		runtime.KeepAlive(inputs)
+		if out.ptr != nil {
+			defer free(out)
+		}
+		if status == compatibility && out.ptr == nil && out.len == 0 {
+			return false, nil
+		}
+		if status != 0 || out.ptr == nil || out.len == 0 || out.len > 2*64*1024 {
+			if op == secretGitDelivery {
+				return false, errors.New("libap_secrets Git identity delivery failed")
+			}
+			if status == invalidOAuthPayload {
+				return false, errSealedOAuthDelivery
+			}
+			return false, errors.New("libap_secrets record operation failed")
+		}
+		return true, use(unsafe.Slice(out.ptr, out.len))
+	}
 	if info.caps&(1<<8) != 0 {
 		codec.gitDelivery = func(payload, key, aad []byte, generation int64) (GitIdentityDelivery, bool, error) {
-			const compatibility = 3
-			var expected [8]byte
-			binary.LittleEndian.PutUint64(expected[:], uint64(generation))
-			inputs := [...][]byte{payload, key, aad, expected[:]}
-			var buffers [len(inputs)]apBuf
-			for i, input := range inputs {
-				buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
-			}
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			var out apBuf
-			status := call(handle, secretGitDelivery, &buffers[0], uintptr(len(buffers)), &out, 1)
-			runtime.KeepAlive(inputs)
-			if out.ptr != nil {
-				defer free(out)
-			}
-			if status == compatibility && out.ptr == nil && out.len == 0 {
-				return GitIdentityDelivery{}, false, nil
-			}
-			if status != 0 || out.ptr == nil || out.len < 16 || out.len > 2*64*1024 {
-				return GitIdentityDelivery{}, false, errors.New("libap_secrets Git identity delivery failed")
-			}
-			delivery, err := decodeGitDeliveryProjection(unsafe.Slice(out.ptr, out.len))
-			return delivery, true, err
+			var delivery GitIdentityDelivery
+			projected, err := callProjection(secretGitDelivery, payload, key, aad, generation, func(body []byte) error {
+				var err error
+				delivery, err = decodeGitDeliveryProjection(body)
+				return err
+			})
+			return delivery, projected, err
 		}
 	}
+	if info.caps&(1<<9) != 0 {
+		codec.oauthDelivery = func(payload, key, aad []byte, generation int64) (OAuthDelivery, bool, error) {
+			var delivery OAuthDelivery
+			projected, err := callProjection(secretOAuthDelivery, payload, key, aad, generation, func(body []byte) error {
+				var err error
+				delivery, err = decodeOAuthDeliveryProjection(body, generation)
+				return err
+			})
+			return delivery, projected, err
+		}
+	}
+
 	return codec, nil
 }
 
 func decodeGitDeliveryProjection(body []byte) (GitIdentityDelivery, error) {
 	const failure = "invalid libap_secrets Git identity projection"
 	next := func() (string, bool) {
-		if len(body) < 4 {
+		value, ok := readProjectionField(&body)
+		if !ok || !utf8.Valid(value) {
 			return "", false
 		}
-		size := binary.LittleEndian.Uint32(body[:4])
-		body = body[4:]
-		if uint64(size) > uint64(len(body)) || !utf8.Valid(body[:size]) {
-			return "", false
-		}
-		value := string(body[:size])
-		body = body[size:]
-		return value, true
+		return string(value), true
 	}
 	var fields [4]string
 	for i := range fields {
@@ -339,4 +365,58 @@ func decodeGitDeliveryProjection(body []byte) (GitIdentityDelivery, error) {
 		delivery.Aliases = append(delivery.Aliases, alias)
 	}
 	return delivery, nil
+}
+
+func readProjectionField(body *[]byte) ([]byte, bool) {
+	if len(*body) < 4 {
+		return nil, false
+	}
+	size := binary.LittleEndian.Uint32((*body)[:4])
+	*body = (*body)[4:]
+	if uint64(size) > uint64(len(*body)) {
+		return nil, false
+	}
+	value := (*body)[:size]
+	*body = (*body)[size:]
+	return value, true
+}
+
+func decodeOAuthDeliveryProjection(body []byte, generation int64) (OAuthDelivery, error) {
+	if len(body) == 0 || body[0] > 1 {
+		return OAuthDelivery{}, errSealedOAuthDelivery
+	}
+	accessPresent := body[0] == 1
+	body = body[1:]
+	var fields [7][]byte
+	for i := range fields {
+		value, ok := readProjectionField(&body)
+		if !ok {
+			return OAuthDelivery{}, errSealedOAuthDelivery
+		}
+		fields[i] = value
+	}
+	authorization, status, renewer, headers, env, issued, expiry := fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6]
+	if len(body) != 0 || !utf8.Valid(status) || !utf8.Valid(renewer) || !utf8.Valid(authorization) {
+		return OAuthDelivery{}, errSealedOAuthDelivery
+	}
+	view := OAuthDelivery{Generation: generation, Status: string(status), Renewer: string(renewer), accessPresent: accessPresent}
+	if len(env) != 0 && json.Unmarshal(env, &view.Env) != nil {
+		return OAuthDelivery{}, errSealedOAuthDelivery
+	}
+	if len(authorization) != 0 {
+		if len(headers) != 0 {
+			return OAuthDelivery{}, errSealedOAuthDelivery
+		}
+		timing := new(OAuthTokenTiming)
+		if len(issued) != 0 && json.Unmarshal(issued, &timing.IssuedAt) != nil ||
+			len(expiry) != 0 && json.Unmarshal(expiry, &timing.Expiry) != nil {
+			return OAuthDelivery{}, errSealedOAuthDelivery
+		}
+		view.Token = timing
+		view.Headers = NewMCPBridgeHeaders(map[string]string{"Authorization": string(authorization)})
+	} else if accessPresent || len(issued) != 0 || len(expiry) != 0 ||
+		len(headers) != 0 && json.Unmarshal(headers, &view.Headers) != nil {
+		return OAuthDelivery{}, errSealedOAuthDelivery
+	}
+	return view, nil
 }

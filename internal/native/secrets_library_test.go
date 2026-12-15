@@ -21,9 +21,10 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	requireMCPVaultScreen := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP10") == "1"
 	requireAgentSignInDecode := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP11") == "1"
 	requireGitDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP12") == "1"
+	requireSealedOAuthDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP13") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
-		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen || requireAgentSignInDecode || requireGitDelivery {
+		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen || requireAgentSignInDecode || requireGitDelivery || requireSealedOAuthDelivery {
 			t.Fatal("strict qualification requires a candidate libap_secrets")
 		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
@@ -75,6 +76,13 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		checkOAuthDelivery(t, native)
 		checkSealedOAuthReaderCompatibility(t, native)
+	})
+	t.Run("sealed OAuth delivery projection", func(t *testing.T) {
+		t.Logf("native sealed OAuth delivery = %t", native.oauthDelivery != nil)
+		if requireSealedOAuthDelivery && native.oauthDelivery == nil {
+			t.Fatal("candidate libap_secrets lacks sealed OAuth delivery op 13")
+		}
+		checkSealedOAuthProjection(t, native)
 	})
 	t.Run("GitHub diagnostic redaction", func(t *testing.T) {
 		t.Logf("native GitHub redaction = %t", native.githubRedaction != nil)
@@ -150,7 +158,7 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.callRecord != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil || rollback.mcpVaultScreen != nil || rollback.agentSignInDecode != nil || rollback.gitDelivery != nil {
+		if rollback.callRecord != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil || rollback.mcpVaultScreen != nil || rollback.agentSignInDecode != nil || rollback.gitDelivery != nil || rollback.oauthDelivery != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
@@ -160,6 +168,8 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		checkOAuthDelivery(t, rollback)
 		checkSealedOAuthReaderCompatibility(t, loaded)
 		checkSealedOAuthReaderCompatibility(t, rollback)
+		checkSealedOAuthProjection(t, loaded)
+		checkSealedOAuthProjection(t, rollback)
 		checkGitDeliveryProjection(t, loaded)
 		checkGitDeliveryProjection(t, rollback)
 		if (loaded.githubRedaction != nil) != (native.githubRedaction != nil) {
