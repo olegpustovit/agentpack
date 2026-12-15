@@ -75,6 +75,23 @@ type dbLibrary struct {
 	cancel                                                                  func(uintptr, uint8)
 }
 
+// Default dispatch requires the complete typed replication path. An explicit
+// Rust override still permits partial implementations and their SQL fallbacks.
+func (lib *dbLibrary) nativeReplication(mode string) bool {
+	switch mode {
+	case "rust":
+		return true
+	case "":
+		return lib.captureInstall && lib.typedReads && lib.typedApply && lib.completeReplay &&
+			lib.typedEventApply && lib.deferredReplay && lib.batchPersist && lib.pageFinish &&
+			lib.pageTransaction && lib.collectTombstones && lib.typedArchiveJournal && lib.typedFieldWrite &&
+			lib.typedFieldConflict && lib.typedSessionOwner && lib.typedCrewThreadOwner && lib.legacyIncarnation &&
+			lib.archiveReads && lib.crewMemoryDecision && lib.batchTransaction && lib.emptyOriginPage
+	default:
+		return false
+	}
+}
+
 // Supported platforms install their loader at initialization. A validated
 // library stays loaded for the process lifetime, as with libap_pm.
 var loadDBSymbols func(string) (bind func(string, any) bool, unload func())
