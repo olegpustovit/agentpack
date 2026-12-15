@@ -201,6 +201,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, state.ErrCrewThreadOffline):
 		status, code = http.StatusServiceUnavailable, "thread_offline"
+	case errors.Is(err, state.ErrCrewBuildLimit):
+		status, code = http.StatusConflict, "build_limit"
 	case errors.Is(err, state.ErrCrewConflict), errors.Is(err, state.ErrCrewBusy):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, state.ErrCrewInvalid):

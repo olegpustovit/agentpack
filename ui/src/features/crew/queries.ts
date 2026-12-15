@@ -234,6 +234,7 @@ export function isStaleRev(error: unknown): boolean {
 
 export function crewErrorText(error: unknown, fallback = "the request did not complete"): string {
   if (isThreadOffline(error)) return "This thread's machine is offline"
+  if (error instanceof ApiError && error.message === "build_limit") return "this agent's earlier Build is still running. Start again when it ends."
   if (isStaleRev(error)) return "Updated elsewhere — refreshed. Try again."
   return errorText(error, fallback)
 }
