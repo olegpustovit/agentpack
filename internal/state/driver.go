@@ -62,6 +62,10 @@ type dbLibrary struct {
 	fieldConflict                                                           func(*dbFieldConflict) int32
 	typedReads, typedApply, migrationRange, captureInstall, migrationPolicy bool
 	archiveJournal, completeReplay, eventApply, fieldWrite, freshBootstrap  bool
+	typedEventApply, deferredReplay, batchPersist, pageFinish               bool
+	pageTransaction, collectTombstones, typedArchiveJournal                 bool
+	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
+	typedCrewThreadOwner, legacyIncarnation, archiveReads                   bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -132,6 +136,19 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.eventApply = info.caps&1024 != 0
 	lib.fieldWrite = info.minor >= 1 && info.caps&2048 != 0
 	lib.freshBootstrap = info.minor >= 2 && info.caps&4096 != 0
+	lib.typedEventApply = info.minor >= 3 && info.caps&8192 != 0
+	lib.deferredReplay = info.minor >= 4 && info.caps&16384 != 0
+	lib.batchPersist = info.minor >= 5 && info.caps&32768 != 0
+	lib.pageFinish = info.minor >= 6 && info.caps&65536 != 0
+	lib.pageTransaction = lib.pageFinish && info.minor >= 7 && info.caps&131072 != 0
+	lib.collectTombstones = info.minor >= 8 && info.caps&262144 != 0
+	lib.typedArchiveJournal = info.minor >= 9 && info.caps&524288 != 0
+	lib.typedFieldWrite = info.minor >= 10 && info.caps&1048576 != 0
+	lib.typedFieldConflict = info.minor >= 11 && info.caps&2097152 != 0
+	lib.typedSessionOwner = info.minor >= 12 && info.caps&(1<<22) != 0
+	lib.typedCrewThreadOwner = info.minor >= 13 && info.caps&(1<<23) != 0
+	lib.legacyIncarnation = info.minor >= 14 && info.caps&(1<<24) != 0
+	lib.archiveReads = info.minor >= 15 && info.caps&(1<<25) != 0
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -194,6 +211,22 @@ const (
 	dbApplyEvent          = 37
 	dbApplyField          = 38
 	dbBootstrap           = 39
+	dbApplyTypedEvent     = 40
+	dbReadDeferredReplay  = 41
+	dbReconcileReplay     = 42
+	dbApplyPersistBatch   = 43
+	dbApplyFinishPage     = 44
+	dbApplyPageTx         = 45
+	dbCollectTombstones   = 46
+	dbTypedArchiveJournal = 47
+	dbTypedFieldWrite     = 48
+	dbReadFieldConflict   = 49
+	dbReadSessionOwner    = 50
+	dbReadCrewThreadOwner = 51
+	dbReadLegacyStamp     = 52
+	dbReadArchiveClock    = 53
+	dbReadPruneBody       = 54
+	dbReadArchiveGuard    = 55
 )
 
 type dbConnector struct {
@@ -230,7 +263,7 @@ func (c dbConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 type dbConn struct {
 	lib                                *dbLibrary
 	handle                             uintptr
-	immediate, queryOnly               bool
+	immediate, queryOnly, pageTx       bool
 	inTx, aborted, resetQueryOnly, bad bool
 }
 
@@ -254,6 +287,15 @@ func (c *dbConn) PrepareContext(ctx context.Context, query string) (sqldriver.St
 
 func (c *dbConn) typedOp(ctx context.Context) (dbStatementOp, bool) {
 	op, ok := ctx.Value(dbStatementKey{}).(dbStatementOp)
+	if op == dbReadDeferredReplay {
+		return op, c.lib.deferredReplay
+	}
+	if op == dbReadLegacyStamp {
+		return op, c.lib.legacyIncarnation
+	}
+	if op >= dbReadArchiveClock && op <= dbReadArchiveGuard {
+		return op, c.lib.archiveReads
+	}
 	if op >= dbApplyMode {
 		return op, ok && c.lib.typedApply
 	}
@@ -318,6 +360,14 @@ func (c *dbConn) Begin() (sqldriver.Tx, error) {
 }
 
 func (c *dbConn) BeginTx(ctx context.Context, opts sqldriver.TxOptions) (sqldriver.Tx, error) {
+	if c.lib.pageTransaction && ctx.Value(dbPageTransactionKey{}) == true {
+		c.pageTx = true
+		if err := c.callPageTx(ctx, "BEGIN"); err != nil {
+			return nil, errors.Join(err, c.Rollback())
+		}
+		c.inTx = true
+		return c, nil
+	}
 	begin := "BEGIN DEFERRED"
 	switch sql.IsolationLevel(opts.Isolation) {
 	case sql.LevelDefault:
@@ -363,6 +413,19 @@ func (c *dbConn) finish(sql string) error {
 	c.inTx, c.aborted = false, false
 	ctx := context.Background()
 	var err error
+	if c.pageTx {
+		c.pageTx = false
+		if sql == "COMMIT" && c.autocommit() {
+			err = errors.Join(sqlite3.ABORT_ROLLBACK, c.callPageTx(ctx, "ROLLBACK"))
+		} else {
+			err = c.callPageTx(ctx, sql)
+			if err != nil && sql == "COMMIT" {
+				err = errors.Join(err, c.callPageTx(ctx, "ROLLBACK"))
+			}
+		}
+		c.bad = !c.autocommit()
+		return err
+	}
 	if !c.autocommit() {
 		_, err = c.ExecContext(ctx, sql, nil)
 		if err != nil && sql == "COMMIT" && !c.autocommit() {
@@ -382,9 +445,22 @@ func (c *dbConn) finish(sql string) error {
 	return err
 }
 
+func (c *dbConn) callPageTx(ctx context.Context, action string) error {
+	_, err := c.call(ctx, dbApplyPageTx, [][]byte{[]byte(action)}, false)
+	return err
+}
+
 func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
 	if err := c.checkTx(); err != nil {
 		return nil, err
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbTypedArchiveJournal && c.lib.typedArchiveJournal {
+		input, err := dbParameters([][]byte{nil}, args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := c.call(ctx, dbTypedArchiveJournal, input, true)
+		return dbResultFrom(data, err)
 	}
 	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyArchiveJournal && c.lib.archiveJournal {
 		input := [][]byte{[]byte(archiveApplyModeSQL), []byte(query)}
@@ -398,21 +474,26 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		data, err := c.call(ctx, dbApplyArchiveJournal, input, true)
 		return dbResultFrom(data, err)
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay {
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyCompleteReplay && c.lib.completeReplay ||
+		op == dbReconcileReplay && c.lib.deferredReplay || op == dbApplyPersistBatch && c.lib.batchPersist ||
+		op == dbApplyFinishPage && c.lib.pageFinish || op == dbCollectTombstones && c.lib.collectTombstones {
 		input, err := dbParameters([][]byte{nil}, args)
 		if err != nil {
 			return nil, err
 		}
-		_, err = c.call(ctx, dbApplyCompleteReplay, input, false)
+		_, err = c.call(ctx, uint32(op), input, false)
 		return dbResult{}, err
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyEvent && c.lib.eventApply {
-		input := make([][]byte, 0, 3+len(args))
-		input, err := dbParameters(append(input, []byte(eventApplyDecision), []byte(query), []byte(eventApplyClock)), args)
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyTypedEvent && c.lib.typedEventApply || op == dbApplyEvent && c.lib.eventApply {
+		input := [][]byte{[]byte(query)}
+		if op == dbApplyEvent {
+			input = [][]byte{[]byte(eventApplyDecision), []byte(query), []byte(eventApplyClock)}
+		}
+		input, err := dbParameters(input, args)
 		if err != nil {
 			return nil, err
 		}
-		data, err := c.call(ctx, dbApplyEvent, input, true)
+		data, err := c.call(ctx, uint32(op), input, true)
 		if err != nil {
 			return nil, err
 		}
@@ -421,12 +502,27 @@ func (c *dbConn) ExecContext(ctx context.Context, query string, args []sqldriver
 		}
 		return dbResult{changes: int64(data[0])}, nil
 	}
-	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbApplyField && c.lib.fieldWrite {
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbReadFieldConflict && c.lib.typedFieldConflict ||
+		op == dbReadSessionOwner && c.lib.typedSessionOwner || op == dbReadCrewThreadOwner && c.lib.typedCrewThreadOwner {
+		input, err := dbParameters([][]byte{nil}, args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := c.call(ctx, uint32(op), input, true)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != 1 || data[0] > 2 || op == dbReadCrewThreadOwner && data[0] > 1 {
+			return nil, errDBRows
+		}
+		return dbResult{changes: int64(data[0])}, nil
+	}
+	if op, _ := ctx.Value(dbStatementKey{}).(dbStatementOp); op == dbTypedFieldWrite && c.lib.typedFieldWrite || op == dbApplyField && c.lib.fieldWrite {
 		input, err := dbParameters([][]byte{[]byte(query)}, args)
 		if err != nil {
 			return nil, err
 		}
-		data, err := c.call(ctx, dbApplyField, input, true)
+		data, err := c.call(ctx, uint32(op), input, true)
 		if err != nil {
 			return nil, err
 		}

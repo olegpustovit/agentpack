@@ -5,6 +5,7 @@ package gateway
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -23,11 +24,16 @@ import (
 
 func startStagedLoginFixture(t *testing.T, g *Gateway, provider *fakeMCPAuthServer, label string) (string, string) {
 	t.Helper()
+	return startStagedLoginRequest(t, g, map[string]any{"url": provider.URL + "/mcp", "label": label, "modules": []string{"github.com/fixture/module"}})
+}
+
+func startStagedLoginRequest(t *testing.T, g *Gateway, input map[string]any) (string, string) {
+	t.Helper()
 	var started struct {
 		Login        string `json:"login"`
 		AuthorizeURL string `json:"authorize_url"`
 	}
-	localCall(t, g.options.Home, http.MethodPost, "/api/mcp/logins", mcpLoginInput{URL: provider.URL + "/mcp", Label: label, Modules: []string{"github.com/fixture/module"}}, &started)
+	localCall(t, g.options.Home, http.MethodPost, "/api/mcp/logins", input, &started)
 	return started.Login, started.AuthorizeURL
 }
 
@@ -52,17 +58,28 @@ func TestVaultStagedOAuthLoginSealsReplicatesAndRecovers(t *testing.T) {
 	g, _ := stageFenceGateway(t, f, "a")
 	peer, _ := stageFenceGateway(t, f, "b")
 	provider := newFakeMCPAuthServer(t)
-	id, authorizeURL := startStagedLoginFixture(t, g, provider, "staged fixture")
+	const clientID, clientSecret = "fixture-staged-client", "fixture-staged-client-secret"
+	id, authorizeURL := startStagedLoginRequest(t, g, map[string]any{"url": provider.URL + "/mcp", "label": "staged fixture",
+		"modules": []string{"github.com/fixture/module"}, "client_id": clientID, "client_secret": clientSecret, "scopes": []string{"fixture:read", "fixture:write"}})
 	parsed, err := url.Parse(authorizeURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	challenge := parsed.Query().Get("code_challenge")
+	params := parsed.Query()
+	scopes := strings.Fields(params.Get("scope"))
+	slices.Sort(scopes)
+	if params.Get("client_id") != clientID || !slices.Equal(scopes, []string{"fixture:read", "fixture:write"}) || strings.Contains(authorizeURL, clientSecret) {
+		t.Fatal("pre-registered login changed the browser arguments or revealed its client secret")
+	}
+	challenge := params.Get("code_challenge")
 	provider.mu.Lock()
 	provider.onLogin = func(r *http.Request) {
 		actor, grant, err := f.authority.Load().Pending(r.Context())
 		if err != nil || actor != "a" || grant.Subject != id || grant.Kind != vaultfence.OAuthExchange || grant.Phase != vaultfence.Started {
 			t.Errorf("provider reached before durable authorization: %v", err)
+		}
+		if gotID, secret, ok := r.BasicAuth(); !ok || gotID != clientID || secret != clientSecret {
+			t.Error("staged confidential login changed client authentication")
 		}
 		if challenge == "" || oauth2.S256ChallengeFromVerifier(r.Form.Get("code_verifier")) != challenge || r.Form.Get("resource") != provider.URL+"/mcp" {
 			t.Error("provider did not receive the browser's PKCE verifier and resource")
@@ -78,7 +95,7 @@ func TestVaultStagedOAuthLoginSealsReplicatesAndRecovers(t *testing.T) {
 	if err != nil || cellErr != nil || cell.Generation != 1 || cell.Revision != 1 || receipt.Actor != "a" || provider.loginAttempts.Load() != 1 {
 		t.Fatalf("new sealed credential and commit receipt did not survive lost finish: %v %v", err, cellErr)
 	}
-	if strings.Contains(row.State, "at-1") || strings.Contains(row.State, "rt-1") || row.Client != "" {
+	if strings.Contains(row.State, "at-1") || strings.Contains(row.State, "rt-1") || strings.Contains(row.State, clientSecret) || row.Client != "" {
 		t.Fatal("stored row disclosed provider credentials")
 	}
 	site, err := peer.store.SiteID(ctx)
@@ -96,7 +113,7 @@ func TestVaultStagedOAuthLoginSealsReplicatesAndRecovers(t *testing.T) {
 		return change.Table != "mcp_credentials" && change.Table != "mcp_credential_approvals"
 	})
 	for _, change := range changes {
-		if bytes.Contains(change.Value.Data, []byte("rt-1")) || bytes.Contains(change.Value.Data, []byte("at-1")) {
+		if bytes.Contains(change.Value.Data, []byte("rt-1")) || bytes.Contains(change.Value.Data, []byte("at-1")) || bytes.Contains(change.Value.Data, []byte(clientSecret)) {
 			t.Fatal("provider credentials appeared in replication")
 		}
 	}
@@ -113,8 +130,16 @@ func TestVaultStagedOAuthLoginSealsReplicatesAndRecovers(t *testing.T) {
 	// Use the original reader and unconditionally force the original Go codec.
 	key := fenceTestKey
 	_, old, err := openSealedMCP(vaultCodec{codec: native.SecretCodec{}, key: &key}, rows[0])
-	if err != nil || old.State.Token == nil || old.State.Token.RefreshToken != "rt-1" || old.Client.AuthStyle != int(oauth2.AuthStyleInParams) {
+	if err != nil || old.State.Token == nil || old.State.Token.RefreshToken != "rt-1" || old.Client.ClientID != clientID || old.Client.ClientSecret != clientSecret || old.Client.AuthStyle != int(oauth2.AuthStyleInHeader) {
 		t.Fatalf("old reader could not open the staged login or find its actual client auth style: %v", err)
+	}
+	bridgeBody, err := NodeRequest(ctx, peer.options.Home, http.MethodGet, "/api/mcp/credentials/"+row.ID+"/secret")
+	var delivery mcpBridgeSecret
+	if err != nil || json.Unmarshal(bridgeBody, &delivery) != nil || delivery.Generation != cell.Generation || bridgeAuthorization(delivery) != "Bearer at-1" {
+		t.Fatalf("the peer's authorized bridge could not use the replicated OAuth record: %v", err)
+	}
+	if bytes.Contains(bridgeBody, []byte("rt-1")) || bytes.Contains(bridgeBody, []byte(clientSecret)) || provider.refreshes.Load() != 0 {
+		t.Fatal("bridge delivery disclosed another credential or refreshed a usable grant")
 	}
 	if _, _, err := g.store.Credentials().CommittedMCPLogin(ctx, "other@example.test", id); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("receipt was accessible to another account: %v", err)
@@ -177,13 +202,8 @@ func TestVaultStagedOAuthLoginKeepsUnresolvedExchange(t *testing.T) {
 			} else if _, err := g.store.DB.ExecContext(ctx, "CREATE TRIGGER test_mcp_login_abort BEFORE INSERT ON mcp_login_commits BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END"); err != nil {
 				t.Fatal(err)
 			}
-			var started struct {
-				Login        string `json:"login"`
-				AuthorizeURL string `json:"authorize_url"`
-			}
-			localCall(t, g.options.Home, http.MethodPost, "/api/mcp/logins", mcpLoginInput{URL: provider.URL + "/mcp", Label: "fault fixture",
-				ClientID: "fixture-explicit", ClientSecret: "fixture-client-secret", Modules: []string{"github.com/fixture/module"}}, &started)
-			id, authorizeURL := started.Login, started.AuthorizeURL
+			id, authorizeURL := startStagedLoginRequest(t, g, map[string]any{"url": provider.URL + "/mcp", "label": "fault fixture",
+				"client_id": "fixture-explicit", "client_secret": "fixture-client-secret", "modules": []string{"github.com/fixture/module"}})
 			if status := finishStagedLoginFixture(t, g, id, authorizeURL); status["status"] != "failed" {
 				t.Fatalf("failed exchange did not surface: %v", status)
 			}

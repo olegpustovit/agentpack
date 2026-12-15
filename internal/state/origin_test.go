@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/ncruces/go-sqlite3"
 )
 
 func originStores(t *testing.T, names ...string) []*Store {
@@ -202,7 +207,7 @@ func TestArchivePruneCompactsAcknowledgedEventBodies(t *testing.T) {
 		if err := RememberArchiveClocks(ctx, tx, "chat"); err != nil {
 			return err
 		}
-		return PruneArchivedEvents(ctx, tx, "chat")
+		return s.PruneArchivedEvents(ctx, tx, "chat")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -224,5 +229,121 @@ func TestArchivePruneCompactsAcknowledgedEventBodies(t *testing.T) {
 		if err != nil || bodies != 1-i || prunes != 1 || proofs != 1 {
 			t.Fatalf("after %s: %d bodies, %d prunes, %d proofs: %v", peer, bodies, prunes, proofs, err)
 		}
+	}
+}
+
+func TestStandaloneArchivePruneCollectsTombstones(t *testing.T) {
+	s := originStore(t, "archive")
+	ctx := t.Context()
+	executeSQL(t, s, `INSERT INTO sessions(id,node_id) VALUES ('chat','archive');
+		INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,'{"seq":1}')`)
+	if err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
+		if err := RememberArchiveClocks(ctx, tx, "chat"); err != nil {
+			return err
+		}
+		return s.PruneArchivedEvents(ctx, tx, "chat")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var bodies, prunes, proofs, clocks, acks int
+	err := s.Reader.QueryRow(`SELECT count(*) FILTER(WHERE "column"='body'), count(*) FILTER(WHERE op='prune'),
+		(SELECT count(*) FROM archive_event_clocks), (SELECT count(*) FROM event_clock), (SELECT count(*) FROM sync_peer_acks)
+		FROM sync_log WHERE "table"='conversation_events'`).Scan(&bodies, &prunes, &proofs, &clocks, &acks)
+	if err != nil || bodies != 0 || prunes != 1 || proofs != 1 || clocks != 0 || acks != 0 {
+		t.Fatalf("standalone prune: bodies=%d prunes=%d proofs=%d clocks=%d acks=%d: %v", bodies, prunes, proofs, clocks, acks, err)
+	}
+}
+
+func TestTombstoneCollectionRollsBack(t *testing.T) {
+	lib := stateDBLibrary()
+	if (lib == nil || !lib.collectTombstones) && os.Getenv("AGENTPACK_REQUIRE_DB_TOMBSTONE_COLLECTION") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+		t.Fatal("qualification library lacks native tombstone collection")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	ctx := t.Context()
+	s := originStore(t, "author")
+	r := s.Replicator()
+	site, err := s.SiteID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lib != nil && lib.collectTombstones {
+		if _, err := s.DB.ExecContext(withDBOp(ctx, dbCollectTombstones), "", nil, site, 0); err == nil || !strings.Contains(err.Error(), "requires a transaction") {
+			t.Fatalf("tombstone collection outside transaction: %v", err)
+		}
+	}
+	executeSQL(t, s, "INSERT INTO registry_peers(node_id,mesh,removed) VALUES ('first',1,0),('second',1,0),('removed',1,1),('same-origin',1,0)")
+	executeSQL(t, s, "INSERT INTO mesh_nodes(node_id,site_id) VALUES ('same-origin',?)", site)
+	executeSQL(t, s, `INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',1,'{"seq":1}');
+		INSERT INTO archive_edits(id,edit,body) VALUES ('old','{}','obsolete');
+		DELETE FROM conversation_events WHERE session_id='chat';
+		DELETE FROM archive_edits WHERE id='old'`)
+	version, err := r.Position(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Acknowledge(ctx, "first", site, version); err != nil {
+		t.Fatal(err)
+	}
+	type snapshot struct {
+		wire                         string
+		position, second             int64
+		deletedEvents, deletedFields int
+	}
+	read := func() snapshot {
+		t.Helper()
+		wire, pos, err := r.LogPage(ctx, site, 0, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := snapshot{wire: string(wire), position: pos}
+		if err := s.Reader.QueryRow(`SELECT coalesce((SELECT seq FROM sync_peer_acks WHERE peer='second' AND origin=?),0),
+			(SELECT count(*) FROM event_clock WHERE deleted), (SELECT count(*) FROM field_clock WHERE "table"='archive_edits' AND deleted)`, site).
+			Scan(&result.second, &result.deletedEvents, &result.deletedFields); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := read()
+	if before.position != version || before.deletedEvents != 1 || before.deletedFields != 1 || before.second != 0 {
+		t.Fatalf("before final acknowledgement: %+v", before)
+	}
+	executeSQL(t, s, `CREATE TRIGGER reject_collected_clock BEFORE DELETE ON field_clock
+		WHEN OLD."table"='archive_edits' AND OLD.deleted AND EXISTS(SELECT 1 FROM sync_peer_acks WHERE peer='second')
+		AND NOT EXISTS(SELECT 1 FROM event_clock WHERE deleted)
+		AND NOT EXISTS(SELECT 1 FROM sync_log WHERE "table" IN ('conversation_events','archive_edits') AND op IN ('seed','insert','update'))
+		BEGIN SELECT RAISE(ABORT,'collection fault'); END`)
+	if err := r.Acknowledge(ctx, "second", site, version); !errors.Is(err, sqlite3.CONSTRAINT_TRIGGER) {
+		t.Fatalf("expected injected failure after collecting bodies and event clock: %v", err)
+	}
+	if got := read(); got != before {
+		t.Fatalf("collection rollback changed state: got %+v want %+v", got, before)
+	}
+	executeSQL(t, s, "DROP TRIGGER reject_collected_clock")
+	if err := r.Acknowledge(ctx, "second", site, version); err != nil {
+		t.Fatal(err)
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal([]byte(before.wire), &rows); err != nil {
+		t.Fatal(err)
+	}
+	var retained [][]byte
+	var deleted int
+	for _, raw := range rows {
+		var change Change
+		if err := json.Unmarshal(raw, &change); err != nil {
+			t.Fatal(err)
+		}
+		if change.Table == "conversation_events" || change.Table == "archive_edits" {
+			if change.Op != "delete" {
+				continue
+			}
+			deleted++
+		}
+		retained = append(retained, raw)
+	}
+	want := snapshot{wire: "[" + string(bytes.Join(retained, []byte("\n,"))) + "\n]", position: version, second: version}
+	if got := read(); got != want || deleted != 2 {
+		t.Fatalf("retained relay or clocks differ: got %+v, want %+v, deletes=%d", got, want, deleted)
 	}
 }

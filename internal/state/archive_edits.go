@@ -21,6 +21,8 @@ type archiveEdit struct {
 
 var errInvalidEventKey = errors.New("invalid archived event key")
 
+const archiveClockReadSQL = "SELECT clock FROM archive_event_clocks WHERE pk=?"
+
 func eventKey(pk []byte) (string, int64, error) {
 	if len(pk) > 0 && pk[0] == 2 {
 		return legacyEventKey(pk)
@@ -41,7 +43,7 @@ func (r *Replicator) preserveArchiveEdit(ctx context.Context, tx *sql.Tx, c rece
 		return false, false, "invalid archive event key", nil
 	}
 	var encoded string
-	err = tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", c.PK).Scan(&encoded)
+	err = tx.QueryRowContext(withApplyOp(ctx, dbReadArchiveClock), archiveClockReadSQL, c.PK).Scan(&encoded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, "", nil
 	}
@@ -62,7 +64,9 @@ func (r *Replicator) preserveArchiveEdit(ctx context.Context, tx *sql.Tx, c rece
 	if c.Op == "prune" {
 		// The receiver may still have the owner's newer live body. Preserve it
 		// before deleting the live copy, including on the next Main.
-		err = tx.QueryRowContext(ctx, `SELECT e.body,f.hlc,f.node,f.origin FROM conversation_events e
+		// Scan may reuse the destination buffer, so keep the wire origin separate.
+		edit.Site = nil
+		err = tx.QueryRowContext(withApplyOp(ctx, dbReadPruneBody), `SELECT e.body,f.hlc,f.node,f.origin FROM conversation_events e
 		JOIN event_clock f ON f.pk=? AND NOT f.deleted
 		WHERE e.session_id=? AND e.seq=?`, c.PK, id, seq).Scan(&body, &edit.Version, &edit.Node, &edit.Site)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -105,8 +109,12 @@ const archiveEditInsertSQL = `INSERT OR IGNORE INTO archive_edits(id,edit,body)
 func (r *Replicator) recordArchiveEdit(ctx context.Context, tx *sql.Tx, key, metadata, body string) (bool, error) {
 	// The journal entry is local work even when its cause is a replicated mutation.
 	driver, native := r.s.DB.Driver().(dbConnector)
-	if native && driver.lib.archiveJournal && ctx.Value(dbApplyKey{}) == true {
-		result, err := tx.ExecContext(withDBOp(ctx, dbApplyArchiveJournal), archiveEditInsertSQL, key, metadata, body)
+	if native && (driver.lib.typedArchiveJournal || driver.lib.archiveJournal) && ctx.Value(dbApplyKey{}) == true {
+		op, query := dbStatementOp(dbApplyArchiveJournal), archiveEditInsertSQL
+		if driver.lib.typedArchiveJournal {
+			op, query = dbTypedArchiveJournal, ""
+		}
+		result, err := tx.ExecContext(withDBOp(ctx, op), query, key, metadata, body)
 		if err != nil {
 			return false, err
 		}

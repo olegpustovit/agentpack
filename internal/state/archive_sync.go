@@ -65,7 +65,7 @@ func RememberArchiveClocks(ctx context.Context, tx *sql.Tx, id string) error {
 
 // PruneArchivedEvents distinguishes a verified archive copy from an owner's
 // deletion of a coalesced event. Both operations travel in the origin log.
-func PruneArchivedEvents(ctx context.Context, tx *sql.Tx, id string) error {
+func (s *Store) PruneArchivedEvents(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE sync_meta SET prune=1 WHERE id=1"); err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func PruneArchivedEvents(ctx context.Context, tx *sql.Tx, id string) error {
 	if enrolled {
 		return nil
 	}
-	return collectTombstones(ctx, tx, site, seq)
+	return s.collectTombstones(ctx, tx, nil, site, seq)
 }
 
 func applyArchiveEdit(ctx context.Context, tx *sql.Tx, archive *sql.DB, edit archiveEdit, body string) error {

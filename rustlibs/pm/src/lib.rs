@@ -1,21 +1,38 @@
 mod archive;
 mod lock;
+mod marketplace;
 mod normalize;
 mod output;
+mod prepare;
+mod project_lock;
+mod project_manifest;
 mod resolve;
 mod sha256;
 mod staging;
 mod tree;
 
+pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
+#[cfg(any(unix, windows))]
+pub use marketplace::materialize_linked_marketplace;
+pub use marketplace::{materialize_marketplace, MarketplaceError};
+pub use prepare::{
+    prepare_tree, prepare_tree_with_project, PrepareTreeError, PreparedKind, PreparedTree,
+    ProjectMetadata,
+};
+pub use project_lock::{decode_project_lock, ProjectLockDecodeError};
+pub use project_manifest::{decode_project_manifest, ProjectManifestDecodeError};
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
-    OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DIGEST,
-    OP_PM_LOCK_CHECK, OP_PM_MANIFEST_STUBS, OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE,
-    OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES,
-    OP_PM_STAGE_SNAPSHOT,
+    OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
+    OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS,
+    OP_PM_MANIFEST_STUBS, OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
+    OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE,
+    OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
+    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
 };
+pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
 use std::{ffi::c_void, path::Path, ptr, slice};
 
 #[global_allocator]
@@ -23,11 +40,21 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_PROJECT_MANIFEST_STUBS - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_DECODE_PROJECT_MANIFEST - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_PROJECT_MANIFEST_STUBS) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_DECODE_PROJECT_MANIFEST) - 1)
+    & !(if cfg!(windows) {
+        0
+    } else {
+        1 << (OP_PM_MATERIALIZE_WINDOWS_LINKS - 1)
+    })
+    & !(if cfg!(unix) {
+        0
+    } else {
+        1 << (OP_PM_MATERIALIZE_LINKED_MARKETPLACE - 1)
+    })
     & !(if cfg!(target_os = "linux") {
         0
     } else {
@@ -41,6 +68,8 @@ const PM_CAPS: u64 = (((1 << OP_PM_PROJECT_MANIFEST_STUBS) - 1)
 
 // Op 3 takes the expected digest in in[1] and returns this status on mismatch.
 pub const ERR_CACHE_MISMATCH: i32 = 3;
+pub const ERR_PACKAGE_LAYOUT: i32 = 4;
+pub const ERR_NEEDS_PROJECT_MANIFEST: i32 = 5;
 
 /// # Safety
 /// out must be null or writable for one AbiInfo.
@@ -91,13 +120,24 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_RESOLVE_WAVE
         | OP_PM_STAGE_SNAPSHOT
         | OP_PM_MANIFEST_STUBS
+        | OP_PM_LOCK_PINS
+        | OP_PM_DECODE_PROJECT_LOCK
         | OP_PM_RESOLVE_CANDIDATE => (1, 1),
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
-        OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS => (3, 1),
-        OP_PM_RESOLVE_EDGE
+        OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS | OP_PM_MATERIALIZE_MARKETPLACE => {
+            (3, 1)
+        }
+        OP_PM_MATERIALIZE_LINKED_MARKETPLACE if cfg!(unix) => (3, 1),
+        OP_PM_MATERIALIZE_WINDOWS_LINKS if cfg!(windows) => (3, 1),
+        OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
+        OP_PM_DECODE_PROJECT_MANIFEST
+        | OP_PM_RESOLVE_EDGE
         | OP_PM_ARCHIVE_ENTRY
         | OP_PM_STAGE_CLASSIFY
+        | OP_PM_STAGE_OVERLAY
+        | OP_PM_PREPARE_TREE
+        | OP_PM_PREPARE_PROJECT_TREE
         | OP_PM_ARCHIVE_PACKAGE_ROOT => (2, 1),
         _ => return ERR_UNSUPPORTED,
     };
@@ -126,6 +166,40 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_OK
         } else {
             ERR_FAILED
+        };
+    }
+    if op == OP_PM_DECODE_PROJECT_MANIFEST {
+        let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let Ok(directory_name) = std::str::from_utf8(directory_name) else {
+            return ERR_UNSUPPORTED;
+        };
+        let (status, data) = match decode_project_manifest(first, directory_name) {
+            Ok(manifest) => (ERR_OK, manifest),
+            Err(ProjectManifestDecodeError::Unsupported) => return ERR_UNSUPPORTED,
+            Err(error) => (ERR_FAILED, error.json().into_bytes()),
+        };
+        unsafe { write_output(out, data.into_boxed_slice()) };
+        return status;
+    }
+    if op == OP_PM_DECODE_PROJECT_LOCK {
+        let (status, data) = match decode_project_lock(first) {
+            Ok(lock) => (ERR_OK, lock),
+            Err(ProjectLockDecodeError::UnsupportedSyntax) => return ERR_UNSUPPORTED,
+            Err(error) => (ERR_FAILED, error.json().into_bytes()),
+        };
+        unsafe { write_output(out, data.into_boxed_slice()) };
+        return status;
+    }
+    if op == OP_PM_LOCK_PINS {
+        return match lock::pins_wire(first) {
+            Ok(Some(result)) => {
+                unsafe { write_output(out, result.into_boxed_slice()) };
+                ERR_OK
+            }
+            Ok(None) => ERR_UNSUPPORTED,
+            Err(()) => ERR_FAILED,
         };
     }
     if matches!(op, OP_PM_MANIFEST_STUBS | OP_PM_PROJECT_MANIFEST_STUBS) {
@@ -240,19 +314,99 @@ pub unsafe extern "C" fn ap_pm_call(
         unsafe { write_output(out, classes.into_boxed_slice()) };
         return ERR_OK;
     }
-    if first.is_empty() || first.contains(&0) {
-        return ERR_FAILED;
+    if op == OP_PM_STAGE_OVERLAY {
+        let Some(disabled) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let Some(decisions) = staging::overlay_wire(first, disabled) else {
+            return ERR_FAILED;
+        };
+        unsafe { write_output(out, decisions.into_boxed_slice()) };
+        return ERR_OK;
     }
-    #[cfg(unix)]
-    let path = {
-        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-        Path::new(OsStr::from_bytes(first))
+    let Some(path) = path_bytes(first) else {
+        return ERR_FAILED;
     };
-    #[cfg(not(unix))]
-    let path = match std::str::from_utf8(first) {
-        Ok(path) => Path::new(path),
-        Err(_) => return ERR_FAILED,
-    };
+    if matches!(
+        op,
+        OP_PM_MATERIALIZE_MARKETPLACE
+            | OP_PM_MATERIALIZE_LINKED_MARKETPLACE
+            | OP_PM_MATERIALIZE_WINDOWS_LINKS
+    ) {
+        let Some(destination) = (unsafe { bytes(&input[1]) }).and_then(path_bytes) else {
+            return ERR_FAILED;
+        };
+        let Some(sources) = (unsafe { bytes(&input[2]) }) else {
+            return ERR_FAILED;
+        };
+        let Some(sources) = sources
+            .split(|&byte| byte == 0)
+            .map(path_bytes)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return ERR_UNSUPPORTED;
+        };
+        let materialize = materialize_marketplace;
+        #[cfg(any(unix, windows))]
+        let materialize = if op != OP_PM_MATERIALIZE_MARKETPLACE {
+            materialize_linked_marketplace
+        } else {
+            materialize
+        };
+        return match materialize(path, destination, &sources) {
+            Ok(()) => ERR_OK,
+            Err(MarketplaceError::Unsupported) => ERR_UNSUPPORTED,
+            Err(MarketplaceError::Io(error)) => {
+                unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                ERR_FAILED
+            }
+        };
+    }
+    if matches!(op, OP_PM_PREPARE_TREE | OP_PM_PREPARE_PROJECT_TREE) {
+        let Some(expected) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let mut project = None;
+        if nin == 5 {
+            let mut fields = [""; 3];
+            for (field, buffer) in fields.iter_mut().zip(&input[2..]) {
+                let Some(raw) = (unsafe { bytes(buffer) }) else {
+                    return ERR_FAILED;
+                };
+                let Ok(value) = std::str::from_utf8(raw) else {
+                    return ERR_UNSUPPORTED;
+                };
+                *field = value;
+            }
+            let [name, version, description] = fields;
+            project = Some(ProjectMetadata {
+                name,
+                version,
+                description,
+            });
+        }
+        let prepared = if op == OP_PM_PREPARE_TREE {
+            prepare_tree(path, expected)
+        } else {
+            prepare_tree_with_project(path, expected, project)
+        };
+        let (tree, status) = match prepared {
+            Ok(tree) => (tree, ERR_OK),
+            Err(PrepareTreeError::Mismatch(tree)) => (tree, ERR_CACHE_MISMATCH),
+            Err(PrepareTreeError::InvalidLayout) => return ERR_PACKAGE_LAYOUT,
+            Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
+            Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
+            Err(PrepareTreeError::Io(error)) => {
+                unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                return ERR_FAILED;
+            }
+        };
+        let mut output = [0; 1 + size_of::<Digest>()];
+        output[0] = tree.kind as u8;
+        output[1..].copy_from_slice(&tree.digest);
+        unsafe { write_fixed_output(out, output) };
+        return status;
+    }
     if op == OP_PM_STAGE_SNAPSHOT {
         #[cfg(target_os = "linux")]
         if let Ok(snapshot) = tree::stage_snapshot(path) {
@@ -304,6 +458,19 @@ unsafe fn write_output(out: *mut ApBuf, bytes: Box<[u8]>) {
     let len = bytes.len();
     let ptr = Box::into_raw(bytes).cast();
     unsafe { out.write(ApBuf { ptr, len }) };
+}
+
+fn path_bytes(bytes: &[u8]) -> Option<&Path> {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        Some(Path::new(OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    std::str::from_utf8(bytes).ok().map(Path::new)
 }
 
 unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {

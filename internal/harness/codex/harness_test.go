@@ -176,7 +176,7 @@ func TestLogoutRemovesNativeAndSharedAuth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staged, "config.toml"), []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAuthLaunch(staged, []string{"-c", "model=example", "logout"}); err != nil {
+	if err := finishAuthLaunch(staged, []string{"-c", "model=example", "logout"}, nativePlan); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{native, shared} {
@@ -216,7 +216,7 @@ func TestFailedLoginRestoresStagedLinkWithoutDeletingDurableAuth(t *testing.T) {
 	if err := os.Remove(filepath.Join(staged, "auth.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAuthLaunch(staged, []string{"login", "--device-auth"}); err != nil {
+	if err := finishAuthLaunch(staged, []string{"login", "--device-auth"}, nativePlan); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyAuth(staged); err != nil {
@@ -253,7 +253,7 @@ func TestInteractiveLogoutRemovesDurableAuth(t *testing.T) {
 			if err := os.Remove(filepath.Join(staged, "auth.json")); err != nil {
 				t.Fatal(err)
 			}
-			if err := finishAuthLaunch(staged, arguments); err != nil {
+			if err := finishAuthLaunch(staged, arguments, nativePlan); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := os.Stat(credential); !os.IsNotExist(err) {
@@ -380,14 +380,14 @@ func TestOnlyTopLevelAccountLoginUsesIsolatedHome(t *testing.T) {
 		{[]string{"mcp", "login", "manual", "--no-browser"}, false, false},
 		{[]string{"mcp", "logout", "manual"}, false, false},
 		{[]string{"-c", "model=example", "logout"}, false, true},
-		{[]string{"--", "login"}, false, false},
+		{[]string{"--", "login"}, false, true},
 	}
 	for _, test := range cases {
 		if actual := isCodexLogin(test.arguments); actual != test.login {
 			t.Errorf("isCodexLogin(%q) = %t, want %t", test.arguments, actual, test.login)
 		}
-		if actual := isCodexLogout(test.arguments); actual != test.logout {
-			t.Errorf("isCodexLogout(%q) = %t, want %t", test.arguments, actual, test.logout)
+		if actual := missingAuthMeansLogout(test.arguments, nativePlan); actual != test.logout {
+			t.Errorf("missingAuthMeansLogout(%q) = %t, want %t", test.arguments, actual, test.logout)
 		}
 	}
 }
@@ -416,7 +416,7 @@ func TestInteractiveReloginPersistsBeforeNextSync(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staged, "auth.json"), []byte(`{"OPENAI_API_KEY":"new"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAuthLaunch(staged, nil); err != nil {
+	if err := finishAuthLaunch(staged, nil, nativePlan); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyAuth(staged); err != nil {

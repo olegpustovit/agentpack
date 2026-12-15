@@ -1,0 +1,36 @@
+package integration
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
+)
+
+func TestInstalledReleaseNativePin(t *testing.T) {
+	name, path := os.Getenv("AGENTPACK_TEST_INSTALLED_LIBRARY"), os.Getenv("AGENTPACK_TEST_INSTALLED_LIBRARY_PATH")
+	if name == "" || path == "" {
+		t.Skip("set the installed library name and verified path")
+	}
+	if !native.FindInstalledLibrary(name, 1, func(candidate string) bool {
+		return filepath.Clean(candidate) == filepath.Clean(path)
+	}) {
+		t.Fatalf("Go loader did not discover %s at the active release pin %s", name, path)
+	}
+	if agent, ok := strings.CutPrefix(name, "harness_"); ok {
+		suffix := strings.ToUpper(agent)
+		t.Setenv("AGENTPACK_LIB_HARNESS_"+suffix, "")
+		t.Setenv("AGENTPACK_IMPL_HARNESS_"+suffix, "")
+		plan := harness.NativePlanFor(harness.Target(agent))
+		if result := plan(1); len(result) == 0 {
+			t.Fatal("installed harness did not dispatch op 1")
+		}
+		t.Setenv("AGENTPACK_IMPL_HARNESS_"+suffix, "go")
+		if result := plan(1); result != nil {
+			t.Fatal("forced Go still dispatched to the installed harness")
+		}
+	}
+}

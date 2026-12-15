@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -143,25 +144,35 @@ func materializeSinglePluginMarketplace(root string) (bool, error) {
 			_ = os.RemoveAll(normalized)
 		}
 	}()
-	opened, err := os.OpenRoot(canonicalRoot)
+	relatives := make([]string, len(sources))
+	for i, source := range sources {
+		relative, err := filepath.Rel(canonicalRoot, source.path)
+		if err != nil {
+			return false, err
+		}
+		relatives[i] = filepath.ToSlash(relative)
+	}
+	handled, err := native.MaterializeMarketplace(canonicalRoot, normalized, relatives)
 	if err != nil {
 		return false, err
 	}
-	copyErr := func() error {
-		for _, source := range sources {
-			relative, err := filepath.Rel(canonicalRoot, source.path)
-			if err != nil {
-				return err
-			}
-			if err := copyInside(opened, filepath.ToSlash(relative), normalized, nil); err != nil {
-				return err
-			}
+	if !handled {
+		opened, err := os.OpenRoot(canonicalRoot)
+		if err != nil {
+			return false, err
 		}
-		return nil
-	}()
-	// An open root prevents renaming the directory on Windows.
-	if err := errors.Join(copyErr, opened.Close()); err != nil {
-		return false, err
+		copyErr := func() error {
+			for _, relative := range relatives {
+				if err := copyInside(opened, relative, normalized, nil); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+		// An open root prevents renaming the directory on Windows.
+		if err := errors.Join(copyErr, opened.Close()); err != nil {
+			return false, err
+		}
 	}
 	if !hasAnyRelativeFile(normalized, pluginManifestPaths) {
 		return false, fmt.Errorf("marketplace at %s did not resolve to a plugin manifest", root)

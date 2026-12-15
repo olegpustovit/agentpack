@@ -23,11 +23,6 @@ type mcpSealedCell struct {
 	Names      []string  `json:"names,omitempty"`
 }
 
-type mcpSealedPayload struct {
-	Client mcpOAuthClient     `json:"client"`
-	State  mcpCredentialState `json:"state"`
-}
-
 func mcpSealRecord(row state.MCPCredential) native.SecretRecord {
 	return native.SecretRecord{Table: "mcp_credentials", Account: row.Account, Row: row.ID}
 }
@@ -40,24 +35,26 @@ func readMCPSealedCell(row state.MCPCredential) (mcpSealedCell, error) {
 	return cell, nil
 }
 
-func openSealedMCP(codec vaultCodec, row state.MCPCredential) (mcpSealedCell, mcpSealedPayload, error) {
-	var payload mcpSealedPayload
+func openSealedMCP(codec vaultCodec, row state.MCPCredential) (mcpSealedCell, native.MCPRecord, error) {
 	cell, err := readMCPSealedCell(row)
 	if err != nil {
-		return cell, payload, err
+		return cell, native.MCPRecord{}, err
 	}
-	if err := codec.open(mcpSealRecord(row), cell.vaultEnvelope, &payload); err != nil {
-		return cell, mcpSealedPayload{}, fmt.Errorf("open sealed MCP credential: %w", err)
+	record := mcpSealRecord(row)
+	record.Revision = cell.Revision
+	payload, err := codec.codec.OpenMCPRecord(record, codec.key, cell.Payload)
+	if err != nil {
+		return cell, native.MCPRecord{}, fmt.Errorf("open sealed MCP credential: %w", err)
 	}
 	if payload.State.Generation != cell.Generation {
-		return cell, mcpSealedPayload{}, errors.New("invalid sealed MCP credential generation")
+		return cell, native.MCPRecord{}, errors.New("invalid sealed MCP credential generation")
 	}
 	return cell, payload, nil
 }
 
 func sealMCP(codec vaultCodec, previous, next state.MCPCredential) (string, error) {
 	var cell mcpSealedCell
-	var payload mcpSealedPayload
+	var payload native.MCPRecord
 	var oldGeneration int64
 	if previous.Sealed {
 		old, opened, err := openSealedMCP(codec, previous)
@@ -69,7 +66,7 @@ func sealMCP(codec vaultCodec, previous, next state.MCPCredential) (string, erro
 		payload.Client = opened.Client
 	}
 	if next.Client != "" {
-		payload.Client = mcpOAuthClient{}
+		payload.Client = native.MCPOAuthClient{}
 		if json.Unmarshal([]byte(next.Client), &payload.Client) != nil {
 			return "", errors.New("invalid MCP client for sealing")
 		}
@@ -85,8 +82,13 @@ func sealMCP(codec vaultCodec, previous, next state.MCPCredential) (string, erro
 	}
 	info := (mcpCredential{Client: payload.Client, State: payload.State}).info()
 	cell.Generation, cell.Status, cell.Issuer, cell.ExpiresAt, cell.Names = payload.State.Generation, info.Status, info.Issuer, info.ExpiresAt, info.Names
-	envelope, err := codec.seal(mcpSealRecord(next), cell.Revision, payload)
-	cell.vaultEnvelope = envelope
+	if cell.Revision == math.MaxUint64 {
+		return "", errors.New("sealed credential revision exhausted")
+	}
+	record := mcpSealRecord(next)
+	record.Revision = cell.Revision + 1
+	body, err := codec.codec.SealMCPRecord(record, codec.key, payload)
+	cell.vaultEnvelope = vaultEnvelope{Format: vaultSealFormat, Revision: record.Revision, Payload: body}
 	if err != nil {
 		return "", err
 	}
@@ -136,8 +138,8 @@ func sealedOAuthRefreshSnapshot(codec vaultCodec, row state.MCPCredential, cell 
 
 func mcpRefreshMetadata(row state.MCPCredential, snapshot native.OAuthRefreshSnapshot) mcpCredential {
 	metadata := mcpCredentialFromRow(row)
-	metadata.State = mcpCredentialState{Generation: snapshot.Generation, Renewer: snapshot.Renewer, Status: snapshot.Status,
-		Token: &mcpToken{IssuedAt: snapshot.IssuedAt, Expiry: snapshot.Expiry}}
+	metadata.State = native.MCPCredentialState{Generation: snapshot.Generation, Renewer: snapshot.Renewer, Status: snapshot.Status,
+		Token: &native.MCPToken{IssuedAt: snapshot.IssuedAt, Expiry: snapshot.Expiry}}
 	return metadata
 }
 
@@ -159,6 +161,32 @@ func (g *Gateway) mcpRenewalSnapshot(row state.MCPCredential) (mcpCredential, na
 		return err
 	})
 	return metadata, snapshot, err
+}
+
+// loadCodeMCPCredential checks readability for discovery and ACL decisions.
+// Credential values are only projected by the authorized bridge dispatch.
+func (g *Gateway) loadCodeMCPCredential(ctx context.Context, id string) (mcpCredential, error) {
+	row, err := g.loadMCPRow(ctx, id)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	metadata := mcpCredentialFromRow(row)
+	if !row.Sealed {
+		metadata.State.Status, err = native.LegacyMCPStatus(row.Client, row.State)
+		return metadata, err
+	}
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	err = g.withVaultReader(func(codec vaultCodec) error {
+		record := mcpSealRecord(row)
+		record.Revision = cell.Revision
+		var err error
+		metadata.State.Status, err = codec.codec.SealedMCPStatus(record, codec.key, cell.Payload, cell.Generation)
+		return err
+	})
+	return metadata, err
 }
 
 func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredential, error) {
@@ -192,9 +220,9 @@ func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredentia
 		return mcpCredential{}, err
 	}
 	credential := mcpCredentialFromRow(row)
-	credential.State = mcpCredentialState{Generation: view.Generation, Status: view.Status, Renewer: view.Renewer, Headers: view.Headers, Env: view.Env}
+	credential.State = native.MCPCredentialState{Generation: view.Generation, Status: view.Status, Renewer: view.Renewer, Headers: view.Headers, Env: view.Env}
 	if token := view.Token; token != nil {
-		credential.State.Token = &mcpToken{AccessToken: token.Access, TokenType: token.Type, IssuedAt: token.IssuedAt, Expiry: token.Expiry}
+		credential.State.Token = &native.MCPToken{IssuedAt: token.IssuedAt, Expiry: token.Expiry}
 	}
 	return credential, nil
 }

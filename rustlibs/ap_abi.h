@@ -21,8 +21,9 @@ typedef struct {
    PM outputs are valid after close and can be freed on another thread.
    Each output must be returned exactly once through ap_pm_free.
    PM caps bit n-1 advertises op n. Ops 1–3 are also implicit for legacy
-   PM libraries with abi_minor 0 and caps 0. Ops 4–15 introduced minor
-   revisions 1–12 respectively. Op 10 is advertised only on Linux.
+   PM libraries with abi_minor 0 and caps 0. Ops 4–22 introduced minor
+   revisions 1–19 respectively. Op 10 is advertised only on Linux, op 21
+   only on Unix, and op 22 only on Windows.
    pm ops: 1 digest (in[0] directory path, out[0] digest bytes),
            2 lock_check (in[0] pack.lock bytes),
            3 cache_verify (in[0] directory, in[1] expected digest; 3 mismatch),
@@ -58,8 +59,74 @@ typedef struct {
            15 project_manifest_stubs (in[0] resolved project name, in[1] resolved version,
               in[2] description, all UTF-8 bytes. Out[0] has the same two-part framing as
               op 14. The Cursor display name is the project name. Returns 1 for invalid
-              UTF-8 or an empty name or version).
-   PM capability bit 32 advertises Windows executable streams in ops 1 and 3.
+              UTF-8 or an empty name or version),
+           16 stage_overlay (in[0] zero or more records: kind byte p for plugin,
+              s for skill, o for other, then five NUL-terminated fields: cache key,
+              owner, repo, commit, path. in[1] NUL-terminated disabled cache keys.
+              Out[0] one flag byte per record in input order: 1 disabled by exact key,
+              2 shadowed, 4 disabled only by the legacy first 16 bytes of the key.
+              Disabled plugins still shadow skills in their locked repository tree),
+           17 lock_pins (in[0] mode byte: 0 effective records, 1 decoded project records.
+              Then zero or more records: an ASCII hash presence byte (0 or 1) and nine
+              NUL-terminated fields: module, kind, URL, owner, repo, path, commit,
+              cache_key, content_hash. An absent hash has an empty field. Mode 1
+              validates hashes and treats v1 as absent before checking pins.
+              Out[0] tag byte followed by a little-endian uint64: 0 accepted with
+              legacy-hash count, or rejection with zero-based package index:
+              1 missing GitHub pins, 2 inconsistent pin (append 64 expected cache-key
+              bytes), 3 malformed content_hash, 4 unsupported package kind. Status 1
+              means the identity needs host canonicalization. Status 2 means malformed wire),
+           18 prepare_tree (in[0] caller-owned, exclusively held temporary package directory,
+              in[1] expected digest or empty. Normalizes applicable vendor stubs and legacy
+              MCP configuration, checks package layout, and hashes the prepared tree.
+              Status 0 returns kind byte (1 skill, 2 plugin) then sha256-tree-v2 digest bytes.
+              Status 3 returns the same output with the actual digest on mismatch.
+              Status 4 means invalid package layout. Status 1 leaves the directory untouched
+              and defers unsupported layouts or parsing to the caller. Status 2 may return
+              a UTF-8 I/O diagnostic and leave partial writes in the temporary directory.
+              Only status 0 authorizes the caller to consider cache promotion),
+           19 prepare_project_tree (same path, digest, output and statuses as op 18.
+              With two inputs, status 5 means the tree is untouched and the caller
+              must validate agentpack.toml, including all fields and host defaults.
+              Retry the same exclusive tree with three additional UTF-8 input buffers:
+              effective project name, version and description. The caller supplies
+              only metadata validated from this tree. Vendor manifests take precedence),
+           20 materialize_marketplace (in[0] exclusive immutable catalog directory;
+              in[1] exclusive empty destination directory outside it; in[2] NUL-separated
+              validated relative provider directories in overlay order, no trailing NUL.
+              Status 0 means the merged tree is ready for package preparation. Status 1
+              defers unsupported layouts, including links, leaving the destination empty.
+              Status 2 may return a UTF-8 diagnostic and leave partial destination files.
+              The caller owns cleanup and promotion. Source bytes are never changed),
+           21 materialize_linked_marketplace (same inputs and outputs as op 20.
+              Follows relative POSIX links within the catalog, skipping dangling
+              links and directory cycles. Defers paths crossing the catalog root,
+              other unsupported links, and over-budget walks before copying),
+           22 materialize_windows_links (same inputs and outputs as op 20.
+              Follows relative Windows file and directory symlinks with ordinary
+              path components. Defers junctions, absolute and volume-relative
+              targets, unsupported lexical paths, and other reparse points before copying),
+           23 decode_project_lock (in[0] raw UTF-8 project pack.lock. Status 0 returns
+              a camelCase JSON lock record with effective version, project metadata,
+              disabled plugins, packages, MCP servers and any nested npm trees. Omitted
+              TOML values are omitted from JSON. V1 content hashes are omitted and
+              counted in legacyContentHashes. Status 1 defers syntax needing the full
+              TOML decoder. Status 2 may return a JSON error record with an error key
+              versionConflict, unsupportedVersion, invalidKind, or malformedHash, and
+              associated value, zero-based package index, and module as applicable.
+              The caller checks decoded package pins before cache access),
+           24 decode_project_manifest (in[0] raw UTF-8 agentpack.toml; in[1] UTF-8
+              project-directory basename used as a fallback display name. Status 0
+              returns a JSON manifest with effective name, version and description,
+              nameDeclared, dependencies (each with a short or table field), modes,
+              and optional MCP settings. Pass the effective metadata to op 19 after
+              it requests project validation. Status 1 leaves other TOML forms and
+              app/environment declarations to the host parser. Status 2 may return
+              a JSON invalidModeBase error with the mode and its rejected value).
+   Manifest decode output is caller-owned sensitive configuration. It may include
+   MCP env, header and OAuth values and must stay out of logs.
+   PM capability bit 32 advertises Windows executable streams for tree digest,
+   verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.
    DB ABI 1.1 capability bit 11 advertises op 38. Inside a writer transaction
@@ -73,6 +140,105 @@ typedef struct {
    The operation owns the transaction and initializes an empty main database.
    A current schema version is a no-op. Errors use the usual SQLite status
    prefix and leave existing state intact.
+   DB ABI 1.3 capability bit 13 advertises op 40. In a writer transaction,
+   pass put, delete, or prune, then typed event key, HLC, node, origin,
+   ingestion version, session ID, and sequence. Put ends with a typed body.
+   The data output is byte 1 if accepted or 0 if its clock lost. The second
+   output is the usual error frame. The caller verifies archive proofs and
+   rolls back the transaction on error. Op 37 remains available.
+   DB ABI 1.4 capability bit 14 advertises ops 41 and 42 in a writer transaction.
+   Op 41 prepares the deferred queue in arrival order with one empty input.
+   Its columns are deferred ID, origin, sequence, session JSON, change JSON,
+   and ingestion batch ID. Bind and step through the prepared-statement ABI.
+   Op 42 takes an empty buffer, typed ingestion batch ID, origin, sequence,
+   rejection count, then the rejection reasons and retained relay rows in
+   source order. Each row has table, key, column, value, HLC, node, owner,
+   owner HLC, and operation. It replaces that batch's relay rows and records
+   its quarantine entries. It returns one error output. Roll back the page
+   on error. Op 36 completes the replay and records visibility.
+   DB ABI 1.5 capability bit 15 advertises op 43 in the page transaction.
+   Pass an empty buffer, typed reserved batch ID, 16-byte origin blob,
+   sequence, session JSON, change JSON, and relay rows in source order
+   with the same nine fields as op 42. For an immediately applied batch,
+   pass two typed NULLs in place of the deferred JSON. A batch with no
+   accepted rows still advances the origin position. The operation retains
+   the deferred payload if present, writes the relay rows, and advances the
+   position monotonically. It returns one error output. Roll back the page
+   on error.
+   DB ABI 1.6 capability bit 16 advertises op 44 in the page transaction.
+   Pass an empty buffer, typed cursor mode (0 source cursor, 1 origin
+   position), a 16-byte source blob, the next sequence, then zero or more
+   typed rejection version and reason pairs. Mode 0 accepts typed NULL as
+   the source for an untracked apply and skips quarantine and cursor writes.
+   The operation records quarantine, updates the cursor monotonically, and
+   clears apply mode in that order. It returns one error output. Roll back
+   the page on error.
+   DB ABI 1.7 capability bit 17 advertises op 45. On one writable handle,
+   pass one input (BEGIN, COMMIT or ROLLBACK) and one error output. BEGIN
+   acquires the immediate transaction and pauses capture. Op 44 must succeed
+   before COMMIT. On any failure, including a failed BEGIN or COMMIT, call
+   ROLLBACK on the same handle. It is safe after an automatic rollback and
+   leaves transactions started outside op 45 alone. While using op 45,
+   use its actions exclusively for the outer transaction.
+   DB ABI 1.8 capability bit 18 advertises op 46 in a writer transaction.
+   Pass an empty buffer, typed peer ID (or NULL for collection without an
+   acknowledgement), origin blob, and sequence. The operation monotonically
+   advances the acknowledgement when provided and collects acknowledged
+   tombstone clocks and obsolete archive bodies. Immutable delete log entries
+   are retained. It returns one error output. Roll back on any error.
+   DB ABI 1.9 capability bit 19 advertises op 47 in a writer transaction
+   with apply mode already set. Pass an empty buffer followed by the typed
+   text journal ID, edit JSON, and body. It enables capture for the local
+   insert, skips existing or acknowledged edits, then restores apply mode.
+   The outputs are the op 3 result (row ID and change count) and error frame.
+   Roll back the transaction on any error. Op 35 remains available.
+   DB ABI 1.10 capability bit 20 advertises op 48 in a replication writer
+   transaction with capture paused. The caller authorizes the change and
+   decides that its clock won. Pass put or delete, then typed table, wire
+   key blob, column, HLC,
+   node, origin blob, ingestion batch ID, credential revision, and decoded
+   primary key values in schema order. Put appends the value for a concrete
+   column. Use -row for a row marker and -1 for a delete. The operation reads
+   keys and defaults from the captured main table. Data and error outputs
+   follow op 38. Roll back on any error. Op 38 remains available.
+   DB ABI 1.11 capability bit 21 advertises op 49 in the replication writer
+   transaction. Pass an empty buffer, then typed table, wire key blob, column,
+   incoming HLC, node, ingestion batch ID, credential revision, effective HLC
+   and effective node. The effective stamp gates the row tombstone. The
+   incoming stamp and revision rank the field. Read live clocks and any
+   retained immutable delete on this transaction. Return one byte (0 blocked
+   by tombstone, 1 loses, 2 wins) and the standard error frame. The caller
+   applies authorization and domain policy and rolls back on error.
+   DB ABI 1.12 capability bit 22 advertises op 50 in the replication writer
+   transaction. Pass an empty buffer, typed session ID (text or integer),
+   claimed owner text, observed owner HLC, change HLC, and session-insert
+   flag (0 or 1). The operation reads the current owner and generation and
+   verifies historical ownership against the relay log when required.
+   Return one byte (0 reject, 1 allow, 2 await handoff) and the standard
+   error frame. The caller validates the wire and rolls back on error.
+   DB ABI 1.13 capability bit 23 advertises op 51 in the replication writer
+   transaction. Pass an empty buffer, typed Crew thread ID (text or integer),
+   original wire key blob, claiming node text, 16-byte origin blob, change
+   operation text, and owner HLC. It allows a first claim, the recorded
+   owner, the originating site's binding, or a competing legacy adoption
+   with historical proof. Return one byte (0 reject, 1 allow) and the
+   standard error frame. The caller validates the wire and rolls back on error.
+   DB ABI 1.14 capability bit 24 advertises op 52 in the replication writer
+   transaction. Prepare it with one empty buffer, then bind the wire key
+   blob, decoded email key, and incoming legacy incarnation using op 5.
+   Step with op 6. The result is the creation HLC and node for the matching
+   unassigned account, or no rows. The caller uses the creation stamp for
+   the tombstone check and field clock while retaining the original wire
+   stamp for ranking and relay. Finalize the prepared statement as usual.
+   DB ABI 1.15 capability bit 25 advertises archive reads in the replication
+   writer transaction. Prepare ops 53–55 with an empty buffer, then bind
+   with op 5 and step with op 6. Op 53 accepts the wire key blob and returns
+   its stored archive clock text, if present. Op 54 takes the wire key,
+   decoded session ID and sequence, and returns the live body, HLC, node and
+   origin for a live event with a clock. Op 55 takes a decoded session ID
+   and returns whether a locally owned, unfinished turn blocks archiving.
+   The caller validates archive proof JSON and preserves newer live edits
+   before pruning. Finalize the prepared statements as usual.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

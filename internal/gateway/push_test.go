@@ -103,6 +103,9 @@ func (p *pushService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusForbidden
 	}
 	w.WriteHeader(status)
+	if status == http.StatusServiceUnavailable {
+		_, _ = io.WriteString(w, r.Header.Get("Authorization"))
+	}
 }
 
 func vapidSubjectValid(authorization string) bool {
@@ -120,6 +123,12 @@ func vapidSubjectValid(authorization string) bool {
 	}
 	contact, err := url.Parse(jwt.Sub)
 	return err == nil && (contact.Scheme == "https" && contact.Host != "" && !strings.HasPrefix(contact.Hostname(), "127.") || contact.Scheme == "mailto" && strings.Contains(contact.Opaque, "@"))
+}
+
+func (p *pushService) setStatus(status int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.status = status
 }
 
 func (p *pushService) take() ([][]byte, []*http.Request) {
@@ -152,6 +161,14 @@ func TestPushSubscriptionsAndTransitions(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w.Code
 	}
+	keyRequest := httptest.NewRequest(http.MethodGet, origin.String()+"/api/push/key", nil)
+	keyRequest.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+	keyResponse := httptest.NewRecorder()
+	handler.ServeHTTP(keyResponse, keyRequest)
+	var keyWire map[string]string
+	if err := json.Unmarshal(keyResponse.Body.Bytes(), &keyWire); err != nil || keyResponse.Code != http.StatusOK || len(keyWire) != 1 || keyWire["public_key"] == "" {
+		t.Fatalf("unexpected public key response: %d %v", keyResponse.Code, err)
+	}
 	owner, member := newPushDevice(t), newPushDevice(t)
 	if code := call("POST", "/api/push/subscription", owner.subscription(server.URL+"/owner"), ""); code != 401 {
 		t.Fatal("anonymous subscribe", code)
@@ -177,6 +194,20 @@ func TestPushSubscriptionsAndTransitions(t *testing.T) {
 	if code := call("POST", "/api/push/test", `{"endpoint":"`+server.URL+`/owner"}`, "member"); code != 404 {
 		t.Fatal("member tested another account's subscription", code)
 	}
+
+	if code := call("DELETE", "/api/push/subscription", `{"endpoint":"`+server.URL+`/owner"}`, "member"); code != 204 {
+		t.Fatal("foreign unsubscribe response", code)
+	}
+	subs, err := g.store.Push().Subscribers(t.Context(), state.PushFilter{Endpoint: server.URL + "/owner", Email: testBrowserEmail})
+	if err != nil || len(subs) != 1 {
+		t.Fatalf("another account removed the subscription: %v", err)
+	}
+	service.setStatus(http.StatusServiceUnavailable)
+	if err := g.sendPush(t.Context(), subs[0], pushMessage{Tag: "fixture"}); err == nil || err.Error() != "push service returned HTTP 503" {
+		t.Fatal("provider refusal did not produce a safe status-only error")
+	}
+	service.setStatus(0)
+	service.take()
 
 	// A locally started session (no owner email) belongs to the owner account.
 	db := g.store.DB
@@ -239,7 +270,7 @@ func TestPushSubscriptionsAndTransitions(t *testing.T) {
 	}
 
 	// A gone endpoint is forgotten; a revoked account receives nothing.
-	service.status = http.StatusGone
+	service.setStatus(http.StatusGone)
 	if _, err := db.Exec(`UPDATE sessions SET conversation_state='needs_you',last_seq=7 WHERE id='session-a'`); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +281,7 @@ func TestPushSubscriptionsAndTransitions(t *testing.T) {
 	if err := g.store.Reader.QueryRow("SELECT count(*) FROM push_subscriptions WHERE email=?", testBrowserEmail).Scan(&left); err != nil || left != 0 {
 		t.Fatal("gone subscription kept", left, err)
 	}
-	service.status = 0
+	service.setStatus(0)
 	if _, err := db.Exec(`UPDATE users SET disabled=1 WHERE email='member@example.com';
  INSERT INTO sessions(id,directory,harness,transport,conversation_state,owner_email) VALUES ('session-b','/w','codex','acp','idle','member@example.com')`); err != nil {
 		t.Fatal(err)
@@ -279,7 +310,7 @@ func TestPushMainSendsForEveryNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	public, _, err := g.pushKeys(t.Context())
+	public, err := g.store.Push().PublicKey(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +395,7 @@ func TestPushMainSendsForEveryNode(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO push_keys(public_key,private_key,created_at) VALUES ('older','older-private',1)`); err != nil {
 		t.Fatal(err)
 	}
-	if current, _, err := g.pushKeys(t.Context()); err != nil || current != "older" {
+	if current, err := g.store.Push().PublicKey(t.Context()); err != nil || current != "older" {
 		t.Fatal("older key did not win", current, err)
 	}
 	if count := transition(); count != 2 {

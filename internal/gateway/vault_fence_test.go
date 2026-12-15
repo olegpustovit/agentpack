@@ -363,6 +363,9 @@ func TestVaultAuthorityMCPProviderPartition(t *testing.T) {
 	if _, err := NodeRequest(ctx, g.options.Home, http.MethodDelete, "/api/mcp/credentials/"+id); err == nil {
 		t.Fatal("staged OAuth deletion bypassed provider guard")
 	}
+	if _, err := NodeRequest(ctx, g.options.Home, http.MethodPost, "/api/mcp/credentials/revoke-all"); err == nil {
+		t.Fatal("staged bulk OAuth revocation bypassed provider guard")
+	}
 	initial, err := g.loadMCPCredential(ctx, id)
 	if err != nil || initial.Client.AuthStyle != int(oauth2.AuthStyleInParams) {
 		t.Fatalf("invalid fake OAuth fixture: %v", err)
@@ -628,8 +631,8 @@ func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
 	provider.refresh = "rt"
 	credential := mcpCredential{
 		Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake recovered rotation",
-		Client: mcpOAuthClient{ClientID: "fake", TokenURL: provider.URL + "/token", AuthStyle: int(oauth2.AuthStyleInParams)},
-		State:  mcpCredentialState{Generation: 1, Renewer: "a", Token: &mcpToken{RefreshToken: "rt"}},
+		Client: native.MCPOAuthClient{ClientID: "fake", TokenURL: provider.URL + "/token", AuthStyle: int(oauth2.AuthStyleInParams)},
+		State:  native.MCPCredentialState{Generation: 1, Renewer: "a", Token: &native.MCPToken{RefreshToken: "rt"}},
 	}
 	id, err := g.saveMCPCredential(ctx, credential)
 	if err != nil {
@@ -674,7 +677,7 @@ func TestVaultAuthorityRecoversCommittedMCPRotation(t *testing.T) {
 		t.Fatalf("peer did not receive the exact rotated ciphertext: %v", err)
 	}
 	peerSecret, err := other.freshMCPSecret(ctx, id, 0)
-	if err != nil || peerSecret.Generation != 2 || peerSecret.Headers["Authorization"] != "Bearer at-1" || provider.refreshAttempts.Load() != 1 {
+	if err != nil || peerSecret.Generation != 2 || bridgeAuthorization(peerSecret) != "Bearer at-1" || provider.refreshAttempts.Load() != 1 {
 		t.Fatalf("peer could not deliver the rotated access token: %v", err)
 	}
 	if _, err := other.store.Credentials().CommittedMCPRotation(ctx, testBrowserEmail, id); !errors.Is(err, sql.ErrNoRows) {
@@ -792,7 +795,14 @@ func TestVaultAuthorityConvertsAgreedLegacyMCP(t *testing.T) {
 			Client json.RawMessage
 			State  json.RawMessage
 		}
-		if err := codec.open(mcpSealRecord(row), cell.vaultEnvelope, &raw); err != nil {
+		record := mcpSealRecord(row)
+		record.Revision = cell.Revision
+		plain, err := codec.codec.Open(record, codec.key, cell.Payload)
+		if err != nil {
+			return err
+		}
+		defer clear(plain)
+		if err := json.Unmarshal(plain, &raw); err != nil {
 			return err
 		}
 		if !bytes.Contains(raw.Client, []byte("keep-client")) || !bytes.Contains(raw.State, []byte("keep-state")) {
@@ -837,8 +847,8 @@ func TestVaultAuthorityMCPRefreshKeepsDispatchedSnapshot(t *testing.T) {
 			provider.refresh = "fake-before-refresh"
 			id, err := g.saveMCPCredential(ctx, mcpCredential{
 				Account: testBrowserEmail, Kind: mcp.CredentialOAuth, Label: "fake fenced refresh",
-				Client: mcpOAuthClient{ClientID: "fixture", TokenURL: provider.URL + "/token", AuthStyle: int(oauth2.AuthStyleInParams)},
-				State:  mcpCredentialState{Generation: 1, Renewer: "a", Token: &mcpToken{RefreshToken: provider.refresh}},
+				Client: native.MCPOAuthClient{ClientID: "fixture", TokenURL: provider.URL + "/token", AuthStyle: int(oauth2.AuthStyleInParams)},
+				State:  native.MCPCredentialState{Generation: 1, Renewer: "a", Token: &native.MCPToken{RefreshToken: provider.refresh}},
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,8 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -63,38 +61,7 @@ type codeMCPClient struct {
 	// notifications if connected servers start changing tools mid-session.
 	tools map[string]*sdk.Tool // qualified name to original tool definition
 
-	secretMu sync.Mutex
-	sent     [][]byte // JSON-escaped values that must not be copied out of this connection
-	// Staged values used to filter error messages. Published with the connection.
-	errorSecrets []string
-}
-
-func (c *codeMCPClient) remember(secret mcpBridgeSecret) {
-	for _, header := range secret.Headers {
-		c.rememberValue(header)
-		c.rememberValue(strings.TrimPrefix(header, "Bearer "))
-	}
-}
-
-func (c *codeMCPClient) rememberValue(value string) {
-	if value == "" {
-		return
-	}
-	encoded, _ := json.Marshal(value)
-	encoded = encoded[1 : len(encoded)-1]
-	c.secretMu.Lock()
-	defer c.secretMu.Unlock()
-	if !slices.ContainsFunc(c.sent, func(before []byte) bool { return bytes.Equal(before, encoded) }) {
-		c.sent = append(c.sent, encoded)
-	}
-}
-
-// A server can echo an Authorization header in its result or schema. Do not copy
-// literal credential values into a cell. The configured MCP origin is trusted.
-func (c *codeMCPClient) containsSecret(data []byte) bool {
-	c.secretMu.Lock()
-	defer c.secretMu.Unlock()
-	return slices.ContainsFunc(c.sent, func(secret []byte) bool { return bytes.Contains(data, secret) })
+	redactor native.MCPRedactor
 }
 
 func codeMCPBridgePath(home, id string) string {
@@ -142,7 +109,7 @@ func (g *Gateway) codeMCPBindings(ctx context.Context) (session.Actor, os.FileIn
 		}
 		ok, checked := owned[binding.Credential]
 		if !checked {
-			credential, err := g.loadMCPCredential(ctx, binding.Credential)
+			credential, err := g.loadCodeMCPCredential(ctx, binding.Credential)
 			ok = err == nil && credential.Account == actor.User && (credential.Kind == mcp.CredentialEnv) == (binding.Command != "")
 			owned[binding.Credential] = ok
 		}
@@ -184,7 +151,7 @@ func (g *Gateway) crewCodeMCPBindings(ctx context.Context, actor session.Actor, 
 	}
 	bindings := make(map[string]mcp.CodeServer, len(agent.Connectors))
 	for _, id := range agent.Connectors {
-		credential, err := g.loadMCPCredential(ctx, id)
+		credential, err := g.loadCodeMCPCredential(ctx, id)
 		if err != nil || credential.Account != actor.User || credential.Match == "" ||
 			(credential.Kind != mcp.CredentialOAuth && credential.Kind != mcp.CredentialHeader) || credential.State.Status == mcpStatusNeedsLogin {
 			continue
@@ -264,7 +231,7 @@ func (c *codeMCPClient) list(ctx context.Context, server string) error {
 			return err
 		}
 		data, err := json.Marshal(tool)
-		if err != nil || len(data) > codeMCPResultSize || c.containsSecret(data) {
+		if err != nil || len(data) > codeMCPResultSize || c.redactor.ContainsSent(data) {
 			continue
 		}
 		listedBytes += len(data)
@@ -321,7 +288,7 @@ func (g *Gateway) CallCodeMCPTool(ctx context.Context, name string, input json.R
 		return nil, c.toolError(result, err, input)
 	}
 	data, err := json.Marshal(codeMCPValue(result))
-	if err != nil || len(data) > codeMCPResultSize || c.containsSecret(data) {
+	if err != nil || len(data) > codeMCPResultSize || c.redactor.ContainsSent(data) {
 		return nil, errCodeMCPToolFailed
 	}
 	return data, nil
@@ -346,9 +313,8 @@ func (c *codeMCPClient) toolError(result *sdk.CallToolResult, err error, input j
 	}
 	detail = strings.TrimSpace(detail)
 	if detail != "" {
-		encoded, _ := json.Marshal(detail)
-		if !c.containsSecret(encoded) && !c.containsSecret([]byte(detail)) {
-			detail = redactCodeMCPError(detail, input, c.errorSecrets)
+		if safe := c.redactor.ErrorDetail(detail, input); safe != "" {
+			detail = safe
 			if len(detail) > codeMCPErrorSize {
 				end := codeMCPErrorSize - len("…")
 				for !utf8.RuneStart(detail[end]) {
@@ -363,61 +329,6 @@ func (c *codeMCPClient) toolError(result *sdk.CallToolResult, err error, input j
 		return errCodeMCPToolFailed
 	}
 	return fmt.Errorf("%w%s", errCodeMCPToolFailed, suffix)
-}
-
-func redactCodeMCPError(detail string, input json.RawMessage, staged []string) string {
-	var arguments any
-	decoder := json.NewDecoder(bytes.NewReader(input))
-	decoder.UseNumber()
-	if decoder.Decode(&arguments) != nil {
-		return "[redacted]"
-	}
-	var matches []string
-	add := func(value string) {
-		if value != "" && strings.Contains(detail, value) {
-			matches = append(matches, value)
-		}
-	}
-	addString := func(value string) {
-		add(value)
-		quoted := strconv.Quote(value)
-		add(quoted[1 : len(quoted)-1])
-		encoded, _ := json.Marshal(value)
-		add(string(encoded[1 : len(encoded)-1]))
-	}
-	for _, value := range staged {
-		addString(value)
-	}
-	var walk func(any)
-	walk = func(value any) {
-		switch value := value.(type) {
-		case map[string]any:
-			for _, child := range value {
-				walk(child)
-			}
-		case []any:
-			for _, child := range value {
-				walk(child)
-			}
-		case string:
-			addString(value)
-		case json.Number:
-			add(value.String())
-		case bool:
-			add(strconv.FormatBool(value))
-		}
-	}
-	walk(arguments)
-	if len(matches) == 0 {
-		return detail
-	}
-	// Prefer the whole value when one argument is a prefix of another.
-	slices.SortFunc(matches, func(a, b string) int { return len(b) - len(a) })
-	var replacements []string
-	for _, value := range matches {
-		replacements = append(replacements, value, "[redacted]")
-	}
-	return strings.NewReplacer(replacements...).Replace(detail)
 }
 
 // codeMCPValue is what a script receives: the structured result, else the text of an all-text
@@ -522,7 +433,7 @@ func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mc
 	var credential *bridgeCredential
 	if binding.Credential != "" {
 		credential = &bridgeCredential{fetch: func(ctx context.Context, rejected int64) (mcpBridgeSecret, error) {
-			row, err := g.loadMCPCredential(ctx, binding.Credential)
+			row, err := g.loadCodeMCPCredential(ctx, binding.Credential)
 			if err != nil || row.Account != account || (row.Kind == mcp.CredentialEnv) != (binding.Command != "") || !g.codeMCPAccount(ctx, account) {
 				return mcpBridgeSecret{}, errCodeMCPUnavailable
 			}
@@ -530,7 +441,7 @@ func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mc
 			if err != nil {
 				return mcpBridgeSecret{}, errCodeMCPUnavailable
 			}
-			c.remember(secret)
+			c.redactor.TrackHeaders(secret.Headers)
 			return secret, nil
 		}}
 	}
@@ -541,12 +452,7 @@ func (g *Gateway) connectCodeMCP(ctx context.Context, account string, binding mc
 	if err != nil || endpoint.User != nil || endpoint.Host == "" || endpoint.Scheme != "https" && endpoint.Scheme != "http" {
 		return nil
 	}
-	for _, value := range binding.Headers {
-		c.errorSecrets = append(c.errorSecrets, value)
-		if token, ok := strings.CutPrefix(value, "Bearer "); ok {
-			c.errorSecrets = append(c.errorSecrets, token)
-		}
-	}
+	c.redactor.TrackStagedHeaders(binding.Headers)
 	client := mcpOutboundClient()
 	base := client.Transport.(*http.Transport)
 	client.Transport = &bridgeTransport{
@@ -608,16 +514,16 @@ func (g *Gateway) connectCodeMCPCommand(ctx context.Context, binding mcp.CodeSer
 	for key, value := range binding.Env {
 		value = expand(value)
 		command.Env = append(command.Env, key+"="+value)
-		c.errorSecrets = append(c.errorSecrets, value)
+		c.redactor.TrackStagedValue(value)
 	}
 	if credential != nil {
 		secret, err := credential.get(ctx)
 		if err != nil {
 			return nil
 		}
-		for key, value := range secret.Env {
-			command.Env = append(command.Env, key+"="+value)
-			c.rememberValue(value)
+		command.Env, err = secret.Env.AppendProcessEnv(command.Env, &c.redactor)
+		if err != nil {
+			return nil
 		}
 	}
 	sdkClient := sdk.NewClient(&sdk.Implementation{Name: "agentpack", Version: "1"}, &sdk.ClientOptions{Logger: slog.New(slog.DiscardHandler)})

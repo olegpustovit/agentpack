@@ -1,16 +1,30 @@
 # Native release qualification
 
-The library-tag job runs source parity against the tagged revision on Linux amd64. It uploads the test events and command log as `qualification-evidence`, including on failure. The separate five-target build matrix records each release artifact's SHA-256, ABI and capability bits after an actual native call. A missing required test, skipped required test or failed comparison fails qualification. Ordinary product releases run the packaged PM and UI smokes.
+The library-tag job runs source parity against the tagged revision on Linux amd64. PM tags also run Windows linked marketplace parity on the built DLL. The jobs upload test events and command logs, including on failure. The separate five-target build matrix records each release artifact's SHA-256, ABI and capability bits after an actual native call. A missing required test, skipped required test or failed comparison fails qualification. Ordinary product releases run the packaged PM and UI smokes.
 
 ## Reproduce locally
 
 Run from the checkout root with the repository's Go and Rust toolchains and jq. Use a fresh report directory for each run. The script's tag argument selects the suite. Check out the tag to test its source revision.
 
-    for library in pm db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
-      version=0.1.0
-      if [ "$library" = pm ]; then version=0.1.1; fi
+PM qualification takes the built release library and records its SHA-256. It
+requires overlay planning, lock pin validation, cache-tree preparation, TOML-backed
+package preparation, marketplace provider overlays including linked assets, and
+project lock and manifest decoding (ops 16–21, 23 and 24) to dispatch through that library and
+match the forced-Go path. The linked fixture also checks that a link leaving the
+catalog cannot materialize the overlay. For example, on Linux amd64:
+
+    ./scripts/build-release-lib.sh pm linux amd64 .release-assets/native-input
+    ./scripts/qualify-release-lib.sh lib/pm/v0.1.3 .release-assets/reports/pm \
+      .release-assets/native-input/libap_pm-linux_amd64.so
+
+On Windows amd64, pass the built `libap_pm-windows_amd64.dll` to the same
+script from Git Bash. It requires the op 22 capability, native linked output
+matching forced Go, and rejection of escaping links and NTFS junctions in both
+lanes. The runner must be able to create relative symlinks and junctions.
+
+    for library in db secrets harness/{agy,claude,codex,cursor,grok,omp,opencode}; do
       report=$(echo "$library" | tr / _)
-      ./scripts/qualify-release-lib.sh "lib/$library/v$version" ".release-assets/reports/$report" || break
+      ./scripts/qualify-release-lib.sh "lib/$library/v0.1.0" ".release-assets/reports/$report" || break
     done
 
 With verified product downloads in `$dist`, use a scratch directory. The extraction and manifest checks can run on any host for all five targets. Run the ABI and UI smokes on a matching host. The last command adds glibc loader evidence on Linux amd64. It also accepts the absolute path to the executable from the installer.
@@ -110,6 +124,95 @@ A second run using the staged UI and map files and the approved archives took
 106.88 s. The publish verification hook matched all five executable hashes and
 the replayed Linux package served the pinned UI. The UI and source-map digests
 matched on replay. Both builds used snapshot mode with publishing skipped.
+
+## Phase 7 independent libraries
+
+Product archives, installers and the signed DMG carry PM. DB, Secrets and
+the harnesses use independent `ap lib upgrade` pins. The Phase 7 test therefore
+uses the original product executable and a fresh installed home containing
+`libs.lock` and the selected content-addressed asset. Repeat for Linux amd64
+and arm64, macOS amd64 and arm64, and Windows amd64. Verify the product
+installer or archive checksum before running this lane. Use the existing
+signed DMG check separately for the original macOS package.
+
+The published baseline is `v0.1.0` for each independent library. For a product
+qualification pin, select an explicitly released version whose manifest and
+bytes cover the operations below. The ABI column describes the candidates at
+`4bf138e4`. Verify the actual release bytes before choosing a version.
+
+| Library | Candidate ABI | Required parity and rollback |
+| --- | --- | --- |
+| DB | 1.8, `0x7ffff` | Selected pools and fresh bootstrap, WAL and product replication exchange, capture and typed reads/apply, owner and field arbitration, tombstone collection, replay and page transaction rollback, Go reopening native state. Native apply and capture use their explicit Rust switches. |
+| Secrets | 1.0, `0x3` | Authenticated records, Keychain metadata op 5, OAuth refresh and revocation, agent sign-in and Git identity delivery, native and Go envelope interoperability, and installed Go rollback. The baseline reports `0x1` and lacks metadata. |
+| Antigravity | 1.1 | Terminal and ACP launch, login, account and steering plans, published ABI 1.0 and forced Go. |
+| Claude | 1.3 | Launch, login, account and adapter decisions, terminal session lifecycle (op 10), ACP bootstrap (op 11), published ABI 1.0 and forced Go. |
+| Codex | 1.5 | Terminal/ACP plans, auth exit, rollout repair, typed usage and ACP bootstrap (op 12), published ABI 1.0, rebuilt ABI 1.1–1.4 and forced Go. |
+| Cursor | 1.2 | Launch and login, typed extension frame rewriting, published ABI 1.0 and forced Go. |
+| Grok | 1.2 | Launch/login/adapt and strict ACP launch and tool-policy dispatch, published ABI 1.0 and forced Go. Supply the ABI 1.1 fixture for the intermediate rollback check. |
+| OMP | 1.2 | Launch/login/adapt and both steering parity tests, published ABI 1.0 and forced Go. |
+| OpenCode | 1.1 | Launch/login/adapt plans, published ABI 1.0 and forced Go. |
+
+From a clean checkout of the product source revision on a matching runner:
+
+    scratch=$(mktemp -d)
+    name=harness_grok
+    version=VERSION_FROM_QUALIFIED_LIBRARY_RELEASE
+    AGENTPACK_HOME="$scratch/home" "$product" lib upgrade "$name" "$version"
+    ./scripts/qualify-product-native.sh "lib/harness/grok/v$version" \
+      "$product" "$scratch/home" "$scratch/report" "$published_grok_abi_1_0_assets"
+
+For DB or Secrets use `lib/db/v$version` or `lib/secrets/v$version` and omit the
+last argument. Each report records the product revision, executable and pin
+digests, verified ABI and capabilities, Go loader discovery and named parity
+test results. The lane uses the installed library for all fixtures. The DB
+lane runs `state-selfcheck` in the product executable with native and forced Go
+and checks the exact library load on glibc. Secrets and harness dispatch use
+test processes built from the same product revision. Intermediate harness
+rollback inputs can use the existing `AGENTPACK_TEST_*_ABI_*_LIBRARY` fixture
+variables and should carry their own verified digests. Audit fixture coverage
+against any operations added after the candidate revision above.
+
+For hosted evidence, dispatch `host-snapshot` with the usual pinned UI inputs
+and one published independent `native_tag`. The snapshot's five product smoke
+jobs install that tag with the archived executable and upload `installed-pin-*`
+reports. The `--upgrade` path uses a fresh home, fetches the published harness
+ABI 1.0 rollback asset when needed, and checks the executable digest before and
+after installation. A host snapshot is qualification evidence ahead of a product
+release. Phase 7 still requires evidence for the released product itself.
+
+### Claude ABI 1.3 snapshot coverage
+
+The installed-pin lane gives `TestNativePlansMatchGo` the exact
+installed Claude library and verified published ABI 1.0 rollback bytes. The parent
+test requires ops 10 and 11 directly, checks ACP bootstrap with both values of
+the replace-subagents flag, and fails if the native façade falls back during
+launch, terminal lifecycle, ACP command or frame rewriting. Published ABI 1.0
+and forced Go run the same behavior fixture.
+
+Claude snapshots provision Node 24 and fetch the product checkout's history.
+The installed-pin lane rebuilds ABI 1.1 from
+`f08ac36a39c9071fcd7e197cb2344b1bbdee3d1f` and ABI 1.2 from
+`777d5a21c41fb014673f8f7c86db0ef182adb49c` on the matching runner. These are
+fixed ancestors of the product revision. It verifies the commit in each
+Git source archive, records the source tree and SHA-256, verifies the rebuilt
+library digest and ABI, and keeps those records with the parity report. Local
+Claude qualification requires Node, Cargo and those same ancestors.
+
+Each of the native, published ABI 1.0, rebuilt ABI 1.1, rebuilt ABI 1.2 and
+forced-Go stdio subtests must report a pass. The packaged-host discovery test
+invokes op 1 in the Go test process. Claude's op 10 and 11 evidence also comes
+from test processes built from the same product revision. The archived product
+itself installs the pin.
+
+### Codex ABI 1.5 snapshot coverage
+
+Codex uses the same Node 24 setup and verified ancestor builds as Claude.
+It builds the ABI 1.1–1.4 libraries from `b69bde60`, `ff11d6b6`, `e6cbcd28`,
+and `ab51af16`. The candidate fixture requires ACP bootstrap op 12 without
+falling back to op 6. The installed-pin report requires seven `acp_stdio`
+passes from the candidate, four rebuilt libraries, published ABI 1.0 and
+forced Go. Each subprocess checks its staged home and Code Mode settings
+and sends a retry frame through the host adapter.
 
 ## Remaining cutover gates
 

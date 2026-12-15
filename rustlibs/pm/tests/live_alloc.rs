@@ -1,4 +1,7 @@
-use ap_abi::{ApBuf, ERR_OK, OP_PM_ARCHIVE_HEADER, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
+use ap_abi::{
+    ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_HEADER, OP_PM_CACHE_VERIFY,
+    OP_PM_DECODE_PROJECT_LOCK, OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST,
+};
 use ap_pm::{
     ap_pm_call, ap_pm_close, ap_pm_free, ap_pm_open, tree_files_digest, ERR_CACHE_MISMATCH,
 };
@@ -268,4 +271,115 @@ fn warm_live_digest_rewalks_and_bounds_allocations() {
         let [first, second] = workers.map(|worker| worker.join().unwrap());
         assert_ne!(first, second);
     });
+}
+
+#[test]
+fn raw_project_lock_abi_reports_refusal_and_fallback() {
+    let mut handle = ptr::null_mut();
+    unsafe { assert_eq!(ap_pm_open(&mut handle), ERR_OK) };
+    let call = |data: &[u8]| {
+        let mut out = ApBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
+        let status = unsafe {
+            ap_pm_call(
+                handle,
+                OP_PM_DECODE_PROJECT_LOCK,
+                &input(data),
+                1,
+                &mut out,
+                1,
+            )
+        };
+        (status, out)
+    };
+    let valid = br#"lockfile_version = 3
+[[packages]]
+module = 'demo'
+kind = 'plugin'
+content_hash = 'sha256-tree-v1:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+"#;
+    let (status, first) = call(valid);
+    assert_eq!(status, ERR_OK);
+    ap_mem::reset();
+    let (status, second) = call(valid);
+    let allocated = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+    assert_eq!(status, ERR_OK);
+    eprintln!(
+        "warm raw lock: {} allocations, {} bytes",
+        allocated.0, allocated.1
+    );
+    assert_ne!(first.ptr, second.ptr);
+    for out in [first, second] {
+        let data = unsafe { std::slice::from_raw_parts(out.ptr, out.len) };
+        assert_eq!(data, br#"{"lockfileVersion":3,"legacyContentHashes":1,"packages":[{"module":"demo","kind":"plugin"}]}"#);
+        unsafe { ap_pm_free(out) };
+    }
+
+    let (status, refused) =
+        call(b"lockfile_version = 3\n[[packages]]\nmodule = 'demo'\ncontent_hash = ''\n");
+    assert_eq!(status, ERR_FAILED);
+    let data = unsafe { std::slice::from_raw_parts(refused.ptr, refused.len) };
+    assert_eq!(
+        data,
+        br#"{"error":"malformedHash","package":0,"module":"demo","value":""}"#
+    );
+    unsafe { ap_pm_free(refused) };
+    let (status, deferred) = call(b"'lockfile_version' = 3\n");
+    assert_eq!(status, ERR_UNSUPPORTED);
+    assert!(deferred.ptr.is_null());
+    assert_eq!(deferred.len, 0);
+    unsafe { ap_pm_close(handle) };
+}
+
+#[test]
+fn raw_project_manifest_abi_validates_writer_forms() {
+    let mut handle = ptr::null_mut();
+    unsafe { assert_eq!(ap_pm_open(&mut handle), ERR_OK) };
+    let call = |data: &[u8]| {
+        let inputs = [input(data), input(b"definition")];
+        let mut out = ApBuf {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
+        let status = unsafe {
+            ap_pm_call(
+                handle,
+                OP_PM_DECODE_PROJECT_MANIFEST,
+                inputs.as_ptr(),
+                2,
+                &mut out,
+                1,
+            )
+        };
+        (status, out)
+    };
+    let valid = b"[dependencies]\n'demo.tool' = {path = 'pkg'}\n[modes.default]\n";
+    for _ in 0..2 {
+        ap_mem::reset();
+        let (status, out) = call(valid);
+        let allocated = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK);
+        let data = unsafe { std::slice::from_raw_parts(out.ptr, out.len) };
+        assert_eq!(data, br#"{"dependencies":{"demo.tool":{"table":{"path":"pkg"}}},"description":"","modes":{"default":{"base":"all"}},"name":"definition","nameDeclared":false,"version":"0.0.1"}"#);
+        eprintln!(
+            "raw manifest: {} allocations, {} bytes",
+            allocated.0, allocated.1
+        );
+        unsafe { ap_pm_free(out) };
+    }
+    let (status, refused) = call(b"[modes.demo]\nbase = 'bad'\n");
+    assert_eq!(status, ERR_FAILED);
+    let data = unsafe { std::slice::from_raw_parts(refused.ptr, refused.len) };
+    assert_eq!(
+        data,
+        br#"{"error":"invalidModeBase","mode":"demo","value":"bad"}"#
+    );
+    unsafe { ap_pm_free(refused) };
+    let (status, deferred) = call(b"[env]\nAPP_SECRET = {secret = true}\n");
+    assert_eq!(status, ERR_UNSUPPORTED);
+    assert!(deferred.ptr.is_null());
+    assert_eq!(deferred.len, 0);
+    unsafe { ap_pm_close(handle) };
 }

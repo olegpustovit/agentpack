@@ -1,4 +1,4 @@
-use super::{CAP_OPEN_MODES, CAP_TYPED_READS, DB_EXEC, DB_OPEN, Handle, execute};
+use super::{execute, Handle, CAP_OPEN_MODES, CAP_TYPED_READS, DB_EXEC, DB_OPEN};
 use crate::libraries::{self, VerifiedLibrary};
 #[cfg(unix)]
 use std::fs;
@@ -7,7 +7,6 @@ use std::path::Path;
 
 // libap_db 1.2 owns the canonical fresh schema and the bootstrap transaction.
 const CAP_BOOTSTRAP: u64 = 1 << 12;
-#[cfg(unix)]
 const DB_BOOTSTRAP: u32 = 39;
 
 pub(crate) fn init() -> Result<(), String> {
@@ -35,10 +34,24 @@ pub(super) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
             return Err(format!("missing state database: {}", path.display()));
         }
     }
+    #[cfg(windows)]
+    {
+        crate::platform::private_directory(path.parent().ok_or("missing state directory")?)?;
+        crate::platform::private_file(&path, false)?;
+    }
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_owned();
         sidecar.push(suffix);
-        regular(Path::new(&sidecar))?;
+        let sidecar = Path::new(&sidecar);
+        #[cfg(unix)]
+        regular(sidecar)?;
+        #[cfg(windows)]
+        if regular(sidecar)? {
+            match crate::platform::private_file(sidecar, false) {
+                Err(error) if regular(sidecar)? => return Err(error),
+                _ => {}
+            }
+        }
     }
     let mut db = library.allocate()?;
     execute(
@@ -65,15 +78,15 @@ pub(super) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
             },
         )?;
         if !empty {
-            return Err(schema_error);
-        }
-        require_bootstrap(library)?;
-        #[cfg(windows)]
-        return Err("fresh state requires a private Windows home DACL".into());
-        #[cfg(unix)]
-        {
-            ensure_private_home(path.parent().ok_or("missing state directory")?)?;
-            ensure_private_file(&path)?;
+            // A concurrent bootstrap can commit between the version and emptiness reads.
+            super::current_schema(&mut db).map_err(|_| schema_error)?;
+        } else {
+            require_bootstrap(library)?;
+            #[cfg(unix)]
+            {
+                ensure_private_home(path.parent().ok_or("missing state directory")?)?;
+                ensure_private_file(&path)?;
+            }
             execute(&mut db, DB_BOOTSTRAP, &[b""])
                 .map_err(|error| format!("initialize {}: {error}", path.display()))?;
             super::current_schema(&mut db)?;
@@ -175,6 +188,7 @@ fn ensure_private_file(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn prepare_fresh_file(_: &Path) -> Result<(), String> {
-    Err("fresh state requires a private Windows home DACL".into())
+fn prepare_fresh_file(path: &Path) -> Result<(), String> {
+    crate::platform::private_directory(path.parent().ok_or("missing state directory")?)?;
+    crate::platform::private_file(path, true)
 }

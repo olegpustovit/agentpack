@@ -410,7 +410,10 @@ func (cs *ConversationSession) Prompt(ctx context.Context, input acp.PromptInput
 	if exited {
 		return errors.New("ACP adapter has exited")
 	}
-	cs.beginDeliver()
+	cs.mu.Lock()
+	cs.delivering++
+	cs.crewPrompting = cs.crewAttempt != "" && cs.crewAttempt == input.QueueID
+	cs.mu.Unlock()
 	return cs.deliver(ctx, broker, input)
 }
 
@@ -433,6 +436,11 @@ func (cs *ConversationSession) endDeliver() {
 // deliver sends input to the agent, counted by the caller in delivering until the agent answers.
 func (cs *ConversationSession) deliver(ctx context.Context, broker *acp.Broker, input acp.PromptInput) error {
 	err := broker.Prompt(ctx, input)
+	if isCrewAttemptID(input.QueueID) {
+		cs.mu.Lock()
+		cs.crewPrompting = false
+		cs.mu.Unlock()
+	}
 	cs.endDeliver()
 	return err
 }

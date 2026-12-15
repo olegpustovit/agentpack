@@ -408,18 +408,28 @@ func (r *Replicator) Acknowledge(ctx context.Context, peer string, origin []byte
 		return err
 	}
 	return Transaction(ctx, r.s.DB, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_peer_acks(peer,origin,seq) VALUES (?,?,?)
-		ON CONFLICT(peer,origin) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq`, peer, origin, seq); err != nil {
-			return err
-		}
-		return collectTombstones(ctx, tx, origin, seq)
+		return r.s.collectTombstones(ctx, tx, &peer, origin, seq)
 	})
 }
 
 // Retain compact deletion records for future peers and discard obsolete
 // bodies after their delete reaches every enrolled peer.
 // shortcut: retain ordinary field history until per-origin snapshots can replace it.
-func collectTombstones(ctx context.Context, tx *sql.Tx, origin []byte, seq int64) error {
+func (s *Store) collectTombstones(ctx context.Context, tx *sql.Tx, peer *string, origin []byte, seq int64) error {
+	if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.collectTombstones && os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		var ack any
+		if peer != nil {
+			ack = *peer
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbCollectTombstones), "", ack, origin, seq)
+		return err
+	}
+	if peer != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_peer_acks(peer,origin,seq) VALUES (?,?,?)
+			ON CONFLICT(peer,origin) DO UPDATE SET seq=excluded.seq WHERE seq<excluded.seq`, *peer, origin, seq); err != nil {
+			return err
+		}
+	}
 	const passed = `f.origin=?1 AND f.deleted AND EXISTS(SELECT 1 FROM sync_batches b
 	 WHERE b.id=f.version AND b.seq<=?2 AND NOT EXISTS(SELECT 1 FROM registry_peers p
 	 LEFT JOIN sync_peer_acks a ON a.peer=p.node_id AND a.origin=b.origin

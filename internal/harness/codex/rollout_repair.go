@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/gofrs/flock"
@@ -19,7 +20,7 @@ import (
 
 const codexToolInputLimit = 1 << 20
 
-func repairRollout(ctx context.Context, path, home, native, indexHome, threadID string) (string, error) {
+func repairRollout(ctx context.Context, path, home, native, indexHome, threadID string, plan planCall) (string, error) {
 	source, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -48,7 +49,7 @@ func repairRollout(ctx context.Context, path, home, native, indexHome, threadID 
 		if readErr != nil && readErr != io.EOF {
 			return "", readErr
 		}
-		repaired := repairRolloutLine(line)
+		repaired := repairRolloutLine(line, plan)
 		if repaired > 0 && replacement == nil {
 			replacement, err = os.CreateTemp(filepath.Dir(path), ".agentpack-rollout-*")
 			if err != nil {
@@ -120,7 +121,7 @@ func repairStaleProjection(ctx context.Context, indexHome, threadID string, size
 	return "", err
 }
 
-func repairRolloutLine(line []byte) int {
+func repairRolloutLine(line []byte, plan planCall) int {
 	if len(line) <= codexToolInputLimit {
 		return 0
 	}
@@ -130,14 +131,14 @@ func repairRolloutLine(line []byte) int {
 	}
 	switch rolloutString(value.Find("/type")) {
 	case "response_item":
-		return repairRolloutCall(value.Find("/payload"), line)
+		return repairRolloutCall(value.Find("/payload"), line, plan)
 	case "compacted":
 		// Codex can replay a compaction checkpoint instead of the original response items.
 		if history := value.Find("/payload/replacement_history"); history != nil {
 			if items, ok := history.Value.(*hujson.Array); ok {
 				var repaired int
 				for i := range items.Elements {
-					repaired += repairRolloutCall(&items.Elements[i], line)
+					repaired += repairRolloutCall(&items.Elements[i], line, plan)
 				}
 				return repaired
 			}
@@ -146,17 +147,13 @@ func repairRolloutLine(line []byte) int {
 	return 0
 }
 
-func repairRolloutCall(call *hujson.Value, line []byte) int {
-	if call == nil {
+func repairRolloutCall(call *hujson.Value, line []byte, plan planCall) int {
+	if call == nil || call.EndOffset-call.StartOffset <= codexToolInputLimit {
 		return 0
 	}
-	var field string
-	switch rolloutString(call.Find("/type")) {
-	case "function_call":
-		field = "/arguments"
-	case "custom_tool_call":
-		field = "/input"
-	default:
+	kind := rolloutString(call.Find("/type"))
+	field := rolloutRecoveryField(kind, plan)
+	if field == "" {
 		return 0
 	}
 	input := call.Find(field)
@@ -164,20 +161,55 @@ func repairRolloutCall(call *hujson.Value, line []byte) int {
 		return 0
 	}
 	length := utf8.RuneCountInString(rolloutString(input))
-	if length <= codexToolInputLimit {
+	message := rolloutRecoveryMessage(kind, length, plan)
+	if message == "" {
 		return 0
 	}
-	message := fmt.Sprintf("Oversized tool input (%d characters) was removed during recovery and was not applied by recovery. See the original tool output for execution status. Use smaller chunks or files.", length)
 	if field == "/arguments" {
 		message = string(mustJSON(map[string]string{"agentpack_recovery": message}))
 	}
 	// Paginated forks retain byte offsets into their parent's rollout.
 	span := line[input.StartOffset:input.EndOffset]
-	clearFrom := copy(span, mustJSON(message))
+	replacement := mustJSON(message)
+	if len(replacement) > len(span) {
+		return 0
+	}
+	clearFrom := copy(span, replacement)
 	for i := clearFrom; i < len(span); i++ {
 		span[i] = ' '
 	}
 	return 1
+}
+
+func rolloutRecoveryField(kind string, plan planCall) string {
+	if fields := plan(opRolloutRepair, kind); len(fields) == 1 {
+		switch fields[0] {
+		case "/arguments", "/input":
+			return fields[0]
+		case "skip":
+			return ""
+		}
+	}
+	switch kind {
+	case "function_call":
+		return "/arguments"
+	case "custom_tool_call":
+		return "/input"
+	default:
+		return ""
+	}
+}
+
+func rolloutRecoveryMessage(kind string, length int, plan planCall) string {
+	if result := plan(opRolloutRepair, kind, strconv.Itoa(length)); len(result) == 2 && result[0] == "plan" {
+		return result[1]
+	} else if len(result) == 1 && result[0] == "skip" {
+		return ""
+	}
+	if length <= codexToolInputLimit {
+		return ""
+	}
+	return fmt.Sprintf("Oversized tool input (%d characters) was removed during recovery and was not applied by recovery. See the original tool output for execution status. Use smaller chunks or files.", length)
 }
 
 func rolloutString(value *hujson.Value) string {

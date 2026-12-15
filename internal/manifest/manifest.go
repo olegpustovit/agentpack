@@ -15,6 +15,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -84,6 +85,45 @@ func Parse(data []byte) (*Manifest, error) {
 }
 
 func parse(data []byte, projectRoot string) (*Manifest, error) {
+	if manifest, ok := decodeNative(data, projectRoot); ok {
+		return manifest, nil
+	}
+	return parseGo(data, projectRoot)
+}
+
+func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
+	var decoded struct {
+		Name, Version, Description string
+		Dependencies               map[string]Dependency
+		Modes                      map[string]mode.Definition
+		MCP                        struct {
+			Enabled map[string]bool
+			Servers map[string]struct {
+				mcp.Server
+				OAuth *mcp.OAuth
+			}
+		}
+	}
+	if !native.DecodeProjectManifest(data, filepath.Base(projectRoot), &decoded) {
+		return nil, false
+	}
+	settings := MCPSection{Enabled: decoded.MCP.Enabled}
+	if decoded.MCP.Servers != nil {
+		settings.Servers = make(map[string]mcp.Server, len(decoded.MCP.Servers))
+		for name, record := range decoded.MCP.Servers {
+			server := record.Server
+			server.OAuth = record.OAuth
+			settings.Servers[name] = server
+		}
+	}
+	return &Manifest{
+		AppConfig: AppConfig{Env: make(map[string]AppEnv)},
+		Name:      decoded.Name, Version: decoded.Version, Description: decoded.Description,
+		Dependencies: decoded.Dependencies, MCP: settings, Modes: decoded.Modes,
+	}, true
+}
+
+func parseGo(data []byte, projectRoot string) (*Manifest, error) {
 	var schema fileSchema
 	if err := toml.Unmarshal(data, &schema); err != nil {
 		return nil, fmt.Errorf("parse agentpack.toml: %w", err)

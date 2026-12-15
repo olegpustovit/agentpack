@@ -14,7 +14,19 @@ func UpgradeLibrary(context.Context, string, string) error {
 
 func TreeDigest(string) (string, error) { return "", nil }
 
+func PrepareCacheTree(string, string, func() (string, string, string, error)) (PreparedCacheTree, bool, error) {
+	return PreparedCacheTree{}, false, nil
+}
+
+func MaterializeMarketplace(string, string, []string) (bool, error) { return false, nil }
+
+func DecodeProjectLock([]byte, any) bool { return false }
+
+func DecodeProjectManifest([]byte, string, any) bool { return false }
+
 func CheckLock(func() ([]byte, error)) bool { return false }
+
+func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }
 
 func ManifestStubs([]byte) ([]byte, []byte, bool) { return nil, nil, false }
 
@@ -37,5 +49,7 @@ func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, fal
 func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }
 
 func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, bool) { return nil, false }
+
+func StageOverlay(int, iter.Seq[StagePackage], []string) ([]byte, bool) { return nil, false }
 
 func StageSnapshot(string) (string, []string, bool) { return "", nil, false }

@@ -20,6 +20,19 @@
 //! Capability bit 10 adds conversation event apply (op 37).
 //! Capability bit 11 adds atomic replicated field mutations (op 38).
 //! Capability bit 12 adds fresh bootstrap (op 39) on a writable handle.
+//! Capability bit 13 adds SQL-free conversation event apply (op 40).
+//! Capability bit 14 adds deferred replay queue and relay reconciliation (ops 41–42).
+//! Capability bit 15 adds persistence for a reserved incoming batch (op 43).
+//! Capability bit 16 adds replication page finalization (op 44).
+//! Capability bit 17 adds replication page transaction control (op 45).
+//! Capability bit 18 adds peer acknowledgement and tombstone collection (op 46).
+//! Capability bit 19 adds SQL-free archive journal apply (op 47).
+//! Capability bit 20 adds SQL-free replicated field mutations (op 48).
+//! Capability bit 21 adds stored field conflict arbitration (op 49).
+//! Capability bit 22 adds stored session ownership arbitration (op 50).
+//! Capability bit 23 adds stored Crew thread ownership arbitration (op 51).
+//! Capability bit 24 adds the legacy account incarnation lookup (op 52).
+//! Capability bit 25 adds archive replication reads (ops 53–55).
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -139,6 +152,7 @@ struct Handle {
     canceled: AtomicBool,
     field_reset_sql: Vec<u8>,
     statements: Vec<Option<Statement>>,
+    page: replication::PageTransaction,
 }
 
 #[no_mangle]
@@ -181,8 +195,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 2;
-    (*out).caps = 0x1fff;
+    (*out).abi_minor = 15;
+    (*out).caps = 0x3ffffff;
     ERR_OK
 }
 
@@ -197,6 +211,7 @@ pub unsafe extern "C" fn ap_db_open(out: *mut *mut c_void) -> i32 {
         canceled: AtomicBool::new(false),
         field_reset_sql: Vec::new(),
         statements: Vec::new(),
+        page: replication::PageTransaction::Idle,
     }))
     .cast();
     ERR_OK
@@ -212,7 +227,7 @@ pub unsafe extern "C" fn ap_db_call(
     nout: usize,
 ) -> i32 {
     let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=39) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) && !matches!(op, 32..=51) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -250,9 +265,10 @@ pub unsafe extern "C" fn ap_db_call(
         (32, Some(version)) if !db.is_null() => migrations::apply(db, version, &input[1..]),
         (33, Some([])) if !db.is_null() => migrations::capture(db, &input[1..]),
         (34, Some([])) if !db.is_null() => migrations::policy(db, &input[1..]),
-        (35, Some(mode)) if !db.is_null() && nin == 5 => {
-            archive_journal(db, mode, &input[1..], &mut result)
-        }
+        (35, Some(mode)) if !db.is_null() && nin == 5 => match buf_bytes(&input[1]) {
+            Some(insert) => archive_journal(db, mode, insert, &input[2..], &mut result),
+            None => Err(b"missing archive insert SQL".to_vec()),
+        },
         (36, Some([])) if !db.is_null() => replication::complete_replay(db, &input[1..]),
         (37, Some(decision)) if !db.is_null() => {
             replication::apply_event(db, decision, &input[1..], &mut result)
@@ -268,6 +284,55 @@ pub unsafe extern "C" fn ap_db_call(
         }
         (39, Some([])) if !db.is_null() && nin == 1 && nout == 1 => {
             migrations::bootstrap(db, migrations::BOOTSTRAP_POLICY)
+        }
+        (40, Some(mode)) if !db.is_null() && nout == 2 => {
+            replication::apply_typed_event(db, mode, &input[1..], &mut result)
+        }
+        (42, Some([])) if !db.is_null() && nout == 1 => {
+            replication::reconcile_replay(db, &input[1..])
+        }
+        (43, Some([])) if !db.is_null() && nout == 1 => replication::persist_batch(db, &input[1..]),
+        (44, Some([])) if !db.is_null() && nout == 1 => {
+            replication::finish_page(db, &mut (*handle).page, &input[1..])
+        }
+        (45, Some(action)) if !db.is_null() && nin == 1 && nout == 1 => {
+            (*handle).page.control(db, action)
+        }
+        (46, Some([])) if !db.is_null() && nout == 1 => {
+            replication::collect_tombstones(db, &input[1..])
+        }
+        (47, Some([])) if !db.is_null() && nin == 4 && nout == 2 => {
+            let args = &input[1..];
+            if args.iter().all(|arg| {
+                arg.len <= c_int::MAX as usize && matches!(buf_bytes(arg), Some([SQLITE_TEXT, ..]))
+            }) {
+                archive_journal(
+                    db,
+                    replication::statement(19).unwrap().as_bytes(),
+                    replication::ARCHIVE_JOURNAL_INSERT,
+                    args,
+                    &mut result,
+                )
+            } else {
+                Err(b"archive journal requires three text parameters".to_vec())
+            }
+        }
+        (48, Some(mode)) if !db.is_null() && nout == 2 => replication::apply_typed_field(
+            db,
+            mode,
+            &input[1..],
+            &mut (*handle).page,
+            &mut (*handle).field_reset_sql,
+            &mut result,
+        ),
+        (49, Some([])) if !db.is_null() && nout == 2 => {
+            replication::resolve_field_conflict(db, &input[1..], &mut result)
+        }
+        (50, Some([])) if !db.is_null() && nout == 2 => {
+            replication::resolve_session_owner(db, &input[1..], &mut result)
+        }
+        (51, Some([])) if !db.is_null() && nout == 2 => {
+            replication::resolve_crew_thread_owner(db, &input[1..], &mut result)
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && sqlite3_get_autocommit(db) != 0 {
@@ -303,15 +368,15 @@ pub unsafe extern "C" fn ap_db_call(
 unsafe fn archive_journal(
     db: *mut Db,
     mode: &[u8],
+    insert: &[u8],
     input: &[ApBuf],
     result: &mut Vec<u8>,
 ) -> Result<(), Vec<u8>> {
     if sqlite3_get_autocommit(db) != 0 {
         return Err(b"archive journal requires a transaction".to_vec());
     }
-    let insert = buf_bytes(&input[0]).ok_or_else(|| b"missing archive insert SQL".to_vec())?;
     let apply = |value: u8| {
-        let param = [1, value, 0, 0, 0, 0, 0, 0, 0];
+        let param = [SQLITE_INTEGER, value, 0, 0, 0, 0, 0, 0, 0];
         run(
             db,
             mode,
@@ -324,7 +389,7 @@ unsafe fn archive_journal(
     };
     apply(0)?;
     sqlite3_set_last_insert_rowid(db, 0);
-    run(db, insert, &input[1..], None)?;
+    run(db, insert, input, None)?;
     exec_result(db, result);
     apply(1)
 }

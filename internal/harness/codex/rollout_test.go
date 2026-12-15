@@ -57,7 +57,7 @@ func TestRepairRolloutRepairsMissingStagedPath(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO threads VALUES (?, ?), ('other', ?)", testThread, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	if note, err := repairThreadRollout(t.Context(), t.TempDir(), testThread); note != "" || err != nil {
+	if note, err := repairThreadRollout(t.Context(), t.TempDir(), testThread, nativePlan); note != "" || err != nil {
 		t.Fatalf("repair note=%q err=%v", note, err)
 	}
 	var path, other string
@@ -79,7 +79,7 @@ func TestRepairOversizedRollout(t *testing.T) {
 	native, rollout := rolloutFixture(t, data)
 	projection := projectionFixture(t, native, len(data))
 	home := t.TempDir()
-	note, err := repairThreadRollout(t.Context(), home, testThread)
+	note, err := repairThreadRollout(t.Context(), home, testThread, nativePlan)
 	if err != nil || !strings.Contains(note, "replaced 3 oversized tool inputs") {
 		t.Fatalf("repair note=%q err=%v", note, err)
 	}
@@ -124,7 +124,7 @@ func TestRepairOversizedRollout(t *testing.T) {
 		t.Fatal("stubs lost call metadata, validity, the length, or the execution warning")
 	}
 	assertProjectionReset(t, projection)
-	if note, err := repairThreadRollout(t.Context(), home, testThread); note != "" || err != nil {
+	if note, err := repairThreadRollout(t.Context(), home, testThread, nativePlan); note != "" || err != nil {
 		t.Fatalf("second repair note=%q err=%v", note, err)
 	}
 }
@@ -157,7 +157,7 @@ func TestRepairRolloutResetsProjectionAfterManualTruncation(t *testing.T) {
 	data := []byte("{}\n")
 	native, rollout := rolloutFixture(t, data)
 	db := projectionFixture(t, native, len(data)+100)
-	note, err := repairThreadRollout(t.Context(), t.TempDir(), testThread)
+	note, err := repairThreadRollout(t.Context(), t.TempDir(), testThread, nativePlan)
 	if err != nil || !strings.Contains(note, "cleared a stale history index") {
 		t.Fatalf("repair note=%q err=%v", note, err)
 	}
@@ -180,7 +180,7 @@ func TestRepairOversizedRolloutLeavesLiveWriterAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	if note, err := repairThreadRollout(t.Context(), t.TempDir(), testThread); note != "" || err == nil || !strings.Contains(err.Error(), "still has this thread open") {
+	if note, err := repairThreadRollout(t.Context(), t.TempDir(), testThread, nativePlan); note != "" || err == nil || !strings.Contains(err.Error(), "still has this thread open") {
 		t.Fatalf("repair note=%q err=%v", note, err)
 	}
 	if got, err := os.ReadFile(rollout); err != nil || !bytes.Equal(got, data) {

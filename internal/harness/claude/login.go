@@ -22,11 +22,15 @@ var LoginMethods = []base.LoginMethod{{ID: "claudeai", Label: "Claude account"},
 
 // Account reads `claude auth status --json`; it never reads the keychain itself.
 func Account(ctx context.Context) base.Account {
+	return accountWithPlan(ctx, nativePlan)
+}
+
+func accountWithPlan(ctx context.Context, plan planCall) base.Account {
 	account, exe := base.ProbeAccount(base.Claude)
 	if !account.Installed {
 		return account
 	}
-	status, _, err := authStatusWithFallback(ctx, exe, macSyncedCredentialEnv())
+	status, _, err := authStatusWithFallback(ctx, exe, macSyncedCredentialEnv(), plan)
 	if err != nil {
 		account.Error = err.Error()
 		return account
@@ -40,9 +44,13 @@ type authStatus struct {
 	Email    string `json:"email"`
 }
 
-func authStatusWithFallback(ctx context.Context, exe string, fallback []string) (authStatus, []string, error) {
+func authStatusWithFallback(ctx context.Context, exe string, fallback []string, plan planCall) (authStatus, []string, error) {
+	argv := plan(opAuth, "status")
+	if len(argv) != 3 {
+		argv = []string{"auth", "status", "--json"}
+	}
 	probe := func(env []string) (authStatus, error) {
-		result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: []string{"auth", "status", "--json"}, Env: env, Timeout: 3 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
+		result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: argv, Env: env, Timeout: 3 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
 		var status authStatus
 		if (result.ExitCode == 0 || result.ExitCode == 1) && json.Unmarshal([]byte(result.Stdout), &status) == nil && status.LoggedIn != nil {
 			return status, nil
@@ -125,31 +133,49 @@ var deleteKeychainItem = func(service string) error {
 
 // Logout runs `claude auth logout`.
 func Logout(ctx context.Context) error {
+	return logoutWithPlan(ctx, nativePlan)
+}
+
+func logoutWithPlan(ctx context.Context, plan planCall) error {
 	exe, err := base.Claude.Resolve()
 	if err != nil {
 		return err
 	}
-	return base.RunLogout(ctx, exe, "auth", "logout")
+	argv := plan(opAuth, "logout")
+	if len(argv) != 2 {
+		argv = []string{"auth", "logout"}
+	}
+	return base.RunLogout(ctx, exe, argv...)
 }
 
 // Login runs `claude auth login`. With BROWSER=true it opens nothing and prints the link; the page
 // it leads to shows a code, which the person pastes back.
 func Login(method string) (base.LoginFlow, error) {
+	return loginWithPlan(method, nativePlan)
+}
+
+func loginWithPlan(method string, plan planCall) (base.LoginFlow, error) {
 	exe, err := base.Claude.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	plan := nativePlan(2, method)
-	if len(plan) != 4 {
+	fields := plan(opLogin, method)
+	if len(fields) != 5 {
+		fields = plan(2, method)
+		if len(fields) == 4 {
+			fields = append(fields, "BROWSER=true")
+		}
+	}
+	if len(fields) != 5 {
 		flag := "--claudeai"
 		if method == "console" {
 			flag = "--console"
 		}
-		plan = []string{"auth", "login", flag, "code"}
+		fields = []string{"auth", "login", flag, "code", "BROWSER=true"}
 	}
-	command := exec.Command(exe, plan[:3]...)
-	command.Env = append(os.Environ(), "BROWSER=true")
-	return base.LoginFlow{Command: command, Input: plan[3]}, nil
+	command := exec.Command(exe, fields[:3]...)
+	command.Env = append(os.Environ(), fields[4])
+	return base.LoginFlow{Command: command, Input: fields[3]}, nil
 }
 
 // CredentialFile is Claude Code's sign-in file. On macOS Claude prefers the keychain and reads this

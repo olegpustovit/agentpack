@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sync"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -16,7 +17,7 @@ import (
 type Host struct {
 	StartableDirectory func(context.Context, session.Actor, string) bool
 	AppLifecycle       *sync.Mutex
-	AppSecret          func(context.Context, string, string, string) (string, bool)
+	AppSecret          func(context.Context, string, string, string) (native.MCPEnvironment, bool)
 	AppConfigChanged   func()
 
 	IsMCP         func(context.Context) bool

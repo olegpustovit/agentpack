@@ -62,6 +62,225 @@ The published ABI 1.0 pin reopened the database and refused a fresh start
 before creating a home. macOS and Windows fresh-host qualification remains
 open.
 
+### DB library platform qualification
+
+Platform builds used `4e02f141db16b172bbe7d2955d262253f1188a83` and
+the release targets. The candidate passed the release ABI smoke and the
+focused state suite on Linux ARM64, Darwin ARM64, and Windows amd64.
+The state suite exercised concurrent bootstrap, exact schema and FTS
+parity, bidirectional native/Go replication and rollback, and Go reopening
+the fresh database. Each platform also passed the published ABI 1.0 and
+forced Go fallback checks. The strict gate rejected the published library
+as expected.
+
+| Target | Bootstrap case | Candidate state suite |
+| --- | ---: | ---: |
+| Linux ARM64, glibc 2.17 | 0.74 s | 4.80 s |
+| Darwin ARM64 | 0.28 s | 2.61 s |
+| Windows amd64, MSVC | 1.49 s | 11.64 s |
+
+The four Rust DB cases also passed on Darwin ARM64 and Windows amd64.
+Windows builds and tests used scratch on D: and C: had 22.38 GiB free
+at handoff. Both Darwin assets built and passed ad hoc signature verification.
+The Mac mini lacks Rosetta, so Intel macOS execution and Developer ID
+signing remain release gates. The native release matrix requires an op 39
+bootstrap smoke on each DB artifact, including its hosted Intel runner.
+
+## Phase 2 conversation event ownership (2026-12-14)
+
+DB ABI 1.3 capability bit 13 adds op 40. The host supplies the operation
+and event fields. The library owns the conflict query, the event write
+or deletion, and the clock write within the page transaction. Go validates
+the wire and archive proof. ABI 1.2 retains its op 37 path, and the
+published ABI 1.0 uses the existing SQL fallback.
+
+On Linux amd64, both backends replayed deferred events after a delayed
+owner handoff, preserving the BLOB body and byte-identical origin pages.
+The existing clock-write, replay-visibility, and page-cursor rollback
+fixtures passed with opt-in native apply. The focused race run passed,
+and ABI 1.2 and published ABI 1.0 passed the fallback checks.
+
+## Phase 2 deferred replay storage (2026-12-14)
+
+DB ABI 1.4 capability bit 14 adds a typed queue query and batches the
+replacement relay writes and quarantine entries when replay rejects a
+change. The replay planner still determines ownership and source order.
+The DB owns queue ordering and reconciliation SQL within the same page
+transaction as replay completion and visibility. Older pins use their
+existing paths.
+
+The synthetic handoff fixture rejects the middle of three deferred events.
+The two retained events match their original wire bytes in source order.
+Faults during quarantine and visibility both roll back the handoff cursor,
+relay rows, queue, event rows, clocks, and visibility. Retrying completes
+the replay with the same filtered wire page and quarantine reason.
+
+## Phase 2 incoming batch persistence (2026-12-14)
+
+DB ABI 1.5 capability bit 15 adds op 43. It persists any deferred payload,
+appends the reserved batch's relay rows in their original order, and advances
+the origin position in the page transaction. Go still plans accepted rows and
+hands over the existing deferred JSON. Libraries through ABI 1.4 use their
+existing persistence path. The mesh wire and schema versions stay the same.
+
+Parity fixtures inject a position-write failure after relay rows are inserted,
+including after the deferred payload is stored. Both backends roll back the
+page and preserve the original wire bytes on retry. An empty relay still
+advances the position and an older batch cannot rewind it.
+
+## Phase 2 replication page finalization (2026-12-14)
+
+DB ABI 1.6 capability bit 16 adds op 44. It writes quarantine entries, advances
+the selected cursor, and restores capture in the same writer transaction. The
+host still selects the cursor and owns commit and observer notification. Older
+pins keep their existing paths. Schema and mesh wire versions stay the same.
+
+The rollback fixture fails each finalization write in turn. It verifies that
+the page leaves no row, clock, relay entry, cursor, or signal, then checks the
+exact relay bytes and deduplicated quarantine on retry. The cursor fixture
+covers empty origin pages, local-origin routing, and untracked applies.
+
+## Phase 2 apply-page transaction lifecycle (2026-12-14)
+
+DB ABI 1.7 capability bit 17 adds op 45. It acquires the immediate writer
+transaction and pauses capture. Commit requires successful op 44 finalization.
+Rollback closes the page on an apply error, a failed commit, or cancellation.
+The host still runs validation and applies the policy in batches on the same
+connection. Go publishes observer notifications after commit succeeds.
+
+The rollback fixture fails capture entry, quarantine, the cursor update,
+capture restoration, and commit. It also covers SQLite rolling back the
+outer transaction itself. Retry preserves the exact relay bytes and legacy
+library pins keep the existing transaction path.
+
+## Phase 2 tombstone collection (2026-12-14)
+
+DB ABI 1.8 capability bit 18 adds op 46. Peer acknowledgement and standalone
+archive pruning use the same collector inside the existing writer transaction.
+It keeps immutable deletes for future peers and removes obsolete archive
+bodies and clocks once all eligible peers have acknowledged the delete. Older
+pins keep their existing paths. Schema and mesh wire versions stay the same.
+
+The rollback fixture fails the final clock deletion after the acknowledgement,
+the two body sweeps, and the event clock sweep. Retry keeps the exact wire bytes
+of retained entries. An origin's own peer and removed peers do not delay
+collection, and standalone pruning retains both its prune record and proof.
+
+## Phase 2 archive journal apply (2026-12-14)
+
+DB ABI 1.9 capability bit 19 adds op 47. The caller authorizes the incoming
+change and computes the archive journal ID, metadata, and body. Inside the
+page transaction the library owns the guarded insert and capture mode changes.
+It captures new work as a local batch and skips duplicate or acknowledged
+entries, including after tombstone clock collection. Older pins use op 35 or
+the existing SQL path. Schema and mesh wire versions stay the same.
+
+The parity fixture fails capture restoration after the journal insert. Both
+backends roll back the journal, capture, and incoming cursor, then retry with
+identical relay bytes and one local journal entry.
+
+## Phase 2 typed replicated field writes (2026-12-14)
+
+DB ABI 1.10 capability bit 20 adds op 48. The host hands over an authorized
+winning field and its typed primary key values. The DB builds the upsert or
+delete from the captured main-table schema, including the defaults for fields
+ordered before a delete. The library reuses the schema within the page and
+writes the row, field clock, and registry version in that transaction. Older
+pins use op 38 or the Go write path.
+Wire and schema versions stay the same.
+
+Qualification checks composite and blob keys, rejects targets outside the
+captured schema, and verifies rollback of row, clock, and cursor before a
+retry relays the original bytes.
+
+On Linux AMD64, five runs of three 2,400-change pages had medians of 647 ms
+with the ABI 1.9 debug library and 669 ms with ABI 1.10. Reproduce with
+`AGENTPACK_IMPL_DB_APPLY=rust`, `AGENTPACK_IMPL_DB_CAPTURE=rust` and each
+library selected via `AGENTPACK_LIB_DB`, using
+`go test ./internal/state -run '^$' -bench '^BenchmarkReplicatedFieldPage$' -benchtime=3x -count=5`.
+
+## Phase 2 stored field conflict arbitration (2026-12-14)
+
+DB ABI 1.11 capability bit 21 adds op 49. It reads the field and row clocks
+on the apply transaction, consults the retained delete log when the row
+clock is absent, and runs the comparator shared with the existing conflict
+ABI. The host still resolves authorization, credential revisions, legacy
+incarnation stamps, and Crew memory policy. Older pins use their existing
+clock reads and comparator. Wire and schema versions stay the same.
+
+The parity fixture covers credential revisions, bytewise node ties, exact
+batch replay, and collected tombstones. An invalid stored clock aborts the
+transaction and rolls back earlier writes. The mixed-apply fixture verifies
+that retry emits the original relay bytes.
+
+Five alternating pairs of `BenchmarkReplicatedFieldPage` runs on Linux
+AMD64 measured a 655 ms median for ABI 1.10 and 523 ms for ABI 1.11 with
+debug libraries. Each run applied three 2,400-change pages.
+
+## Phase 2 stored session ownership (2026-12-14)
+
+DB ABI 1.12 capability bit 22 adds op 50. It reads the current session owner
+and generation and verifies historical ownership against the relay log in
+the replication writer transaction. The database returns allow, reject, or
+await handoff using the same arbitration as the earlier owner ABI. Go still
+validates wire changes and handles archive prune proofs, Crew ownership, and
+the deferred replay queue. Older pins keep the existing queries and owner
+decision path. Wire and schema versions stay the same.
+
+The native parity fixture covers missing, matching, future, and historical
+owners, including a proof for a different key encoding or author. A malformed
+stored owner clock rolls back the transaction. Mixed Go and Rust replay also
+checks byte-for-byte relay of a late event after handoff.
+
+Five alternating pairs on Linux AMD64 measured median apply times of 344 ms
+with the ABI 1.11 debug library and 314 ms with ABI 1.12, an 8.7% reduction.
+Each run applied three pages of 1,200 historical events with the session
+handoff already present. Reproduce with the library selected via
+`AGENTPACK_LIB_DB`, `AGENTPACK_IMPL_DB_APPLY=rust`, and `AGENTPACK_IMPL_DB_CAPTURE=rust`,
+using `go test ./internal/state -run '^$' -bench '^BenchmarkReplicatedHistoricalPage$' -benchtime=3x -count=5`.
+
+## Phase 2 stored Crew thread ownership (2026-12-14)
+
+DB ABI 1.13 capability bit 23 adds op 51. The apply transaction resolves a
+Crew thread claim against its stored owner and checks the relay log for a
+competing first adoption. An origin can replace its own synthetic site owner.
+The host checks that the claimed value matches the author. Older
+pins keep their Go ownership query. The wire and schema versions stay the same.
+
+The strict native fixture compares claim decisions with Go, including a
+historical proof tied to the original wire key. Mixed Go and Rust fixtures
+inject a clock-write failure after a thread binding and verify the owner and
+origin cursor roll back. After retry, the relay emits the original bytes.
+
+## Phase 2 legacy account incarnation lookup (2026-12-14)
+
+DB ABI 1.14 capability bit 24 adds op 52. The typed statement looks up the
+stored creation stamp for an unassigned account whose email and creation
+time match the incoming legacy incarnation. The apply transaction uses
+that stamp for the reset tombstone check and the persisted field clock.
+It ranks and relays the original wire stamp. Older pins use the Go query.
+
+The strict fixture compares the typed result with the stored creation stamp,
+checks that a mismatched incarnation returns no row, and verifies mixed Go
+and Rust rollback and byte-exact relay on retry. The account reset fixture
+covers delayed legacy backfills in both delivery orders.
+
+## Phase 2 archive replication reads (2026-12-14)
+
+DB ABI 1.15 capability bit 25 adds ops 53–55. Within the page transaction,
+the native library reads stored archive proofs, the live body and clock
+needed before a prune, and the active local session guard. The host still
+validates the proof, compares body stamps and hashes, and journals newer
+edits through the existing native write. Older libraries use the Go queries.
+Wire and schema versions stay the same.
+
+The strict fixture verifies that an active local turn blocks the page and
+that a cursor failure after the journal insert and prune rolls back the live
+row, journal, marker, relay log and cursors. It reopens with the other
+backend, retries the prune, and compares the relay with the incoming bytes.
+The live event's origin uses a separate scan buffer so a driver cannot
+overwrite the incoming origin when it reuses destination storage.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

@@ -10,11 +10,21 @@
 //! identity on both calls. The DB owns deletion and metadata listing.
 //! Keychain metadata (op 5) takes only attribute text in in[0] and returns
 //! the 14 ASCII UTC timestamp digits or an empty buffer.
+//! OAuth authorization (op 6) takes the token type and access token and returns
+//! the Authorization field value for an authorized MCP delivery.
+//! GitHub diagnostic redaction (op 7) takes text and a token, and returns only
+//! the text with the token and its Basic-auth form redacted.
+//! MCP environment encoding (op 8) joins an authorized name and value.
+//! MCP header JSON (op 9) encodes sorted UTF-8 name/value pairs for an authorized bridge response.
+//! MCP Vault screening (op 10) matches UTF-8 text against authorized literals and returns one byte, 0 or 1.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use chacha20poly1305::{aead::AeadInOut, KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use std::{cell::RefCell, ffi::c_void, ptr, slice};
+
+mod mcp_headers;
+mod redact;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -37,7 +47,7 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.caps = 3; // Authenticated record put/get and Keychain modification metadata.
+    info.caps = 0b111_1111; // Record I/O, Keychain metadata, OAuth authorization, GitHub redaction, MCP env, MCP header JSON, Vault screening.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -68,25 +78,47 @@ pub unsafe extern "C" fn libap_secrets_call(
 ) -> i32 {
     let input_count = match op {
         1 => 3,
-        2 => 2,
+        2 | 6 | 7 | 8 => 2,
         3 => 4,
         4 => 3,
         5 => 1,
+        9 | 10 => nin,
         _ => return ERR_UNSUPPORTED,
     };
     if nout != 1 || out.is_null() {
         return ERR_FAILED;
     }
-    unsafe {
+    let out = unsafe {
         out.write(ApBuf {
             ptr: ptr::null_mut(),
             len: 0,
-        })
+        });
+        &mut *out
     };
-    if h.is_null() || nin != input_count || inn.is_null() {
+    if h.is_null()
+        || nin != input_count
+        || inn.is_null()
+        || nin > isize::MAX as usize / size_of::<ApBuf>()
+    {
         return ERR_FAILED;
     }
     let inputs = unsafe { slice::from_raw_parts(inn, nin) };
+    if op == 9 {
+        let Some(output) = (unsafe { mcp_headers::encode(inputs) }) else {
+            return ERR_FAILED;
+        };
+        return write_output(out, output);
+    }
+    if op == 10 {
+        let Some(matched) = (unsafe { redact::mcp_vault_match(inputs) }) else {
+            return ERR_FAILED;
+        };
+        let Some(mut output) = buffer(1) else {
+            return ERR_FAILED;
+        };
+        output[0] = u8::from(matched);
+        return write_output(out, output);
+    }
     let Some(payload) = (unsafe { bytes(&inputs[0]) }) else {
         return ERR_FAILED;
     };
@@ -98,13 +130,21 @@ pub unsafe extern "C" fn libap_secrets_call(
             return ERR_FAILED;
         };
         output.copy_from_slice(timestamp);
-        unsafe {
-            out.write(ApBuf {
-                ptr: Box::into_raw(output).cast(),
-                len: timestamp.len(),
-            })
+        return write_output(out, output);
+    }
+    if matches!(op, 6..=8) {
+        let Some(value) = (unsafe { bytes(&inputs[1]) }) else {
+            return ERR_FAILED;
         };
-        return ERR_OK;
+        let output = match op {
+            6 => oauth_authorization(payload, value),
+            7 => redact::github(payload, value),
+            _ => join_entry(payload, b'=', value),
+        };
+        let Some(output) = output else {
+            return ERR_FAILED;
+        };
+        return write_output(out, output);
     }
     if inputs[1].len != KEY_LEN {
         return ERR_FAILED;
@@ -134,12 +174,34 @@ pub unsafe extern "C" fn libap_secrets_call(
     let Some(output) = output else {
         return ERR_FAILED;
     };
+    write_output(out, output)
+}
+
+fn write_output(out: &mut ApBuf, output: Box<[u8]>) -> i32 {
     if !output.is_empty() {
         let len = output.len();
         let ptr = Box::into_raw(output).cast();
-        unsafe { out.write(ApBuf { ptr, len }) };
+        *out = ApBuf { ptr, len };
     }
     ERR_OK
+}
+
+fn oauth_authorization(kind: &[u8], access: &[u8]) -> Option<Box<[u8]>> {
+    let scheme = if kind.is_empty() || kind.eq_ignore_ascii_case(b"bearer") {
+        b"Bearer"
+    } else {
+        kind
+    };
+    join_entry(scheme, b' ', access)
+}
+
+fn join_entry(name: &[u8], separator: u8, value: &[u8]) -> Option<Box<[u8]>> {
+    let mut output = buffer(name.len().checked_add(1)?.checked_add(value.len())?)?;
+    let (left, right) = output.split_at_mut(name.len());
+    left.copy_from_slice(name);
+    right[0] = separator;
+    right[1..].copy_from_slice(value);
+    Some(output)
 }
 
 fn keychain_modified(attributes: &[u8]) -> Option<&[u8]> {

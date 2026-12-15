@@ -206,7 +206,7 @@ func (g *Gateway) archiveSession(ctx context.Context, archive *sql.DB, id string
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET archived_seq=? WHERE id=? AND archived_seq<>?", lastSeq, id, lastSeq); err != nil {
 			return err
 		}
-		if err := state.PruneArchivedEvents(ctx, tx, id); err != nil {
+		if err := store.PruneArchivedEvents(ctx, tx, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM conversation_checkpoints WHERE session_id=?", id); err != nil {

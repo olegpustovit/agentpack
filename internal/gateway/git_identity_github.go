@@ -1,88 +1,34 @@
 package gateway
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
-	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 var (
-	githubDeviceURL         = regexp.MustCompile("https://github[.]com/login/device\\b")
-	githubDeviceCode        = regexp.MustCompile("\\b[A-Z0-9]{4}-[A-Z0-9]{4}\\b")
-	gitHubScope             = regexp.MustCompile("^[a-z][a-z_:]{0,62}$")
-	githubLoginName         = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
-	errGitHubCLIUnavailable = errors.New("GitHub CLI is unavailable")
+	githubDeviceURL  = regexp.MustCompile("https://github[.]com/login/device\\b")
+	githubDeviceCode = regexp.MustCompile("\\b[A-Z0-9]{4}-[A-Z0-9]{4}\\b")
 )
-
-type gitHubProfile struct {
-	Login   string   `json:"login"`
-	Name    string   `json:"name"`
-	Emails  []string `json:"emails"`
-	Noreply string   `json:"noreply"`
-	Private bool     `json:"private"`
-}
 
 type gitHubLogin struct {
 	account string
 	attempt *loginAttempt
-	profile gitHubProfile
-	token   string
-	scopes  []string
-}
-
-func (g *Gateway) ghCommand(ctx context.Context, token, dir string, args ...string) (*exec.Cmd, error) {
-	exe := g.ghBinary
-	if exe == "" {
-		var err error
-		exe, err = paths.LookPathForBackground("gh")
-		if err != nil {
-			return nil, errGitHubCLIUnavailable
-		}
-	}
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(), "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_DEBUG=")
-	if token != "" || dir != "" {
-		cmd.Env = append(cmd.Env, "GH_TOKEN="+token, "GITHUB_TOKEN=")
-	}
-	if dir != "" {
-		cmd.Env = append(cmd.Env, "GH_CONFIG_DIR="+dir)
-	}
-	return cmd, nil
-}
-
-func (g *Gateway) ghOutput(ctx context.Context, token, dir, operation string, args ...string) ([]byte, error) {
-	cmd, err := g.ghCommand(ctx, token, dir, args...)
-	if err != nil {
-		return nil, err
-	}
-	body, err := cmd.Output()
-	if err != nil {
-		// Command output and arguments can contain credentials.
-		return nil, fmt.Errorf("GitHub CLI could not %s: %w", operation, err)
-	}
-	return body, nil
+	signIn  native.GitHubSignIn
 }
 
 func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, account string) {
@@ -108,7 +54,7 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 		return
 	}
 	for _, scope := range input.Scopes {
-		if !gitHubScope.MatchString(scope) {
+		if !native.ValidGitHubScope(scope) {
 			badRequest(w, "invalid GitHub scope "+strconv.Quote(scope))
 			return
 		}
@@ -130,7 +76,7 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 		}
 	}
 	// Keep the device flow and its token entirely out of the user's normal gh config and keychain.
-	cmd, err := g.ghCommand(context.Background(), "", dir, "auth", "login", "--hostname", "github.com", "--web",
+	cmd, err := native.GitHubLoginCommand(context.Background(), g.ghBinary, dir, "auth", "login", "--hostname", "github.com", "--web",
 		"--git-protocol", "ssh", "--skip-ssh-key", "--scopes", strings.Join(scopes, ","), "--insecure-storage")
 	if err != nil {
 		cleanup()
@@ -144,7 +90,9 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 		Finish: func() error {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			return g.finishGitHubLogin(ctx, dir, login)
+			var err error
+			login.signIn, err = native.ReadGitHubDeviceSignIn(ctx, g.ghBinary, dir)
+			return err
 		},
 		Cleanup: cleanup,
 	})
@@ -176,68 +124,6 @@ func (g *Gateway) startGitHubLogin(w http.ResponseWriter, r *http.Request, accou
 		return
 	}
 	network.WriteJSON(w, step)
-}
-
-func (g *Gateway) finishGitHubLogin(ctx context.Context, dir string, login *gitHubLogin) error {
-	body, err := g.ghOutput(ctx, "", dir, "read the sign-in token", "auth", "token", "--hostname", "github.com")
-	if err != nil {
-		return err
-	}
-	token := strings.TrimSpace(string(body))
-	if token == "" || strings.ContainsAny(token, "\r\n\x00") {
-		return errors.New("GitHub CLI returned no valid sign-in token")
-	}
-	body, err = g.ghOutput(ctx, token, dir, "read the user profile", "api", "user", "--include")
-	if err != nil {
-		return err
-	}
-	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(body)), nil)
-	if err != nil {
-		return errors.New("GitHub CLI returned an invalid user response")
-	}
-	defer response.Body.Close()
-	body, err = io.ReadAll(response.Body)
-	if err != nil {
-		return errors.New("GitHub CLI returned an unreadable user response")
-	}
-	var scopes []string
-	for scope := range strings.SplitSeq(response.Header.Get("X-OAuth-Scopes"), ",") {
-		if scope = strings.TrimSpace(scope); gitHubScope.MatchString(scope) {
-			scopes = append(scopes, scope)
-		}
-	}
-	var user struct {
-		ID          int64
-		Login, Name string
-	}
-	if json.Unmarshal(body, &user) != nil || user.ID <= 0 || !githubLoginName.MatchString(user.Login) {
-		return errors.New("GitHub CLI returned an invalid user profile")
-	}
-	profile := gitHubProfile{
-		Login: user.Login, Name: user.Name, Emails: []string{},
-		Noreply: fmt.Sprintf("%d+%s@users.noreply.github.com", user.ID, user.Login),
-	}
-	body, err = g.ghOutput(ctx, token, dir, "read the verified emails", "api", "user/emails", "--paginate", "--slurp")
-	if err != nil {
-		return err
-	}
-	var pages [][]struct {
-		Email, Visibility string
-		Primary, Verified bool
-	}
-	if json.Unmarshal(body, &pages) != nil || pages == nil {
-		return errors.New("GitHub CLI returned invalid email data")
-	}
-	for _, email := range slices.Concat(pages...) {
-		if email.Verified && validGitIdentityEmail(email.Email) {
-			profile.Emails = append(profile.Emails, email.Email)
-		}
-		if email.Primary {
-			profile.Private = email.Visibility != "public"
-		}
-	}
-	login.profile, login.token, login.scopes = profile, token, scopes
-	return nil
 }
 
 func (g *Gateway) gitHubLoginStep(account, id string) *gitHubLogin {
@@ -272,7 +158,7 @@ func (g *Gateway) getGitHubProfile(w http.ResponseWriter, r *http.Request, accou
 		http.Error(w, "GitHub sign-in is unavailable", http.StatusGone)
 		return
 	}
-	network.WriteJSON(w, login.profile)
+	network.WriteJSON(w, login.signIn.Profile)
 }
 
 func (g *Gateway) completedGitHubLogin(account, id string) (*gitHubLogin, error) {
@@ -281,14 +167,6 @@ func (g *Gateway) completedGitHubLogin(account, id string) (*gitHubLogin, error)
 		return nil, gitIdentityInputError("finish signing in to GitHub first")
 	}
 	return login, nil
-}
-
-func (login *gitHubLogin) attach(secret *state.GitIdentitySecret) {
-	if !strings.EqualFold(secret.GHLogin, login.profile.Login) {
-		secret.KeyOnGitHub = false
-	}
-	secret.GHToken, secret.GHLogin = login.token, login.profile.Login
-	secret.GHVerifiedEmails, secret.GHNoreply, secret.GHScopes = login.profile.Emails, login.profile.Noreply, login.scopes
 }
 
 func (g *Gateway) attachGitHubLogin(w http.ResponseWriter, r *http.Request, account string) {
@@ -302,69 +180,20 @@ func (g *Gateway) attachGitHubLogin(w http.ResponseWriter, r *http.Request, acco
 	if err == nil {
 		id := r.PathValue("id")
 		defer g.lockGitIdentityKey(id)()
-		err = g.updateGitIdentitySecret(r.Context(), account, id, func(secret *state.GitIdentitySecret) error {
-			login.attach(secret)
+		err = g.updateGitIdentitySecret(r.Context(), account, id, func(secret *native.GitIdentitySecret) error {
+			login.signIn.Attach(secret)
 			return nil
 		})
 	}
 	writeGitIdentityMutation(w, r, err)
 }
 
-type gitHubSSHKey struct {
-	ID    int64
-	Title string
-	Key   string
-}
-
-func (g *Gateway) gitHubSSHKeys(ctx context.Context, token, endpoint string) ([]gitHubSSHKey, error) {
-	body, err := g.ghOutput(ctx, token, "", "list SSH keys", "api", endpoint, "--paginate", "--slurp")
-	if err != nil {
-		return nil, err
-	}
-	var pages [][]gitHubSSHKey
-	if json.Unmarshal(body, &pages) != nil || pages == nil {
-		return nil, errors.New("GitHub CLI returned invalid SSH key data")
-	}
-	return slices.Concat(pages...), nil
-}
-
-func sshKeyFingerprint(public string) string {
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(public))
-	if err != nil {
-		return ""
-	}
-	return ssh.FingerprintSHA256(key)
-}
-
-var githubKeyTypes = [...]struct{ kind, endpoint string }{
-	{"authentication", "user/keys"}, {"signing", "user/ssh_signing_keys"},
-}
-
 func (g *Gateway) uploadGitHubKeys(ctx context.Context, identity state.GitIdentity) error {
 	secret := identity.Secret
-	if secret.GHToken == "" || sshKeyFingerprint(secret.SSHPublic) == "" {
+	if !secret.GHToken.Present() || native.SSHKeyFingerprint(secret.SSHPublic) == "" {
 		return gitIdentityInputError("a GitHub login and an SSH key are required")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "agentpack-github-key-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	file := filepath.Join(dir, "identity.pub")
-	if err := os.WriteFile(file, []byte(secret.SSHPublic+"\n"), 0600); err != nil {
-		return err
-	}
-	title := "agentpack " + identity.ID
-	for _, keyType := range githubKeyTypes {
-		_, err := g.ghOutput(ctx, secret.GHToken, "", "add an SSH "+keyType.kind+" key",
-			"ssh-key", "add", file, "--type", keyType.kind, "--title", title)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return secret.GHToken.UploadSSHKeys(ctx, g.ghBinary, identity.ID, secret.SSHPublic)
 }
 
 func (g *Gateway) lockGitIdentityKey(id string) func() {
@@ -392,7 +221,7 @@ func (g *Gateway) publishGitIdentityKeys(ctx context.Context, account, id string
 		if err := g.uploadGitHubKeys(ctx, identity); err != nil {
 			return err
 		}
-		return creds.UpdateGitIdentitySecret(ctx, account, id, func(secret *state.GitIdentitySecret) error {
+		return creds.UpdateGitIdentitySecret(ctx, account, id, func(secret *native.GitIdentitySecret) error {
 			if secret.SSHPublic != identity.Secret.SSHPublic || secret.GHToken != identity.Secret.GHToken {
 				return gitIdentityInputError("the identity changed during upload; retry with the current key")
 			}
@@ -406,32 +235,16 @@ func (g *Gateway) undoGitHubKeyUpload(ctx context.Context, identity state.GitIde
 	if errors.Is(cause, errGitIdentityInput) {
 		return cause
 	}
-	if err := g.removeGitHubKeys(context.WithoutCancel(ctx), identity); err != nil {
+	if err := g.removeGitHubKeys(context.WithoutCancel(ctx), identity.ID, identity.Secret.GHToken); err != nil {
 		return errors.Join(cause, fmt.Errorf("clean up new GitHub keys: %w", err))
 	}
 	return cause
 }
 
-func (g *Gateway) removeGitHubKeys(ctx context.Context, identity state.GitIdentity) error {
-	if identity.Secret.GHToken == "" {
-		return gitIdentityInputError("attach a GitHub login before removing GitHub keys")
+func (g *Gateway) removeGitHubKeys(ctx context.Context, id string, token native.GitHubToken) error {
+	err := token.RemoveSSHKeys(ctx, g.ghBinary, id)
+	if errors.Is(err, native.ErrGitHubSSHKeyLoginRequired) {
+		return gitIdentityInputError(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	for _, keyType := range githubKeyTypes {
-		keys, err := g.gitHubSSHKeys(ctx, identity.Secret.GHToken, keyType.endpoint)
-		if err != nil {
-			return err
-		}
-		for _, key := range keys {
-			if key.ID <= 0 || key.Title != "agentpack "+identity.ID {
-				continue
-			}
-			if _, err := g.ghOutput(ctx, identity.Secret.GHToken, "", "remove an SSH "+keyType.kind+" key",
-				"api", "-X", "DELETE", keyType.endpoint+"/"+strconv.FormatInt(key.ID, 10)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return err
 }

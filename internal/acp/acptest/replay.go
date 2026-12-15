@@ -8,6 +8,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/acp"
 )
 
+const replaySessionID = "test-session"
+
 // ReplayAgent implements sdkacp.Agent by replaying fixture log entries on Prompt.
 type ReplayAgent struct {
 	entries            []acp.LogEntry
@@ -29,7 +31,7 @@ func (a *ReplayAgent) Authenticate(ctx context.Context, params sdkacp.Authentica
 func (a *ReplayAgent) Initialize(ctx context.Context, params sdkacp.InitializeRequest) (sdkacp.InitializeResponse, error) {
 	return sdkacp.InitializeResponse{
 		ProtocolVersion:   sdkacp.ProtocolVersionNumber,
-		AgentCapabilities: sdkacp.AgentCapabilities{LoadSession: false},
+		AgentCapabilities: sdkacp.AgentCapabilities{LoadSession: true},
 	}, nil
 }
 
@@ -50,7 +52,14 @@ func (a *ReplayAgent) ListSessions(ctx context.Context, params sdkacp.ListSessio
 }
 
 func (a *ReplayAgent) NewSession(ctx context.Context, params sdkacp.NewSessionRequest) (sdkacp.NewSessionResponse, error) {
-	return sdkacp.NewSessionResponse{SessionId: sdkacp.SessionId("test-session")}, nil
+	return sdkacp.NewSessionResponse{SessionId: replaySessionID}, nil
+}
+
+func (a *ReplayAgent) LoadSession(_ context.Context, params sdkacp.LoadSessionRequest) (sdkacp.LoadSessionResponse, error) {
+	if params.SessionId != replaySessionID {
+		return sdkacp.LoadSessionResponse{}, sdkacp.NewInvalidParams(nil)
+	}
+	return sdkacp.LoadSessionResponse{}, nil
 }
 
 func (a *ReplayAgent) ResumeSession(ctx context.Context, params sdkacp.ResumeSessionRequest) (sdkacp.ResumeSessionResponse, error) {

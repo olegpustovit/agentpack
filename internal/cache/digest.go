@@ -103,7 +103,20 @@ func (err *LockEntryError) Summary() string {
 // A plugin entry with a URL but no pins was written by the Rust-era tool;
 // it is refused rather than pinned again behind the user's back.
 func CheckLockEntries(lock lockfile.PackLock) error {
-	if len(lock.Packages) != 0 && native.CheckLock(func() ([]byte, error) {
+	if len(lock.Packages) == 0 {
+		return nil
+	}
+	if decision, checked := checkNativeLockPins(lock); checked {
+		if decision.Package == -1 {
+			return nil
+		}
+		pkg := lock.Packages[decision.Package]
+		if decision.Missing {
+			return missingGitHubPins(pkg)
+		}
+		return &LockEntryError{Package: pkg, Expected: decision.Expected}
+	}
+	if native.CheckLock(func() ([]byte, error) {
 		for _, pkg := range lock.Packages {
 			// Go and Rust lowercase non-ASCII cache identities differently.
 			for _, field := range [...]string{pkg.Owner, pkg.Repo, pkg.Commit} {
@@ -119,6 +132,19 @@ func CheckLockEntries(lock lockfile.PackLock) error {
 	return CheckLockEntriesGo(lock)
 }
 
+func checkNativeLockPins(lock lockfile.PackLock) (native.LockPinDecision, bool) {
+	return native.CheckLockPins(len(lock.Packages), func(yield func(native.LockPin) bool) {
+		for _, pkg := range lock.Packages {
+			if !yield(native.LockPin{
+				Module: pkg.Module, Kind: string(pkg.Kind), URL: pkg.URL, Owner: pkg.Owner, Repo: pkg.Repo,
+				Path: pkg.Path, Commit: pkg.Commit, CacheKey: pkg.CacheKey, ContentHash: pkg.ContentHash,
+			}) {
+				return
+			}
+		}
+	})
+}
+
 // CheckLockEntriesGo validates pins without loading the native PM library.
 func CheckLockEntriesGo(lock lockfile.PackLock) error {
 	for _, pkg := range lock.Packages {
@@ -129,7 +155,7 @@ func CheckLockEntriesGo(lock lockfile.PackLock) error {
 			continue
 		}
 		if pkg.Kind == lockfile.PackagePlugin && strings.HasPrefix(pkg.URL, "https://github.com/") && (pkg.CacheKey == "" || pkg.Commit == "" || pkg.Owner == "" || pkg.Repo == "") {
-			return fmt.Errorf("pack.lock entry for %s has no cache_key, commit, owner or repo; nothing was fetched or staged; run `agentpack lock` to pin it", describe(pkg))
+			return missingGitHubPins(pkg)
 		}
 		if pkg.ContentHash == "" || isLocalPackage(pkg) || strings.HasPrefix(pkg.URL, "agentpack-local:") {
 			continue
@@ -140,6 +166,10 @@ func CheckLockEntriesGo(lock lockfile.PackLock) error {
 		}
 	}
 	return nil
+}
+
+func missingGitHubPins(pkg lockfile.Package) error {
+	return fmt.Errorf("pack.lock entry for %s has no cache_key, commit, owner or repo; nothing was fetched or staged; run `agentpack lock` to pin it", describe(pkg))
 }
 
 // Repaired is the one-line report for a mismatch that RefetchPackage fixed.

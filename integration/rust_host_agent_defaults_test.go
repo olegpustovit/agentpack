@@ -641,7 +641,15 @@ func TestRustBrowserClaimGoParity(t *testing.T) {
 	}
 }
 
+const browserAssetsGoFixture = "AGENTPACK_TEST_GO_BROWSER_HOME"
+
 func TestRustBrowserStartupGoParity(t *testing.T) {
+	if home := os.Getenv(browserAssetsGoFixture); home != "" {
+		if err := gateway.ServeGateway(t.Context(), gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", Assets: gateway.WebAssets()}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_DB")
 	if library == "" {
@@ -814,6 +822,24 @@ func installBrowserParity(t *testing.T, root, host, library string) string {
 func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library string) (string, string) {
 	t.Helper()
 	binary := installBrowserParity(t, root, host, library)
+	if runtime.GOOS == "windows" && os.Getenv("AGENTPACK_UI") != "" {
+		// Go's selected UI keeps a directory handle for the process lifetime.
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRustBrowserStartupGoParity$")
+		command.Env = append(os.Environ(), browserAssetsGoFixture+"="+goHome)
+		command.Stderr = os.Stderr
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+		if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
+			t.Fatal(err)
+		}
+		origin, err := gateway.GatewayURL(goHome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return origin, startRustBrowser(t, binary, rustHome)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {

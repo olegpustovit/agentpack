@@ -3,14 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 const STOP: &str = "/api/node/stop";
 const IDENTITY: &str = "/api/identity";
 const DISABLED_FILE: &str = "disabled";
+const GATEWAY_LOCK: &str = "gateway.lock";
 const DISABLED: &[u8] = b"Run agentpack gateway start to enable sharing.\n";
 pub(super) const STOPPING: &str = "{\"stopping\":true}\n";
 const LOCAL_ACCOUNT: Failure = (
@@ -43,7 +44,7 @@ impl Lifecycle {
             super::super::bootstrap::require_bootstrap(library)?;
         }
         let directory = private_network(home)?;
-        let lock = gateway_lock(&directory)?;
+        let lock = open_lock(&directory.join(GATEWAY_LOCK), true)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err("gateway already running".into()),
@@ -113,6 +114,17 @@ impl Lifecycle {
         matches!(path, STOP | IDENTITY)
     }
 
+    pub(super) fn trusted_bearer(&self, request: &Request, same_origin: bool) -> bool {
+        !same_origin
+            && !forwarded(request)
+            && unique_header(request, "Authorization")
+                .ok()
+                .flatten()
+                .is_some_and(|auth| {
+                    bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes()))
+                })
+    }
+
     pub(super) fn respond(
         &self,
         db: &mut Handle,
@@ -120,16 +132,7 @@ impl Lifecycle {
         path: &str,
         same_origin: bool,
     ) -> Result<Reply, Failure> {
-        if [
-            "Forwarded",
-            "X-Forwarded-For",
-            "X-Forwarded-Host",
-            "X-Forwarded-Proto",
-        ]
-        .into_iter()
-        .any(|name| {
-            !unique_header(request, name).is_ok_and(|value| value.is_none_or(str::is_empty))
-        }) {
+        if forwarded(request) {
             return Err((403, "unrecognized gateway host"));
         }
         let query = request.url().split_once('?').map_or("", |(_, query)| query);
@@ -142,13 +145,7 @@ impl Lifecycle {
         {
             return Err((403, "peer routing is unavailable"));
         }
-        let cli = !same_origin
-            && unique_header(request, "Authorization")
-                .ok()
-                .flatten()
-                .is_some_and(|auth| {
-                    bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes()))
-                });
+        let cli = self.trusted_bearer(request, same_origin);
         let stop = path == STOP;
         let allow = if stop { "POST" } else { "GET, HEAD" };
         if stop && request.method() != &Method::Post
@@ -176,7 +173,10 @@ impl Lifecycle {
                     .ok_or(LOGIN)?;
                 (browser.owner, browser.email)
             } else {
-                (local_owner(db)?, String::new())
+                (
+                    local_account(db)?.is_none_or(|account| account.owner),
+                    String::new(),
+                )
             };
             if stop {
                 if !owner {
@@ -233,7 +233,7 @@ impl Lifecycle {
                 } else {
                     std::env::consts::OS
                 },
-                version: option_env!("AGENTPACK_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+                version: crate::VERSION,
                 schema_version: REPLICATION_VERSION,
             },
             auth,
@@ -256,15 +256,57 @@ impl Drop for Lifecycle {
     }
 }
 
-fn local_owner(db: &mut Handle) -> Result<bool, Failure> {
-    let owner = integer_query(db, b"SELECT CASE WHEN account_email<>'' THEN
-        coalesce((SELECT role='owner' FROM users WHERE email=local_node.account_email AND disabled=0),2)
-        WHEN EXISTS(SELECT 1 FROM users WHERE role='owner' AND disabled=0) OR NOT EXISTS(SELECT 1 FROM users) THEN 1
-        ELSE 2 END FROM local_node WHERE id=1", &[]).map_err(|_| UNAVAILABLE)?;
-    match owner {
-        Some(0) => Ok(false),
-        Some(1) => Ok(true),
-        Some(2) => Err(LOCAL_ACCOUNT),
+fn forwarded(request: &Request) -> bool {
+    [
+        "Forwarded",
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
+        "X-Forwarded-Proto",
+    ]
+    .into_iter()
+    .any(|name| !unique_header(request, name).is_ok_and(|v| v.is_none_or(str::is_empty)))
+}
+
+pub(super) struct LocalAccount {
+    pub(super) owner: bool,
+    pub(super) email: String,
+    pub(super) incarnation: String,
+}
+
+pub(super) fn local_account(db: &mut Handle) -> Result<Option<LocalAccount>, Failure> {
+    let mut account = None;
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"SELECT u.role='owner',u.email,u.incarnation FROM local_node n
+        JOIN users u ON u.disabled=0 AND ((n.account_email<>'' AND u.email=n.account_email)
+            OR (n.account_email='' AND u.role='owner'))
+        WHERE n.id=1 ORDER BY u.created_at,u.email LIMIT 1",
+        &[],
+        3,
+        |row| {
+            account = Some(LocalAccount {
+                owner: sqlite_bool(row)?,
+                email: db_string(row)?,
+                incarnation: db_string(row)?,
+            });
+            Ok(())
+        },
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    if account.is_some() {
+        return Ok(account);
+    }
+    match integer_query(
+        db,
+        b"SELECT account_email='' AND NOT EXISTS(SELECT 1 FROM users)
+        FROM local_node WHERE id=1",
+        &[],
+    )
+    .map_err(|_| UNAVAILABLE)?
+    {
+        Some(1) => Ok(None),
+        Some(0) => Err(LOCAL_ACCOUNT),
         _ => Err(UNAVAILABLE),
     }
 }
@@ -360,7 +402,7 @@ pub(super) fn local_client(timeout: Duration) -> ureq::Agent {
 pub(super) fn stop(home: &Path) -> Result<(), String> {
     let directory = private_network(home)?;
     let (node, address) = load_node(&directory)?;
-    let lock = gateway_lock(&directory)?;
+    let lock = open_lock(&directory.join(GATEWAY_LOCK), true)?;
     match lock.try_lock() {
         Ok(()) => return Err("gateway is stopped".into()),
         Err(TryLockError::WouldBlock) => {}
@@ -402,22 +444,26 @@ pub(super) fn stop(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn gateway_lock(directory: &Path) -> Result<File, String> {
-    let path = directory.join("gateway.lock");
-    regular(&path).map_err(|error| error.to_string())?;
+pub(super) fn lock_is_held(home: &Path) -> bool {
+    let lock = open_lock(&home.join("network").join(GATEWAY_LOCK), false);
+    lock.is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+pub(super) fn open_lock(path: &Path, create: bool) -> Result<File, String> {
+    regular(path).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true);
+    options.read(true).write(true).create(create);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     options
-        .open(&path)
+        .open(path)
         .map_err(|error| format!("open gateway lock: {error}"))
 }
 
-fn regular(path: &Path) -> io::Result<bool> {
+pub(super) fn regular(path: &Path) -> io::Result<bool> {
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(io::Error::other(format!(
@@ -443,7 +489,7 @@ pub(super) fn publish_private(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn private_network(home: &Path) -> Result<PathBuf, String> {
+pub(super) fn private_network(home: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
 
     let mut builder = fs::DirBuilder::new();
@@ -459,6 +505,9 @@ fn private_network(home: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn private_network(_: &Path) -> Result<PathBuf, String> {
-    Err("managed gateway requires a private Windows home DACL".into())
+pub(super) fn private_network(home: &Path) -> Result<PathBuf, String> {
+    crate::platform::private_directory(home)?;
+    let directory = home.join("network");
+    crate::platform::private_directory(&directory)?;
+    Ok(directory)
 }

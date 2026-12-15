@@ -1,3 +1,6 @@
+pub(crate) mod frozen;
+pub(crate) mod inventory;
+
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
 use std::ffi::OsStr;
@@ -32,34 +35,39 @@ pub(crate) fn run(path: &Path, expected: Option<&OsStr>) -> Result<(), String> {
         return Err("PM requires a Unicode Windows path".into());
     }
     let result = if let Some(expected) = expected {
-        let (status, []) =
-            pm.invoke::<0>(OP_PM_CACHE_VERIFY, &[path_bytes, expected.as_bytes()], 0)?;
-        match status {
-            ERR_OK => Ok(expected.to_owned()),
-            ERR_CACHE_MISMATCH => {
-                let actual = digest(&mut pm, path_bytes)?;
-                if actual == expected {
-                    return Err(format!(
-                        "package tree {} changed during verification",
-                        path.display()
-                    ));
-                }
-                Err(format!(
-                    "package tree {}: expected {expected}, got {actual}",
-                    path.display()
-                ))
-            }
-            _ => Err(format!(
-                "verify package tree {}: native PM status {status}",
-                path.display()
-            )),
-        }
+        verify(&mut pm, path, expected)?;
+        Ok(expected.to_owned())
     } else {
         digest(&mut pm, path_bytes)
             .map_err(|error| format!("hash package tree {}: {error}", path.display()))
     }?;
     println!("{result}");
     Ok(())
+}
+
+fn verify(pm: &mut Handle, path: &Path, expected: &str) -> Result<(), String> {
+    let path_bytes = path.as_os_str().as_encoded_bytes();
+    let (status, []) = pm.invoke::<0>(OP_PM_CACHE_VERIFY, &[path_bytes, expected.as_bytes()], 0)?;
+    match status {
+        ERR_OK => Ok(()),
+        ERR_CACHE_MISMATCH => {
+            let actual = digest(pm, path_bytes)?;
+            if actual == expected {
+                return Err(format!(
+                    "package tree {} changed during verification",
+                    path.display()
+                ));
+            }
+            Err(format!(
+                "package tree {}: expected {expected}, got {actual}",
+                path.display()
+            ))
+        }
+        _ => Err(format!(
+            "verify package tree {}: native PM status {status}",
+            path.display()
+        )),
+    }
 }
 
 fn valid_digest(value: &str) -> bool {

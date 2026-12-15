@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"runtime"
 	"unsafe"
@@ -112,4 +114,36 @@ func (r *Replicator) resolveSessionOwner(ctx context.Context, owner string, owne
 		return 0, fmt.Errorf("libap_db session owner decision %d", result)
 	}
 	return result, nil
+}
+
+func (r *Replicator) resolveStoredSessionOwner(ctx context.Context, tx *sql.Tx, c receivedChange) (sessionOwnerDecision, error) {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.typedSessionOwner && ctx.Value(dbApplyKey{}) == true {
+		result, err := tx.ExecContext(withDBOp(ctx, dbReadSessionOwner), "", c.keys[0], c.Owner, c.OwnerHLC, c.ColVersion,
+			c.Table == "sessions" && c.Op == "insert")
+		if err != nil {
+			return sessionOwnerRejected, err
+		}
+		decision, err := result.RowsAffected()
+		return sessionOwnerDecision(decision), err
+	}
+	var owner string
+	var hlc int64
+	err := tx.QueryRowContext(ctx, `SELECT s.node_id,coalesce(f.hlc,0) FROM sessions s LEFT JOIN field_clock f
+	ON f."table"='sessions' AND f.pk=CAST(json_array(s.id) AS BLOB) AND f."column"='node_id' WHERE s.id=?`, c.keys[0]).Scan(&owner, &hlc)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return sessionOwnerRejected, err
+	}
+	decision, err := r.resolveSessionOwner(ctx, owner, hlc, c)
+	if err != nil || decision != sessionOwnerNeedsProof {
+		return decision, err
+	}
+	// Old owners may fill history from a generation recorded in the relay log.
+	var wasOwner bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_log WHERE "table"='sessions'
+	 AND pk=CAST(json_array(?) AS BLOB) AND "column"='node_id' AND hlc=? AND value=?)`,
+		c.keys[0], c.OwnerHLC, c.Owner).Scan(&wasOwner)
+	if wasOwner {
+		return sessionOwnerAllowed, err
+	}
+	return sessionOwnerRejected, err
 }

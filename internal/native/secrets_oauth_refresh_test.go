@@ -64,7 +64,7 @@ func checkSealedOAuthRefresh(t *testing.T, writer, reader SecretCodec) {
 	}
 	record.Revision++
 	view, err := reader.SealedOAuthDelivery(record, &key, sealed, 4)
-	if err != nil || view.Renewer != "new-node" || view.Token == nil || view.Token.Access != access || !expiry.Equal(view.Token.Expiry) {
+	if err != nil || view.Renewer != "new-node" || view.Token == nil || oauthDeliveryAuthorization(view) != "Bearer "+access || !expiry.Equal(view.Token.Expiry) {
 		t.Fatalf("bridge read after rotation: %v", err)
 	}
 	projection, err := json.Marshal(view)
@@ -113,7 +113,7 @@ func TestLegacyOAuthRefreshTriesAlternateAuthAfterExplicitRejection(t *testing.T
 			t.Error("storage callback lost its CAS generation, old refresh token, or future state")
 		}
 		view, err := LegacyOAuthDelivery(body)
-		if err != nil || view.Generation != 9 || view.Renewer != "node-a" || view.Token == nil || view.Token.Access != "fixture-access" {
+		if err != nil || view.Generation != 9 || view.Renewer != "node-a" || view.Token == nil || oauthDeliveryAuthorization(view) != "Bearer fixture-access" {
 			t.Errorf("legacy result could not be read: %v", err)
 		}
 		return nil

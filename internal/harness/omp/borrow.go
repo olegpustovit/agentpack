@@ -12,7 +12,7 @@ import (
 
 	_ "github.com/ncruces/go-sqlite3/driver"
 
-	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -55,24 +55,24 @@ func signedInDB(ctx context.Context, path string, now time.Time) bool {
 
 // Borrow signs OMP in to openai-codex from Codex's sign-in and xai-oauth from Grok's, in OMP's
 // agent.db. It never touches another provider or a working sign-in of OMP's own.
-func Borrow(ctx context.Context, tokens map[string]base.BorrowedToken) (bool, error) {
+func Borrow(ctx context.Context, loans native.AgentCredentialLoans) (bool, error) {
 	dir, err := agentDir()
 	if err != nil {
 		return false, err
 	}
-	return borrowInto(ctx, filepath.Join(dir, "agent.db"), tokens, time.Now())
+	return borrowInto(ctx, filepath.Join(dir, "agent.db"), loans, time.Now())
 }
 
-func borrowInto(ctx context.Context, path string, tokens map[string]base.BorrowedToken, now time.Time) (bool, error) {
+func borrowInto(ctx context.Context, path string, loans native.AgentCredentialLoans, now time.Time) (bool, error) {
 	borrowed := map[string]oauthData{}
 	for lent, provider := range map[string]string{"openai": "openai-codex", "xai": "xai-oauth"} {
-		if token, ok := tokens[lent]; ok {
+		loans.Deliver(lent, func(token native.BorrowedAgentToken) {
 			credential := oauthData{Access: token.Access, Expires: token.Expires.UnixMilli(), AccountID: token.AccountID, Email: token.Email}
 			if lent == "openai" {
 				credential.OrgID = token.AccountID
 			}
 			borrowed[provider] = credential
-		}
+		})
 	}
 	if len(borrowed) == 0 {
 		return false, nil

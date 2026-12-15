@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type oauthRevocationClient struct {
@@ -28,7 +30,7 @@ func (s oauthRevocationState) prepare(c oauthRevocationClient) OAuthRevocation {
 	if s.Token == nil {
 		return nil
 	}
-	return PrepareOAuthRevocation(c.URL, c.ID, c.Secret, s.Token.Access, s.Token.Refresh)
+	return prepareOAuthRevocation(c.URL, c.ID, c.Secret, s.Token.Access, s.Token.Refresh)
 }
 
 // OAuthRevocation is a prepared provider call for a single credential snapshot.
@@ -60,7 +62,90 @@ func PrepareLegacyOAuthRevocation(clientJSON, stateJSON string) (OAuthRevocation
 	return state.prepare(client), nil
 }
 
-func PrepareOAuthRevocation(endpoint, clientID, clientSecret, accessToken, refreshToken string) OAuthRevocation {
+// OAuthSignOut contains a token-free legacy state or encrypted replacement and
+// a provider operation. Empty state means there was no token set to clear.
+type OAuthSignOut struct {
+	State      []byte
+	Generation int64
+	Revoke     OAuthRevocation
+}
+
+func PrepareLegacyOAuthSignOut(clientJSON, stateJSON, node string) (OAuthSignOut, error) {
+	return prepareOAuthSignOut([]byte(clientJSON), []byte(stateJSON), node, nil)
+}
+
+func (c SecretCodec) PrepareSealedOAuthSignOut(record SecretRecord, key *[32]byte, envelope []byte, generation int64, node string) (OAuthSignOut, error) {
+	body, err := c.Open(record, key, envelope)
+	if err != nil {
+		return OAuthSignOut{}, err
+	}
+	defer clear(body)
+	var payload struct {
+		Client json.RawMessage `json:"client"`
+		State  json.RawMessage `json:"state"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return OAuthSignOut{}, errors.New("invalid sealed OAuth sign-out payload")
+	}
+	defer clear(payload.Client)
+	defer clear(payload.State)
+	next, err := prepareOAuthSignOut(payload.Client, payload.State, node, &generation)
+	if err != nil || len(next.State) == 0 {
+		return next, err
+	}
+	defer clear(next.State)
+	if record.Revision == math.MaxUint64 {
+		return OAuthSignOut{}, errors.New("sealed MCP revision exhausted")
+	}
+	payload.State = next.State
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return OAuthSignOut{}, err
+	}
+	defer clear(encoded)
+	record.Revision++
+	next.State, err = c.Seal(record, key, encoded)
+	if err != nil {
+		return OAuthSignOut{}, err
+	}
+	return next, nil
+}
+
+func prepareOAuthSignOut(clientJSON, stateJSON []byte, node string, expected *int64) (OAuthSignOut, error) {
+	var client oauthRevocationClient
+	var state oauthRevocationState
+	if (len(clientJSON) != 0 && json.Unmarshal(clientJSON, &client) != nil) || json.Unmarshal(stateJSON, &state) != nil ||
+		expected != nil && state.Generation != *expected {
+		return OAuthSignOut{}, errors.New("invalid OAuth sign-out payload")
+	}
+	if state.Token == nil {
+		return OAuthSignOut{}, nil
+	}
+	if state.Generation == math.MaxInt64 {
+		return OAuthSignOut{}, errors.New("MCP credential generation exhausted")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stateJSON, &fields); err != nil {
+		return OAuthSignOut{}, err
+	}
+	clear(fields["token"])
+	delete(fields, "token")
+	update := oauthRefreshUpdate{Generation: state.Generation + 1, Status: "needs_login", UpdatedAt: time.Now().UTC(), UpdatedBy: node}
+	patch, err := json.Marshal(update)
+	if err != nil {
+		return OAuthSignOut{}, err
+	}
+	if err := json.Unmarshal(patch, &fields); err != nil {
+		return OAuthSignOut{}, err
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return OAuthSignOut{}, err
+	}
+	return OAuthSignOut{State: encoded, Generation: update.Generation, Revoke: state.prepare(client)}, nil
+}
+
+func prepareOAuthRevocation(endpoint, clientID, clientSecret, accessToken, refreshToken string) OAuthRevocation {
 	value, hint := refreshToken, "refresh_token"
 	if value == "" {
 		value, hint = accessToken, "access_token"

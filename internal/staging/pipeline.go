@@ -349,9 +349,8 @@ func (pipeline Pipeline) verify(ctx base.StageContext) error {
 		}
 		nativeSkills[candidate.Target] = names
 	}
-	pluginPackages := pipeline.Lock.Plugins()
-	for _, skill := range pipeline.Lock.Skills() {
-		if disabledPlugin(pipeline.Lock, skill.CacheKey) || SkillIsShadowed(skill, pluginPackages) {
+	for _, skill := range PlanPackOverlay(pipeline.Lock) {
+		if skill.Kind != lockfile.PackageSkill || skill.Disabled || skill.DisabledShort || skill.Shadowed {
 			continue
 		}
 		allowed, err := pipeline.Mode.AllowsPackagePath(skill.Module, "SKILL.md")
@@ -368,7 +367,7 @@ func (pipeline Pipeline) verify(ctx base.StageContext) error {
 		if _, err := os.Stat(filepath.Join(cacheRoot, "SKILL.md")); err != nil {
 			continue
 		}
-		name := SkillFolderName(skill)
+		name := SkillFolderName(skill.Package)
 		for index, root := range skillRoots {
 			if _, native := nativeSkills[harnesses[index].Target][strings.ToLower(name)]; native {
 				continue

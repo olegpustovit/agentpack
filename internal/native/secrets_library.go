@@ -5,9 +5,12 @@ package native
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -77,7 +80,7 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		unload()
 		return SecretCodec{}, fmt.Errorf("open libap_secrets: status %d", status)
 	}
-	codec := SecretCodec{call: func(op uint32, payload, key, nonce, aad []byte) ([]byte, error) {
+	codec := SecretCodec{callRecord: func(op uint32, payload, key, nonce, aad []byte, use func([]byte) error) error {
 		inputs := [4][]byte{payload, key, aad}
 		count := 3
 		overhead := chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
@@ -91,7 +94,7 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		for i, input := range inputs {
 			buffers[i] = apBuf{ptr: unsafe.SliceData(input), len: uintptr(len(input))}
 		}
-		// Return the buffer to the same Rust thread-local scratch that supplied it.
+		// Keep the borrowed output alive until use returns, then wipe it on this thread.
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		var out apBuf
@@ -101,9 +104,9 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			defer free(out)
 		}
 		if status != 0 || out.len != uintptr(expected) || (out.ptr == nil) != (out.len == 0) {
-			return nil, errors.New("libap_secrets record operation failed")
+			return errors.New("libap_secrets record operation failed")
 		}
-		return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), nil
+		return use(unsafe.Slice(out.ptr, out.len))
 	}}
 	if info.caps&2 != 0 {
 		codec.keychainModified = func(input []byte) ([]byte, bool) {
@@ -123,5 +126,121 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 		}
 	}
 
+	joinText := func(op uint32, left, right string, want int, failure string) (string, error) {
+		if len(right) >= math.MaxInt-want {
+			return "", errors.New(failure)
+		}
+		buffers := [2]apBuf{
+			{ptr: unsafe.StringData(left), len: uintptr(len(left))},
+			{ptr: unsafe.StringData(right), len: uintptr(len(right))},
+		}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var out apBuf
+		status := call(handle, op, &buffers[0], uintptr(len(buffers)), &out, 1)
+		runtime.KeepAlive(left)
+		runtime.KeepAlive(right)
+		if out.ptr != nil {
+			defer free(out)
+		}
+		if status != 0 || out.ptr == nil || out.len != uintptr(want+1+len(right)) {
+			return "", errors.New(failure)
+		}
+		return string(unsafe.Slice(out.ptr, out.len)), nil
+	}
+	if info.caps&4 != 0 {
+		codec.oauthAuthorization = func(kind, access string) (string, error) {
+			want := len(kind)
+			if want == 0 {
+				want = len("Bearer")
+			}
+			return joinText(secretOAuthAuthorization, kind, access, want, "libap_secrets OAuth authorization operation failed")
+		}
+	}
+	if info.caps&16 != 0 {
+		codec.mcpEnvironment = func(name, value string) (string, error) {
+			return joinText(secretMCPEnvironment, name, value, len(name), "libap_secrets MCP environment operation failed")
+		}
+	}
+	if info.caps&32 != 0 {
+		codec.mcpHeaders = func(headers MCPBridgeHeaders) ([]byte, error) {
+			const failure = "libap_secrets MCP header operation failed"
+			if len(headers.values) > (math.MaxInt-2)/6 {
+				return nil, errors.New(failure)
+			}
+			buffers := make([]apBuf, 0, 2*len(headers.values))
+			maxOutput := 2 + 6*len(headers.values)
+			for _, name := range slices.Sorted(headers.Names()) {
+				for _, input := range [...]string{name, headers.values[name]} {
+					// Stored JSON decodes to UTF-8. Go owns replacement for other inputs.
+					if !utf8.ValidString(input) {
+						return headers.MarshalJSON()
+					}
+					if len(input) > (math.MaxInt-maxOutput)/6 {
+						return nil, errors.New(failure)
+					}
+					maxOutput += 6 * len(input)
+					buffers = append(buffers, apBuf{ptr: unsafe.StringData(input), len: uintptr(len(input))})
+				}
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretMCPHeaders, unsafe.SliceData(buffers), uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(buffers)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.ptr == nil || out.len < 2 || out.len > uintptr(maxOutput) {
+				return nil, errors.New(failure)
+			}
+			return append([]byte(nil), unsafe.Slice(out.ptr, out.len)...), nil
+		}
+	}
+	if info.caps&8 != 0 {
+		codec.githubRedaction = func(value, token string) (string, error) {
+			buffers := [2]apBuf{
+				{ptr: unsafe.StringData(value), len: uintptr(len(value))},
+				{ptr: unsafe.StringData(token), len: uintptr(len(token))},
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretGitHubRedaction, &buffers[0], uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(value)
+			runtime.KeepAlive(token)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			// A one-byte token gives the largest possible expansion. The Basic
+			// credential is longer than the replacement and can only shorten it.
+			if status != 0 || (out.ptr == nil) != (out.len == 0) || out.len > math.MaxInt ||
+				out.len > 0 && (out.len-1)/uintptr(len("[redacted]")) >= uintptr(len(value)) {
+				return "", errors.New("libap_secrets GitHub redaction operation failed")
+			}
+			return string(unsafe.Slice(out.ptr, out.len)), nil
+		}
+	}
+	if info.caps&64 != 0 {
+		codec.mcpVaultScreen = func(data []byte, sent [][]byte) (bool, error) {
+			buffers := make([]apBuf, 1, 1+len(sent))
+			buffers[0] = apBuf{ptr: unsafe.SliceData(data), len: uintptr(len(data))}
+			for _, value := range sent {
+				buffers = append(buffers, apBuf{ptr: unsafe.SliceData(value), len: uintptr(len(value))})
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretMCPVaultScreen, &buffers[0], uintptr(len(buffers)), &out, 1)
+			runtime.KeepAlive(buffers)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.ptr == nil || out.len != 1 || *out.ptr > 1 {
+				return false, errors.New("libap_secrets MCP Vault screening operation failed")
+			}
+			return *out.ptr == 1, nil
+		}
+	}
 	return codec, nil
 }

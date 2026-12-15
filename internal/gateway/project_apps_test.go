@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"github.com/olegpustovit/agentpack/internal/native"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func TestProjectAppsOwnerAndVaultBoundary(t *testing.T) {
 		t.Fatalf("unbound start status=%d", r.Code)
 	}
 	value := "fixture-vault-value"
-	credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialEnv, "", "demo", map[string]string{"TOKEN": value})
+	credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialEnv, "", "demo", native.NewMCPEnvironment(map[string]string{"TOKEN": value}))
 	if err != nil {
 		t.Fatal(err)
 	}

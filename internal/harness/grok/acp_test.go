@@ -2,14 +2,47 @@ package grok
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mode"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("AGENTPACK_TEST_GROK_STDIO_CHILD") == "1" {
+		os.Exit(grokStdioChild())
+	}
+	os.Exit(m.Run())
+}
+
+func grokStdioChild() int {
+	credentials, err := os.ReadFile(filepath.Join(os.Getenv("GROK_HOME"), "auth.json"))
+	if err != nil || string(credentials) != `{"token":"fixture"}` {
+		return 2
+	}
+	var request struct {
+		Method string
+		Params struct {
+			Meta map[string]json.RawMessage `json:"_meta"`
+		}
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil || request.Method != "session/new" {
+		return 3
+	}
+	_, profile := request.Params.Meta["agentProfile"]
+	if profile != (os.Getenv("AGENTPACK_TEST_GROK_CODE_MODE") == "1") {
+		return 4
+	}
+	fmt.Println(`{"jsonrpc":"2.0","method":"_x.ai/authenticate","params":{"methodId":"grok.com"}}`)
+	fmt.Println(`{"jsonrpc":"2.0","method":"x.ai/session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture"}}}}`)
+	fmt.Println(`{"jsonrpc":"2.0","method":"_x.ai/billing","params":{}}`)
+	return 0
+}
 
 func TestAdaptAgentLine(t *testing.T) {
 	tests := []struct {
@@ -42,7 +75,7 @@ func TestAdaptAgentLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			in := []byte(tt.line)
-			got := adaptAgentLine(in)
+			got := adaptAgentFrame(in, nativePlan)
 			if tt.pass {
 				if got.Forward != nil {
 					t.Fatalf("forward=%q", got.Forward)
@@ -108,8 +141,16 @@ func TestACPLaunchRequiresStoredCredentials(t *testing.T) {
 }
 
 func TestACPLaunchAuthenticatesWithExistingCredentials(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	checkACPStdio(t, acpLaunch, false)
+}
+
+func checkACPStdio(t *testing.T, run func(base.LaunchContext) (base.ACPLaunch, error), codeMode bool) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +168,11 @@ func TestACPLaunchAuthenticatesWithExistingCredentials(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shared, "auth.json"), []byte(`{"token":"fixture"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	launch, err := acpLaunch(base.LaunchContext{ProjectRoot: project, WorkspaceRoot: project, Mode: mode})
+	workspace := filepath.Join(project, "checkout space 雪")
+	launch, err := run(base.LaunchContext{
+		ProjectRoot: project, WorkspaceRoot: workspace, Mode: mode, CodeMode: codeMode, Yolo: codeMode,
+		Arguments: []string{"unused-terminal-argument"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +186,52 @@ func TestACPLaunchAuthenticatesWithExistingCredentials(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(staged, "auth.json")); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("staged Grok credentials: info=%v err=%v", info, err)
 	}
+	wantArgs := []string{"--cwd", workspace, "agent", "stdio"}
+	if codeMode {
+		wantArgs = append([]string{"--always-approve"}, wantArgs...)
+	}
+	if !slices.Equal(launch.Cmd.Args[1:], wantArgs) {
+		t.Fatalf("ACP argv = %q, want %q", launch.Cmd.Args[1:], wantArgs)
+	}
+	request := []byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"_meta":{"modelId":"fixture"}}}`)
+	launch.Cmd.Env = append(launch.Cmd.Env, "AGENTPACK_TEST_GROK_STDIO_CHILD=1", "AGENTPACK_TEST_GROK_CODE_MODE=0")
+	if codeMode {
+		if launch.Rewrite == nil || launch.Refuse == nil ||
+			!launch.Refuse("other", map[string]any{"tool_name": "other__fixture"}) ||
+			launch.Refuse("other", map[string]any{"tool_name": "agentpack__fixture"}) {
+			t.Fatal("Code Mode callbacks did not apply Grok's tool policy")
+		}
+		request = launch.Rewrite(request)
+		launch.Cmd.Env = append(launch.Cmd.Env, "AGENTPACK_TEST_GROK_CODE_MODE=1")
+	} else if launch.Rewrite != nil || launch.Refuse != nil {
+		t.Fatal("plain ACP launch installed Code Mode callbacks")
+	}
+	launch.Cmd.Stdin = strings.NewReader(string(request) + "\n")
+	output, err := launch.Cmd.Output()
+	if err != nil {
+		t.Fatalf("run Grok stdio fixture: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("fixture output = %q", output)
+	}
+	if got := launch.AdaptAgent([]byte(lines[0])).Forward; got != nil {
+		t.Fatalf("authentication frame changed: %q", got)
+	}
+	update := launch.AdaptAgent([]byte(lines[1])).Forward
+	if text, ok := base.AgentMessageText(update); !ok || text != "fixture" {
+		t.Fatalf("agent update = %q", update)
+	}
+	if got := launch.AdaptAgent([]byte(lines[2])).Forward; got == nil || len(got) != 0 {
+		t.Fatalf("private frame = %q", got)
+	}
+	if err := launch.Finished(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCodeModeProfileJoinsSessionRequests(t *testing.T) {
-	out := withCodeModeProfile([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","_meta":{"modelId":"m"}}}`))
+	out := rewriteClientFrame([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","_meta":{"modelId":"m"}}}`), nativePlan)
 	var envelope struct {
 		Params struct {
 			Meta map[string]json.RawMessage `json:"_meta"`
@@ -155,14 +242,14 @@ func TestCodeModeProfileJoinsSessionRequests(t *testing.T) {
 		t.Fatalf("rewritten %s: %v", out, err)
 	}
 	prompt := []byte(`{"method":"session/prompt","params":{}}`)
-	if got := withCodeModeProfile(prompt); string(got) != string(prompt) {
+	if got := rewriteClientFrame(prompt, nativePlan); string(got) != string(prompt) {
 		t.Fatalf("prompt rewritten: %s", got)
 	}
 }
 
 func TestRefuseOtherMCPKeepsAgentpack(t *testing.T) {
 	for name, refused := range map[string]bool{"probe__secret_word": true, "agentpack__execute": false, "": false} {
-		if got := refuseOtherMCP("other", map[string]any{"tool_name": name, "variant": "UseTool"}); got != refused {
+		if got := refuseOtherMCP(map[string]any{"tool_name": name, "variant": "UseTool"}, nativePlan); got != refused {
 			t.Fatalf("%q refused = %v", name, got)
 		}
 	}

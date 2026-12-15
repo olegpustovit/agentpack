@@ -167,14 +167,13 @@ func (g *Gateway) convertLegacyMCP(ctx context.Context, account, id string, targ
 
 // Preserve the stored OAuth and token JSON, including fields this reader does not interpret.
 func sealLegacyMCP(codec vaultCodec, row state.MCPCredential, legacy mcpCredential) (string, error) {
-	payload := struct {
-		Client json.RawMessage `json:"client"`
-		State  json.RawMessage `json:"state"`
-	}{json.RawMessage(row.Client), json.RawMessage(row.State)}
-	envelope, err := codec.seal(mcpSealRecord(row), 0, payload)
+	record := mcpSealRecord(row)
+	record.Revision = 1
+	payload, err := codec.codec.SealLegacyMCPRecord(record, codec.key, row.Client, row.State)
 	if err != nil {
 		return "", err
 	}
+	envelope := vaultEnvelope{Format: vaultSealFormat, Revision: record.Revision, Payload: payload}
 	info := legacy.info()
 	cell := mcpSealedCell{vaultEnvelope: envelope, Generation: legacy.State.Generation, Status: info.Status, Issuer: info.Issuer, ExpiresAt: info.ExpiresAt, Names: info.Names}
 	encoded, err := json.Marshal(cell)

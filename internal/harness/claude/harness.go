@@ -38,22 +38,15 @@ func nativeUserRoots(home string) []string {
 	return []string{filepath.Join(home, ".claude")}
 }
 
-var nativePlan = base.NativePlanFor(base.Claude)
-
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
+	return launchWithPlan(ctx, nativePlan)
+}
+
+func launchWithPlan(ctx base.LaunchContext, plan planCall) (*exec.Cmd, func() error, error) {
 	binary, err := base.Claude.Resolve()
 	if err != nil {
 		return nil, nil, err
 	}
-	flags := nativePlan(1)
-	if len(flags) != 3 {
-		flags = []string{"--dangerously-skip-permissions", "--settings", "--plugin-dir"}
-	}
-	arguments := append([]string(nil), ctx.Arguments...)
-	if ctx.Yolo {
-		arguments = base.PrependOnce(arguments, flags[0])
-	}
-	command := exec.Command(binary)
 	settings, err := SettingsPath(base.StageContext{ProjectRoot: ctx.ProjectRoot, WorkspaceRoot: ctx.WorkspaceRoot, Mode: ctx.Mode})
 	if err != nil {
 		return nil, nil, err
@@ -69,54 +62,50 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 	if ctx.SessionID != "" {
 		// Per launch, never staged: the session ID would otherwise enter the cached bundle.
 		if executable, err := os.Executable(); err == nil {
-			addSessionStateHooks(value, executable, ctx.SessionID)
+			addSessionStateHooks(value, executable, ctx.SessionID, plan)
 			if data, err = json.Marshal(value); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
-	// Inline settings avoid a project-dependent config filename in Claude's credential namespace.
-	command.Args = append(command.Args, flags[1], string(data))
-	plugins, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
+	root, err := paths.StagingPluginsDirForMode(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, _ := os.ReadDir(plugins)
-	for _, entry := range entries {
-		path := filepath.Join(plugins, entry.Name())
-		if _, err := os.Stat(filepath.Join(path, ".claude-plugin", "plugin.json")); err == nil {
-			command.Args = append(command.Args, flags[2], path)
-		}
-	}
-	command.Args = append(command.Args, arguments...)
-	return command, base.Done, nil
+	plugins, _ := stagedPluginDirs(root)
+	return exec.Command(binary, terminalArgs(ctx, plugins, string(data), plan)...), base.Done, nil
 }
 
-// resumeArgs relaunch a terminal Claude on the conversation it had.
-func resumeArgs(id string) []string { return []string{"--resume", id} }
+// resumeArgs relaunches a terminal Claude on the conversation it had.
+func resumeArgs(id string) []string {
+	return resumeArgsWithPlan(id, nativePlan)
+}
+
+func resumeArgsWithPlan(id string, plan planCall) []string {
+	fields, _ := terminalSessionPlan(plan)
+	return []string{fields[0], id}
+}
 
 // addSessionStateHooks makes a terminal Claude report its turns to the agentpack worker running it:
 // a prompt or a finished tool means working, a permission prompt means it needs you, Stop means idle.
 // The hook prints nothing, so it never adds to the prompt, and it always exits 0.
-func addSessionStateHooks(settings map[string]any, executable, sessionID string) {
+func addSessionStateHooks(settings map[string]any, executable, sessionID string, plan planCall) {
 	hooks, _ := settings["hooks"].(map[string]any)
 	if hooks == nil {
 		hooks = map[string]any{}
 		settings["hooks"] = hooks
 	}
-	report := func(event, matcher, state string) {
-		command := shellQuote(executable) + " hook-exec session-state --target claude --session " + shellQuote(sessionID) + " --state " + state
-		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": 5}}}
+	fields, timeout := terminalSessionPlan(plan)
+	command := shellQuote(executable) + " hook-exec session-state --target claude --session " + shellQuote(sessionID) + " --state "
+	for fields := fields[2:]; len(fields) != 0; fields = fields[3:] {
+		event, matcher, state := fields[0], fields[1], fields[2]
+		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command + shellQuote(state), "timeout": timeout}}}
 		if matcher != "" {
 			entry["matcher"] = matcher
 		}
 		list, _ := hooks[event].([]any)
 		hooks[event] = append(list, entry)
 	}
-	report("UserPromptSubmit", "", "working")
-	report("PostToolUse", "*", "working")
-	report("Notification", "permission_prompt", "needs_you")
-	report("Stop", "", "idle")
 }
 
 func stagedRoot(ctx base.StageContext) (string, error) {

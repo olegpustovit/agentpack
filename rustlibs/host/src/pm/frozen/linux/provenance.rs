@@ -1,0 +1,420 @@
+use super::{decode_manifest, document, input_flags, libraries, ModeDefinition};
+use rustix::fs::{openat, Mode, OFlags, CWD};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+const MISSING: &str = "__missing__";
+const LAYOUT: &str = "7";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Materialized {
+    digest: String,
+}
+
+pub(crate) fn verify_claude(
+    home: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+    mode_slug: &str,
+    owner: u32,
+) -> Result<bool, &'static str> {
+    let project_hash = hex(&Sha256::digest(definition.as_os_str().as_encoded_bytes())[..8]);
+    let projects = home.join("projects");
+    let state = projects.join(project_hash);
+    let legacy = || {
+        if workspace == definition {
+            Ok(false)
+        } else {
+            Err("external workspace has no materialization record")
+        }
+    };
+    for directory in [&projects, &state] {
+        match directory.symlink_metadata() {
+            Ok(info) if info.is_dir() && owned(&info, owner) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return legacy(),
+            _ => return Err("unsafe project state directory"),
+        }
+    }
+    let path = state.join(format!("materialized-{mode_slug}-claude.json"));
+    let mut file = match openat(CWD, &path, input_flags(), Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => {
+            // Go records full sync, target sync, and launch state separately.
+            for name in [
+                format!("materialized-{mode_slug}.json"),
+                format!("synced-{mode_slug}.json"),
+                format!("launch-sync-{mode_slug}.claude-c857d09d.state"),
+            ] {
+                match state.join(name).symlink_metadata() {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    _ => return Err("Claude target materialization record required"),
+                }
+            }
+            return legacy();
+        }
+        Err(_) => return Err("cannot open Claude materialization record"),
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|info| info.is_file() && owned(&info, owner) && info.len() <= 1024)
+    {
+        return Err("unsafe Claude materialization record");
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(1025)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read Claude materialization record")?;
+    let recorded: Materialized =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid Claude materialization record")?;
+    if bytes.len() > 1024
+        || !recorded.digest.strip_prefix("sha256:").is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    {
+        return Err("invalid Claude materialization digest");
+    }
+    let actual = materialized(home, &state, definition, workspace, stage, mode)?;
+    if recorded.digest != actual {
+        return Err("Claude materialization inputs or generation changed");
+    }
+    Ok(true)
+}
+
+fn owned(info: &Metadata, owner: u32) -> bool {
+    info.uid() == owner && info.mode() & 0o022 == 0
+}
+
+// Mirrors Go sync.Inputs.materialized for a Claude-target build.
+fn materialized(
+    home: &Path,
+    state: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+) -> Result<String, &'static str> {
+    let lock = document(&definition.join("pack.lock")).map_err(|_| "cannot read pack.lock")?;
+    let manifest =
+        document(&definition.join("agentpack.toml")).map_err(|_| "cannot read agentpack.toml")?;
+    let mode_input = mode_input(definition, manifest.as_deref(), mode)?;
+    let mut context = Sha256::new();
+    context.update(format!("staging_layout_version\0{LAYOUT}"));
+    for (name, path) in [
+        ("mcp_credentials", home.join("mcp-credentials.json")),
+        ("mcp_logins", state.join("mcp-logins.json")),
+        ("mcp_plugin_logins", state.join("mcp-plugin-logins.json")),
+    ] {
+        context.update(name);
+        context.update(b"\0");
+        match regular(&path, false) {
+            Ok(mut file) => {
+                hash_file(&mut file, &mut context).map_err(|_| "cannot read MCP staging inputs")?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => context.update(MISSING),
+            Err(_) => return Err("unsafe MCP staging input"),
+        }
+    }
+    let staging_root = env_string("AGENTPACK_STAGING_ROOT")?;
+    let generation = stage.to_str().ok_or("non-UTF-8 staging generation")?;
+    let workspace_path = workspace.to_str().ok_or("non-UTF-8 workspace")?;
+    context.update(format!("staging_root\0{staging_root}\0staging_generation\0{generation}\0mode\0{mode_input}\0target\0claude\0workspace\0{workspace_path}"));
+    let digest = |bytes: Option<&[u8]>| {
+        bytes.map_or_else(
+            || MISSING.into(),
+            |bytes| format!("sha256:{}", hex(&Sha256::digest(bytes))),
+        )
+    };
+    let dot = dot_agents(&workspace.join(".agents")).map_err(|_| "cannot fingerprint .agents")?;
+    let staged = hex(&Sha256::digest(format!(
+        "lock\0{}\0manifest\0{}\0dot_agents\0{dot}\0context\0{}",
+        digest(lock.as_deref()),
+        digest(manifest.as_deref()),
+        hex(&context.finalize())
+    )));
+    let ambient = ambient(workspace).map_err(|_| "cannot fingerprint workspace configuration")?;
+    let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
+    Ok(format!(
+        "sha256:{}",
+        hex(&Sha256::digest(format!(
+            "{staged}\0ambient\0{ambient}\0attribution\0{attribution}"
+        )))
+    ))
+}
+
+fn env_string(name: &str) -> Result<String, &'static str> {
+    std::env::var_os(name)
+        .unwrap_or_default()
+        .into_string()
+        .map_err(|_| "non-UTF-8 staging environment")
+}
+
+fn mode_input(
+    definition: &Path,
+    manifest: Option<&[u8]>,
+    mode: &str,
+) -> Result<String, &'static str> {
+    let selected = if let Some(raw) = manifest {
+        let mut pm = libraries::load_pinned("pm")
+            .and_then(|library| library.allocate())
+            .map_err(|_| "pinned PM required for manifest provenance")?;
+        let mut manifest = decode_manifest(&mut pm, raw, definition)
+            .map_err(|_| "unsupported manifest provenance")?;
+        manifest.modes.remove(mode)
+    } else {
+        None
+    };
+    let ModeDefinition {
+        base,
+        enable,
+        disable,
+    } = match selected {
+        Some(selected) => selected,
+        None if mode == "default" => ModeDefinition {
+            base: "all".into(),
+            enable: vec![],
+            disable: vec![],
+        },
+        None => return Err("unknown materialization mode"),
+    };
+    fn selectors(mut values: Vec<String>) -> io::Result<String> {
+        values.sort_unstable();
+        values.dedup();
+        Ok(values
+            .iter()
+            .map(|value| go_quote(value.as_ref()))
+            .collect::<io::Result<Vec<_>>>()?
+            .join(" "))
+    }
+    let enable = selectors(enable).map_err(|_| "unsupported mode selector")?;
+    let disable = selectors(disable).map_err(|_| "unsupported mode selector")?;
+    Ok(format!(
+        "mode={mode}\nbase={base}\nenable=[{enable}]\ndisable=[{disable}]\n"
+    ))
+}
+
+fn dot_agents(root: &Path) -> io::Result<String> {
+    fn collect(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let path = entry.path();
+            let info = entry.metadata()?;
+            if path == root.join("plugins/agentpack-bundle") {
+                continue;
+            }
+            if info.is_dir() {
+                if path.parent() != Some(root)
+                    || !entry
+                        .file_name()
+                        .as_encoded_bytes()
+                        .starts_with(b".agentpack-bundle-")
+                {
+                    collect(root, &path, files)?;
+                }
+            } else if info.is_file() {
+                files.push((path, info.len()));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    match root.symlink_metadata() {
+        Ok(info) if info.is_dir() => collect(root, root, &mut files)?,
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if files.is_empty() {
+        return Ok(hex(b"__dot_agents_absent__"));
+    }
+    // Go sorts complete native path strings, rather than walking component order.
+    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
+    let mut hash = Sha256::new();
+    for (path, size) in files {
+        hash.update(
+            path.strip_prefix(root)
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
+        hash.update(b"\0");
+        hash.update(size.to_le_bytes());
+        hash_file(&mut regular(&path, true)?, &mut hash)?;
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+fn ambient(workspace: &Path) -> io::Result<String> {
+    let home = PathBuf::from(
+        std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(unsupported_path)?,
+    );
+    let mut roots = vec![
+        workspace.join(".agents"),
+        workspace.join("AGENTS.md"),
+        workspace.join("CLAUDE.md"),
+        home.join(".claude/skills"),
+        home.join(".grok/skills"),
+    ];
+    for directory in [".claude", ".cursor"] {
+        for name in [
+            "settings.json",
+            "settings.local.json",
+            "cli-config.json",
+            "mcp.json",
+            ".mcp.json",
+            "CLAUDE.md",
+            "AGENTS.md",
+            "skills",
+            "commands",
+            "agents",
+            "rules",
+            "hooks",
+            "hooks.json",
+            "plugins/marketplace.json",
+        ] {
+            roots.push(workspace.join(directory).join(name));
+        }
+    }
+    roots.extend([
+        home.join(".claude.json"),
+        home.join(".claude/settings.json"),
+    ]);
+    let mut hash = Sha256::new();
+    for (index, path) in roots.iter().enumerate() {
+        visit(path, format!("input-{index}").as_ref(), &mut hash, 0)?;
+    }
+    Ok(format!("sha256:{}", hex(&hash.finalize())))
+}
+
+fn visit(
+    path: &Path,
+    relative: &std::ffi::OsStr,
+    hash: &mut Sha256,
+    depth: usize,
+) -> io::Result<()> {
+    if depth >= 128 {
+        return Err(unsupported_path());
+    }
+    let quoted = go_quote(relative)?;
+    let info = match path.symlink_metadata() {
+        Ok(info) => info,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            hash.update(format!("{quoted} absent\n"));
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut mode = String::new();
+    if info.is_dir() {
+        mode.push('d');
+    }
+    if info.is_symlink() {
+        mode.push('L');
+    }
+    for (bit, flag) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
+        if info.mode() & bit != 0 {
+            mode.push(flag);
+        }
+    }
+    if mode.is_empty() {
+        mode.push('-');
+    }
+    for (index, flag) in "rwxrwxrwx".chars().enumerate() {
+        mode.push(if info.mode() & (1 << (8 - index)) != 0 {
+            flag
+        } else {
+            '-'
+        });
+    }
+    hash.update(format!("{quoted} mode={mode} size={}\n", info.len()));
+    if info.is_symlink() {
+        hash.update(format!(
+            "link={}\n",
+            go_quote(fs::read_link(path)?.as_os_str())?
+        ));
+        match path.canonicalize() {
+            Ok(resolved) => visit(
+                &resolved,
+                Path::new(relative).join("resolved").as_os_str(),
+                hash,
+                depth + 1,
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                hash.update(b"target absent\n");
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    } else if info.is_dir() {
+        let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_unstable_by_key(|entry| entry.file_name());
+        for entry in entries {
+            visit(
+                &entry.path(),
+                Path::new(relative).join(entry.file_name()).as_os_str(),
+                hash,
+                depth + 1,
+            )?;
+        }
+        Ok(())
+    } else if info.is_file() {
+        hash_file(&mut regular(path, true)?, hash)?;
+        hash.update(b"\0");
+        Ok(())
+    } else {
+        Err(unsupported_path())
+    }
+}
+
+fn go_quote(value: &std::ffi::OsStr) -> io::Result<String> {
+    // shortcut: printable ASCII quotes match Go %q, extend when Unicode file names need native provenance.
+    let value = value
+        .to_str()
+        .filter(|value| value.bytes().all(|byte| matches!(byte, b' '..=b'~')))
+        .ok_or_else(unsupported_path)?;
+    Ok(serde_json::to_string(value).expect("encode string"))
+}
+
+fn unsupported_path() -> io::Error {
+    io::Error::other("unsupported configuration input")
+}
+
+fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
+    let flags = if nofollow {
+        input_flags()
+    } else {
+        input_flags() - OFlags::NOFOLLOW
+    };
+    let file = File::from(openat(CWD, path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(unsupported_path());
+    }
+    Ok(file)
+}
+
+fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
+    let mut buffer = [0; 8192];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        hash.update(&buffer[..count]);
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

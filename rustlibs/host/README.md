@@ -108,13 +108,77 @@ AGENTPACK_RUST_PM="$PWD/rustlibs/target/debug/libap_pm.so" \
   go test ./integration -run '^TestRust.*GoParity$'
 ```
 
-This scope covers inspection of expanded package content. The native lock
-checker accepts the canonical writer format; the Go loader still handles the
-full supported TOML surface. A product-equivalent `lock` or `sync --verify-only`
-needs that loader and validation, cache and staging path selection, and the
-other orchestration those commands already run in Go. The DB, secrets, harness
-and code mode library operations need their host lifecycle and policy before
-they can become commands or replace gateway behavior.
+## Prepare a frozen package overlay
+
+On Linux, run `ap-host pm frozen-sync PROJECT DESTINATION` with the candidate PM
+pinned. Pass the directory that holds `pack.lock` and an output path whose parent
+already exists. The command checks all lock pins and verifies cached package
+trees before creating scratch. It restores a missing local package into scratch,
+verifies its digest, and publishes the selected bare skills and Claude plugin
+contents with an atomic rename that refuses an existing destination.
+The JSON receipt includes the raw lock digest, the overlay digest, and counts of
+staged skills, staged plugins, and privately restored packages. The lock and shared cache are
+read-only throughout.
+
+The profile covers canonical TOML, regular files, simple `name` and `description`
+skill, command, and agent frontmatter, and a default mode with no selectors.
+Plugins with metadata-only vendor manifests contribute canonical `skills/`,
+`commands/`, and `agents/` with verbatim support files. A command or agent with
+only a description takes its name from its filename. Nested agents follow the
+Claude projection in Go, including which file owns a shared basename and which
+copies retain their nested paths. Plugins also contribute verbatim contents from
+`core/`, `examples/`, `matchers/`, and `utils/`. The lock's disabled and shadowed
+package decisions apply. Each output skill directory and first-level command or
+agent file or subtree has a single package owner.
+
+Canonical `rules/` files remain verbatim and also become Claude skills. The Rust
+profile accepts plain descriptions and names, boolean scope fields, and one
+unquoted glob. Converted skills use Go's collision suffixes within a package.
+
+Exit 2 tells a caller to use Go for older libraries, overlapping output ownership,
+or inputs outside the profile, including linked trees, remote misses, local Git
+ignore rules, declared or harness-prefixed plugin components, hooks,
+rich rule frontmatter, MCP, LSP, and workspace `.agents`. Exit 1 is a refusal or operational error.
+Go still owns the product commands and publication of active harness generations.
+
+The parity command above includes the frozen skill and plugin fixtures. Set
+`AGENTPACK_RUST_PM_LEGACY` to the official Linux PM 0.1.2 library to exercise the
+older capability exit in the same fixture.
+
+## Check an unpublished frozen generation
+
+On Linux, `ap-host pm frozen-sync --check-generation PROJECT` uses an existing
+Go staging layout for the default mode. It takes the Go definition and publisher
+locks, reserves a generation and shared lease under the pointer guard, then
+builds the verified Claude package overlay in that generation. It writes and
+verifies a canonical staging inventory. The JSON receipt includes the checked
+generation name and the overlay digest. The check discards its generation and
+lease before returning.
+
+A busy Go lock refuses the check. A pending definition journal needs Go
+recovery. The check leaves the active pointer, durable sync records, project lock
+and package cache intact. It covers the same package inputs as offline frozen
+sync. Production publication still needs the complete harness and workspace
+outputs and their durable records.
+
+## Record or verify a Claude staging generation
+
+On Linux, `ap-host pm stage-inventory write GENERATION` creates the canonical
+Go `.staged.json` for a caller-owned, unpublished Claude-only generation. The
+writer stages the record beside its destination and publishes it atomically
+with no replacement. `ap-host pm stage-inventory verify GENERATION` checks the
+record under the caller's existing generation lease. It hashes regular files,
+compares executable bits and link target text, and reports added, missing, and
+modified paths using Go's full drift diagnostics. History and credentials are
+outside the inventory scope.
+
+Exit 2 covers unsupported records or inputs, including project-linked entries
+and non-Claude inventories. The writer also delegates hard-link provenance to
+Go. Exit 1 covers drift and operational failures. The generation publisher
+continues to own the lease, harness and workspace records, and active pointer.
+
+Run `go test ./integration -run '^TestRustStageInventoryGoParity$'` with
+`AGENTPACK_RUST_HOST` set to the Linux host binary to compare both implementations.
 
 ## Inspect local state
 
@@ -171,11 +235,12 @@ same origin as browser authentication. `GET /healthz` checks the listener.
 
 `ap-host state init` opens and validates current state without starting HTTP.
 On an empty home both entrypoints require the fresh-bootstrap capability
-(DB operation 39, capability bit 12). Supported published pins open current
+(DB operation 39, capability bit 12). Pins without this capability open current
 state and refuse fresh initialization before creating the home. The bootstrap
 operation owns the schema, site identity, capture triggers and Crew FTS
-indexes. Existing older schemas still require the Go migration path. Fresh
-Windows startup also requires a private-home DACL implementation.
+indexes. Existing older schemas still require the Go migration path. On Windows
+the host protects the state and gateway directories with current-user-only
+DACLs and verifies ownership and permissions before opening the database.
 
 - `GET /api/status` reports local account and cookie status.
 - `POST /api/claim` creates the first owner on a direct same-origin loopback
@@ -198,6 +263,16 @@ peer forwarding.
 
 ## Run a managed loopback gateway
 
+Run the installed `ap` executable on a terminal to start the gateway, print its
+loopback URL, and open the web UI. Without a terminal, bare `ap` prints usage.
+`ap gateway start` starts the gateway without opening a browser. It uses Linux
+systemd when the user manager shares its network namespace, macOS launchd when
+a GUI session is available, and Windows Task Scheduler when it is running.
+The detached path launches the same executable
+with an ephemeral loopback port and writes to `$AGENTPACK_HOME/network/gateway.log`.
+Package builds can set `AGENTPACK_VERSION` for
+`ap --version` and the gateway identity response.
+
 `ap-host gateway serve [--listen ADDRESS]` defaults to `127.0.0.1:7420` and
 requires the IPv4 loopback host used by Go's local gateway clients. It holds the
 home's gateway lock, publishes a private node record after opening state, and
@@ -216,15 +291,18 @@ gateway is unavailable. The supervisor entry point `ap-host service run`
 opens an ephemeral loopback listener or exits successfully when disabled.
 `ap-host gateway desktop-enable` clears the disabled marker for the next run.
 
-`ap-host gateway install` registers and starts the Linux systemd user service.
-`gateway stop` disables a registered service and `gateway uninstall` removes its
-unit. Both leave independent workers running. The unit is bound to the home
-used at install time. Native registration leaves deployed public units under
-the shipping host's control.
+`ap-host gateway install` registers a Linux systemd user service, macOS CLI
+LaunchAgent, or Windows scheduled task for the current user. `gateway stop`
+disables startup and `gateway uninstall` removes
+the registration. Both leave independent workers running. The registration is
+bound to the home used at install time. When Agentpack for macOS manages login
+startup, use the app menu to change that registration. The CLI can start its
+gateway for the standard home or remove a separate CLI LaunchAgent for the
+selected home. Native registration leaves deployed public units under the
+shipping host's control.
 
 `serve-browser` remains the preview command for the same UI and browser APIs.
-Windows managed startup needs a private-home DACL. Tailnet identity binding,
-public access, and macOS and Windows service registration remain with the Go host.
+Tailnet identity binding and public access remain with the Go host.
 
 ## Manage local gateway users
 
@@ -280,3 +358,95 @@ and validation of any forwarded account before reading state. A browser or
 local CLI bearer cannot supply a peer identity. Exercise those checks and the
 response contract against Go before adding a Rust HTTP route. The standalone
 UI listener returns 404 for this path.
+
+## Dispatch a prepared Claude ACP session
+
+From the desired workspace, run the standalone dispatcher with the Claude
+executable and the staged generation's plugins directory.
+
+```sh
+ap-host claude-acp /path/to/claude /path/to/staged/plugins --code-mode --replace-subagents
+```
+
+The dispatcher loads Claude ABI 1.3 through the ordinary verified library
+pins. It reads the exact npm package pin from operation 11, checks the warm
+Go-compatible adapter cache under the per-tree install lock, and starts the
+adapter with Node on PATH. It verifies the installed file digest, including
+executable bits, before spawning. A missing or changed cache is an error.
+Use the Go launcher to prepare the staged generation and adapter cache.
+Keep the staged generation available for the life of the session.
+
+The dispatcher accepts ACP frames on stdin and returns the adapter's output
+on stdout. It applies the native method, plugin, and tool plans to session
+new, load, resume, and fork frames. The existing settings in the client frame
+are preserved where the staged configuration does not override them. The
+child inherits the invoking process's account environment. Gateway worker
+launch, managed sign-in selection, adapter installation, and generation leases
+remain separate from this standalone path. Published Claude ABI 1.0 remains
+usable through the existing Go launcher.
+
+Set `AGENTPACK_RUST_CLAUDE` to an exact ABI 1.3 build and
+`AGENTPACK_RUST_CLAUDE_LEGACY` to an older verified library to exercise the Linux
+Node fixture. The fixture checks pinned library selection, both launch flag
+settings, resume-frame settings and plugin merge, unchanged steering frames,
+child exit with idle input, cache tampering, and older ABI rejection.
+
+```sh
+cd rustlibs
+cargo test --locked --offline -p ap-host --test host claude_acp_dispatches_pinned_library_and_verified_adapter
+```
+
+On Linux AMD64, the full host suite and dependency gate passed. An independent
+smoke built the synthetic cache with Go's npm installer and dispatched through
+the Rust release binary. The pinned Claude library had SHA-256
+371af23313b739eb08c4886bf8bfd633ff7d0d2063bf7a49d47f1ffcfee61770.
+Five runs took 37.72, 33.36, 27.52, 28.00 and 26.78 ms including Node startup.
+The median was 28.00 ms on this small fixture.
+
+### Launch a prepared Claude session from the managed Linux gateway
+
+The owner of a prepared local Claude ACP session can send an empty
+same-origin `POST /api/sessions/{id}/conversation/launch` with its browser
+session. The gateway takes the workspace, mode, native resume ID, and tool
+settings from the saved session. It leases the current prepared Claude
+staging generation before starting an adapter. For a Go Claude-target build it
+recomputes the canonical materialization digest using the same workspace path
+passed to the adapter. The digest covers the generation path, lock, manifest,
+mode, authored workspace resources, inherited configuration and MCP staging
+inputs. A matching record requires a valid Claude stage inventory. The legacy
+path is available when the workspace is the definition root and no Go sync or
+launch record exists for the mode. Malformed, unsafe or stale records require
+preparation again.
+
+Generations built by a full sync, project-linked inventories, and manifest
+syntax outside the pinned PM decoder's coverage still use the Go launcher. The
+verified Claude ABI and Node adapter cache use the same path as `claude-acp`.
+
+The gateway performs ACP initialization and then opens a new native session
+or loads the saved one. It returns the live `agent_session_id` and reuses the
+running adapter for repeated requests. The gateway owns the child and releases
+the staging lease when the child is reaped. Startup replies have a five-second
+deadline. The launch route is Linux-only and uses prepared sessions without
+Git identity overrides. Initializing a child here creates no session row or
+worker record. Existing prompt and cancellation routes still use their private
+worker endpoints. Managed sign-in, MCP broker installation, and native prompt
+dispatch remain separate work.
+
+Set `AGENTPACK_RUST_HOST`, `AGENTPACK_RUST_DB`, and `AGENTPACK_RUST_CLAUDE` to
+run `go test ./integration -run '^TestRustGatewayClaudeLaunch$'` with a local
+Node fixture and a generation produced by Go's `SyncForLaunchOptions`. Set
+`AGENTPACK_RUST_PM` to a candidate library with raw manifest decoding to cover
+manifest-backed preparation. The fixture also runs with an implicit mode and
+no PM pin.
+
+Five local Linux amd64 runs of that fixture before and after the inventory check
+had median cold new-session times of 22.99 and 22.56 ms, and median repeated
+launch requests of 0.51 and 0.46 ms. Resuming the saved session took 22.79 ms
+before the check and 23.53 ms with a verified two-file inventory. These request
+times include Node adapter startup where a process is started.
+
+For the provenance check, five Linux amd64 runs of the gateway fixture had
+baseline and candidate medians of 23.46 and 24.51 ms for a cold launch, 0.45
+and 0.50 ms for an idempotent request, and 23.68 and 23.41 ms for saved-session
+resume. The candidate's Go-recorded launch took a median 25.49 ms with manifest
+decoding and Node startup included.

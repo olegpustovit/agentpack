@@ -12,6 +12,7 @@ import (
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 var deviceCode = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,6}\b`)
@@ -22,6 +23,10 @@ var LoginMethods = []base.LoginMethod{{ID: "chatgpt", Label: "ChatGPT account"}}
 // Account reads the credential staged homes share, falling back to `codex login status` for a
 // login kept only in the OS keychain.
 func Account(ctx context.Context) base.Account {
+	return accountWithPlan(ctx, nativePlan)
+}
+
+func accountWithPlan(ctx context.Context, plan planCall) base.Account {
 	account, exe := base.ProbeAccount(base.Codex)
 	if !account.Installed {
 		return account
@@ -39,7 +44,11 @@ func Account(ctx context.Context) base.Account {
 			return account
 		}
 	}
-	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: []string{"login", "status"}, Timeout: 15 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
+	args := plan(opLogin, "status")
+	if len(args) != 2 {
+		args = []string{"login", "status"}
+	}
+	result, err := base.RunProbe(ctx, base.ProbePlan{Executable: exe, Argv: args, Timeout: 15 * time.Second, Categories: []string{"auth"}, WriteScope: "none"})
 	if err != nil {
 		account.Error = err.Error()
 		return account
@@ -66,7 +75,7 @@ func authEmail(data []byte) string {
 }
 
 // Lend lends the ChatGPT sign-in to other agents as "openai"; an API key is not lent.
-func Lend(data []byte) (string, base.BorrowedToken, bool) {
+func Lend(data []byte) (string, native.BorrowedAgentToken, bool) {
 	var auth struct {
 		Tokens struct {
 			AccessToken string `json:"access_token"`
@@ -80,9 +89,9 @@ func Lend(data []byte) (string, base.BorrowedToken, bool) {
 		} `json:"https://api.openai.com/profile"`
 	}
 	if json.Unmarshal(data, &auth) != nil || !base.JWTClaims(auth.Tokens.AccessToken, &claims) || claims.Exp == 0 {
-		return "", base.BorrowedToken{}, false
+		return "", native.BorrowedAgentToken{}, false
 	}
-	return "openai", base.BorrowedToken{Access: auth.Tokens.AccessToken, Expires: time.Unix(claims.Exp, 0), AccountID: auth.Tokens.AccountID, Email: strings.ToLower(strings.TrimSpace(claims.Profile.Email))}, true
+	return "openai", native.BorrowedAgentToken{Access: auth.Tokens.AccessToken, Expires: time.Unix(claims.Exp, 0), AccountID: auth.Tokens.AccountID, Email: strings.ToLower(strings.TrimSpace(claims.Profile.Email))}, true
 }
 
 // Logout signs Codex out of every project, as `agentpack codex logout` does.
@@ -91,6 +100,10 @@ func Logout(context.Context) error { return logoutShared() }
 // Login runs `codex login --device-auth` in an isolated home, so an abandoned attempt never
 // touches the current credential; success installs the new one as the shared source.
 func Login(string) (base.LoginFlow, error) {
+	return loginWithPlan(nativePlan)
+}
+
+func loginWithPlan(plan planCall) (base.LoginFlow, error) {
 	exe, err := base.Codex.Resolve()
 	if err != nil {
 		return base.LoginFlow{}, err
@@ -106,16 +119,20 @@ func Login(string) (base.LoginFlow, error) {
 	if err != nil {
 		return base.LoginFlow{}, err
 	}
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("cli_auth_credentials_store = \"file\"\n"), 0o600); err != nil {
+	fields := plan(opLogin, "device")
+	if len(fields) != 4 {
+		args := plan(2)
+		if len(args) != 2 {
+			args = []string{"login", "--device-auth"}
+		}
+		fields = append(args, "CODEX_HOME=", "cli_auth_credentials_store = \"file\"\n")
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(fields[3]), 0o600); err != nil {
 		_ = os.RemoveAll(home)
 		return base.LoginFlow{}, err
 	}
-	args := nativePlan(2)
-	if len(args) != 2 {
-		args = []string{"login", "--device-auth"}
-	}
-	command := exec.Command(exe, args...)
-	command.Env = append(os.Environ(), "CODEX_HOME="+home)
+	command := exec.Command(exe, fields[:2]...)
+	command.Env = append(os.Environ(), fields[2]+home)
 	return base.LoginFlow{
 		Command: command,
 		Code:    deviceCode,

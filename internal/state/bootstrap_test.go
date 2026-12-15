@@ -2,11 +2,9 @@ package state
 
 import (
 	"bytes"
-	"compress/gzip"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,31 +25,14 @@ func TestFreshBootstrapPolicyMatchesGo(t *testing.T) {
 		sql.WriteString(";\n")
 	}
 	sql.WriteString(backfillAccountIncarnationsSQL + "\n" + crewMemoryIndexDDL + ";\n" + crewItemsIndexDDL + ";\n")
-	const path = "../../rustlibs/db/src/bootstrap.sql.gz"
+	const path = "../../rustlibs/db/src/bootstrap.sql"
 	if os.Getenv("AGENTPACK_UPDATE_DB_BOOTSTRAP") == "1" {
-		var packed bytes.Buffer
-		writer := gzip.NewWriter(&packed)
-		if _, err := writer.Write(sql.Bytes()); err != nil {
-			t.Fatal(err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, packed.Bytes(), 0644); err != nil {
+		if err := os.WriteFile(path, sql.Bytes(), 0644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	packed, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(packed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	got, err := io.ReadAll(reader)
+	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

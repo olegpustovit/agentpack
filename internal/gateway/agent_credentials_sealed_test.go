@@ -20,6 +20,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/vaultfence"
 )
 
 func provisionVaultFixture(t *testing.T, home string, key [32]byte) {
@@ -148,6 +149,13 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 		t.Fatal("existing legacy sign-in did not round-trip")
 	}
 	provisionVaultFixture(t, peerHome, key)
+	tampered := initial
+	tampered.SignedIn = false
+	encoded, err := json.Marshal(tampered)
+	check(err)
+	if _, rejected, err := openSealedAgent(vaultCodec{codec: native.InstalledSecretCodec(), key: &key}, sealedID, encoded); err == nil || rejected.Present() {
+		t.Fatal("mismatched sealed metadata released a sign-in")
+	}
 	if installed, err := peer.syncAgentCredential(ctx, agent.Target, agent.Login, remote, "peer", false); err != nil || !installed {
 		t.Fatal("sealed sign-in was not installed", err)
 	}
@@ -202,5 +210,52 @@ func TestSealedAgentSignInReplication(t *testing.T) {
 	check(err)
 	if !bytes.Equal(opened.Data, resumed) {
 		t.Fatal("explicit sign-in did not resume sealed sharing")
+	}
+}
+
+func TestStagedAgentSignInDeliveryKeepsProviderGates(t *testing.T) {
+	ctx := t.Context()
+	f := startFenceFixture(t)
+	source, _ := stageFenceGateway(t, f, "a")
+	peer, _ := stageFenceGateway(t, f, "b")
+	path := filepath.Join(peer.options.Home, "fixture-auth.json")
+	key := agentCredentialKey(harness.Agy, path)
+	const value = `{"token":"fake-staged-agent-sign-in"}`
+	signIn := sharedAgentCredential{Data: []byte(value), Rev: 4, Node: "a"}
+	if err := source.publishAgentCredential(ctx, key, signIn); err != nil {
+		t.Fatal(err)
+	}
+	var cursor int64
+	relayVaultFixture(t, source, peer, &cursor, "agent_credentials", func(change state.Change) {
+		if bytes.Contains(change.Value.Data, []byte(base64.StdEncoding.EncodeToString(signIn.Data))) {
+			t.Fatal("staged sign-in entered replication in plaintext")
+		}
+	})
+	before, sealed, err := peer.store.Credentials().Agent(ctx, key, false)
+	if err != nil || !sealed {
+		t.Fatalf("read replicated sign-in: %v", err)
+	}
+	f.partition.Store(true)
+	login := &harness.LoginSpec{Credential: func() string { return path }, Refresh: func(context.Context, []byte, time.Duration) ([]byte, error) {
+		t.Error("staged file delivery reached the provider refresh callback")
+		return nil, nil
+	}}
+	if installed, err := peer.syncAgentCredential(ctx, harness.Agy, login, path, "b", false); err != nil || !installed {
+		t.Fatalf("staged peer did not install its replicated sign-in during partition: %v", err)
+	}
+	if actual, err := os.ReadFile(path); err != nil || string(actual) != value {
+		t.Fatalf("staged peer installed the wrong file: %v", err)
+	}
+	if installed, err := peer.syncAgentCredential(ctx, harness.Agy, login, path, "b", false); installed || !errors.Is(err, vaultfence.ErrDenied) {
+		t.Fatalf("staged refresh did not stay gated: %v", err)
+	}
+	if err := peer.stopSharingAgentCredential(ctx, harness.Agy, login, func(context.Context) error {
+		t.Error("staged logout reached its provider callback")
+		return nil
+	}); !errors.Is(err, vaultfence.ErrDenied) {
+		t.Fatalf("staged logout did not stay gated: %v", err)
+	}
+	if after, _, err := peer.store.Credentials().Agent(ctx, key, false); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("file delivery changed the replicated revision: %v", err)
 	}
 }

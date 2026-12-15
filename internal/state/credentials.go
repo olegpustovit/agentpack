@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 // Credentials owns the replicated sign-ins: MCP connections with their plugin approvals, agent
@@ -38,7 +40,10 @@ func scanMCP(row interface{ Scan(...any) error }) (MCPCredential, error) {
 }
 
 func (c Credentials) queryMCP(ctx context.Context, columns, where, arg string) ([]MCPCredential, error) {
-	rows, err := c.s.Reader.QueryContext(ctx, "SELECT "+columns+" FROM mcp_credentials WHERE "+where+" ORDER BY created_at,id", arg)
+	return scanMCPRows(c.s.Reader.QueryContext(ctx, "SELECT "+columns+" FROM mcp_credentials WHERE "+where+" ORDER BY created_at,id", arg))
+}
+
+func scanMCPRows(rows *sql.Rows, err error) ([]MCPCredential, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +228,49 @@ func (c Credentials) DeleteMCP(ctx context.Context, account, id string, beforeOA
 	})
 }
 
+// SignOutMCPOAuth clears the account's token sets in one transaction. It releases
+// provider operations only after the exact rows they came from have committed.
+func (c Credentials) SignOutMCPOAuth(ctx context.Context, account, node string, seal func(MCPCredential) (native.OAuthSignOut, error)) (int, []native.OAuthRevocation, error) {
+	var count int
+	var revocations []native.OAuthRevocation
+	err := Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
+		rows, err := scanMCPRows(tx.QueryContext(ctx, "SELECT "+mcpCredentialSelect+" FROM mcp_credentials WHERE account=? AND kind='oauth' ORDER BY created_at,id", account))
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var next native.OAuthSignOut
+			if row.Sealed {
+				if seal == nil {
+					return errMCPSealUnavailable
+				}
+				next, err = seal(row)
+			} else {
+				next, err = native.PrepareLegacyOAuthSignOut(row.Client, row.State, node)
+			}
+			if err != nil {
+				return err
+			}
+			if len(next.State) == 0 {
+				continue
+			}
+			var updated string
+			if err := tx.QueryRowContext(ctx, "UPDATE mcp_credentials SET state=? WHERE id=? AND account=? RETURNING id", string(next.State), row.ID, account).Scan(&updated); err != nil {
+				return err
+			}
+			count++
+			if next.Revoke != nil {
+				revocations = append(revocations, next.Revoke)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return count, revocations, nil
+}
+
 // SetMCPApproval checks ownership and updates the approval in the same transaction.
 // Approval mutations need no credential client or payload.
 func (c Credentials) SetMCPApproval(ctx context.Context, account, id, module string, approved bool) error {
@@ -261,9 +309,25 @@ func (c Credentials) Agent(ctx context.Context, key string, metadataOnly bool) (
 	return []byte(encoded), sealed, err
 }
 
-// PublishAgent preserves the representation once a sign-in key exists. The
+// LoadAgentSignIn passes legacy wire cells directly to Secrets and delegates
+// sealed cells to the caller's mesh key reader.
+func (c Credentials) LoadAgentSignIn(ctx context.Context, key string, open func([]byte) (native.AgentSignIn, error)) (native.AgentSignIn, bool, error) {
+	value, sealed, err := c.Agent(ctx, key, false)
+	if err != nil || value == nil {
+		return native.AgentSignIn{}, sealed, err
+	}
+	if sealed {
+		signIn, err := open(value)
+		return signIn, true, err
+	}
+	defer clear(value)
+	signIn, err := native.DecodeAgentSignIn(value)
+	return signIn, false, err
+}
+
+// PublishAgentSignIn preserves the representation once a sign-in key exists. The
 // sealer runs in the write transaction with the previous sealed value, if any.
-func (c Credentials) PublishAgent(ctx context.Context, key string, value []byte, seal func(previous []byte) ([]byte, error)) error {
+func (c Credentials) PublishAgentSignIn(ctx context.Context, key string, signIn native.AgentSignIn, seal func(previous []byte) ([]byte, error)) error {
 	return Transaction(ctx, c.s.DB, func(tx *sql.Tx) error {
 		var previous []byte
 		var sealed bool
@@ -271,17 +335,22 @@ func (c Credentials) PublishAgent(ctx context.Context, key string, value []byte,
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		defer clear(previous)
+		write := func(value []byte) error {
+			_, err := tx.ExecContext(ctx, "INSERT INTO agent_credentials(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(value))
+			return err
+		}
 		if sealed || errors.Is(err, sql.ErrNoRows) && seal != nil {
 			if seal == nil {
 				return errors.New("sealed agent sign-in requires a mesh write fence")
 			}
-			value, err = seal(previous)
+			value, err := seal(previous)
 			if err != nil {
 				return err
 			}
+			return write(value)
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO agent_credentials(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(value))
-		return err
+		return signIn.WriteLegacy(write)
 	})
 }
 

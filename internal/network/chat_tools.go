@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"net"
@@ -33,7 +34,7 @@ type chatTools struct {
 //
 // The agent gets a relay on its own worker rather than the gateway's address: the gateway may restart
 // on another port, and the address an agent was given at session/new never changes.
-func NewChatTools(home, id string) chatTools {
+func NewChatTools(home, id string, crewProof func(string) string) chatTools {
 	if _, err := LoadNode(home); err != nil {
 		return chatTools{} // no gateway running: the chat starts without agentpack tools
 	}
@@ -51,6 +52,13 @@ func NewChatTools(home, id string) chatTools {
 		// The URL host only names the Host header, which must stay a loopback address (the MCP server refuses any
 		// other name); the dialer picks the gateway that answers now.
 		Rewrite: func(r *httputil.ProxyRequest) {
+			// Capture the delivery before the dialer waits for a new gateway address.
+			r.Out.Header.Del(crewDeliveryHeader)
+			if crewProof != nil && crewToolCall(r, token) {
+				if proof := crewProof(token); proof != "" {
+					r.Out.Header.Set(crewDeliveryHeader, proof)
+				}
+			}
 			host := "127.0.0.1:1"
 			if node, err := LoadNode(home); err == nil {
 				host = node.Address
@@ -73,6 +81,19 @@ func NewChatTools(home, id string) chatTools {
 		tools.bridge = &sdkacp.McpServerStdio{Name: "agentpack", Command: executable, Args: []string{"mcp-bridge", "chat:" + id, "--url", tools.URL}, Env: []sdkacp.EnvVariable{}}
 	}
 	return tools
+}
+
+func crewToolCall(r *httputil.ProxyRequest, token string) bool {
+	if r.In.Method != http.MethodPost || r.In.URL.RequestURI() != "/mcp" {
+		return false
+	}
+	for _, header := range []string{"Origin", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		if len(r.In.Header.Values(header)) != 0 {
+			return false
+		}
+	}
+	auth := r.Out.Header.Values("Authorization")
+	return len(auth) == 1 && hmac.Equal([]byte(auth[0]), []byte("Bearer "+token))
 }
 
 const gatewayRestartWait = 90 * time.Second

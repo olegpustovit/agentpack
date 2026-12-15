@@ -14,8 +14,16 @@ import (
 )
 
 func TestSecretCodecNativeInterop(t *testing.T) {
+	requireOAuthAuthorization := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP6") == "1"
+	requireGitHubRedaction := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP7") == "1"
+	requireMCPEnvironment := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP8") == "1"
+	requireMCPHeaders := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP9") == "1"
+	requireMCPVaultScreen := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP10") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
+		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen {
+			t.Fatal("strict qualification requires a candidate libap_secrets")
+		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
 	}
 	manifest := filepath.Join(t.TempDir(), "release-manifest.json")
@@ -54,8 +62,54 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	}
 	t.Run("native write Go read", func(t *testing.T) { checkSecretCodec(t, native, SecretCodec{}) })
 	t.Run("Go write native read", func(t *testing.T) { checkSecretCodec(t, SecretCodec{}, native) })
+	t.Run("native and Go static MCP record wire", func(t *testing.T) {
+		checkMCPStaticRecord(t, native, SecretCodec{})
+		checkMCPStaticRecord(t, SecretCodec{}, native)
+	})
+	t.Run("OAuth authorization delivery", func(t *testing.T) {
+		t.Logf("native OAuth authorization = %t", native.oauthAuthorization != nil)
+		if requireOAuthAuthorization && native.oauthAuthorization == nil {
+			t.Fatal("candidate libap_secrets lacks OAuth authorization op 6")
+		}
+		checkOAuthDelivery(t, native)
+		checkSealedOAuthReaderCompatibility(t, native)
+	})
+	t.Run("GitHub diagnostic redaction", func(t *testing.T) {
+		t.Logf("native GitHub redaction = %t", native.githubRedaction != nil)
+		if requireGitHubRedaction && native.githubRedaction == nil {
+			t.Fatal("candidate libap_secrets lacks GitHub redaction op 7")
+		}
+		checkGitHubRedaction(t, native)
+	})
+	t.Run("MCP process environment encoding", func(t *testing.T) {
+		t.Logf("native MCP process environment = %t", native.mcpEnvironment != nil)
+		if requireMCPEnvironment && native.mcpEnvironment == nil {
+			t.Fatal("candidate libap_secrets lacks MCP environment op 8")
+		}
+		checkMCPProcessEnvironment(t, native)
+	})
+	t.Run("MCP static header JSON", func(t *testing.T) {
+		t.Logf("native MCP header JSON = %t", native.mcpHeaders != nil)
+		if requireMCPHeaders && native.mcpHeaders == nil {
+			t.Fatal("candidate libap_secrets lacks MCP header op 9")
+		}
+		checkMCPHeaderJSON(t, native)
+	})
+	t.Run("MCP Vault output screening", func(t *testing.T) {
+		t.Logf("native MCP Vault screening = %t", native.mcpVaultScreen != nil)
+		if requireMCPVaultScreen && native.mcpVaultScreen == nil {
+			t.Fatal("candidate libap_secrets lacks MCP Vault screening op 10")
+		}
+		checkMCPVaultScreen(t, native)
+	})
 	t.Run("native OAuth revocation", func(t *testing.T) { checkSealedOAuthRevocation(t, native, SecretCodec{}) })
 	t.Run("native OAuth refresh and Go delivery", func(t *testing.T) { checkSealedOAuthRefresh(t, native, SecretCodec{}) })
+	t.Run("native agent sign-in and Go delivery", func(t *testing.T) { checkAgentSignInDelivery(t, native, SecretCodec{}) })
+	t.Run("Go agent sign-in and native delivery", func(t *testing.T) { checkAgentSignInDelivery(t, SecretCodec{}, native) })
+	t.Run("native Git identity and Go delivery", func(t *testing.T) { checkGitIdentityDelivery(t, native, SecretCodec{}) })
+	t.Run("Go Git identity and native delivery", func(t *testing.T) { checkGitIdentityDelivery(t, SecretCodec{}, native) })
+	t.Run("native Git identity and Go secret reader", func(t *testing.T) { checkGitIdentitySecretWire(t, native, SecretCodec{}) })
+	t.Run("Go Git identity and native secret reader", func(t *testing.T) { checkGitIdentitySecretWire(t, SecretCodec{}, native) })
 	t.Run("installed pin and Go rollback", func(t *testing.T) {
 		home := filepath.Dir(manifest)
 		t.Setenv("AGENTPACK_HOME", home)
@@ -75,17 +129,32 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 			t.Fatal(err)
 		}
 		loaded := InstalledSecretCodec()
-		if loaded.call == nil {
+		if loaded.callRecord == nil {
 			t.Fatal("installed native secrets pin did not load")
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.call != nil {
+		if rollback.callRecord != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil || rollback.mcpVaultScreen != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
 		checkKeychainMetadata(t, loaded)
 		checkKeychainMetadata(t, rollback)
+		checkOAuthDelivery(t, loaded)
+		checkOAuthDelivery(t, rollback)
+		checkSealedOAuthReaderCompatibility(t, loaded)
+		checkSealedOAuthReaderCompatibility(t, rollback)
+		if (loaded.githubRedaction != nil) != (native.githubRedaction != nil) {
+			t.Fatal("installed pin changed GitHub redaction capability")
+		}
+		checkGitHubRedaction(t, loaded)
+		checkGitHubRedaction(t, rollback)
+		checkMCPProcessEnvironment(t, loaded)
+		checkMCPProcessEnvironment(t, rollback)
+		checkMCPHeaderJSON(t, loaded)
+		checkMCPHeaderJSON(t, rollback)
+		checkMCPVaultScreen(t, loaded)
+		checkMCPVaultScreen(t, rollback)
 	})
 }
 

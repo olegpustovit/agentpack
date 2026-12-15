@@ -1,6 +1,11 @@
 package state
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/native"
+)
 
 func TestPushSubscribersFollowRecipientAndNode(t *testing.T) {
 	store, err := Open(t.TempDir())
@@ -12,17 +17,20 @@ func TestPushSubscribersFollowRecipientAndNode(t *testing.T) {
 	if _, err := store.DB.Exec("INSERT INTO users(email,password_hash,role) VALUES ('owner@x','h','owner'),('member@x','h','member')"); err != nil {
 		t.Fatal(err)
 	}
-	public, _, err := store.Push().Keys(ctx, func() (string, string, error) { return "private", "public", nil })
-	if err != nil || public != "public" {
-		t.Fatal(public, err)
+	public, err := store.Push().PublicKey(ctx)
+	if err != nil || public == "" {
+		t.Fatal("public key unavailable", err)
 	}
-	// A second generator never replaces the stored pair.
-	if again, _, err := store.Push().Keys(ctx, func() (string, string, error) { return "p2", "k2", nil }); err != nil || again != "public" {
-		t.Fatal(again, err)
+	if again, err := store.Push().PublicKey(ctx); err != nil || again != public {
+		t.Fatal("public key changed", err)
 	}
-	for _, sub := range []PushSubscriber{{Endpoint: "e1", Email: "owner@x", Node: "n1"}, {Endpoint: "e2", Email: "member@x", Node: "n2"}} {
-		sub.P256dh, sub.Auth, sub.Public = "p", "a", public
-		if err := store.Push().Subscribe(ctx, sub); err != nil {
+	for _, sub := range []struct{ endpoint, email, node string }{{"e1", "owner@x", "n1"}, {"e2", "member@x", "n2"}} {
+		var input native.PushSubscription
+		if err := json.Unmarshal([]byte(`{"keys":{"p256dh":"p","auth":"a"}}`), &input); err != nil {
+			t.Fatal(err)
+		}
+		input.Endpoint = sub.endpoint
+		if err := store.Push().Subscribe(ctx, input, sub.email, public, sub.node); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -49,7 +57,11 @@ func TestPushSubscribersFollowRecipientAndNode(t *testing.T) {
 	if err := store.Push().Unsubscribe(ctx, "e2", "owner@x"); err != nil || count(PushFilter{}) != 2 {
 		t.Fatal("another account removed a subscription", err)
 	}
-	if err := store.Push().Unsubscribe(ctx, "e2", ""); err != nil || count(PushFilter{}) != 1 {
+	subs, err := store.Push().Subscribers(ctx, PushFilter{Endpoint: "e2"})
+	if err != nil || len(subs) != 1 {
+		t.Fatal("missing subscription", err)
+	}
+	if err := store.Push().ForgetGone(ctx, subs[0]); err != nil || count(PushFilter{}) != 1 {
 		t.Fatal("forget endpoint", err)
 	}
 }

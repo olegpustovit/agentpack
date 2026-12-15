@@ -355,7 +355,7 @@ func verifyAuth(staged string) error {
 	return fmt.Errorf("codex staged auth is no longer linked to durable credentials")
 }
 
-func finishAuthLaunch(ctxHome string, arguments []string) error {
+func finishAuthLaunch(ctxHome string, arguments []string, plan planCall) error {
 	if _, err := os.Stat(filepath.Join(ctxHome, "config.toml")); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
@@ -379,7 +379,7 @@ func finishAuthLaunch(ctxHome string, arguments []string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if !usesInteractiveCodex(arguments) && !isCodexLogout(arguments) {
+	if !missingAuthMeansLogout(arguments, plan) {
 		// CLI login runs in an isolated home, so a missing link in the main
 		// staging home is not a completed logout for these commands.
 		if native, ok := nativeHome(); ok {

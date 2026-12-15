@@ -1,5 +1,5 @@
 use crate::{sha256::Sha256, tree::PREFIX};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 // shortcut: read the lock writer's table/array-table form, use a full TOML parser if arbitrary TOML lock syntax is required.
 pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
@@ -55,7 +55,7 @@ pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
                 if !bare(rest).is_empty() {
                     return None;
                 }
-                value
+                value.into_owned()
             }
             ("[[packages]]", "direct")
             | ("[[mcp_servers]]", "allow_unpinned")
@@ -110,27 +110,41 @@ fn string_array(mut rest: &str) -> Option<()> {
     bare(rest.strip_prefix(']')?).is_empty().then_some(())
 }
 
-fn quoted(value: &str) -> Option<(String, &str)> {
+pub(crate) fn toml_control(byte: u8) -> bool {
+    (byte < b' ' && byte != b'\t') || byte == 0x7f
+}
+
+pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
     if let Some(literal) = value.strip_prefix('\'') {
         let (contents, rest) = literal.split_once('\'')?;
-        if contents.chars().any(|c| c.is_control() && c != '\t') {
+        if contents.bytes().any(toml_control) {
             return None;
         }
-        return Some((contents.to_owned(), rest));
+        return Some((Cow::Borrowed(contents), rest));
     }
     let mut rest = value.strip_prefix('"')?;
-    let mut out = String::new();
+    let mut escaped = None::<String>;
     loop {
         let end = rest.find(['"', '\\'])?;
         let plain = &rest[..end];
-        if plain.chars().any(|c| c.is_control() && c != '\t') {
+        if plain.bytes().any(toml_control) {
             return None;
         }
-        out.push_str(plain);
         let (mark, tail) = rest.split_at(end + 1);
         if mark.ends_with('"') {
-            return Some((out, tail));
+            return Some((
+                match escaped {
+                    Some(mut out) => {
+                        out.push_str(plain);
+                        Cow::Owned(out)
+                    }
+                    None => Cow::Borrowed(plain),
+                },
+                tail,
+            ));
         }
+        let out = escaped.get_or_insert_with(String::new);
+        out.push_str(plain);
         let (escape, tail) = tail.split_at_checked(1)?;
         rest = tail;
         out.push(match escape {
@@ -155,71 +169,337 @@ fn quoted(value: &str) -> Option<(String, &str)> {
 }
 
 fn check_package(fields: &BTreeMap<&str, String>) -> Option<()> {
-    let get = |key| fields.get(key).map_or("", String::as_str);
-    let (module, url, kind) = (get("module"), get("url"), get("kind"));
-    let (owner, repo, path, commit, key) = (
-        get("owner"),
-        get("repo"),
-        get("path"),
-        get("commit"),
-        get("cache_key"),
-    );
-    let content = fields.get("content_hash").map(String::as_str);
-    if !matches!(kind, "" | "skill" | "plugin") {
+    let get = |key| fields.get(key).map_or(&b""[..], |v| v.as_bytes());
+    let pin = LockPin {
+        module: get("module"),
+        kind: get("kind"),
+        url: get("url"),
+        owner: get("owner"),
+        repo: get("repo"),
+        path: get("path"),
+        commit: get("commit"),
+        cache_key: get("cache_key"),
+        content_hash: fields.get("content_hash").map(|v| v.as_bytes()),
+    };
+    if !supported_kind(pin.kind) || matches!(project_hash(pin.content_hash), ProjectHash::Malformed)
+    {
         return None;
     }
-    if let Some(content) = content {
-        let hex = content
-            .strip_prefix("sha256-tree-v2:")
-            .or_else(|| content.strip_prefix("sha256-tree-v1:"))?;
-        if !lower_hex(hex, 64) {
-            return None;
-        }
-    }
-    let mut hash = Sha256::new();
-    if module.starts_with("library/") || url.starts_with("agentpack-library:") {
-        let id = module.strip_prefix("library/")?;
-        if !lower_hex(id, 32)
-            || !lower_hex(commit, 64)
-            || kind != "plugin"
-            || owner != "library"
-            || repo != id
-            || !path.is_empty()
-            || !content?.as_bytes().starts_with(PREFIX)
-            || url != format!("agentpack-library:{id}@{commit}")
-        {
-            return None;
-        }
-        hash.update(url.as_bytes());
-    } else {
-        if kind == "plugin"
-            && url.starts_with("https://github.com/")
-            && [key, commit, owner, repo].contains(&"")
-        {
-            return None;
-        }
-        if content.is_none()
-            || matches!(owner, "path" | "local")
-            || url.starts_with("file:")
-            || url.starts_with("agentpack-local:")
-        {
-            return Some(());
-        }
-        hash.update(b"github:");
-        hash.update(owner.to_lowercase().as_bytes());
-        hash.update(b"/");
-        hash.update(repo.to_lowercase().as_bytes());
-        hash.update(b"\0");
-        hash.update(path.as_bytes());
-        hash.update(b"\0");
-        hash.update(commit.trim().to_lowercase().as_bytes());
-    }
-    (hash.hex() == key.as_bytes()).then_some(())
+    check_pin(pin, true).ok()
 }
 
-fn lower_hex(value: &str, len: usize) -> bool {
+/// The fields needed to validate a decoded lock package before cache access.
+#[derive(Clone, Copy)]
+pub struct LockPin<'a> {
+    pub module: &'a [u8],
+    pub kind: &'a [u8],
+    pub url: &'a [u8],
+    pub owner: &'a [u8],
+    pub repo: &'a [u8],
+    pub path: &'a [u8],
+    pub commit: &'a [u8],
+    pub cache_key: &'a [u8],
+    pub content_hash: Option<&'a [u8]>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProjectHash<'a> {
+    Absent,
+    Legacy,
+    TreeV2(&'a [u8]),
+    Malformed,
+}
+
+/// Classifies a hash from a project lock. Only TreeV2 can verify a live tree.
+pub fn project_hash(content_hash: Option<&[u8]>) -> ProjectHash<'_> {
+    let Some(value) = content_hash else {
+        return ProjectHash::Absent;
+    };
+    if value
+        .strip_prefix(PREFIX)
+        .is_some_and(|hex| lower_hex(hex, 64))
+    {
+        ProjectHash::TreeV2(value)
+    } else if value
+        .strip_prefix(b"sha256-tree-v1:")
+        .is_some_and(|hex| lower_hex(hex, 64))
+    {
+        ProjectHash::Legacy
+    } else {
+        ProjectHash::Malformed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LockPinError {
+    MissingGitHubPins,
+    Inconsistent([u8; 64]),
+    UnsupportedIdentity,
+}
+
+/// Checks source identity using the effective hash after project or snapshot
+/// parsing. A project caller must report malformed hashes and clear v1 hashes
+/// before passing a pin here.
+pub fn check_lock_pin(pin: LockPin<'_>) -> Result<(), LockPinError> {
+    check_pin(pin, false)
+}
+
+fn check_pin(pin: LockPin<'_>, legacy_toml: bool) -> Result<(), LockPinError> {
+    let content = pin.content_hash.unwrap_or_default();
+    let mut hash = Sha256::new();
+    const LIBRARY_MODULE: &[u8] = b"library/";
+    const LIBRARY_URL: &[u8] = b"agentpack-library:";
+    if pin.module.starts_with(LIBRARY_MODULE) || pin.url.starts_with(LIBRARY_URL) {
+        let id = pin
+            .module
+            .strip_prefix(LIBRARY_MODULE)
+            .unwrap_or(pin.module);
+        hash.update(LIBRARY_URL);
+        hash.update(id);
+        hash.update(b"@");
+        hash.update(pin.commit);
+        let expected = hash.hex();
+        if !lower_hex(id, 32)
+            || !lower_hex(pin.commit, 64)
+            || pin.kind != b"plugin"
+            || pin.owner != b"library"
+            || pin.repo != id
+            || !pin.path.is_empty()
+            || !matches!(project_hash(pin.content_hash), ProjectHash::TreeV2(_))
+            || pin
+                .url
+                .strip_prefix(LIBRARY_URL)
+                .and_then(|url| url.strip_prefix(id))
+                .and_then(|tail| tail.strip_prefix(b"@"))
+                != Some(pin.commit)
+            || pin.cache_key != expected
+        {
+            return Err(LockPinError::Inconsistent(expected));
+        }
+        return Ok(());
+    }
+    if pin.kind == b"plugin"
+        && pin.url.starts_with(b"https://github.com/")
+        && [pin.cache_key, pin.commit, pin.owner, pin.repo].contains(&&b""[..])
+    {
+        return Err(LockPinError::MissingGitHubPins);
+    }
+    if content.is_empty()
+        || matches!(pin.owner, b"path" | b"local")
+        || pin.url.starts_with(b"file:")
+        || pin.url.starts_with(b"agentpack-local:")
+    {
+        return Ok(());
+    }
+    hash.update(b"github:");
+    update_coordinate(&mut hash, pin.owner, false, legacy_toml)?;
+    hash.update(b"/");
+    update_coordinate(&mut hash, pin.repo, false, legacy_toml)?;
+    hash.update(b"\0");
+    hash.update(pin.path);
+    hash.update(b"\0");
+    update_coordinate(&mut hash, pin.commit, true, legacy_toml)?;
+    let expected = hash.hex();
+    if pin.cache_key != expected {
+        return Err(LockPinError::Inconsistent(expected));
+    }
+    Ok(())
+}
+
+fn update_coordinate(
+    hash: &mut Sha256,
+    field: &[u8],
+    trim: bool,
+    legacy_toml: bool,
+) -> Result<(), LockPinError> {
+    if !legacy_toml && !field.is_ascii() {
+        return Err(LockPinError::UnsupportedIdentity);
+    }
+    let field = std::str::from_utf8(field).map_err(|_| LockPinError::UnsupportedIdentity)?;
+    let field = if trim { field.trim() } else { field };
+    if field.is_ascii() {
+        let mut buf = [0; 128];
+        for chunk in field.as_bytes().chunks(buf.len()) {
+            let buf = &mut buf[..chunk.len()];
+            buf.copy_from_slice(chunk);
+            buf.make_ascii_lowercase();
+            hash.update(buf);
+        }
+    } else {
+        hash.update(field.to_lowercase().as_bytes());
+    }
+    Ok(())
+}
+
+fn supported_kind(kind: &[u8]) -> bool {
+    matches!(kind, b"" | b"skill" | b"plugin")
+}
+
+pub(crate) fn pins_wire(wire: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+    let (&mode, records) = wire.split_first().ok_or(())?;
+    if mode > 1 {
+        return Err(());
+    }
+    let mut first = None;
+    let mut legacy = 0;
+    if !records.is_empty() {
+        let mut fields = records.strip_suffix(b"\0").ok_or(())?.split(|&b| b == 0);
+        let mut index = 0;
+        while let Some(record) = fields.next() {
+            let (&present, module) = record.split_first().ok_or(())?;
+            let mut field = || fields.next().ok_or(());
+            let mut pin = LockPin {
+                module,
+                kind: field()?,
+                url: field()?,
+                owner: field()?,
+                repo: field()?,
+                path: field()?,
+                commit: field()?,
+                cache_key: field()?,
+                content_hash: match (present, field()?) {
+                    (b'0', b"") => None,
+                    (b'1', value) => Some(value),
+                    _ => return Err(()),
+                },
+            };
+            if mode == 1 {
+                if !supported_kind(pin.kind) {
+                    return Ok(Some(pin_result(4, index)));
+                }
+                match project_hash(pin.content_hash) {
+                    ProjectHash::Malformed => return Ok(Some(pin_result(3, index))),
+                    ProjectHash::Legacy => {
+                        pin.content_hash = None;
+                        legacy += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if first.is_none() {
+                first = check_lock_pin(pin).err().map(|error| (index, error));
+            }
+            index += 1;
+        }
+    }
+    Ok(match first {
+        None => Some(pin_result(0, legacy)),
+        Some((index, LockPinError::MissingGitHubPins)) => Some(pin_result(1, index)),
+        Some((index, LockPinError::Inconsistent(expected))) => {
+            let mut result = pin_result(2, index);
+            result.extend_from_slice(&expected);
+            Some(result)
+        }
+        Some((_, LockPinError::UnsupportedIdentity)) => None,
+    })
+}
+
+fn pin_result(tag: u8, value: u64) -> Vec<u8> {
+    let mut result = Vec::with_capacity(if tag == 2 { 73 } else { 9 });
+    result.push(tag);
+    result.extend_from_slice(&value.to_le_bytes());
+    result
+}
+
+fn lower_hex(value: &[u8], len: usize) -> bool {
     value.len() == len
         && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(wire: &mut Vec<u8>, pin: LockPin<'_>) {
+        wire.push(b'0' + u8::from(pin.content_hash.is_some()));
+        for field in [
+            pin.module,
+            pin.kind,
+            pin.url,
+            pin.owner,
+            pin.repo,
+            pin.path,
+            pin.commit,
+            pin.cache_key,
+            pin.content_hash.unwrap_or_default(),
+        ] {
+            wire.extend_from_slice(field);
+            wire.push(0);
+        }
+    }
+
+    #[test]
+    fn decoded_lock_pins_report_refusal_and_legacy_hashes() {
+        let hash =
+            b"sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let key = b"eebc115e14241e315fb57e853be1c77e0488b1af9ef00889a3c71a9852761865";
+        let valid = LockPin {
+            module: b"github.com/acme/demo/plugins/demo",
+            kind: b"plugin",
+            url: b"https://github.com/acme/demo",
+            owner: b"ACME",
+            repo: b"Demo",
+            path: b"plugins/demo",
+            commit: b" \x0bABCDEF ",
+            cache_key: key,
+            content_hash: Some(hash),
+        };
+        assert_eq!(project_hash(None), ProjectHash::Absent);
+        assert_eq!(project_hash(Some(hash)), ProjectHash::TreeV2(hash));
+        assert_eq!(check_lock_pin(valid), Ok(()));
+        let mut stale = LockPin {
+            cache_key: b"stale",
+            ..valid
+        };
+        assert_eq!(check_lock_pin(stale), Err(LockPinError::Inconsistent(*key)));
+
+        let mut wire = vec![1];
+        record(&mut wire, valid);
+        record(&mut wire, stale);
+        let mut expected = pin_result(2, 1);
+        expected.extend_from_slice(key);
+        assert_eq!(pins_wire(&wire), Ok(Some(expected)));
+        let mut legacy = *hash;
+        legacy[b"sha256-tree-v".len()] = b'1';
+        stale.content_hash = Some(&legacy);
+        let mut wire = vec![1];
+        record(&mut wire, stale);
+        record(
+            &mut wire,
+            LockPin {
+                content_hash: None,
+                ..valid
+            },
+        );
+        assert_eq!(pins_wire(&wire), Ok(Some(pin_result(0, 1))));
+        record(
+            &mut wire,
+            LockPin {
+                content_hash: Some(b""),
+                ..valid
+            },
+        );
+        assert_eq!(pins_wire(&wire), Ok(Some(pin_result(3, 2))));
+        assert_eq!(pins_wire(&wire[..wire.len() - 1]), Err(()));
+        let mut wire = vec![1];
+        record(
+            &mut wire,
+            LockPin {
+                kind: b"unknown",
+                ..valid
+            },
+        );
+        assert_eq!(pins_wire(&wire), Ok(Some(pin_result(4, 0))));
+        let mut wire = vec![0];
+        record(
+            &mut wire,
+            LockPin {
+                owner: "İ".as_bytes(),
+                ..valid
+            },
+        );
+        assert_eq!(pins_wire(&wire), Ok(None));
+    }
 }

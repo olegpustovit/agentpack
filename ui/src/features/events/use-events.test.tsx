@@ -97,6 +97,22 @@ afterEach(async () => {
 })
 
 describe("event stream", () => {
+  it("keeps polling enabled when the gateway only streams a subset of its updates", async () => {
+    await act(async () => {
+      client.setQueryData(configQuery.queryKey, { ui_build_id: "test", conversation_events: true, partial_gateway_events: true })
+      FakeEventSource.instances[0]!.onopen?.()
+      await flush()
+    })
+    expect(connected).toBe(false)
+    expect(subscribeToChat).toBeTypeOf("function")
+    calls = []
+    await act(async () => {
+      FakeEventSource.instances[0]!.emit({ topic: "state", tables: ["sessions", "conversation_events"] })
+      await flush()
+    })
+    expect(calls).toEqual(["m/local/sessions"])
+  })
+
   it("refetches the local sessions key and its chat shells for a local sessions event", async () => {
     const source = FakeEventSource.instances[0]!
     await act(async () => {

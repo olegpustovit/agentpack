@@ -46,10 +46,63 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | `mcp_credentials.go` handles bulk revocation, builds local bridge and enrolled-refresher responses, and exposes approved env values to local workers. Package approval, approval revocation, and removal of static header or env connections use database metadata. The Secrets adapter owns both login paths, single OAuth removal, and both refresh paths. Bridge delivery projects the access token without the refresh token or OAuth client secret. |
-| Git identities | `git_identity_github.go` retains the device-flow token until attachment, and Git/provider operations still use plaintext through the Go secret callbacks. Identity listing uses public metadata. |
-| Agent sign-ins | `agent_credentials.go` opens sign-in bytes in the sync/install loop and hands them to the owning harness file. Browser status and shared-sign-in listings use metadata. Provider refresh and logout outside the qualified staged paths remain guarded. |
+| MCP OAuth | The Secrets adapter owns pre-registered and dynamic client setup, callback code parsing, both login exchanges, revocation, refresh, and the OAuth header projection for the local bridge and enrolled refresher. The gateway routes the callback by state and can open full credentials for legacy conversion and generic credential reads. The Secrets adapter validates and decodes static values, keeps them opaque during gateway authorization, and materializes them at the authorized bridge, worker, project app, and Code Mode delivery boundaries. Legacy rows retain their existing storage format. Package approval and removal use database metadata. |
+| Git identities | The Secrets adapter owns the device token, outbound GitHub and Git operations, and generation, import, and local delivery of SSH keys. Rust Secrets masks raw GitHub tokens and their Basic-auth form in diagnostics. Gateway handlers handle public metadata and the existing authorized mesh transfer. |
+| Agent sign-ins | The Secrets adapter holds the file and replicated sign-in bytes, applies harness validation and refresh callbacks, and installs the chosen credential. The gateway compares revisions and digests, selects the renewer, and schedules cross-harness lending with opaque loans. OpenCode and OMP receive only the access grants for the providers they support. Grok's local renewal copy runs separately. Browser status and shared-sign-in listings use metadata. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
+| Other gateway credentials | Code Mode checks connector metadata before dispatch. The Secrets adapter screens Code Mode MCP output against values sent on authorized calls and filters echoed arguments and staged values from errors. Crew retains its account-scoped legacy lookup and generic detector, and Secrets returns only the legacy match decision. The Secrets adapter generates VAPID keys and sends encrypted Web Push notifications using opaque subscription material. The gateway handles consent, endpoint policy, recipient routing, and the public key. Web Push retains its legacy replication format. Gateway and MCP issuer credentials used for inbound authentication form a separate trust boundary. |
+
+OAuth bridge delivery uses ABI v1 operation 6 (capability bit 2). It receives the
+provider token type and access token from the Go Secrets adapter and produces
+the Authorization value. The adapter opens sealed delivery records with ABI v1
+operation 4 and projects only bridge fields while the decrypted bytes remain in
+the Rust buffer. The adapter releases and wipes that buffer before formatting the
+Authorization value and passes opaque headers to the gateway. The authorized
+local and mesh responses carry the access header and omit the OAuth
+client secret and refresh token. Installed v1 libraries without operation 6 and
+forced Go use the identical Go formatting rule. A failure from a library that
+advertises the operation fails delivery. The dependency gate and replicated
+record formats stay the same.
+
+GitHub diagnostic redaction uses ABI v1 operation 7 (capability bit 3).
+It accepts diagnostic bytes and the raw token. Rust derives the Basic-auth
+form, applies the existing two replacements, and returns the redacted bytes.
+The adapter discards the diagnostic if an advertised op 7 fails. Installed
+pins without op 7 and forced Go use the existing redactor. Git and HTTP
+execution still supply the authorized credential from Go. No storage,
+transport, or dependency changes are required.
+
+MCP process environment encoding uses ABI v1 operation 8 (capability bit 4).
+After bridge or Code Mode authorization, Rust joins each static name and value
+into one process environment entry. Installed pins without op 8 and forced Go
+use the original concatenation. An advertised operation failure stops the
+launch. Legacy record JSON and environment bridge JSON stay in Go. Go still
+holds the selected values for wire delivery and Code Mode masking, and exec
+receives the encoded environment through Go.
+
+Static MCP header JSON uses ABI v1 operation 9 (capability bit 5) after bridge
+authorization. Go passes sorted UTF-8 name/value pairs and Rust emits the same
+JSON object as Go, including control and HTML escapes. Non-UTF-8 input, installed
+pins without op 9, and forced Go use the existing encoder. An advertised operation
+failure fails delivery. Go still decodes stored records, assembles the response,
+and supplies plaintext to the HTTP transport and Code Mode redaction. The HTTP
+transport retains its existing field validation at dispatch.
+
+Code Mode Vault screening uses ABI v1 operation 10 (capability bit 6). Go passes
+candidate catalog, result, or error bytes and the tracked JSON-escaped values
+from that connection. Rust returns one match bit. The caller drops matching
+output and suppresses output on failure of an advertised operation. The native
+operation accepts UTF-8 text, up to 256 literals and 2 MiB of literal bytes. The
+product of text length and literal count is capped at 16 MiB. Older pins, forced
+Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
+authorization, tracking across credential rotation, and the separate masking of
+staged values and echoed arguments. There are no storage or wire changes.
+
+The Secrets source-build release gate requires ops 6 through 10. It checks both the
+installed library and forced Go. For an explicit candidate artifact, set
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP10 to 1
+when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
+can qualify the Go fallbacks without those settings.
 
 Single OAuth removal gives the Secrets Go adapter the exact row selected by
 the deletion transaction. The adapter opens an authenticated sealed row via
@@ -59,8 +112,12 @@ dispatches it only after the tombstone and approval removals commit. The Go
 adapter owns the plaintext revocation request and uses the gateway's outbound
 transport policy. It sends credentials only to the configured endpoint and
 rejects redirects. Provider failure leaves the committed deletion in place.
-The staged authority continues to refuse OAuth removal because this operation
-has no provider recovery protocol. Other provider exchanges, authorized
+Bulk revocation clears the owning account's OAuth token sets and advances
+their generations in one transaction. It retains the connections and package
+approvals. Secrets prepares provider calls from the rows in that transaction,
+and the gateway dispatches them after commit. A failed provider response leaves
+the rows signed out. The staged authority refuses both revocation routes until
+they have a provider recovery protocol. Other provider exchanges, authorized
 delivery and private key materialization still handle plaintext in Go.
 
 The fenced OAuth refresh prepares an authenticated snapshot with the selected
@@ -87,8 +144,7 @@ so a later independent refresh can reuse the last stored refresh token.
 Unstaged OAuth login uses the SDK's existing exchange behavior. Secrets
 passes a write operation to the gateway and sends the legacy client and
 state JSON directly to the repository. Legacy rows still replicate in
-plaintext for existing readers. Bulk revocation still handles provider
-credentials in the gateway.
+plaintext for existing readers.
 
 ## MCP storage and peer integration
 
@@ -115,11 +171,18 @@ Agent sign-ins use the existing renewed agent_credentials.value cell. A sealed
 cell retains the clear sign-in revision, publisher, timestamp, sign-in state,
 and provider expiry for listing. The authenticated payload binds the sign-in
 to the mesh scope, canonical harness/file key, and immutable seal revision.
-Sealed reads work through Go rollback. Metadata listing opens neither the key
+The sealed reader decodes the sign-in from the borrowed ABI v1 operation 4
+buffer. Rust wipes the decrypted JSON envelope on release. Go retains the
+decoded credential for harness validation and installation. Sealed reads work
+through Go rollback. Metadata listing opens neither the key
 nor sealed payload. Sign-out writes a newer authenticated empty sign-in, leaving
 other nodes' local files in place and requiring explicit sign-in to share again.
 Provider refresh and logout on a sealed row require the write fence before the
-provider call. Existing legacy rows keep their representation.
+provider call. A staged authority still blocks provider actions without a
+recovery protocol. Delivering an already replicated credential to the local
+harness can proceed during an authority partition. Secrets checks the local
+file snapshot before replacement, so a harness update can win the race.
+Existing legacy rows keep their representation.
 
 ## Git identity storage
 

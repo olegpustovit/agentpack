@@ -1,18 +1,39 @@
 use std::process::ExitCode;
 
 #[cfg(any(unix, windows))]
+const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+#[cfg(any(unix, windows))]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|user|passwd|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory> | verify-installed [root]
+diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
+
+#[cfg(any(unix, windows))]
 fn main() -> ExitCode {
     use std::path::Path;
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [command] if command == "--version" || command == "-v" || command == "-V" => {
+            println!("agentpack {VERSION}");
+            Ok(())
+        }
+        [command] if command == "--help" || command == "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        [] => state::agent_defaults::entrypoint::open(),
+        [command] if command == "ap" => state::agent_defaults::entrypoint::open(),
+        [command, action] if command == "gateway" && action == "start" => {
+            state::agent_defaults::entrypoint::start()
+        }
         [command, action] if command == "gateway" && action == "serve" => state::agent_defaults::serve_gateway(None),
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
         [command, action] if command == "gateway" && action == "stop" => state::agent_defaults::stop_gateway(),
-        #[cfg(target_os = "linux")]
         [command, action] if command == "gateway" && action == "install" => state::agent_defaults::service::install(),
-        #[cfg(target_os = "linux")]
         [command, action] if command == "gateway" && action == "uninstall" => state::agent_defaults::service::uninstall(),
         [command, action] if command == "gateway" && action == "desktop-enable" => state::agent_defaults::lifecycle::desktop_enable(),
         [command, action] if command == "gateway" && action == "desktop-url" => match state::agent_defaults::lifecycle::desktop_url() {
@@ -26,6 +47,7 @@ fn main() -> ExitCode {
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
+        [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
         [command, root] if command == "verify-installed" => {
             libraries::verify_installed(Some(Path::new(root)))
@@ -39,6 +61,9 @@ fn main() -> ExitCode {
         [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
         [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
         [command, operation, directory, expected] if command == "pm" && operation == "verify" => pm::run(Path::new(directory), Some(expected)),
+        [command, operation, flag, project] if command == "pm" && operation == "frozen-sync" && flag == "--check-generation" => return pm::frozen::run(Path::new(project), None),
+        [command, operation, project, destination] if command == "pm" && operation == "frozen-sync" => return pm::frozen::run(Path::new(project), Some(Path::new(destination))),
+        [command, operation, action, generation] if command == "pm" && operation == "stage-inventory" => return pm::inventory::run(action, Path::new(generation)),
         [command] if command == "state-selfcheck" => state::selfcheck::run(),
         [command] if command == "state-cutover-status" => state::cutover_status(),
         [command, rest @ ..] if command == "state-cutover-status" => {
@@ -52,10 +77,7 @@ fn main() -> ExitCode {
         [command, operation] if command == "state" && operation == "inspect" => state::inspect(None),
         [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
         [directory] => return libraries::probe(Path::new(directory)),
-        _ => Err(
-            "usage: ap-host <dylib-directory> | verify-installed [root] | verify-upgrade <home> | lib upgrade <library> <version> | serve-ui [loopback-address] | serve-browser [loopback-address] | pm digest <directory> | pm verify <directory> <digest> | gateway serve [--listen ADDRESS] | gateway stop | gateway <install|uninstall> (Linux) | gateway user <list|add EMAIL|disable EMAIL> | gateway passwd EMAIL | state init | state inspect [agentpack-home] | state-selfcheck | state-cutover-status"
-                .into(),
-        ),
+        _ => Err(USAGE.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -94,6 +116,9 @@ mod platform;
 
 #[cfg(any(unix, windows))]
 mod libraries;
+
+#[cfg(any(unix, windows))]
+mod claude_acp;
 
 #[cfg(any(unix, windows))]
 fn install_roots() -> std::io::Result<Vec<std::path::PathBuf>> {

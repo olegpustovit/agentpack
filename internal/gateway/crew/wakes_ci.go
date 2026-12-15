@@ -50,7 +50,7 @@ func (s *WakeScheduler) checkGitHub(ctx context.Context, account string, spec st
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	token, err := s.GitHubToken(ctx, account, spec)
-	if err != nil || token == "" || strings.ContainsAny(token, "\r\n\x00") {
+	if err != nil || !token.Valid() {
 		return "", errors.New("project Git identity token unavailable")
 	}
 	client := *cmp.Or(s.HTTPClient, http.DefaultClient)
@@ -64,10 +64,9 @@ func (s *WakeScheduler) checkGitHub(ctx context.Context, account string, spec st
 		if err != nil {
 			return "", errors.New("invalid GitHub checks endpoint")
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		resp, err := client.Do(req)
+		resp, err := token.Do(&client, req)
 		if err != nil {
 			return "", errors.New("GitHub checks request failed")
 		}

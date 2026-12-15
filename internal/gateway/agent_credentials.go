@@ -4,32 +4,17 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
-
-// Sign-in files are small; anything larger is not one.
-const agentCredentialLimit = 1 << 20
-
-// sharedAgentCredential is one agent_credentials row. Empty Data is a sign-out made in the web UI:
-// it stops sharing that sign-in without deleting other machines' files.
-type sharedAgentCredential struct {
-	Data     []byte `json:"data,omitempty"`
-	Rev      int64  `json:"rev,omitempty"` // raised by every publish; the higher rev wins, never a clock
-	Modified int64  `json:"modified"`      // publish time, Unix ms; orders rows only before a machine has a rev record
-	sealed   bool
-	Node     string `json:"node,omitempty"` // the publisher, or Main once it claims the row; renews while no other machine is Main
-}
 
 // installedCredential is what this machine last installed or published for a key (local, not replicated).
 type installedCredential struct {
@@ -95,9 +80,10 @@ func (g *Gateway) syncAgentCredentials(ctx context.Context, signedIn string) {
 			g.agents.forget()
 		}
 		// The chats here that waited for a sign-in continue on the one this machine now holds.
-		if local, _, _ := readAgentCredential(path); local != nil && (agent.Login.ValidCredential == nil || agent.Login.ValidCredential(local)) {
+		if local, _, _ := native.ReadAgentSignIn(path); local.Valid(agent.Login.ValidCredential) {
+			digest := local.Digest()
 			obs.Go("gateway.reload_signed_out_chats", func() {
-				g.reloadSignedOutChats(context.WithoutCancel(ctx), string(agent.Target), sha256.Sum256(local))
+				g.reloadSignedOutChats(context.WithoutCancel(ctx), string(agent.Target), digest)
 			})
 		}
 	}
@@ -107,24 +93,31 @@ func (g *Gateway) syncAgentCredentials(ctx context.Context, signedIn string) {
 // borrowAgentCredentials lets each agent use the providers another agent is signed in to, after the
 // round above installed or renewed every shared sign-in.
 func (g *Gateway) borrowAgentCredentials(ctx context.Context) {
-	tokens := make(map[string]harness.BorrowedToken)
+	var loans native.AgentCredentialLoans
 	for _, agent := range network.Agents {
-		if agent.Login == nil || agent.Login.Lend == nil || agent.Login.Credential == nil || agent.Login.Credential() == "" {
+		login := agent.Login
+		if login == nil || login.Lend == nil || login.Credential == nil {
 			continue
 		}
-		local, modified, err := readAgentCredential(agent.Login.Credential())
-		if err != nil || modified < 0 || local == nil || agent.Login.ValidCredential != nil && !agent.Login.ValidCredential(local) {
-			continue
-		}
-		if provider, token, ok := agent.Login.Lend(local); ok {
-			tokens[provider] = token
+		if path := login.Credential(); path != "" {
+			loans.AddLocal(path, login.ValidCredential, login.Lend)
 		}
 	}
 	for _, agent := range network.Agents {
-		if agent.Login == nil || agent.Login.Borrow == nil {
+		login := agent.Login
+		if login == nil {
 			continue
 		}
-		wrote, err := agent.Login.Borrow(ctx, tokens)
+		var wrote bool
+		var err error
+		switch {
+		case login.Borrow != nil:
+			wrote, err = login.Borrow(ctx, loans)
+		case login.SyncLocalSignIn != nil:
+			wrote, err = login.SyncLocalSignIn(ctx)
+		default:
+			continue
+		}
 		if err != nil && ctx.Err() == nil {
 			_, event := obs.Start(ctx, "gateway", "agent_borrow")
 			event.Set("harness", string(agent.Target))
@@ -143,27 +136,23 @@ func (g *Gateway) borrowAgentCredentials(ctx context.Context) {
 // nothing is published until signedIn. It reports whether it replaced the local file.
 func (g *Gateway) syncAgentCredential(ctx context.Context, target harness.Target, login *harness.LoginSpec, path, node string, signedIn bool) (bool, error) {
 	key := agentCredentialKey(target, path)
-	shared, err := g.sharedAgentCredential(ctx, key)
+	shared, sealed, err := g.sharedAgentSignIn(ctx, key)
 	if err != nil {
 		return false, err
 	}
-	local, modified, err := readAgentCredential(path)
-	if err != nil || modified < 0 {
+	local, readable, err := native.ReadAgentSignIn(path)
+	if err != nil || !readable {
 		return false, err
 	}
 	record, known, err := g.installedAgentCredential(ctx, key)
 	if err != nil {
 		return false, err
 	}
-	localUsable, sharedUsable := local != nil, shared.Data != nil
-	if valid := login.ValidCredential; valid != nil {
-		localUsable = localUsable && valid(local)
-		sharedUsable = sharedUsable && valid(shared.Data)
-	}
-	localDigest, sharedDigest := sha256.Sum256(local), sha256.Sum256(shared.Data)
+	localUsable, sharedUsable := local.Valid(login.ValidCredential), shared.Valid(login.ValidCredential)
+	localDigest, sharedDigest := local.Digest(), shared.Digest()
 	// The row moved since this machine last touched it: a higher rev, or a concurrent publish of the same rev that won.
 	localChanged, sharedNewer := !bytes.Equal(localDigest[:], record.Hash), shared.Rev != record.Rev || !bytes.Equal(sharedDigest[:], record.Hash)
-	signedOut := shared.Data == nil && shared.Rev > 0
+	signedOut := !shared.Present() && shared.Rev > 0
 	roles, err := g.store.Main(ctx)
 	if err != nil {
 		return false, err
@@ -178,31 +167,27 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, target harness.Target
 	// A changed file whose token is older than the shared one is stale (restored, or left from before
 	// a sleep): install the shared one instead. Token age never promotes a file.
 	if age := login.Freshness; age != nil && localChanged && !signedIn && !signedOut && localUsable && sharedUsable {
-		if mine, theirs := age(local), age(shared.Data); !mine.IsZero() && !theirs.IsZero() && mine.Before(theirs) {
+		if mine, theirs := local.Freshness(age), shared.Freshness(age); !mine.IsZero() && !theirs.IsZero() && mine.Before(theirs) {
 			localChanged, sharedNewer = false, true
 		}
 	}
-	same := bytes.Equal(local, shared.Data)
+	same := local.Same(shared)
 	switch {
 	case localUsable && localChanged && !same && (!signedOut || signedIn):
-		return false, g.publishAgentCredential(ctx, key, sharedAgentCredential{Data: local, Rev: shared.Rev + 1, Modified: time.Now().UnixMilli(), Node: node})
+		local.Rev, local.Modified, local.Node = shared.Rev+1, time.Now().UnixMilli(), node
+		return false, g.publishAgentSignIn(ctx, key, local)
 	case sharedUsable && (!localUsable || sharedNewer && !localChanged) && !same:
-		if (!known || changed) && local != nil {
-			if err := os.WriteFile(path+".bak", local, 0o600); err != nil {
-				return false, err
-			}
-		}
-		if installed, err := installAgentCredential(path, local, shared); !installed || err != nil {
+		if installed, err := shared.Install(path, local, !known || changed); !installed || err != nil {
 			return false, err
 		}
-		return true, g.recordAgentCredential(ctx, key, shared)
+		return true, g.recordAgentSignIn(ctx, key, shared)
 	case (shared.Node == "" || login.Refresh != nil && shared.Node != node && roles.ActsAsMain(node)) && localUsable && same:
 		// Main claims every row it renews, so Vault names the machine that signed in to the others;
 		// any holder claims a row published before rows named their publisher. That is hours before a renewal is due, so the replicated choice settles first.
 		shared.Node = node
-		return false, g.publishAgentCredential(ctx, key, shared)
+		return false, g.publishAgentSignIn(ctx, key, shared)
 	case localUsable && same && (!known || localChanged || sharedNewer):
-		return false, g.recordAgentCredential(ctx, key, shared)
+		return false, g.recordAgentSignIn(ctx, key, shared)
 	// The renewer (Main when there is one, else the publisher) renews when due; every other holder
 	// takes over in turn once the renewer is that late, so a machine that is off or failing never
 	// leaves the token to the agent's own refresh, which every machine would spend at once.
@@ -219,7 +204,7 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, target harness.Target
 		if err := g.requireUnstagedVaultProvider(ctx); err != nil {
 			return false, err
 		}
-		if !shared.sealed {
+		if !sealed {
 			return g.renewAgentCredential(ctx, target, login, key, path, node, shared, local, late, nil)
 		}
 		var installed bool
@@ -236,8 +221,8 @@ func (g *Gateway) syncAgentCredential(ctx context.Context, target harness.Target
 	return false, nil
 }
 
-func (g *Gateway) renewAgentCredential(ctx context.Context, target harness.Target, login *harness.LoginSpec, key, path, node string, shared sharedAgentCredential, local []byte, late time.Duration, codec *vaultCodec) (bool, error) {
-	renewed, err := login.Refresh(ctx, local, late)
+func (g *Gateway) renewAgentCredential(ctx context.Context, target harness.Target, login *harness.LoginSpec, key, path, node string, shared, local native.AgentSignIn, late time.Duration, codec *vaultCodec) (bool, error) {
+	renewed, err := local.Refresh(ctx, login.Refresh, late)
 	// Only a terminal provider refusal marks the sign-in expired: after a network error, throttle,
 	// or outage the token may still work. Report the first refusal once; later rounds skip it.
 	var refused harness.RefreshRefused
@@ -247,18 +232,19 @@ func (g *Gateway) renewAgentCredential(ctx context.Context, target harness.Targe
 	} else if err == nil {
 		g.refreshFailed.Delete(signInRevision{key, shared.Rev})
 	}
-	if renewed == nil || err != nil {
+	if !renewed.Present() || err != nil {
 		return false, err
 	}
 	// The old refresh token is spent: keep the new one locally even if publishing fails, and
 	// in the table even if the file write fails; the next round reconciles either. The file goes
 	// first, so a crash between the two never publishes the spent token as a new sign-in.
-	credential := sharedAgentCredential{Data: renewed, Rev: shared.Rev + 1, Modified: time.Now().UnixMilli(), Node: node}
-	installed, installErr := installAgentCredential(path, local, credential)
-	publishErr := g.persistAgentCredential(ctx, key, credential, codec)
+	renewed.Rev, renewed.Modified, renewed.Node = shared.Rev+1, time.Now().UnixMilli(), node
+	installed, installErr := renewed.Install(path, local, false)
+	publishErr := g.persistAgentSignIn(ctx, key, renewed, codec)
 	if installErr != nil {
 		// The spent file stays recorded as unchanged, so the next round installs the renewal instead of publishing it.
-		return false, errors.Join(publishErr, installErr, g.recordAgentCredential(ctx, key, sharedAgentCredential{Data: local, Rev: credential.Rev}))
+		local.Rev = renewed.Rev
+		return false, errors.Join(publishErr, installErr, g.recordAgentSignIn(ctx, key, local))
 	}
 	_, event := obs.Start(ctx, "gateway", "agent_renewal")
 	event.Set("harness", string(target))
@@ -302,51 +288,41 @@ func (g *Gateway) installedAgentCredential(ctx context.Context, key string) (ins
 	return record, ok, err
 }
 
-func (g *Gateway) recordAgentCredential(ctx context.Context, key string, credential sharedAgentCredential) error {
-	digest := sha256.Sum256(credential.Data)
+func (g *Gateway) recordAgentSignIn(ctx context.Context, key string, credential native.AgentSignIn) error {
+	digest := credential.Digest()
 	return g.store.Credentials().RecordAgentInstall(ctx, key, digest[:], credential.Rev)
 }
 
-func (g *Gateway) sharedAgentCredential(ctx context.Context, key string) (sharedAgentCredential, error) {
-	var shared sharedAgentCredential
-	value, sealed, err := g.store.Credentials().Agent(ctx, key, false)
-	if err != nil || value == nil {
+func (g *Gateway) sharedAgentSignIn(ctx context.Context, key string) (native.AgentSignIn, bool, error) {
+	return g.store.Credentials().LoadAgentSignIn(ctx, key, func(value []byte) (native.AgentSignIn, error) {
+		var shared native.AgentSignIn
+		err := g.withVaultReader(func(codec vaultCodec) error {
+			var err error
+			_, shared, err = openSealedAgent(codec, key, value)
+			return err
+		})
 		return shared, err
-	}
-	if !sealed {
-		err = json.Unmarshal(value, &shared)
-		return shared, err
-	}
-	err = g.withVaultReader(func(codec vaultCodec) error {
-		var err error
-		_, shared, err = openSealedAgent(codec, key, value)
-		return err
 	})
-	return shared, err
 }
 
-func (g *Gateway) publishAgentCredential(ctx context.Context, key string, credential sharedAgentCredential) error {
+func (g *Gateway) publishAgentSignIn(ctx context.Context, key string, credential native.AgentSignIn) error {
 	return g.withVaultWriter(ctx, func(codec *vaultCodec) error {
-		return g.persistAgentCredential(ctx, key, credential, codec)
+		return g.persistAgentSignIn(ctx, key, credential, codec)
 	})
 }
 
-func (g *Gateway) persistAgentCredential(ctx context.Context, key string, credential sharedAgentCredential, codec *vaultCodec) error {
-	value, err := json.Marshal(credential)
-	if err != nil {
-		return err
-	}
+func (g *Gateway) persistAgentSignIn(ctx context.Context, key string, credential native.AgentSignIn, codec *vaultCodec) error {
 	var seal func([]byte) ([]byte, error)
 	if codec != nil {
 		seal = func(previous []byte) ([]byte, error) {
 			return sealAgent(*codec, key, previous, credential)
 		}
 	}
-	if err = g.store.Credentials().PublishAgent(ctx, key, value, seal); err != nil || credential.Data == nil {
+	if err := g.store.Credentials().PublishAgentSignIn(ctx, key, credential, seal); err != nil || !credential.Present() {
 		// A sign-out keeps the record of the file this machine holds, so that file is not republished.
 		return err
 	}
-	return g.recordAgentCredential(ctx, key, credential)
+	return g.recordAgentSignIn(ctx, key, credential)
 }
 
 // stopSharingAgentCredential publishes a newer signed-out row. An explicit
@@ -366,12 +342,12 @@ func (g *Gateway) stopSharingAgentCredential(ctx context.Context, target harness
 	g.credentialsMu.Lock()
 	defer g.credentialsMu.Unlock()
 	key := agentCredentialKey(target, login.Credential())
-	shared, err := g.sharedAgentCredential(ctx, key)
+	shared, sealed, err := g.sharedAgentSignIn(ctx, key)
 	if err != nil {
 		return err
 	}
 	return g.withVaultWriter(ctx, func(codec *vaultCodec) error {
-		if shared.sealed && codec == nil {
+		if sealed && codec == nil {
 			return errVaultWriteFence
 		}
 		if logout != nil {
@@ -379,42 +355,6 @@ func (g *Gateway) stopSharingAgentCredential(ctx context.Context, target harness
 				return err
 			}
 		}
-		return g.persistAgentCredential(ctx, key, sharedAgentCredential{Rev: shared.Rev + 1, Modified: time.Now().UnixMilli()}, codec)
+		return g.persistAgentSignIn(ctx, key, native.AgentSignIn{Rev: shared.Rev + 1, Modified: time.Now().UnixMilli()}, codec)
 	})
-}
-
-// readAgentCredential returns nil for a missing file, and a negative time for a file to leave alone
-// this round: not a sign-in file, or (every sign-in file being JSON) one the agent is still writing.
-func readAgentCredential(path string) ([]byte, int64, error) {
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
-	}
-	if err != nil {
-		return nil, -1, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > agentCredentialLimit {
-		return nil, -1, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || !json.Valid(data) {
-		return nil, -1, err
-	}
-	return data, info.ModTime().UnixMilli(), nil
-}
-
-// installAgentCredential replaces the file atomically unless the agent rewrote it since this round
-// read expected: its newer token wins, and the next round shares it.
-func installAgentCredential(path string, expected []byte, credential sharedAgentCredential) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, err
-	}
-	current, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	if !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	return true, paths.WriteAtomic(path, credential.Data, 0o600)
 }

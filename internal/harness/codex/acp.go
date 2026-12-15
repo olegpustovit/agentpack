@@ -19,7 +19,12 @@ import (
 const codexACPPackage = "@agentclientprotocol/codex-acp@2.8.0"
 
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	binary, err := base.EnsureACPAdapterExecutable(context.Background(), codexACPPackage)
+	return acpLaunchWithPlan(ctx, base.EnsureACPAdapterExecutable, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, resolve func(context.Context, string) (string, error), plan planCall) (base.ACPLaunch, error) {
+	bootstrap := acpBootstrapPlan(ctx, plan)
+	binary, err := resolve(context.Background(), bootstrap.packageSpec)
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
@@ -39,23 +44,24 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 		}
 	}
 	command := base.ACPAdapterCommand(binary)
-	command.Env = append(os.Environ(), "CODEX_HOME="+home)
+	policy := bootstrap.policy
+	command.Env = append(os.Environ(), policy[0]+home)
 	overrides := map[string]any{}
-	if ctx.ReplaceSubagents {
-		overrides["agents.enabled"] = false // wins over the subagent version a model selects
+	if policy[2] != "" {
+		overrides[policy[2]] = false // wins over the subagent version a model selects
 	}
-	if ctx.CodeMode {
-		catalog, err := codeModeCatalog(command, home)
+	if policy[3] != "" {
+		catalog, err := codeModeCatalog(command, home, plan)
 		if err != nil {
 			return base.ACPLaunch{}, err
 		}
-		overrides["model_catalog_json"] = catalog
+		overrides[policy[3]] = catalog
 		servers, err := base.StagedCodeServers(ctx, base.Codex)
 		if err != nil {
 			return base.ACPLaunch{}, err
 		}
 		for name := range servers {
-			overrides["mcp_servers."+name+".enabled"] = false // scripts reach it as mcp__<name>__*
+			overrides[policy[4]+name+policy[5]] = false // scripts reach it as mcp__<name>__*
 		}
 	}
 	if len(overrides) > 0 {
@@ -63,15 +69,14 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 		if err != nil {
 			return base.ACPLaunch{}, err
 		}
-		command.Env = append(command.Env, "CODEX_CONFIG="+config)
+		command.Env = append(command.Env, policy[1]+config)
 	}
 	keepLease = true
-	// codex-acp serializes session/prompt behind the turn, but its _session/steering joins it.
 	return base.ACPLaunch{
-		Cmd: command, AdaptAgent: adaptAgentLine(home), Steers: true,
-		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id) },
+		Cmd: command, AdaptAgent: adaptAgentLine(home, plan), QueuesPrompts: bootstrap.queuesPrompts, Steers: bootstrap.steers,
+		RepairSession:  func(ctx context.Context, id string) (string, error) { return repairThreadRollout(ctx, home, id, plan) },
 		HistoryFailure: oversizedHistoryFailure,
-		Release:        func() error { return finishLaunch(ctx, home, "", release) },
+		Release:        func() error { return finishLaunch(ctx, home, "", release, plan) },
 	}, nil
 }
 
@@ -89,6 +94,9 @@ func sessionConfig(existing string, overrides map[string]any) (string, error) {
 		if err := json.Unmarshal([]byte(existing), &config); err != nil {
 			return "", fmt.Errorf("CODEX_CONFIG is not a JSON object: %w", err)
 		}
+		if config == nil {
+			return "", errors.New("CODEX_CONFIG is not a JSON object")
+		}
 	}
 	maps.Copy(config, overrides)
 	data, err := json.Marshal(config)
@@ -105,7 +113,7 @@ const codeModeCatalogFile = "agentpack-code-mode-catalog.json"
 // Each generation home gets a copy of the newest catalog of its mode's generations, so a rebuild does
 // not run Codex again, and a failed read falls back to an older copy rather than refusing the chat.
 // shortcut: a catalog is reused for a day; a model published since then is missing until it ages out.
-func codeModeCatalog(adapter *exec.Cmd, home string) (string, error) {
+func codeModeCatalog(adapter *exec.Cmd, home string, plan planCall) (string, error) {
 	path := filepath.Join(home, codeModeCatalogFile)
 	newest, newestTime := "", time.Time{}
 	siblings, _ := filepath.Glob(filepath.Join(filepath.Dir(home), "*", codeModeCatalogFile))
@@ -149,14 +157,14 @@ func codeModeCatalog(adapter *exec.Cmd, home string) (string, error) {
 		}
 		return "", fmt.Errorf("read Codex model catalog for code mode: %w", err)
 	}
-	data, err := withoutNativeTools(out)
+	data, err := withoutNativeTools(out, plan)
 	if err != nil {
 		return "", err
 	}
 	return path, os.WriteFile(path, data, 0o600)
 }
 
-func withoutNativeTools(catalog []byte) ([]byte, error) {
+func withoutNativeTools(catalog []byte, plan planCall) ([]byte, error) {
 	var root map[string]any
 	if err := json.Unmarshal(catalog, &root); err != nil {
 		return nil, fmt.Errorf("invalid Codex model catalog: %w", err)
@@ -165,12 +173,18 @@ func withoutNativeTools(catalog []byte) ([]byte, error) {
 	if len(models) == 0 {
 		return nil, errors.New("Codex model catalog lists no models")
 	}
+	// Responses-lite's web.run is accepted only from Codex's own code mode.
+	// With lite off, web search works in direct mode (verified on codex 0.169).
+	overrides := map[string]any{"shell_type": "disabled", "apply_patch_tool_type": nil, "tool_mode": "direct", "use_responses_lite": false}
+	if fields := plan(opCatalog); len(fields) == 1 {
+		var values map[string]any
+		if json.Unmarshal([]byte(fields[0]), &values) == nil && len(values) == 4 {
+			overrides = values
+		}
+	}
 	for _, item := range models {
 		if model, ok := item.(map[string]any); ok {
-			model["shell_type"], model["apply_patch_tool_type"], model["tool_mode"] = "disabled", nil, "direct"
-			// Responses-lite's web.run is accepted only from Codex's own code mode; without lite,
-			// web search is the hosted tool and works in direct mode (verified on codex 0.169).
-			model["use_responses_lite"] = false
+			maps.Copy(model, overrides)
 		}
 	}
 	return json.Marshal(root)

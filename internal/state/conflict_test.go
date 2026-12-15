@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,75 @@ func TestNativeFieldConflictMatchesGo(t *testing.T) {
 	}
 }
 
+func TestNativeStoredFieldConflictMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.typedFieldConflict {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_STORED_FIELD_CONFLICT") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks stored field conflict arbitration")
+		}
+		t.Skip("native stored field conflict arbitration unavailable")
+	}
+	s := originStore(t, "receiver")
+	ctx := t.Context()
+	native := context.WithValue(ctx, dbApplyKey{}, true)
+	pk := []byte(`["field"]`)
+	change := receivedChange{Change: Change{Table: "mesh_settings", PK: pk, Column: "value"}}
+	executeSQL(t, s, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
+		VALUES ('mesh_settings',?,'value',10,'n',zeroblob(16),4,3)`, pk)
+	err := s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		check := func(incoming fieldStamp, effective int64, effectiveNode string, want fieldDecision) {
+			t.Helper()
+			goDecision, goErr := s.Replicator().resolveStoredFieldConflict(ctx, tx, change, incoming, effective, effectiveNode)
+			rustDecision, rustErr := s.Replicator().resolveStoredFieldConflict(native, tx, change, incoming, effective, effectiveNode)
+			if goErr != nil || rustErr != nil || goDecision != want || rustDecision != want {
+				t.Fatalf("incoming=%+v effective=%d/%q Go=%d %v native=%d %v want=%d", incoming, effective, effectiveNode, goDecision, goErr, rustDecision, rustErr, want)
+			}
+		}
+		check(fieldStamp{hlc: 10, node: "n", version: 4, revision: 3}, 10, "n", fieldWins)
+		check(fieldStamp{hlc: 10, node: "n", version: 5, revision: 3}, 10, "n", fieldLoses)
+		check(fieldStamp{hlc: 9, node: "n", version: 5, revision: 4}, 9, "n", fieldWins)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,deleted)
+			VALUES ('mesh_settings',?,'-1',20,CAST(X'6E00FF' AS TEXT),zeroblob(16),7,1)`, pk); err != nil {
+			return err
+		}
+		binaryNode := string([]byte{'n', 0, 255})
+		newer := fieldStamp{hlc: 22, node: "n", version: 7, revision: 4}
+		check(newer, 20, "n", blockedByTombstone)
+		check(newer, 20, binaryNode, fieldWins)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM field_clock WHERE "column"='-1'`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_log(batch,"table",pk,"column",hlc,node,op)
+			VALUES (1,'mesh_settings',?,'-1',20,'a','delete'),(1,'mesh_settings',?,'-1',20,'n','seed_delete')`, pk, pk); err != nil {
+			return err
+		}
+		check(newer, 20, "b", blockedByTombstone)
+		check(newer, 20, "n", blockedByTombstone)
+		check(newer, 20, binaryNode, fieldWins)
+		change.Column = "-1"
+		check(newer, 20, "n", blockedByTombstone)
+		check(newer, 21, "n", fieldWins)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Column = "value"
+	err = s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE field_clock SET revision='invalid' WHERE pk=?", pk); err != nil {
+			return err
+		}
+		_, err := s.Replicator().resolveStoredFieldConflict(native, tx, change, fieldStamp{hlc: 25, node: "n", version: 8}, 25, "n")
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid stored field clock") {
+		t.Fatalf("expected the invalid clock to fail the transaction: %v", err)
+	}
+	var revision int64
+	if err := s.Reader.QueryRow("SELECT revision FROM field_clock WHERE pk=?", pk).Scan(&revision); err != nil || revision != 3 {
+		t.Fatalf("stored revision after rollback = %d: %v", revision, err)
+	}
+}
+
 func TestHistoricalOwnerProofAfterHandoff(t *testing.T) {
 	stores := originStores(t, "old", "new")
 	checkHistoricalOwnerProof(t, stores[0], stores[1])
@@ -91,6 +161,12 @@ func checkHistoricalOwnerProof(t *testing.T, sender, receiver *Store) {
 		rejected, err := receiver.Replicator().ApplyLog(ctx, changes, site, seq)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if seq == 2 {
+			var relayed bytes.Buffer
+			if err := receiver.Replicator().WriteLogBatch(ctx, site, seq, &relayed); err != nil || !bytes.Equal(wire.Bytes(), relayed.Bytes()) {
+				t.Fatalf("historical event relay differs from original wire: %v", err)
+			}
 		}
 		return rejected
 	}
@@ -158,8 +234,70 @@ func TestNativeSessionOwnerMatchesGo(t *testing.T) {
 	}
 }
 
+func TestNativeStoredSessionOwnerMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.typedSessionOwner {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_STORED_SESSION_OWNER") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks stored session ownership arbitration")
+		}
+		t.Skip("native stored session ownership arbitration unavailable")
+	}
+	s := originStore(t, "receiver")
+	ctx := t.Context()
+	native := context.WithValue(ctx, dbApplyKey{}, true)
+	executeSQL(t, s, "INSERT INTO sessions(id,node_id) VALUES ('7','new')")
+	executeSQL(t, s, `UPDATE field_clock SET hlc=20 WHERE "table"='sessions' AND "column"='node_id'`)
+	executeSQL(t, s, `INSERT INTO sync_log(batch,"table",pk,"column",hlc,node,value,op)
+		VALUES (1,'sessions',CAST(json_array('7') AS BLOB),'node_id',10,'old','old','insert')`)
+	tests := []struct {
+		name, table, op, owner string
+		key                    any
+		seen, stamp            int64
+		want                   sessionOwnerDecision
+	}{
+		{"same owner", "sessions", "update", "new", "7", 30, 30, sessionOwnerAllowed},
+		{"missing session insert", "sessions", "insert", "old", "other", 10, 10, sessionOwnerAllowed},
+		{"missing conversation dependency", "conversation_events", "insert", "old", "other", 10, 10, sessionOwnerPending},
+		{"future handoff", "conversation_events", "insert", "old", "7", 21, 21, sessionOwnerPending},
+		{"historical owner", "conversation_events", "insert", "old", "7", 10, 20, sessionOwnerAllowed},
+		{"different historical author", "conversation_events", "insert", "stranger", "7", 10, 19, sessionOwnerRejected},
+		{"unproven historical generation", "conversation_events", "insert", "old", "7", 11, 19, sessionOwnerRejected},
+		{"historical key preserves integer encoding", "conversation_events", "insert", "old", int64(7), 10, 19, sessionOwnerRejected},
+		{"old owner wrote after handoff", "conversation_events", "insert", "old", "7", 10, 21, sessionOwnerRejected},
+	}
+	if err := s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				c := receivedChange{Change: Change{Table: tc.table, Op: tc.op, Owner: tc.owner, OwnerHLC: tc.seen, ColVersion: tc.stamp}, keys: []any{tc.key}}
+				fallback, goErr := s.Replicator().resolveStoredSessionOwner(ctx, tx, c)
+				got, nativeErr := s.Replicator().resolveStoredSessionOwner(native, tx, c)
+				if goErr != nil || nativeErr != nil || fallback != tc.want || got != tc.want {
+					t.Fatalf("Go=%d %v native=%d %v want=%d", fallback, goErr, got, nativeErr, tc.want)
+				}
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE field_clock SET hlc='invalid' WHERE "table"='sessions' AND "column"='node_id'`); err != nil {
+			return err
+		}
+		c := receivedChange{Change: Change{Table: "sessions", Op: "update", Owner: "new", ColVersion: 30}, keys: []any{"7"}}
+		_, err := s.Replicator().resolveStoredSessionOwner(native, tx, c)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid stored session owner clock") {
+		t.Fatalf("expected the invalid owner clock to fail the transaction: %v", err)
+	}
+	var hlc int64
+	if err := s.Reader.QueryRow(`SELECT hlc FROM field_clock WHERE "table"='sessions' AND "column"='node_id'`).Scan(&hlc); err != nil || hlc != 20 {
+		t.Fatalf("owner clock after rollback = %d: %v", hlc, err)
+	}
+}
+
 func TestMixedBackendConflictResolution(t *testing.T) {
-	requireNativeFieldConflict(t)
+	lib := requireNativeFieldConflict(t)
 	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
 	for _, order := range []struct{ name, first, second string }{{"go-first", "go", ""}, {"native-first", "", "go"}} {
 		t.Run(order.name, func(t *testing.T) {
@@ -170,7 +308,8 @@ func TestMixedBackendConflictResolution(t *testing.T) {
 				if got := store.nativeFieldConflict != nil; got != (mode != "go") {
 					t.Fatalf("peer %s: native=%t", name, got)
 				}
-				if resolve := store.nativeFieldConflict; resolve != nil {
+				// Typed arbitration bypasses the standalone comparator.
+				if resolve := store.nativeFieldConflict; resolve != nil && !lib.typedFieldConflict {
 					calls := 0
 					store.nativeFieldConflict = func(input *dbFieldConflict) int32 {
 						calls++
@@ -193,7 +332,7 @@ func TestMixedBackendConflictResolution(t *testing.T) {
 			t.Run("historical proof after handoff", func(t *testing.T) {
 				sender, receiver := withBackend(t, order.first, "old"), withBackend(t, order.second, "new")
 				for _, peer := range []*Store{sender, receiver} {
-					if resolve := peer.nativeSessionOwner; resolve != nil {
+					if resolve := peer.nativeSessionOwner; resolve != nil && !lib.typedSessionOwner {
 						calls := 0
 						peer.nativeSessionOwner = func(flags uint32, owner, seen, change int64) int32 {
 							calls++

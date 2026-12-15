@@ -3,3 +3,4 @@
 *.sum text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+rustlibs/db/src/bootstrap.sql text eol=lf whitespace=-blank-at-eol

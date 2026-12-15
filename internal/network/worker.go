@@ -22,6 +22,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/harness/registry"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -222,7 +223,21 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		if err != nil {
 			return 1, err
 		}
-		launch.tools = NewChatTools(worker.home, filepath.Base(directory))
+		var crewProof func(string) string
+		if link := launch.Session.CrewLink; link != nil && link.TurnChat {
+			secret := record.Secret
+			crewProof = func(token string) string {
+				current := prepared
+				if handler := readyHTTP.Load(); handler != nil {
+					current = handler.conversationSession()
+				}
+				if current == nil {
+					return ""
+				}
+				return current.crewDeliveryProof(secret, token)
+			}
+		}
+		launch.tools = NewChatTools(worker.home, record.ID, crewProof)
 		launch.secretsHome = worker.home
 		if launch.tools.Close != nil {
 			defer launch.tools.Close()
@@ -338,6 +353,25 @@ type AgentSecrets struct {
 	Credentials []string          `json:"credentials,omitempty"`
 	// Masked names the Vault variables whose values code mode commands redact from their output.
 	Masked []string `json:"masked,omitempty"`
+	git    native.GitProcessEnvironment
+	vault  native.MCPEnvironment
+}
+
+func (s *AgentSecrets) SetGitEnvironment(id string, env native.GitProcessEnvironment) {
+	s.git = env
+	s.Credentials = append(s.Credentials, id)
+}
+
+func (s *AgentSecrets) AddVaultEnvironment(env native.MCPEnvironment, allow func(string) bool, overwrite bool) bool {
+	names := s.vault.Add(env, allow, overwrite)
+	s.Masked = append(s.Masked, names...)
+	return len(names) != 0
+}
+
+func (s AgentSecrets) MarshalJSON() ([]byte, error) {
+	type wire AgentSecrets
+	s.Env = s.git.Merge(s.vault.Merge(s.Env))
+	return json.Marshal(wire(s))
 }
 
 // agentSecretEnvironment asks the local gateway for the shared secrets of the account that started

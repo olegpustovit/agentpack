@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestCloneCutShortLeavesNoCheckout(t *testing.T) {
@@ -26,7 +28,7 @@ func TestCloneCutShortLeavesNoCheckout(t *testing.T) {
 	gitCloneTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { gitCloneTimeout = old })
 
-	if _, _, err := g.ensureProjectCheckout(t.Context(), source, "", "tool", nil, []string{"--template", template}); err == nil {
+	if _, _, err := g.ensureProjectCheckout(t.Context(), source, "", "tool", native.GitHubToken{}, "", []string{"--template", template}); err == nil {
 		t.Fatal("a clone past its deadline succeeded")
 	}
 	if _, err := os.Lstat(filepath.Join(projectsRoot(g.workspaceFolder(t.Context())), "tool")); !errors.Is(err, os.ErrNotExist) {

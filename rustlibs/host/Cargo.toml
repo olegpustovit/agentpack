@@ -14,7 +14,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 percent-encoding = "2"
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
-tiny_http = "0.12"
+tiny_http = { path = "vendor/tiny_http", version = "0.12" }
 semver = "1"
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "gzip", "socks-proxy"] }
@@ -31,3 +31,13 @@ rpassword = "=7.5.5"
 zeroize = "1.9"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.23.1"
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ring = "0.17"

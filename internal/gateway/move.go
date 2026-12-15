@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -701,8 +702,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		// Try to fill in the thin bundle's prerequisites before asking the source for the full history.
 		if !fromBundle && offer.Origin != "" {
 			remote, _ := network.GitLine(ctx, top, "remote", "get-url", "origin")
-			env := gitHubGitEnv(remote, offer.Origin, token)
-			_, _ = network.RunGitEnv(ctx, gitSlowTimeout, top, env, "fetch", "--quiet", "origin")
+			_ = network.RunGitHub(ctx, gitSlowTimeout, top, token, remote, offer.Origin, "fetch", "--quiet", "origin")
 		}
 		if verify() != nil {
 			if err := download("?full=1"); err != nil {
@@ -735,7 +735,7 @@ func (g *Gateway) fetchMove(ctx context.Context, from, account string, offer mov
 		if offer.Origin != "" {
 			args = append([]string{"-c", "remote.origin.url=" + offer.Origin}, args...)
 		}
-		if _, err := network.RunGitEnv(ctx, gitSlowTimeout, top, gitHubGitEnv(offer.Origin, offer.Origin, token), args...); err != nil {
+		if err := network.RunGitHub(ctx, gitSlowTimeout, top, token, offer.Origin, offer.Origin, args...); err != nil {
 			return moveReady{}, err
 		}
 		if offer.Origin != "" {
@@ -800,7 +800,7 @@ func (g *Gateway) resolveProjectPath(ctx context.Context, originKey, name string
 
 // ensureProjectCheckout reuses an existing checkout with the same normalized origin, or creates one
 // under projectsRoot by cloning origin (or initializing an empty repository when origin is empty).
-func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, name string, env, cloneArgs []string) (top string, reuse bool, err error) {
+func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, name string, token native.GitHubToken, expectedOrigin string, cloneArgs []string) (top string, reuse bool, err error) {
 	if originKey == "" {
 		originKey = network.ResolveProjectOrigin(ctx, origin)
 	}
@@ -822,7 +822,7 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 		args = append(args, "--", origin, dir)
 	}
 	_, statErr := os.Lstat(dir)
-	if _, err := network.RunGitEnv(ctx, gitCloneTimeout, root, env, args...); err != nil {
+	if err := network.RunGitHub(ctx, gitCloneTimeout, root, token, origin, expectedOrigin, args...); err != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			// A clone cut short would otherwise be reused as the project's checkout.
 			_ = os.RemoveAll(dir)
@@ -834,14 +834,14 @@ func (g *Gateway) ensureProjectCheckout(ctx context.Context, origin, originKey, 
 }
 
 // moveGitHubToken resolves the moving account's identity for an HTTPS GitHub origin.
-func (g *Gateway) moveGitHubToken(ctx context.Context, from, account string, offer moveOffer) (string, error) {
+func (g *Gateway) moveGitHubToken(ctx context.Context, from, account string, offer moveOffer) (native.GitHubToken, error) {
 	origin, err := url.Parse(offer.Origin)
 	if err != nil || origin.Scheme != "https" || !strings.EqualFold(origin.Host, "github.com") {
-		return "", nil
+		return native.GitHubToken{}, nil
 	}
 	info, err := session.StoredSession(ctx, g.store.Reader, offer.ID)
 	if err != nil && !errors.Is(err, session.ErrSessionNotFound) {
-		return "", err
+		return native.GitHubToken{}, err
 	}
 	actor, _ := session.ActorFrom(ctx)
 	if info.NodeID != from || !actor.CanWriteSession(info) {
@@ -849,20 +849,19 @@ func (g *Gateway) moveGitHubToken(ctx context.Context, from, account string, off
 	}
 	info.ProjectOrigin = network.ResolveProjectOrigin(ctx, offer.Origin)
 	_, identity, err := g.resolveGitIdentity(ctx, account, info, false)
-	return identity.Secret.GHToken, err
+	return identity.Material.Token, err
 }
 
 // moveProject reuses a checkout, clones with the account's credentials, or initializes a repository
 // for the source's bundle when the remote is unavailable.
 // shortcut: a repository with no origin makes a new copy for every chat moved, as nothing identifies it.
-func (g *Gateway) moveProject(ctx context.Context, offer moveOffer, token string) (top string, fromBundle bool, err error) {
+func (g *Gateway) moveProject(ctx context.Context, offer moveOffer, token native.GitHubToken) (top string, fromBundle bool, err error) {
 	if offer.Origin != "" {
-		env := gitHubGitEnv(offer.Origin, "https://github.com/", token)
-		if top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.OriginKey, offer.Name, env, nil); err == nil {
+		if top, _, err := g.ensureProjectCheckout(ctx, offer.Origin, offer.OriginKey, offer.Name, token, "https://github.com/", nil); err == nil {
 			return top, false, nil
 		}
 	}
-	top, reused, err := g.ensureProjectCheckout(ctx, "", offer.OriginKey, offer.Name, nil, nil)
+	top, reused, err := g.ensureProjectCheckout(ctx, "", offer.OriginKey, offer.Name, native.GitHubToken{}, "", nil)
 	return top, !reused, err
 }
 

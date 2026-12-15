@@ -99,7 +99,7 @@ func TestStagedVaultReadinessDoesNotEnableWrites(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "enrollment changed") {
 		t.Fatal("readiness accepted a changed local enrollment")
 	}
-	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "fake", State: mcpCredentialState{Env: map[string]string{"FAKE": "test"}}})
+	id, err := g.saveMCPCredential(t.Context(), mcpCredential{Account: testBrowserEmail, Kind: mcp.CredentialEnv, Label: "fake", State: native.MCPCredentialState{Env: native.NewMCPEnvironment(map[string]string{"FAKE": "test"})}})
 	if err != nil {
 		t.Fatal(err)
 	}

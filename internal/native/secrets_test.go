@@ -2,11 +2,35 @@ package native
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
 func TestSecretCodec(t *testing.T) {
 	checkSecretCodec(t, SecretCodec{}, SecretCodec{})
+}
+
+func TestGoSecretProjectionWipesPlaintextOnFailure(t *testing.T) {
+	codec := SecretCodec{}
+	record := SecretRecord{Table: "mcp_credentials", Account: "fixture-owner", Row: "fixture-row", Revision: 7}
+	key := [32]byte{51, 22}
+	plaintext := []byte("fixture plaintext")
+	envelope, err := codec.Seal(record, &key, plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var temporary []byte
+	failure := errors.New("fixture projection failed")
+	got, err := codec.openRecord(record, &key, envelope, func(value []byte) error {
+		if !bytes.Equal(value, plaintext) {
+			t.Error("projection received different plaintext")
+		}
+		temporary = value // This fixture deliberately inspects the Go buffer after cleanup.
+		return failure
+	})
+	if got != nil || !errors.Is(err, failure) || !bytes.Equal(temporary, make([]byte, len(plaintext))) {
+		t.Fatalf("failed projection retained plaintext or hid its error: %v", err)
+	}
 }
 
 func checkSecretCodec(t *testing.T, writer, reader SecretCodec) {

@@ -87,24 +87,129 @@ fn digest_of_normalized_plugin_is_pinned() {
     let mcp = br#"{"mcpServers":{}}"#;
     fs::create_dir(manifest.parent().unwrap()).unwrap();
     fs::write(manifest, source).unwrap();
-    for path in [".mcp.json", "mcp.json"] {
-        fs::write(root.0.join(path), mcp).unwrap();
-    }
+    fs::write(root.0.join(".mcp.json"), mcp).unwrap();
     let hook = root.0.join("hooks/run.sh");
     fs::create_dir(hook.parent().unwrap()).unwrap();
     fs::write(&hook, b"#!/bin/sh\n").unwrap();
     fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let stubs = Handle::new().output(OP_PM_MANIFEST_STUBS, source);
-    let mut manifests = stubs.splitn(2, |&byte| byte == 0);
-    for vendor in [".codex-plugin", ".cursor-plugin"] {
-        let directory = root.0.join(vendor);
-        fs::create_dir(&directory).unwrap();
-        fs::write(directory.join("plugin.json"), manifests.next().unwrap()).unwrap();
+    let expected =
+        *b"sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9";
+    let prepared = prepare_tree(&root.0, &expected).unwrap();
+    assert_eq!(prepared.kind, PreparedKind::Plugin);
+    assert_eq!(prepared.digest, expected);
+    assert_eq!(Handle::new().digest(&root.0), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_defers_linked_vendor_directories_before_writing() {
+    let root = Temp::new();
+    let manifest = root.0.join(".claude-plugin/plugin.json");
+    fs::create_dir(manifest.parent().unwrap()).unwrap();
+    fs::write(manifest, b"{}").unwrap();
+    fs::create_dir(root.0.join("vendor")).unwrap();
+    std::os::unix::fs::symlink("vendor", root.0.join(".cursor-plugin")).unwrap();
+    fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    let before = Handle::new().digest(&root.0);
+    assert!(matches!(
+        prepare_tree(&root.0, b""),
+        Err(PrepareTreeError::Unsupported)
+    ));
+    assert_eq!(Handle::new().digest(&root.0), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_copies_in_order_and_defers_links_before_writing() {
+    let catalogue = Temp::new();
+    let output = Temp::new();
+    for (name, body) in [("low", "lower"), ("high", "higher")] {
+        let provider = catalogue.0.join(name);
+        fs::create_dir(&provider).unwrap();
+        fs::write(provider.join("a"), body).unwrap();
     }
-    assert_eq!(
-        Handle::new().digest(&root.0),
-        b"sha256-tree-v2:b08900c5d141080ed4d47afdf7577f9b1dbe62b672a99a3c292f4ddde18ab5f9"
-    );
+    let providers = [Path::new("low"), Path::new("high")];
+    let high = catalogue.0.join("high");
+    std::os::unix::fs::symlink("a", high.join("z")).unwrap();
+    for sources in [&providers[..], &[Path::new("../low")]] {
+        assert!(matches!(
+            materialize_marketplace(&catalogue.0, &output.0, sources),
+            Err(MarketplaceError::Unsupported)
+        ));
+        assert_eq!(fs::read_dir(&output.0).unwrap().count(), 0);
+    }
+    fs::remove_file(high.join("z")).unwrap();
+    materialize_marketplace(&catalogue.0, &output.0, &providers).unwrap();
+    assert_eq!(fs::read(output.0.join("a")).unwrap(), b"higher");
+    assert_eq!(fs::read(catalogue.0.join("low/a")).unwrap(), b"lower");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_marketplace_bounds_nested_aliases_and_keeps_source_links() {
+    use std::os::unix::fs::symlink;
+
+    let catalogue = Temp::new();
+    let output = Temp::new();
+    let provider = catalogue.0.join("demo");
+    let assets = catalogue.0.join("assets");
+    fs::create_dir(&provider).unwrap();
+    fs::create_dir(&assets).unwrap();
+    fs::write(assets.join("item"), b"kept").unwrap();
+    symlink("../assets", provider.join("alias")).unwrap();
+    symlink("../demo", assets.join("cycle")).unwrap();
+    for i in 0..8 {
+        let target = if i == 7 {
+            "item".to_owned()
+        } else {
+            format!("hop{}", i + 1)
+        };
+        symlink(target, assets.join(format!("hop{i}"))).unwrap();
+    }
+    let sources = &[Path::new("demo")];
+    assert!(matches!(
+        materialize_linked_marketplace(&catalogue.0, &output.0, sources),
+        Err(MarketplaceError::Unsupported)
+    ));
+    assert_eq!(fs::read_dir(&output.0).unwrap().count(), 0);
+    fs::remove_file(assets.join("hop0")).unwrap();
+    materialize_linked_marketplace(&catalogue.0, &output.0, sources).unwrap();
+    assert_eq!(fs::read(output.0.join("alias/hop1")).unwrap(), b"kept");
+    assert!(!output.0.join("alias/cycle").exists());
+    assert!(fs::symlink_metadata(provider.join("alias"))
+        .unwrap()
+        .is_symlink());
+}
+
+#[test]
+fn prepare_project_requests_metadata_and_reports_digest_mismatch() {
+    let root = Temp::new();
+    fs::write(root.0.join("agentpack.toml"), b"name = 'demo'\n").unwrap();
+    fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    let handle = Handle::new();
+    let before = handle.digest(&root.0);
+    assert!(matches!(
+        prepare_tree(&root.0, b""),
+        Err(PrepareTreeError::Unsupported)
+    ));
+    assert!(matches!(
+        prepare_tree_with_project(&root.0, b"", None),
+        Err(PrepareTreeError::NeedsProjectManifest)
+    ));
+    assert_eq!(handle.digest(&root.0), before);
+    let project = ProjectMetadata {
+        name: "demo",
+        version: "0.0.1",
+        description: "",
+    };
+    let Err(PrepareTreeError::Mismatch(prepared)) =
+        prepare_tree_with_project(&root.0, &before, Some(project))
+    else {
+        panic!("the lock digest must be checked after project materialization");
+    };
+    assert_eq!(prepared.kind, PreparedKind::Plugin);
+    assert_eq!(handle.digest(&root.0), prepared.digest);
+    assert_eq!(fs::read(root.0.join("mcp.json")).unwrap(), b"{}");
 }
 
 #[cfg(unix)]

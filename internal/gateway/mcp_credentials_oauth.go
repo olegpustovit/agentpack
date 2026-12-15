@@ -1,18 +1,13 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/auth"
-	"github.com/modelcontextprotocol/go-sdk/oauthex"
-	"golang.org/x/oauth2"
 
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
@@ -32,7 +27,7 @@ type mcpLogin struct {
 	id, account, state string
 	returnTo           string
 	authorize          chan string
-	result             chan *auth.AuthorizationResult
+	result             chan native.OAuthLoginCallback
 	done               chan struct{}
 	expires            time.Time
 	// Set before done closes.
@@ -41,11 +36,10 @@ type mcpLogin struct {
 }
 
 type mcpLoginInput struct {
-	URL          string   `json:"url"`
-	Label        string   `json:"label"`
-	ClientID     string   `json:"client_id"`
-	ClientSecret string   `json:"client_secret"`
-	Scopes       []string `json:"scopes"`
+	URL   string `json:"url"`
+	Label string `json:"label"`
+	native.OAuthLoginClientInput
+	Scopes []string `json:"scopes"`
 	// ReturnTo is the gateway page the browser comes back to; Settings → Vault by default.
 	ReturnTo string `json:"return_to"`
 	// Modules are the plugins that install this server: signing in from their row approves them to use the login.
@@ -121,48 +115,21 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 			return nil, "", errors.New("a package module ID is required")
 		}
 	}
-	login := &mcpLogin{id: network.RandomToken()[:24], account: account, returnTo: returnTo, authorize: make(chan string, 1), result: make(chan *auth.AuthorizationResult, 1), done: make(chan struct{}), expires: time.Now().Add(mcpLoginLifetime)}
-	config := &auth.AuthorizationCodeHandlerConfig{
-		RedirectURL:         g.mcpCallbackURL(),
-		RequestRefreshToken: true,
-		Client:              client,
-		AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
-			parsed, err := url.Parse(args.URL)
-			if err != nil || parsed.Scheme != "https" && parsed.Scheme != "http" {
-				return nil, errors.New("the authorization server returned an unusable authorization URL")
-			}
-			g.mcpBroker.mu.Lock()
-			login.state = parsed.Query().Get("state")
-			g.mcpBroker.mu.Unlock()
-			login.authorize <- args.URL
-			select {
-			case result := <-login.result:
-				if result == nil {
-					return nil, errors.New("the authorization was declined")
-				}
-				return result, nil
-			case <-ctx.Done():
-				return nil, errors.New("the sign-in was not completed in time")
-			}
-		},
-	}
-	if input.ClientID != "" {
-		config.PreregisteredClient = &oauthex.ClientCredentials{ClientID: input.ClientID}
-		if input.ClientSecret != "" {
-			config.PreregisteredClient.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: input.ClientSecret}
+	login := &mcpLogin{id: network.RandomToken()[:24], account: account, returnTo: returnTo, authorize: make(chan string, 1), result: make(chan native.OAuthLoginCallback, 1), done: make(chan struct{}), expires: time.Now().Add(mcpLoginLifetime)}
+	flow := input.OAuthLoginClientInput.NewLogin(input.URL, g.mcpCallbackURL(), input.Scopes, client, func(ctx context.Context, authorizeURL, state string) (native.OAuthLoginCallback, error) {
+		g.mcpBroker.mu.Lock()
+		login.state = state
+		g.mcpBroker.mu.Unlock()
+		login.authorize <- authorizeURL
+		select {
+		case result := <-login.result:
+			return result, nil
+		case <-ctx.Done():
+			return native.OAuthLoginCallback{}, ctx.Err()
 		}
-	} else {
-		config.DynamicClientRegistrationConfig = &auth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
-			RedirectURIs: []string{g.mcpCallbackURL()}, ClientName: "agentpack", TokenEndpointAuthMethod: "none",
-			GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseTypes: []string{"code"},
-		}}
-	}
-	if len(input.Scopes) != 0 {
-		scopes := input.Scopes
-		config.ScopeFilter = func([]string) []string { return scopes }
-	}
+	})
 	if authority != nil {
-		return g.startStagedMCPLogin(authority, login, input, match, label, *config)
+		return g.startStagedMCPLogin(authority, login, input.Modules, match, label, flow)
 	}
 	g.mcpBroker.addLogin(login)
 	ctx, cancel := context.WithTimeout(context.Background(), mcpLoginLifetime)
@@ -171,9 +138,7 @@ func (g *Gateway) startMCPLogin(account string, input mcpLoginInput) (*mcpLogin,
 		defer close(login.done)
 		ctx, event := obs.Start(ctx, "mcp.credentials", "oauth login")
 		defer event.End()
-		result, err := native.RunLegacyOAuthLogin(ctx, *config, func(ctx context.Context, handler *auth.AuthorizationCodeHandler, client *http.Client) error {
-			return authorizeMCP(ctx, handler, input.URL, client)
-		})
+		result, err := flow.RunLegacy(ctx)
 		login.err = err
 		if login.err == nil {
 			login.credentialID, login.err = g.commitLegacyMCPLogin(ctx, account, match, label, result)
@@ -218,36 +183,6 @@ func (g *Gateway) commitLegacyMCPLogin(ctx context.Context, account, match, labe
 	return id, nil
 }
 
-// authorizeMCP makes the unauthenticated request the SDK needs a challenge from, then runs the whole flow.
-func authorizeMCP(ctx context.Context, handler *auth.AuthorizationCodeHandler, endpoint string, client *http.Client) error {
-	body := []byte(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"agentpack","version":"1"}}}`)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json, text/event-stream")
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("the MCP server is unreachable")
-	}
-	if response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
-		response.Body.Close()
-		return fmt.Errorf("the MCP server did not ask for a login (HTTP %d); if it needs a token, add it as a header credential", response.StatusCode)
-	}
-	if err := handler.Authorize(ctx, request, response); err != nil {
-		var retrieve *oauth2.RetrieveError
-		if errors.As(err, &retrieve) {
-			return fmt.Errorf("the authorization server refused the login (%s)", retrieve.ErrorCode)
-		}
-		if strings.Contains(err.Error(), "no configured client registration methods") {
-			return errors.New("this server does not register clients automatically: enter the client ID of an OAuth app registered with the redirect URL shown in Settings → Vault, or add a token header")
-		}
-		return fmt.Errorf("OAuth login failed: %s", obs.Redact(err.Error()))
-	}
-	return nil
-}
-
 // prepareMCPRemoval keeps the exact deleted row's token inside the Secrets operation.
 func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential) (native.OAuthRevocation, error) {
 	if err := g.requireUnstagedVaultProvider(ctx); err != nil {
@@ -269,6 +204,65 @@ func (g *Gateway) prepareMCPRemoval(ctx context.Context, row state.MCPCredential
 		return err
 	})
 	return revoke, err
+}
+
+func (g *Gateway) revokeAllMCPOAuth(ctx context.Context, account string) (int, error) {
+	if err := g.requireUnstagedVaultProvider(ctx); err != nil {
+		return 0, err
+	}
+	node, err := g.store.NodeID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	var revocations []native.OAuthRevocation
+	err = g.withVaultWriter(ctx, func(codec *vaultCodec) error {
+		var err error
+		count, revocations, err = g.store.Credentials().SignOutMCPOAuth(ctx, account, node, func(row state.MCPCredential) (native.OAuthSignOut, error) {
+			return g.prepareSealedMCPSignOut(row, node, codec)
+		})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if count != 0 {
+		g.credentialsChanged()
+	}
+	for _, revoke := range revocations {
+		dispatchMCPRevocation(ctx, revoke)
+	}
+	return count, nil
+}
+
+func (g *Gateway) prepareSealedMCPSignOut(row state.MCPCredential, node string, writer *vaultCodec) (native.OAuthSignOut, error) {
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return native.OAuthSignOut{}, err
+	}
+	record := mcpSealRecord(row)
+	record.Revision = cell.Revision
+	var next native.OAuthSignOut
+	prepare := func(codec vaultCodec) error {
+		var err error
+		next, err = codec.codec.PrepareSealedOAuthSignOut(record, codec.key, cell.Payload, cell.Generation, node)
+		return err
+	}
+	if writer != nil {
+		err = prepare(*writer)
+	} else {
+		err = g.withVaultReader(prepare)
+		if err == nil && len(next.State) != 0 {
+			return native.OAuthSignOut{}, errVaultWriteFence
+		}
+	}
+	if err != nil || len(next.State) == 0 {
+		return next, err
+	}
+	cell.Revision++
+	cell.Generation, cell.Status, cell.Payload, cell.ExpiresAt = next.Generation, mcpStatusNeedsLogin, next.State, time.Time{}
+	next.State, err = json.Marshal(cell)
+	return next, err
 }
 
 // dispatchMCPRevocation tells the provider a removed login is gone, best effort.
@@ -334,8 +328,8 @@ func (g *Gateway) registerMCPOAuth(mux routeRegistrar) {
 	mux.HandleFunc("GET /mcp-oauth/callback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		query := r.URL.Query()
-		login := g.mcpBroker.takeLoginByState(query.Get("state"))
+		callback := native.ReadOAuthLoginCallback(r.URL.Query())
+		login := g.mcpBroker.takeLoginByState(callback.State)
 		if login == nil {
 			if event := obs.From(r.Context()); event != nil {
 				event.Fail(errors.New("MCP sign-in callback expired or already used"))
@@ -343,23 +337,7 @@ func (g *Gateway) registerMCPOAuth(mux routeRegistrar) {
 			http.Redirect(w, r, "/settings/connections?callback=expired", http.StatusSeeOther)
 			return
 		}
-		providerError := query.Get("error")
-		callback := ""
-		switch providerError {
-		case "access_denied":
-			callback = "denied"
-		case "canceled", "cancelled", "user_canceled", "user_cancelled":
-			callback = "canceled"
-		case "":
-			if query.Get("code") == "" {
-				callback = "canceled"
-			}
-		}
-		if providerError != "" || callback == "canceled" {
-			login.result <- nil
-		} else {
-			login.result <- &auth.AuthorizationResult{Code: query.Get("code"), State: query.Get("state"), Iss: query.Get("iss")}
-		}
+		login.result <- callback
 		select {
 		case <-login.done:
 		case <-time.After(30 * time.Second):
@@ -369,8 +347,8 @@ func (g *Gateway) registerMCPOAuth(mux routeRegistrar) {
 			params := target.Query()
 			params.Set("oauth_login", login.id)
 			params.Del("callback")
-			if callback != "" {
-				params.Set("callback", callback)
+			if callback.Outcome != "" {
+				params.Set("callback", callback.Outcome)
 			}
 			target.RawQuery = params.Encode()
 			returnTo = target.String()

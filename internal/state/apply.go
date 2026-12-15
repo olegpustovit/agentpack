@@ -140,6 +140,12 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	}
 	page := preparedPage{changes: valid, source: source, local: local, next: next, originPage: originPage}
 	result := appliedPage{rejected: rejected}
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+		ctx = context.WithValue(ctx, dbApplyKey{}, true)
+		if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.pageTransaction {
+			ctx = context.WithValue(ctx, dbPageTransactionKey{}, true)
+		}
+	}
 	if err := Transaction(ctx, s.DB, func(tx *sql.Tx) error {
 		return r.applyPreparedPage(ctx, tx, page, &result)
 	}); err != nil {
@@ -150,6 +156,7 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 }
 
 type dbApplyKey struct{}
+type dbPageTransactionKey struct{}
 
 func withApplyOp(ctx context.Context, op dbStatementOp) context.Context {
 	if ctx.Value(dbApplyKey{}) == true {
@@ -161,11 +168,10 @@ func withApplyOp(ctx context.Context, op dbStatementOp) context.Context {
 // applyPreparedPage owns the database effects of applying a page. Validation
 // hooks run before the transaction, and observers are notified after commit.
 func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page preparedPage, result *appliedPage) error {
-	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
-		ctx = context.WithValue(ctx, dbApplyKey{}, true)
-	}
-	if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 1); err != nil {
-		return err
+	if ctx.Value(dbPageTransactionKey{}) != true {
+		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 1); err != nil {
+			return err
+		}
 	}
 	blocked, err := r.replayDeferred(ctx, tx, &result.visible)
 	if err != nil {
@@ -213,19 +219,13 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			for _, session := range sessions {
 				blocked[string(first.SiteID)+"\x00"+session] = true
 			}
-			if err := saveDeferred(ctx, tx, batch, sessions); err != nil {
-				return err
-			}
 			relay = batch
 		}
-		if err := appendLog(ctx, tx, id, relay); err != nil {
+		if err := r.persistBatch(ctx, tx, id, first.SiteID, first.OriginSeq, relay, hold, sessions); err != nil {
 			return err
 		}
 		for _, c := range visible {
 			result.visible = append(result.visible, c.Change)
-		}
-		if err := setPosition(ctx, tx, first.SiteID, first.OriginSeq); err != nil {
-			return err
 		}
 	}
 
@@ -235,12 +235,26 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			return err
 		}
 	}
-	for _, c := range result.rejected {
+	return r.finishPage(ctx, tx, page, result.rejected)
+}
+
+func (r *Replicator) finishPage(ctx context.Context, tx *sql.Tx, page preparedPage, rejected []RejectedChange) error {
+	origin := page.originPage && !bytes.Equal(page.source, page.local)
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.pageFinish && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, 3+2*len(rejected))
+		args = append(args, origin, page.source, page.next)
+		for _, c := range rejected {
+			args = append(args, c.Version, c.Reason)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbApplyFinishPage), "", args...)
+		return err
+	}
+	for _, c := range rejected {
 		if err := quarantine(ctx, tx, page.source, c); err != nil {
 			return err
 		}
 	}
-	if page.originPage && !bytes.Equal(page.source, page.local) {
+	if origin {
 		if err := setPosition(ctx, tx, page.source, page.next); err != nil {
 			return err
 		}
@@ -249,7 +263,7 @@ func (r *Replicator) applyPreparedPage(ctx context.Context, tx *sql.Tx, page pre
 			return err
 		}
 	}
-	_, err = tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 0)
+	_, err := tx.ExecContext(withApplyOp(ctx, dbApplyMode), "UPDATE sync_meta SET applying=? WHERE id=1", 0)
 	return err
 }
 
@@ -271,12 +285,18 @@ func appendLog(ctx context.Context, tx *sql.Tx, id int64, changes []receivedChan
 		return err
 	}
 	defer insert.Close()
+	var args [10]any
+	args[0] = id
 	for _, c := range changes {
-		if _, err := insert.ExecContext(ctx, id, c.Table, c.PK, c.Column, c.value, c.ColVersion, c.Node, c.Owner, c.OwnerHLC, c.Op); err != nil {
+		if _, err := insert.ExecContext(ctx, appendLogFields(args[:1], c)...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func appendLogFields(args []any, c receivedChange) []any {
+	return append(args, c.Table, c.PK, c.Column, c.value, c.ColVersion, c.Node, c.Owner, c.OwnerHLC, c.Op)
 }
 
 func batchSessions(batch []receivedChange) []string {
@@ -298,28 +318,51 @@ func batchSessions(batch []receivedChange) []string {
 	return ids
 }
 
-func saveDeferred(ctx context.Context, tx *sql.Tx, batch []receivedChange, sessions []string) error {
-	if len(sessions) == 0 {
-		return errors.New("cannot defer log batch without a session")
+func (r *Replicator) persistBatch(ctx context.Context, tx *sql.Tx, id int64, origin []byte, seq int64, relay []receivedChange, deferred bool, sessions []string) error {
+	var keys, body []byte
+	if deferred {
+		if len(sessions) == 0 {
+			return errors.New("cannot defer log batch without a session")
+		}
+		changes := make([]Change, len(relay))
+		for i, c := range relay {
+			changes[i] = c.Change
+		}
+		var err error
+		body, err = json.Marshal(changes)
+		if err != nil {
+			return err
+		}
+		keys, err = json.Marshal(sessions)
+		if err != nil {
+			return err
+		}
 	}
-	changes := make([]Change, len(batch))
-	for i, c := range batch {
-		changes[i] = c.Change
-	}
-	body, err := json.Marshal(changes)
-	if err != nil {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.batchPersist && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, 5+9*len(relay))
+		args = append(args, id, origin, seq, nil, nil)
+		if deferred {
+			args[3], args[4] = string(keys), string(body)
+		}
+		for _, c := range relay {
+			args = appendLogFields(args, c)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbApplyPersistBatch), "", args...)
 		return err
 	}
-	keys, err := json.Marshal(sessions)
-	if err != nil {
+	if deferred {
+		if _, err := tx.ExecContext(withApplyOp(ctx, dbApplySaveDeferred), "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", origin, seq, string(keys), string(body)); err != nil {
+			return err
+		}
+	}
+	if err := appendLog(ctx, tx, id, relay); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(withApplyOp(ctx, dbApplySaveDeferred), "INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES (?,?,?,?)", batch[0].SiteID, batch[0].OriginSeq, string(keys), string(body))
-	return err
+	return setPosition(ctx, tx, origin, seq)
 }
 
 func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]Change) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
+	rows, err := tx.QueryContext(withApplyOp(ctx, dbReadDeferredReplay), `SELECT d.id,d.peer,d.version,d.sessions,d.changes,b.id
 	FROM sync_deferred d JOIN sync_batches b ON b.origin=d.peer AND b.seq=d.version ORDER BY d.id`)
 	if err != nil {
 		return nil, err
@@ -382,16 +425,7 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 			}
 			if !hold {
 				if len(rejected) > 0 {
-					if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteLog), "DELETE FROM sync_log WHERE batch=?", p.batch); err != nil {
-						return nil, err
-					}
-					if err := appendLog(ctx, tx, p.batch, relay); err != nil {
-						return nil, err
-					}
-				}
-				for _, c := range rejected {
-					c.Version = p.seq
-					if err := quarantine(ctx, tx, p.origin, c); err != nil {
+					if err := r.reconcileReplay(ctx, tx, p.batch, p.origin, p.seq, relay, rejected); err != nil {
 						return nil, err
 					}
 				}
@@ -411,6 +445,34 @@ func (r *Replicator) replayDeferred(ctx context.Context, tx *sql.Tx, applied *[]
 		}
 	}
 	return blocked, nil
+}
+
+func (r *Replicator) reconcileReplay(ctx context.Context, tx *sql.Tx, batch int64, origin []byte, seq int64, relay []receivedChange, rejected []RejectedChange) error {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.deferredReplay && ctx.Value(dbApplyKey{}) == true {
+		args := make([]any, 0, 4+len(rejected)+9*len(relay))
+		args = append(args, batch, origin, seq, int64(len(rejected)))
+		for _, c := range rejected {
+			args = append(args, c.Reason)
+		}
+		for _, c := range relay {
+			args = appendLogFields(args, c)
+		}
+		_, err := tx.ExecContext(withDBOp(ctx, dbReconcileReplay), "", args...)
+		return err
+	}
+	if _, err := tx.ExecContext(withApplyOp(ctx, dbApplyDeleteLog), "DELETE FROM sync_log WHERE batch=?", batch); err != nil {
+		return err
+	}
+	if err := appendLog(ctx, tx, batch, relay); err != nil {
+		return err
+	}
+	for _, c := range rejected {
+		c.Version = seq
+		if err := quarantine(ctx, tx, origin, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A savepoint lets a guarded batch remain in the durable relay log without
@@ -460,7 +522,7 @@ func (r *Replicator) applyBatch(ctx context.Context, tx *sql.Tx, id int64, batch
 		if c.Table == "sessions" && c.Column == "archived_at" {
 			if n, ok := c.value.(int64); ok && n > 0 {
 				var active bool
-				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND node_id=`+LocalNodeSQL+` AND ended_at=0 AND conversation_state IN ('working','needs_you'))`, c.keys[0]).Scan(&active)
+				err := tx.QueryRowContext(withApplyOp(ctx, dbReadArchiveGuard), `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND node_id=`+LocalNodeSQL+` AND ended_at=0 AND conversation_state IN ('working','needs_you'))`, c.keys[0]).Scan(&active)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -521,7 +583,7 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 			return true, "", nil
 		}
 		var proof string
-		err := tx.QueryRowContext(ctx, "SELECT clock FROM archive_event_clocks WHERE pk=?", c.PK).Scan(&proof)
+		err := tx.QueryRowContext(withApplyOp(ctx, dbReadArchiveClock), archiveClockReadSQL, c.PK).Scan(&proof)
 		var clock archiveClock
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, "archive prune is missing its proof", nil
@@ -535,7 +597,7 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 		return true, "", nil
 	}
 	if c.Table == "crew_threads" {
-		return authorizeCrewThreadOwner(ctx, tx, c)
+		return r.authorizeCrewThreadOwner(ctx, tx, c)
 	}
 	if c.Table != "sessions" && c.Table != "conversation_events" {
 		i := slices.Index(f.keys, f.owner)
@@ -547,14 +609,7 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 	if c.Table == "sessions" && c.Op == "insert" && c.Column == "node_id" && c.value != c.Owner {
 		return false, "session creator is not its owner", nil
 	}
-	var owner string
-	var hlc int64
-	err := tx.QueryRowContext(ctx, `SELECT s.node_id,coalesce(f.hlc,0) FROM sessions s LEFT JOIN field_clock f
-	ON f."table"='sessions' AND f.pk=CAST(json_array(s.id) AS BLOB) AND f."column"='node_id' WHERE s.id=?`, c.keys[0]).Scan(&owner, &hlc)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, "", err
-	}
-	decision, err := r.resolveSessionOwner(ctx, owner, hlc, c)
+	decision, err := r.resolveStoredSessionOwner(ctx, tx, c)
 	if err != nil {
 		return false, "", err
 	}
@@ -563,18 +618,9 @@ func (r *Replicator) authorize(ctx context.Context, tx *sql.Tx, f tableFields, c
 		return true, "", nil
 	case sessionOwnerPending:
 		return false, "", errOwnerPending
-	case sessionOwnerNeedsProof:
-		// Old owners can fill history written before the handoff if the log
-		// proves which generation they observed.
-		var wasOwner bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_log WHERE "table"='sessions'
-		 AND pk=CAST(json_array(?) AS BLOB) AND "column"='node_id' AND hlc=? AND value=?)`,
-			c.keys[0], c.OwnerHLC, c.Owner).Scan(&wasOwner)
-		if err != nil || wasOwner {
-			return wasOwner, "", err
-		}
+	default:
+		return false, "owned field conflicts with the session owner", nil
 	}
-	return false, "owned field conflicts with the session owner", nil
 }
 
 type fieldStamp struct {
@@ -597,6 +643,41 @@ func clockFor(ctx context.Context, tx *sql.Tx, table string, pk []byte, column s
 	return stamp, err
 }
 
+func (r *Replicator) resolveStoredFieldConflict(ctx context.Context, tx *sql.Tx, c receivedChange, incoming fieldStamp, effectiveHLC int64, effectiveNode string) (fieldDecision, error) {
+	if driver, native := r.s.DB.Driver().(dbConnector); native && driver.lib.typedFieldConflict && ctx.Value(dbApplyKey{}) == true {
+		result, err := tx.ExecContext(withDBOp(ctx, dbReadFieldConflict), "", c.Table, c.PK, c.Column,
+			incoming.hlc, incoming.node, incoming.version, incoming.revision, effectiveHLC, effectiveNode)
+		if err != nil {
+			return 0, err
+		}
+		decision, err := result.RowsAffected()
+		return fieldDecision(decision), err
+	}
+	current, err := clockFor(ctx, tx, c.Table, c.PK, c.Column)
+	if err != nil {
+		return 0, err
+	}
+	row := current
+	if c.Column != "-1" {
+		row, err = clockFor(ctx, tx, c.Table, c.PK, "-1")
+		if err != nil {
+			return 0, err
+		}
+	}
+	if row.hlc == 0 {
+		// Collected clocks still have their immutable delete in the log so a
+		// previously disconnected replica cannot resurrect older rows.
+		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log WHERE "table"=? AND pk=? AND op IN ('delete','seed_delete')
+		ORDER BY hlc DESC,node DESC LIMIT 1`, c.Table, c.PK).Scan(&row.hlc, &row.node)
+		if err == nil {
+			row.deleted = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
+	return r.resolveFieldConflict(ctx, current, row, incoming, effectiveHLC, effectiveNode)
+}
+
 func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, c receivedChange) (bool, string, error) {
 	f := r.s.fields[c.Table]
 	ok, reason, err := r.authorize(ctx, tx, f, c)
@@ -608,33 +689,11 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 		return r.applyEvent(ctx, tx, version, c)
 	}
 
-	current, err := clockFor(ctx, tx, c.Table, c.PK, c.Column)
-	if err != nil {
-		return false, "", err
-	}
-	row := current
-	if c.Column != "-1" {
-		row, err = clockFor(ctx, tx, c.Table, c.PK, "-1")
-		if err != nil {
-			return false, "", err
-		}
-	}
-	if row.hlc == 0 {
-		// Collected clocks still have their immutable delete in the log so a
-		// previously disconnected replica cannot resurrect older rows.
-		err = tx.QueryRowContext(ctx, `SELECT hlc,node FROM sync_log WHERE "table"=? AND pk=? AND op IN ('delete','seed_delete')
-		ORDER BY hlc DESC,node DESC LIMIT 1`, c.Table, c.PK).Scan(&row.hlc, &row.node)
-		if err == nil {
-			row.deleted = true
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return false, "", err
-		}
-	}
 	hlc, node := c.ColVersion, c.Node
 	// Legacy backfills inherit the creation stamp so they cannot outlive a reset.
 	if c.Table == "users" && c.Column == "incarnation" {
 		if id, ok := c.value.(string); ok && strings.HasPrefix(id, "legacy:") {
-			err := tx.QueryRowContext(ctx, `SELECT creation.hlc,creation.node FROM users
+			err := tx.QueryRowContext(withApplyOp(ctx, dbReadLegacyStamp), `SELECT creation.hlc,creation.node FROM users
 			JOIN field_clock AS creation ON creation."table"='users' AND creation.pk=? AND creation."column"='-row'
 			WHERE email=? AND incarnation='' AND 'legacy:'||hex(json_array(email,created_at))=?`, c.PK, c.keys[0], id).Scan(&hlc, &node)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -658,7 +717,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	}
 	deleted := c.Op == "delete" || c.Op == "seed_delete" || c.Op == "prune"
 
-	decision, err := r.resolveFieldConflict(ctx, current, row,
+	decision, err := r.resolveStoredFieldConflict(ctx, tx, c,
 		fieldStamp{hlc: c.ColVersion, node: c.Node, version: version, revision: revision}, hlc, node)
 	if err != nil {
 		return false, "", err
@@ -676,13 +735,29 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if !wins {
 		return false, "", nil
 	}
-	rowSQL, rowArgs := fieldRowMutation(f, c, deleted)
-	clock := []any{c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision, deleted}
-	if driver, ok := r.s.DB.Driver().(dbConnector); ok && driver.lib.fieldWrite && ctx.Value(dbApplyKey{}) == true {
-		if deleted {
-			rowArgs = deleteRowArgs(f, c)
+	clock := []any{c.Table, c.PK, c.Column, hlc, node, c.SiteID, version, revision}
+	if driver, ok := r.s.DB.Driver().(dbConnector); ok && (driver.lib.typedFieldWrite || driver.lib.fieldWrite) && ctx.Value(dbApplyKey{}) == true {
+		var op dbStatementOp
+		var query string
+		var args []any
+		if driver.lib.typedFieldWrite {
+			op, query = dbTypedFieldWrite, "put"
+			args = append(clock, c.keys...)
+			if deleted {
+				query = "delete"
+			} else if c.Column != "-row" {
+				args = append(args, c.value)
+			}
+		} else {
+			op = dbApplyField
+			var rowArgs []any
+			query, rowArgs = fieldRowMutation(f, c, deleted)
+			if deleted {
+				rowArgs = deleteRowArgs(f, c)
+			}
+			args = append(append(clock, deleted), rowArgs...)
 		}
-		result, err := tx.ExecContext(withDBOp(ctx, dbApplyField), rowSQL, append(clock, rowArgs...)...)
+		result, err := tx.ExecContext(withDBOp(ctx, op), query, args...)
 		if err != nil {
 			return false, "", err
 		}
@@ -692,6 +767,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 		}
 		return err == nil, "", err
 	}
+	rowSQL, rowArgs := fieldRowMutation(f, c, deleted)
 	if deleted {
 		err = applyDelete(ctx, tx, f, c, rowSQL)
 	} else {
@@ -704,7 +780,7 @@ func (r *Replicator) applyField(ctx context.Context, tx *sql.Tx, version int64, 
 	if err != nil {
 		return false, "", err
 	}
-	if _, err := tx.ExecContext(ctx, fieldClockWrite, clock...); err != nil {
+	if _, err := tx.ExecContext(ctx, fieldClockWrite, append(clock, deleted)...); err != nil {
 		return false, "", err
 	}
 	if strings.HasPrefix(c.Table, "registry_") {
@@ -845,12 +921,27 @@ func (r *Replicator) writeEvent(ctx context.Context, tx *sql.Tx, version int64, 
 		query, body = eventApplyPut, []any{c.keys[0], c.keys[1], c.value}
 	}
 	driver, native := r.s.DB.Driver().(dbConnector)
-	if native && driver.lib.eventApply && ctx.Value(dbApplyKey{}) == true {
-		args := make([]any, 0, len(decision)+len(body)+len(clock))
-		args = append(args, decision...)
-		args = append(args, body...)
-		args = append(args, clock...)
-		result, err := tx.ExecContext(withDBOp(ctx, dbApplyEvent), query, args...)
+	if native && (driver.lib.typedEventApply || driver.lib.eventApply) && ctx.Value(dbApplyKey{}) == true {
+		op := dbStatementOp(dbApplyEvent)
+		var args []any
+		if driver.lib.typedEventApply {
+			op = dbApplyTypedEvent
+			switch {
+			case c.Op == "prune":
+				query = "prune"
+			case deleted:
+				query = "delete"
+			default:
+				query = "put"
+			}
+			args = append([]any{c.PK, c.ColVersion, c.Node, c.SiteID, version}, body...)
+		} else {
+			args = make([]any, 0, len(decision)+len(body)+len(clock))
+			args = append(args, decision...)
+			args = append(args, body...)
+			args = append(args, clock...)
+		}
+		result, err := tx.ExecContext(withDBOp(ctx, op), query, args...)
 		if err != nil {
 			return false, err
 		}

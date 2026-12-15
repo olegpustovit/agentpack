@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
@@ -39,6 +40,10 @@ type rateLimitsResponse struct {
 // ReadLimits asks the authenticated Codex app-server for account rate limits. It uses the
 // user's existing login, including Agentpack's shared auth store, and sends no inference turns.
 func ReadLimits(ctx context.Context, codexHome string) base.LimitSnapshot {
+	return readLimitsWithPlan(ctx, codexHome, nativePlan)
+}
+
+func readLimitsWithPlan(ctx context.Context, codexHome string, plan planCall) base.LimitSnapshot {
 	snapshot, exe := base.ProbeLimits(base.Codex, limitsSource)
 	if exe == "" {
 		return snapshot
@@ -67,7 +72,8 @@ func ReadLimits(ctx context.Context, codexHome string) base.LimitSnapshot {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "app-server")
+	request := limitsRequest(plan)
+	cmd := exec.CommandContext(ctx, exe, request[0])
 	cmd.Env = withCodexHome(os.Environ(), codexHome)
 	rpc, err := base.StartStdioRPC(ctx, cmd, "codex app-server", "codex app-server")
 	if err != nil {
@@ -76,32 +82,136 @@ func ReadLimits(ctx context.Context, codexHome string) base.LimitSnapshot {
 	}
 	defer rpc.Close()
 
-	if err := rpc.Send(
-		`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpack","version":"`+limitsClientVersion+`"}}}`,
-		`{"method":"initialized"}`,
-		`{"id":2,"method":"account/rateLimits/read","params":null}`,
-	); err != nil {
+	if err := rpc.Send(request[2:]...); err != nil {
 		snapshot.Error = err.Error()
 		return snapshot
 	}
 
-	result, err := rpc.Await("2")
+	result, err := rpc.Await(request[1])
 	if err != nil {
 		snapshot.Error = err.Error()
 		return snapshot
 	}
-	var usage rateLimitsResponse
-	if err := json.Unmarshal(result, &usage); err != nil {
+	snapshot.Windows, snapshot.Plan, err = parseLimitWindows(result, plan)
+	if err != nil {
 		snapshot.Error = "unexpected rate-limit response: " + err.Error()
 		return snapshot
 	}
-	snapshot.Windows, snapshot.Plan = limitWindows(usage)
 	if len(snapshot.Windows) == 0 {
 		snapshot.Error = "codex reported no rate-limit windows"
 		return snapshot
 	}
 	snapshot.State = base.LimitStateAvailable
 	return snapshot
+}
+
+func limitsRequest(plan planCall) []string {
+	if request := plan(opLimits); len(request) == 5 {
+		return request
+	}
+	return []string{
+		"app-server", "2",
+		`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpack","version":"` + limitsClientVersion + `"}}}`,
+		`{"method":"initialized"}`,
+		`{"id":2,"method":"account/rateLimits/read","params":null}`,
+	}
+}
+
+func parseLimitWindows(response []byte, plan planCall) ([]base.LimitWindow, string, error) {
+	var usage rateLimitsResponse
+	if err := json.Unmarshal(response, &usage); err != nil {
+		return nil, "", err
+	}
+	if windows, name, ok := nativeLimitWindows(usage, plan); ok {
+		return windows, name, nil
+	}
+	windows, name := limitWindows(usage)
+	return windows, name, nil
+}
+
+func nativeLimitWindows(usage rateLimitsResponse, plan planCall) ([]base.LimitWindow, string, bool) {
+	type bucket struct{ key, name, plan string }
+	buckets := make([]bucket, 0, len(usage.RateLimitsByLimitID)+1)
+	fields := []string{strconv.FormatBool(usage.RateLimits != nil)}
+	add := func(key string, value rateLimitSnapshot) {
+		bucket := bucket{key: key, name: key}
+		if value.LimitName != nil && *value.LimitName != "" {
+			bucket.name = *value.LimitName
+		}
+		if value.PlanType != nil {
+			bucket.plan = *value.PlanType
+		}
+		buckets = append(buckets, bucket)
+		fields = append(fields, key, bucket.plan)
+		for _, window := range [...]*rateLimitWindow{value.Primary, value.Secondary} {
+			if window == nil {
+				fields = append(fields, "", "", "")
+				continue
+			}
+			fields = append(fields, strconv.FormatFloat(window.UsedPercent, 'g', -1, 64),
+				formatLimitInt(window.WindowDurationMins), formatLimitInt(window.ResetsAt))
+		}
+	}
+	if usage.RateLimits != nil {
+		add("codex", *usage.RateLimits)
+	}
+	for key, value := range usage.RateLimitsByLimitID {
+		add(key, value)
+	}
+
+	// The native reply indexes the input buckets so labels and plan text can contain NUL.
+	const windowFields = 7
+	result := plan(opLimits, fields...)
+	if len(result) < 2 || result[0] != "plan" || (len(result)-2)%windowFields != 0 {
+		return nil, "", false
+	}
+	planName := ""
+	if result[1] != "" {
+		index, err := strconv.Atoi(result[1])
+		if err != nil || index < 0 || index >= len(buckets) {
+			return nil, "", false
+		}
+		planName = buckets[index].plan
+	}
+	var windows []base.LimitWindow
+	for result := result[2:]; len(result) != 0; result = result[windowFields:] {
+		index, indexErr := strconv.Atoi(result[0])
+		slot := result[1]
+		used, usedErr := strconv.ParseFloat(result[3], 64)
+		remaining, remainingErr := strconv.ParseFloat(result[4], 64)
+		seconds, secondsErr := parseLimitInt(result[5])
+		reset, resetErr := parseLimitInt(result[6])
+		if indexErr != nil || index < 0 || index >= len(buckets) || (slot != "primary" && slot != "secondary") ||
+			usedErr != nil || remainingErr != nil || secondsErr != nil || resetErr != nil {
+			return nil, "", false
+		}
+		bucket := buckets[index]
+		window := base.LimitWindow{
+			ID: bucket.key + "/" + slot, Label: bucket.name + " " + result[2],
+			UsedPercent: &used, RemainingPercent: &remaining, DurationSeconds: seconds,
+		}
+		if reset != nil {
+			at := time.Unix(*reset, 0).UTC()
+			window.ResetAt = &at
+		}
+		windows = append(windows, window)
+	}
+	return windows, planName, true
+}
+
+func formatLimitInt(value *int64) string {
+	if value == nil {
+		return ""
+	}
+	return strconv.FormatInt(*value, 10)
+}
+
+func parseLimitInt(field string) (*int64, error) {
+	if field == "" {
+		return nil, nil
+	}
+	value, err := strconv.ParseInt(field, 10, 64)
+	return &value, err
 }
 
 func limitWindows(usage rateLimitsResponse) ([]base.LimitWindow, string) {

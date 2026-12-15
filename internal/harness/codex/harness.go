@@ -56,19 +56,12 @@ func New() base.Harness {
 	}
 }
 
-var nativePlan = base.NativePlanFor(base.Codex)
-
 func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
-	arguments := append([]string(nil), ctx.Arguments...)
-	if ctx.Yolo {
-		const flag = "--dangerously-bypass-approvals-and-sandbox"
-		switch approvalFlagPosition(arguments) {
-		case "before":
-			arguments = append([]string{flag}, arguments...)
-		case "after":
-			arguments = append(arguments[:1], append([]string{flag}, arguments[1:]...)...)
-		}
-	}
+	return launchWithPlan(ctx, nativePlan)
+}
+
+func launchWithPlan(ctx base.LaunchContext, plan planCall) (*exec.Cmd, func() error, error) {
+	arguments, login, homeVariable := terminalPlan(ctx, plan)
 	binary, err := base.Codex.Resolve()
 	if err != nil {
 		return nil, nil, err
@@ -96,12 +89,12 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 		return nil, nil, err
 	}
 	var loginHome string
-	if isCodexLogin(arguments) {
+	if login {
 		if loginHome, err = prepareIsolatedLoginHome(home); err != nil {
 			return nil, nil, err
 		}
 	}
-	if ctx.SessionID != "" && !isCodexLogin(arguments) {
+	if ctx.SessionID != "" && !login {
 		// Per launch, never staged: the session ID would otherwise enter the shared generation.
 		if executable, err := os.Executable(); err == nil {
 			notify, err := sessionNotify(home, executable, ctx.SessionID)
@@ -112,13 +105,13 @@ func launch(ctx base.LaunchContext) (*exec.Cmd, func() error, error) {
 		}
 	}
 	command := exec.Command(binary, arguments...)
-	command.Env = append(os.Environ(), "CODEX_HOME="+cmp.Or(loginHome, home))
+	command.Env = append(os.Environ(), homeVariable+cmp.Or(loginHome, home))
 	keepLease = true
-	return command, func() error { return finishLaunch(ctx, home, loginHome, release) }, nil
+	return command, func() error { return finishLaunch(ctx, home, loginHome, release, plan) }, nil
 }
 
-func approvalFlagPosition(arguments []string) string {
-	if result := nativePlan(1, arguments...); len(result) == 1 {
+func approvalFlagPosition(arguments []string, plan planCall) string {
+	if result := plan(1, arguments...); len(result) == 1 {
 		return result[0]
 	}
 	if base.HasAny(arguments, "--dangerously-bypass-approvals-and-sandbox", "--yolo") {
@@ -137,11 +130,6 @@ func isCodexLogin(arguments []string) bool {
 	}
 	subcommand, _ := codexCommand(tail)
 	return subcommand != "status"
-}
-
-func isCodexLogout(arguments []string) bool {
-	command, _ := codexCommand(arguments)
-	return command == "logout"
 }
 
 func codexCommand(arguments []string) (string, []string) {
@@ -170,10 +158,18 @@ func codexOptionTakesValue(argument string) bool {
 	return false
 }
 
-func usesInteractiveCodex(arguments []string) bool {
+func missingAuthMeansLogout(arguments []string, plan planCall) bool {
+	if action := plan(opAuthExit, arguments...); len(action) == 1 {
+		switch action[0] {
+		case "logout":
+			return true
+		case "restore":
+			return false
+		}
+	}
 	command, _ := codexCommand(arguments)
 	switch command {
-	case "agents", "exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server", "remote-control", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts", "unarchive", "cloud", "exec-server", "features", "help", "tcp-tunnel":
+	case "agents", "exec", "e", "review", "login", "mcp", "plugin", "app-server", "remote-control", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts", "unarchive", "cloud", "exec-server", "features", "help", "tcp-tunnel":
 		return false
 	}
 	return true
@@ -181,12 +177,12 @@ func usesInteractiveCodex(arguments []string) bool {
 
 // finishLaunch runs after the agent exits: it installs a finished isolated login, shares
 // refreshed credentials, releases the generation lease and retires unused generations.
-func finishLaunch(ctx base.LaunchContext, home, loginHome string, release func() error) error {
+func finishLaunch(ctx base.LaunchContext, home, loginHome string, release func() error, plan planCall) error {
 	var loginErr error
 	if loginHome != "" {
 		loginErr = finishIsolatedLoginHome(loginHome, home)
 	}
-	result := errors.Join(loginErr, finishAuthLaunch(home, ctx.Arguments), reconcileMCPAuthHome(ctx.ProjectRoot, home), release())
+	result := errors.Join(loginErr, finishAuthLaunch(home, ctx.Arguments, plan), reconcileMCPAuthHome(ctx.ProjectRoot, home), release())
 	// Busy generations retain their leases and loaded threads, so retirement can make progress on later launches.
 	if set, err := generations(ctx.ProjectRoot, ctx.Mode.Name()); err == nil {
 		set.Reclaim(canRetireGeneration)

@@ -12,13 +12,17 @@ import (
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
+const (
+	opACPCommand uint32 = 14
+	opRefuseTool uint32 = 15
+)
+
 // Grok's ACP agent needs an existing login; the worker authenticates with the advertised "grok.com" method.
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
-	args := nativePlan(3)
-	if len(args) != 3 {
-		args = []string{"agent", "stdio", "grok.com"}
-	}
-	ctx.Arguments = args[:2]
+	return acpLaunchWithPlan(ctx, nativePlan)
+}
+
+func acpLaunchWithPlan(ctx base.LaunchContext, plan func(uint32, ...string) []string) (base.ACPLaunch, error) {
 	home, err := StagingHome(ctx.ProjectRoot, ctx.Mode.Name())
 	if err != nil {
 		return base.ACPLaunch{}, err
@@ -30,15 +34,40 @@ func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	if !hasCredentials {
 		return base.ACPLaunch{}, errors.New("Grok ACP requires a stored login; sign in with Grok before starting chat")
 	}
-	command, finish, err := launch(ctx)
+	binary, err := base.Grok.Resolve()
 	if err != nil {
 		return base.ACPLaunch{}, err
 	}
-	launch := base.ACPLaunch{Cmd: command, Finish: finish, AdaptAgent: adaptAgentLine, AuthenticateMethodID: args[2]}
-	if ctx.CodeMode {
-		launch.Rewrite, launch.Refuse = withCodeModeProfile, refuseOtherMCP
+	recipe, authMethod, codeMode := acpCommandPlan(ctx, home, plan)
+	command, finish, err := commandForHome(binary, home, recipe)
+	if err != nil {
+		return base.ACPLaunch{}, err
+	}
+	launch := base.ACPLaunch{
+		Cmd: command, Finish: finish, AuthenticateMethodID: authMethod,
+		AdaptAgent: func(line []byte) base.AgentAdaptResult { return adaptAgentFrame(line, plan) },
+	}
+	if codeMode {
+		launch.Rewrite = func(line []byte) []byte { return rewriteClientFrame(line, plan) }
+		launch.Refuse = func(_ string, input any) bool { return refuseOtherMCP(input, plan) }
 	}
 	return launch, nil
+}
+
+func acpCommandPlan(ctx base.LaunchContext, home string, plan func(uint32, ...string) []string) (commandPlan, string, bool) {
+	if ctx.WorkspaceRoot == "" {
+		ctx.WorkspaceRoot = base.WorkspaceRoot(ctx.ProjectRoot)
+	}
+	fields := plan(opACPCommand, home, ctx.WorkspaceRoot, strconv.FormatBool(ctx.Yolo), strconv.FormatBool(ctx.CodeMode))
+	if len(fields) >= 6 && fields[0] == "plan" && (fields[2] == "plain" || fields[2] == "code-mode") {
+		return commandPlan{Argv: fields[4:], Env: fields[3:4]}, fields[1], fields[2] == "code-mode"
+	}
+	args := plan(3)
+	if len(args) != 3 {
+		args = []string{"agent", "stdio", "grok.com"}
+	}
+	ctx.Arguments = args[:2]
+	return launchCommandPlan(ctx, home, plan), args[2], ctx.CodeMode
 }
 
 // codeModeProfile is the agent a code mode session runs as: Grok's default agent without the
@@ -58,17 +87,21 @@ var codeModeProfile = map[string]any{
 // refuseOtherMCP refuses Grok's MCP calls to servers other than agentpack's: the profile's
 // disallowedTools does not reach MCP tools, which Grok calls through use_tool as <server>__<tool>
 // and asks permission for (verified on grok 1.0.100).
-func refuseOtherMCP(_ string, rawInput any) bool {
+func refuseOtherMCP(rawInput any, plan func(uint32, ...string) []string) bool {
 	input, _ := rawInput.(map[string]any)
 	name, _ := input["tool_name"].(string)
+	if result := plan(opRefuseTool, name); len(result) == 1 {
+		switch result[0] {
+		case "refuse":
+			return true
+		case "allow":
+			return false
+		}
+	}
 	return strings.Contains(name, "__") && !strings.HasPrefix(name, "agentpack__")
 }
 
-// withCodeModeProfile adds codeModeProfile to the requests that pick a session's agent.
-func withCodeModeProfile(line []byte) []byte {
-	return rewriteClientFrame(line, nativePlan)
-}
-
+// rewriteClientFrame adds the profile to requests that pick a session's agent.
 func rewriteClientFrame(line []byte, plan func(uint32, ...string) []string) []byte {
 	var envelope map[string]any
 	if json.Unmarshal(line, &envelope) != nil {
@@ -149,10 +182,6 @@ func grokACPCredentialsAvailable(home string) (bool, error) {
 		return false, err
 	}
 	return info.Mode().IsRegular() && info.Size() > 0, nil
-}
-
-func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	return adaptAgentFrame(line, nativePlan)
 }
 
 func adaptAgentFrame(line []byte, plan func(uint32, ...string) []string) base.AgentAdaptResult {

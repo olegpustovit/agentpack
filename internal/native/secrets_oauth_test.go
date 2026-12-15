@@ -51,8 +51,23 @@ func checkSealedOAuthRevocation(t *testing.T, writer, rollback SecretCodec) {
 		if err := op(t.Context(), server.Client()); err == nil || err.Error() != "token revocation answered HTTP 307" {
 			t.Fatalf("unexpected provider outcome: %v", err)
 		}
+		if next, err := codec.PrepareSealedOAuthSignOut(record, &key, envelope, 4, "fixture-node"); err == nil || next.Revoke != nil || len(next.State) != 0 {
+			t.Fatal("bulk sign-out accepted an unauthenticated generation")
+		}
+		next, err := codec.PrepareSealedOAuthSignOut(record, &key, envelope, 3, "fixture-node")
+		if err != nil || next.Revoke == nil || next.Generation != 4 {
+			t.Fatalf("prepare OAuth sign-out: %v", err)
+		}
+		updated := record
+		updated.Revision++
+		if view, err := rollback.SealedOAuthDelivery(updated, &key, next.State, 4); err != nil || view.Token != nil || view.Status != "needs_login" {
+			t.Fatalf("previous codec could not read the new signed-out revision: %v", err)
+		}
+		if err := next.Revoke(t.Context(), server.Client()); err == nil || err.Error() != "token revocation answered HTTP 307" {
+			t.Fatalf("unexpected bulk revocation provider outcome: %v", err)
+		}
 	}
-	if requests.Load() != 2 {
-		t.Fatalf("received %d provider calls, want 2", requests.Load())
+	if requests.Load() != 4 {
+		t.Fatalf("received %d provider calls, want 4", requests.Load())
 	}
 }

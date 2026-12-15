@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -51,6 +52,20 @@ func RunGitInput(ctx context.Context, timeout time.Duration, dir string, env []s
 }
 
 func RunGitIO(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, output io.Writer, args ...string) error {
+	return runGitIO(ctx, timeout, dir, env, input, output, gitRemoteAuth{}, args...)
+}
+
+type gitRemoteAuth struct {
+	token            native.GitHubToken
+	remote, expected string
+}
+
+// RunGitHub runs a Git operation with an account token scoped to the expected remote host.
+func RunGitHub(ctx context.Context, timeout time.Duration, dir string, token native.GitHubToken, remote, expected string, args ...string) error {
+	return runGitIO(ctx, timeout, dir, nil, nil, io.Discard, gitRemoteAuth{token: token, remote: remote, expected: expected}, args...)
+}
+
+func runGitIO(ctx context.Context, timeout time.Duration, dir string, env []string, input io.Reader, output io.Writer, auth gitRemoteAuth, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
@@ -71,8 +86,8 @@ func RunGitIO(ctx context.Context, timeout time.Duration, dir string, env []stri
 	command.Stderr = &stderr
 	command.Stdin = input
 	command.Stdout = output
-	if err := command.Run(); err != nil {
-		message := strings.TrimSpace(stderr.String())
+	if err := auth.token.RunGit(command, auth.remote, auth.expected); err != nil {
+		message := strings.TrimSpace(auth.token.Redact(stderr.String()))
 		if len(message) > 600 {
 			message = message[:600]
 		}

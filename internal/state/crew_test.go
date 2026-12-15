@@ -1,10 +1,15 @@
 package state
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -280,6 +285,94 @@ func TestCrewLegacyIncarnationUpgradeAndReplay(t *testing.T) {
 	}
 }
 
+func TestNativeLegacyIncarnationMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.legacyIncarnation {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_LEGACY_INCARNATION") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks native legacy incarnation lookup")
+		}
+		t.Skip("native legacy incarnation lookup unavailable")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	for _, mode := range []struct{ name, sender, receiver string }{{"go-to-native", "go", ""}, {"native-to-go", "", "go"}} {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := t.Context()
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			home, old := openBeforeCrew(t)
+			const email = "owner@example.com"
+			executeSQL(t, old, "INSERT INTO users(email,created_at) VALUES (?,54)", email)
+			site, err := old.SiteID(ctx)
+			crewOK(t, err)
+			t.Setenv("AGENTPACK_IMPL_DB", mode.receiver)
+			receiver, err := Open(t.TempDir())
+			crewOK(t, err)
+			defer receiver.Close()
+			if rejected := pullLog(t, old, receiver, site); len(rejected) != 0 {
+				t.Fatalf("initial account rejected: %v", rejected)
+			}
+			crewOK(t, old.DB.Close())
+			before, err := receiver.Replicator().Position(ctx, site)
+			crewOK(t, err)
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			sender, err := Open(home)
+			crewOK(t, err)
+			defer sender.Close()
+			wire, next, err := sender.Replicator().LogPage(ctx, site, before, 1<<20)
+			crewOK(t, err)
+			var changes []Change
+			crewOK(t, json.Unmarshal(wire, &changes))
+			if len(changes) != 1 || changes[0].Table != "users" || changes[0].Column != "incarnation" {
+				t.Fatalf("expected just the legacy backfill, got %d changes", len(changes))
+			}
+			id, err := changes[0].Value.value()
+			crewOK(t, err)
+			var creationHLC int64
+			var creationNode string
+			crewOK(t, receiver.Reader.QueryRow(`SELECT hlc,node FROM field_clock WHERE "table"='users' AND pk=? AND "column"='-row'`, changes[0].PK).Scan(&creationHLC, &creationNode))
+			if mode.receiver == "" {
+				crewOK(t, receiver.WriteTransaction(ctx, func(tx *sql.Tx) error {
+					var hlc int64
+					var node string
+					op := withDBOp(ctx, dbReadLegacyStamp)
+					crewOK(t, tx.QueryRowContext(op, "", changes[0].PK, email, id).Scan(&hlc, &node))
+					if hlc != creationHLC || node != creationNode {
+						t.Fatalf("native lookup returned stamp %d/%q, want %d/%q", hlc, node, creationHLC, creationNode)
+					}
+					if err := tx.QueryRowContext(op, "", changes[0].PK, email, "legacy:wrong").Scan(&hlc, &node); !errors.Is(err, sql.ErrNoRows) {
+						t.Fatalf("wrong incarnation should produce no row: %v", err)
+					}
+					return nil
+				}))
+			}
+			executeSQL(t, receiver, `CREATE TRIGGER reject_incarnation_clock BEFORE INSERT ON field_clock
+				WHEN NEW."table"='users' AND NEW."column"='incarnation'
+				AND (SELECT incarnation FROM users WHERE email='owner@example.com')<>''
+				BEGIN SELECT RAISE(ABORT,'incarnation clock fault'); END`)
+			if rejected, err := receiver.Replicator().ApplyLog(ctx, changes, site, next); err == nil || !strings.Contains(err.Error(), "incarnation clock fault") {
+				t.Fatalf("expected clock failure to roll back the backfill: %v %v", rejected, err)
+			}
+			var incarnation string
+			crewOK(t, receiver.Reader.QueryRow("SELECT incarnation FROM users WHERE email=?", email).Scan(&incarnation))
+			if got, err := receiver.Replicator().Position(ctx, site); incarnation != "" || err != nil || got != before {
+				t.Fatalf("rollback incarnation=%q cursor=%d want empty/%d: %v", incarnation, got, before, err)
+			}
+			executeSQL(t, receiver, "DROP TRIGGER reject_incarnation_clock")
+			if rejected, err := receiver.Replicator().ApplyLog(ctx, changes, site, next); err != nil || len(rejected) != 0 {
+				t.Fatalf("retry backfill: %v %v", rejected, err)
+			}
+			var hlc int64
+			var node string
+			crewOK(t, receiver.Reader.QueryRow(`SELECT u.incarnation,f.hlc,f.node FROM users u JOIN field_clock f
+				ON f."table"='users' AND f.pk=? AND f."column"='incarnation' WHERE u.email=?`, changes[0].PK, email).Scan(&incarnation, &hlc, &node))
+			if incarnation != id || hlc != creationHLC || node != creationNode {
+				t.Fatalf("backfill incarnation=%q stamp=%d/%q, want %q at %d/%q", incarnation, hlc, node, id, creationHLC, creationNode)
+			}
+			if relayed, after, err := receiver.Replicator().LogPage(ctx, site, before, 1<<20); err != nil || after != next || !bytes.Equal(relayed, wire) {
+				t.Fatalf("backfill relay changed the wire, next=%d want=%d: %v", after, next, err)
+			}
+		})
+	}
+}
+
 func TestCrewOfflineUpgradeAfterAccountReset(t *testing.T) {
 	ctx := t.Context()
 	mainHome, oldMain := openBeforeCrew(t)
@@ -420,12 +513,17 @@ func TestCrewMeshConfigAndThreadOwner(t *testing.T) {
 
 func TestCrewLegacyThreadAdoptsOnWriteAndFollowsNodeBinding(t *testing.T) {
 	a, _, _ := crewFixture(t)
-	ctx := t.Context()
-	_, err := a.DB.Exec("INSERT INTO crew_threads(id,account,spec) VALUES ('legacy','owner-a','{\"rev\":1}')")
-	crewOK(t, err)
 	b, err := Open(t.TempDir())
 	crewOK(t, err)
 	defer b.Close()
+	checkCrewLegacyThreadAdoption(t, a, b)
+}
+
+func checkCrewLegacyThreadAdoption(t *testing.T, a, b *Store) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := a.DB.Exec("INSERT INTO crew_threads(id,account,spec) VALUES ('legacy','owner-a','{\"rev\":1}')")
+	crewOK(t, err)
 	replicateCrew(t, a, b, 0)
 	legacy, err := b.CrewThread(ctx, "owner-a", "legacy")
 	crewOK(t, err)
@@ -435,7 +533,7 @@ func TestCrewLegacyThreadAdoptsOnWriteAndFollowsNodeBinding(t *testing.T) {
 	post := CrewItem{ThreadID: legacy.ID, AuthorKind: "owner", Kind: "message", Body: json.RawMessage("\"Hello\""), OpID: "first"}
 	_, err = b.AppendItem(ctx, "owner-a", post)
 	crewOK(t, err)
-	fromB := replicateCrew(t, b, a, 0)
+	replicateCrew(t, b, a, 0)
 	items, high, err := a.CrewItems(ctx, "owner-a", legacy.ID, 0, 10)
 	crewOK(t, err)
 	if len(items) != 1 || high != 1 {
@@ -445,12 +543,105 @@ func TestCrewLegacyThreadAdoptsOnWriteAndFollowsNodeBinding(t *testing.T) {
 	if _, err := a.AppendItem(ctx, "owner-a", post); !errors.Is(err, ErrCrewThreadOffline) {
 		t.Fatalf("non-owner appended: %v", err)
 	}
+	site, err := b.SiteID(ctx)
+	crewOK(t, err)
+	previous, err := a.CrewThread(ctx, "owner-a", legacy.ID)
+	crewOK(t, err)
+	before, err := a.Replicator().Position(ctx, site)
+	crewOK(t, err)
 	crewOK(t, b.BindNode(ctx, "bound-node"))
-	replicateCrew(t, b, a, fromB)
+	wire, next, err := b.Replicator().LogPage(ctx, site, before, 1<<20)
+	crewOK(t, err)
+	if next <= before {
+		t.Fatal("binding did not record an origin batch")
+	}
+	var changes []Change
+	crewOK(t, json.Unmarshal(wire, &changes))
+	executeSQL(t, a, `CREATE TRIGGER reject_thread_binding BEFORE INSERT ON field_clock
+		WHEN NEW."table"='crew_threads' AND NEW."column"='node_id' AND NEW.pk=CAST('["legacy"]' AS BLOB)
+		AND (SELECT node_id FROM crew_threads WHERE id='legacy')='bound-node'
+		BEGIN SELECT RAISE(ABORT,'thread binding fault'); END`)
+	if rejected, err := a.Replicator().ApplyLog(ctx, changes, site, next); err == nil || !strings.Contains(err.Error(), "thread binding fault") {
+		t.Fatalf("expected the injected clock failure to roll back the binding: %v %v", rejected, err)
+	}
 	thread, err := a.CrewThread(ctx, "owner-a", legacy.ID)
+	crewOK(t, err)
+	if got, err := a.Replicator().Position(ctx, site); thread.NodeID != previous.NodeID || err != nil || got != before {
+		t.Fatalf("failed binding owner=%q cursor=%d want %q/%d: %v", thread.NodeID, got, previous.NodeID, before, err)
+	}
+	executeSQL(t, a, "DROP TRIGGER reject_thread_binding")
+	if rejected, err := a.Replicator().ApplyLog(ctx, changes, site, next); err != nil || len(rejected) != 0 {
+		t.Fatalf("retry binding: %v %v", rejected, err)
+	}
+	if relayed, after, err := a.Replicator().LogPage(ctx, site, before, 1<<20); err != nil || next != after || !bytes.Equal(relayed, wire) {
+		t.Fatalf("binding relay changed the wire, next=%d want=%d: %v", after, next, err)
+	}
+	thread, err = a.CrewThread(ctx, "owner-a", legacy.ID)
 	crewOK(t, err)
 	if thread.NodeID != "bound-node" {
 		t.Fatalf("thread owner after bind = %q", thread.NodeID)
+	}
+}
+
+func TestNativeCrewThreadOwnerMatchesGo(t *testing.T) {
+	if lib := stateDBLibrary(); lib == nil || !lib.typedCrewThreadOwner {
+		if os.Getenv("AGENTPACK_REQUIRE_DB_CREW_THREAD_OWNER") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
+			t.Fatal("qualification library lacks stored Crew thread ownership arbitration")
+		}
+		t.Skip("native Crew thread ownership arbitration unavailable")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	s, _, _ := crewFixture(t)
+	ctx := t.Context()
+	native := context.WithValue(ctx, dbApplyKey{}, true)
+	var origin [16]byte
+	executeSQL(t, s, `INSERT INTO crew_threads(id,account,spec,node_id) VALUES
+		('claim','owner-a','{}','recorded'),('site','owner-a','{}','site:'||lower(hex(?))),('empty','owner-a','{}',''),
+		('foreign','owner-a','{}','site:01000000000000000000000000000000')`, origin[:])
+	pk := []byte(`["claim"]`)
+	executeSQL(t, s, `INSERT INTO sync_log(batch,"table",pk,"column",hlc,node,value,op)
+		VALUES (1,'crew_threads',?,'node_id',10,'recorded','recorded','update')`, pk)
+	if _, err := s.DB.ExecContext(withDBOp(ctx, dbReadCrewThreadOwner), "", "claim", pk, "recorded", origin[:], "update", 0); err == nil || !strings.Contains(err.Error(), "requires a transaction") {
+		t.Fatalf("native Crew ownership outside a transaction: %v", err)
+	}
+	tests := []struct {
+		name, id, key, node, op string
+		seen                    int64
+		want                    bool
+	}{
+		{"missing", "new", `["new"]`, "claimant", "insert", 0, true},
+		{"unowned", "empty", `["empty"]`, "claimant", "update", 0, true},
+		{"site binding", "site", `["site"]`, "claimant", "update", 10, true},
+		{"foreign site binding", "foreign", `["foreign"]`, "claimant", "update", 10, false},
+		{"recorded owner", "claim", string(pk), "recorded", "update", 10, true},
+		{"competing first adoption", "claim", string(pk), "claimant", "update", 0, true},
+		{"noncanonical proof key", "claim", `[ "claim" ]`, "claimant", "update", 0, false},
+		{"second insert", "claim", string(pk), "claimant", "insert", 0, false},
+		{"non-owner update", "claim", string(pk), "claimant", "update", 10, false},
+	}
+	crewOK(t, s.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				c := receivedChange{Change: Change{Table: "crew_threads", PK: []byte(tc.key), Node: tc.node, SiteID: origin[:], Op: tc.op, OwnerHLC: tc.seen}, keys: []any{tc.id}, value: tc.node}
+				fallback, goReason, goErr := s.Replicator().authorizeCrewThreadOwner(ctx, tx, c)
+				got, nativeReason, nativeErr := s.Replicator().authorizeCrewThreadOwner(native, tx, c)
+				if goErr != nil || nativeErr != nil || fallback != tc.want || got != tc.want || goReason != nativeReason {
+					t.Fatalf("Go=%t/%q/%v native=%t/%q/%v want=%t", fallback, goReason, goErr, got, nativeReason, nativeErr, tc.want)
+				}
+			})
+		}
+		return nil
+	}))
+	for _, mode := range []struct{ name, receiver, sender string }{{"go-to-native", "", "go"}, {"native-to-go", "go", ""}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("AGENTPACK_IMPL_DB", mode.receiver)
+			receiver, _, _ := crewFixture(t)
+			t.Setenv("AGENTPACK_IMPL_DB", mode.sender)
+			sender, err := Open(t.TempDir())
+			crewOK(t, err)
+			defer sender.Close()
+			checkCrewLegacyThreadAdoption(t, receiver, sender)
+		})
 	}
 }
 

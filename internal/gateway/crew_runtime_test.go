@@ -41,6 +41,8 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 			return "", err
 		}
 		t.Cleanup(func() { _ = log.Close() })
+		var activeAttempt atomic.Value
+		activeAttempt.Store("")
 		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method + " " + r.URL.Path {
 			case "POST /conversation/prompt":
@@ -53,12 +55,14 @@ func TestCrewRuntimeReusesChatAndCancelsPrompt(t *testing.T) {
 					t.Error("crew prompt does not say where the agent runs")
 				}
 				if strings.HasSuffix(prompt.Text, "hold") {
+					activeAttempt.Store(prompt.QueueID)
 					prompted <- struct{}{}
 				} else {
 					log.Append("agent_message_chunk", 2, json.RawMessage(`{"text":{"text":"ready"}}`))
 					log.Append("turn_end", 3, json.RawMessage(`{"stopReason":"end_turn"}`))
 				}
-			case "POST /conversation/cancel":
+			case "DELETE /conversation/crew-attempts/" + activeAttempt.Load().(string):
+				w.WriteHeader(http.StatusNoContent)
 				cancels.Add(1)
 				log.Append("turn_end", 3, json.RawMessage(`{"stopReason":"cancelled"}`))
 			default:

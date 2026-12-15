@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -56,42 +55,11 @@ var (
 	envNamePattern             = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-type mcpToken struct {
-	AccessToken  string    `json:"access_token"`
-	TokenType    string    `json:"token_type,omitempty"`
-	RefreshToken string    `json:"refresh_token,omitempty"`
-	IssuedAt     time.Time `json:"issued_at"`
-	Expiry       time.Time `json:"expiry,omitzero"`
-}
-
-type mcpCredentialState struct {
-	Generation int64             `json:"generation"`
-	Status     string            `json:"status"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Token      *mcpToken         `json:"token,omitempty"`
-	Renewer    string            `json:"renewer,omitempty"`
-	UpdatedAt  time.Time         `json:"updated_at"`
-	UpdatedBy  string            `json:"updated_by,omitempty"`
-}
-
-type mcpOAuthClient struct {
-	ClientID      string   `json:"client_id"`
-	ClientSecret  string   `json:"client_secret,omitempty"`
-	AuthURL       string   `json:"auth_url"`
-	TokenURL      string   `json:"token_url"`
-	AuthStyle     int      `json:"auth_style,omitempty"`
-	Scopes        []string `json:"scopes,omitempty"`
-	RedirectURL   string   `json:"redirect_url,omitempty"`
-	Issuer        string   `json:"issuer,omitempty"`
-	RevocationURL string   `json:"revocation_url,omitempty"`
-}
-
 type mcpCredential struct {
 	ID, Match, Kind, Label, Account, CreatedNode string
 	CreatedAt                                    time.Time
-	Client                                       mcpOAuthClient
-	State                                        mcpCredentialState
+	Client                                       native.MCPOAuthClient
+	State                                        native.MCPCredentialState
 	Plugins                                      []string
 	sealed                                       bool
 }
@@ -114,14 +82,31 @@ type MCPCredentialInfo struct {
 
 // mcpBridgeSecret is what a bridge needs to call its server; it only leaves the gateway to a same-user local CLI or the account's own mesh node.
 type mcpBridgeSecret struct {
-	Kind       string            `json:"kind"`
-	Label      string            `json:"label"`
-	Status     string            `json:"status"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Generation int64             `json:"generation"`
-	ExpiresAt  time.Time         `json:"expires_at,omitzero"`
-	ConnectURL string            `json:"connect_url"`
+	Kind       string                  `json:"kind"`
+	Label      string                  `json:"label"`
+	Status     string                  `json:"status"`
+	Headers    native.MCPBridgeHeaders `json:"headers,omitzero"`
+	Env        native.MCPEnvironment   `json:"env,omitzero"`
+	Generation int64                   `json:"generation"`
+	ExpiresAt  time.Time               `json:"expires_at,omitzero"`
+	ConnectURL string                  `json:"connect_url"`
+}
+
+func writeMCPBridgeSecret(w http.ResponseWriter, r *http.Request, secret mcpBridgeSecret) {
+	if secret.Kind != mcp.CredentialHeader || secret.Headers.IsZero() {
+		network.WriteJSON(w, secret)
+		return
+	}
+	headers, err := secret.Headers.DeliveryJSON()
+	if err != nil {
+		credentialFailure(w, r, err)
+		return
+	}
+	defer clear(headers)
+	network.WriteJSON(w, struct {
+		mcpBridgeSecret
+		Headers json.RawMessage `json:"headers"`
+	}{secret, headers})
 }
 
 type mcpBroker struct {
@@ -226,39 +211,6 @@ func (g *Gateway) listMCPCredentials(ctx context.Context, account string) ([]mcp
 	return credentials, nil
 }
 
-func (g *Gateway) writeMCPState(ctx context.Context, id string, next mcpCredentialState) error {
-	return g.withMCPSeal(ctx, func(seal state.MCPSeal) error {
-		return g.persistMCPState(ctx, id, next, seal)
-	})
-}
-
-func (g *Gateway) persistMCPState(ctx context.Context, id string, next mcpCredentialState, seal state.MCPSeal) error {
-	nodeID, err := g.store.NodeID(ctx)
-	if err != nil {
-		return err
-	}
-	next.UpdatedAt, next.UpdatedBy = time.Now().UTC(), nodeID
-	data, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	// A state written by a newer login wins: a needs-login mark keeps its generation, every other write raised it.
-	generation := next.Generation
-	if next.Status != mcpStatusNeedsLogin {
-		generation--
-	}
-	changed, err := g.store.Credentials().SetMCPState(ctx, id, string(data), &generation, seal)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		_, err := g.loadMCPCredential(ctx, id)
-		return err
-	}
-	g.credentialsChanged()
-	return nil
-}
-
 // saveMCPCredential inserts a credential, or replaces the one of the same
 // account, kind, URL and label in place so its ID (and staging) stays put.
 func (g *Gateway) saveMCPCredential(ctx context.Context, credential mcpCredential) (string, error) {
@@ -310,10 +262,10 @@ func (credential mcpCredential) info() MCPCredentialInfo {
 	if info.Plugins == nil {
 		info.Plugins = []string{}
 	}
-	for name := range credential.State.Headers {
+	for name := range credential.State.Headers.Names() {
 		info.Names = append(info.Names, name)
 	}
-	for name := range credential.State.Env {
+	for name := range credential.State.Env.Names() {
 		info.Names = append(info.Names, name)
 	}
 	slices.Sort(info.Names)
@@ -327,11 +279,6 @@ func (g *Gateway) bridgeSecret(credential mcpCredential) mcpBridgeSecret {
 	secret := mcpBridgeSecret{Kind: credential.Kind, Label: credential.Label, Status: credential.State.Status, Generation: credential.State.Generation, ConnectURL: g.connectURL(),
 		Headers: credential.State.Headers, Env: credential.State.Env}
 	if token := credential.State.Token; token != nil && credential.Kind == mcp.CredentialOAuth {
-		kind := token.TokenType
-		if kind == "" || strings.EqualFold(kind, "bearer") {
-			kind = "Bearer"
-		}
-		secret.Headers = map[string]string{"Authorization": kind + " " + token.AccessToken}
 		secret.ExpiresAt = token.Expiry
 	}
 	g.mcpBroker.mu.Lock()
@@ -351,7 +298,7 @@ func (credential mcpCredential) mcpPublisher() string {
 }
 
 // mcpDue is when a token is renewed ahead of its expiry; zero for a token that never expires.
-func mcpDue(token *mcpToken) time.Time {
+func mcpDue(token *native.MCPToken) time.Time {
 	if token == nil || token.Expiry.IsZero() {
 		return time.Time{}
 	}
@@ -613,8 +560,8 @@ func agentEnvName(name string) bool {
 
 // reservedForAgents refuses an env credential that is given to agents, or is about to be, while it
 // holds a name agents never get. Other env credentials, which only local MCP servers read, may.
-func reservedForAgents(values map[string]string) error {
-	for name := range values {
+func reservedForAgents(values native.MCPEnvironment) error {
+	for name := range values.Names() {
 		if !agentEnvName(name) {
 			return fmt.Errorf("the variable %s is reserved and cannot be given to agents", name)
 		}
@@ -691,7 +638,7 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 			return length
 		}
 	}
-	for name := range credential.State.Env {
+	for name := range credential.State.Env.Names() {
 		if words[0] == strings.ToLower(name) && boundary(1) {
 			return 1
 		}
@@ -718,16 +665,7 @@ func (g *Gateway) addProjectSecrets(ctx context.Context, info session.SessionInf
 		event.End()
 		return
 	}
-	for name, value := range values {
-		if _, set := secrets.Env[name]; set || !agentEnvName(name) {
-			continue
-		}
-		if secrets.Env == nil {
-			secrets.Env = map[string]string{}
-		}
-		secrets.Env[name] = value
-		secrets.Masked = append(secrets.Masked, name)
-	}
+	secrets.AddVaultEnvironment(values, agentEnvName, false)
 }
 
 func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bool) (network.AgentSecrets, error) {
@@ -747,7 +685,8 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 		return secrets, nil
 	}
 	if gitOnly && len(named) == 0 && !masks {
-		return g.agentGitSecrets(ctx, info)
+		err := g.addAgentGitSecrets(ctx, info, &secrets)
+		return secrets, err
 	}
 	credentials, err := g.listMCPCredentials(ctx, owner.User)
 	if err != nil {
@@ -758,19 +697,7 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 		if credential.Kind != mcp.CredentialEnv || !given && !slices.Contains(named, credential.ID) {
 			continue
 		}
-		used := false
-		for name, value := range credential.State.Env {
-			// A NUL byte would stop the agent from starting at all.
-			if !agentEnvName(name) || strings.ContainsRune(value, 0) {
-				continue
-			}
-			if secrets.Env == nil {
-				secrets.Env = map[string]string{}
-			}
-			secrets.Env[name], used = value, true
-			secrets.Masked = append(secrets.Masked, name)
-		}
-		if used {
+		if secrets.AddVaultEnvironment(credential.State.Env, agentEnvName, true) {
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
 		}
 	}
@@ -778,38 +705,26 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 	if !gitOnly || masks {
 		g.addProjectSecrets(ctx, info, &secrets)
 	}
-	git, err := g.agentGitSecrets(ctx, info)
-	if err != nil {
+	if err := g.addAgentGitSecrets(ctx, info, &secrets); err != nil {
 		_, event := obs.Start(ctx, "git_identity", "agent_env")
 		event.Set("session_id", id)
 		event.Fail(err)
 		event.End()
 	}
-	if len(git.Env) != 0 {
-		if secrets.Env == nil {
-			secrets.Env = make(map[string]string, len(git.Env))
-		}
-		for name := range secrets.Env {
-			if _, overridden := git.Env[strings.ToUpper(name)]; overridden {
-				delete(secrets.Env, name)
-			}
-		}
-		maps.Copy(secrets.Env, git.Env)
-		secrets.Credentials = append(secrets.Credentials, git.Credentials...)
-	}
 	return secrets, nil
 }
 
-func (g *Gateway) agentGitSecrets(ctx context.Context, info session.SessionInfo) (network.AgentSecrets, error) {
+func (g *Gateway) addAgentGitSecrets(ctx context.Context, info session.SessionInfo, secrets *network.AgentSecrets) error {
 	resolved, identity, err := g.resolveGitIdentity(ctx, info.StartedBy.User, info, false)
 	if err != nil || identity.ID == "" {
-		return network.AgentSecrets{}, err
+		return err
 	}
 	env, err := gitIdentityEnv(ctx, g.options.Home, info.Directory, resolved.Remote, identity)
 	if err != nil {
-		return network.AgentSecrets{}, err
+		return err
 	}
-	return network.AgentSecrets{Env: env, Credentials: []string{identity.ID}}, nil
+	secrets.SetGitEnvironment(identity.ID, env)
+	return nil
 }
 
 func credentialFailure(w http.ResponseWriter, r *http.Request, err error) {
@@ -922,10 +837,10 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			return
 		}
 		var input struct {
-			URL    string            `json:"url"`
-			Label  string            `json:"label"`
-			Kind   string            `json:"kind"`
-			Values map[string]string `json:"values"`
+			URL    string                `json:"url"`
+			Label  string                `json:"label"`
+			Kind   string                `json:"kind"`
+			Values native.MCPEnvironment `json:"values"`
 		}
 		if !network.ReadJSON(w, r, &input) {
 			return
@@ -958,35 +873,15 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 	})
 	// After a machine leaves the mesh: revoke every OAuth login it may hold a copy of, so each needs a fresh sign-in.
 	mux.HandleFunc("POST /api/mcp/credentials/revoke-all", func(w http.ResponseWriter, r *http.Request) {
-		if err := g.requireUnstagedVaultProvider(r.Context()); err != nil {
-			credentialFailure(w, r, err)
-			return
-		}
 		_, account, ok := credentialAccount(r)
 		if !ok {
 			http.Error(w, "an enabled account is required for MCP credentials", http.StatusForbidden)
 			return
 		}
-		credentials, err := g.listMCPCredentials(r.Context(), account)
+		revoked, err := g.revokeAllMCPOAuth(r.Context(), account)
 		if err != nil {
 			credentialFailure(w, r, err)
 			return
-		}
-		revoked := 0
-		for _, credential := range credentials {
-			if credential.Kind != mcp.CredentialOAuth || credential.State.Token == nil {
-				continue
-			}
-			state := credential.State
-			state.Generation++
-			state.Status, state.Token = mcpStatusNeedsLogin, nil
-			if err := g.writeMCPState(r.Context(), credential.ID, state); err != nil {
-				credentialFailure(w, r, err)
-				return
-			}
-			token, client := credential.State.Token, credential.Client
-			dispatchMCPRevocation(r.Context(), native.PrepareOAuthRevocation(client.RevocationURL, client.ClientID, client.ClientSecret, token.AccessToken, token.RefreshToken))
-			revoked++
 		}
 		network.WriteJSON(w, map[string]int{"revoked": revoked})
 	})
@@ -1024,7 +919,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			credentialFailure(w, r, err)
 			return
 		}
-		network.WriteJSON(w, secret)
+		writeMCPBridgeSecret(w, r, secret)
 	})
 	// A session worker asks what to put in its agent's environment. The route is cli-only: values
 	// never go to a peer, a browser or an MCP client.
@@ -1080,7 +975,7 @@ func (g *Gateway) registerMCPCredentials(mux routeRegistrar) {
 			credentialFailure(w, r, err)
 			return
 		}
-		network.WriteJSON(w, secret)
+		writeMCPBridgeSecret(w, r, secret)
 	})
 	g.registerMCPOAuth(mux)
 }
@@ -1140,15 +1035,10 @@ func (g *Gateway) serveMCPApproval(w http.ResponseWriter, r *http.Request) {
 	network.WriteJSON(w, map[string]bool{"removed": true})
 }
 
-func newStaticMCPCredential(account, kind, rawURL, label string, values map[string]string) (mcpCredential, error) {
-	credential := mcpCredential{Kind: kind, Account: account, Label: strings.TrimSpace(label), State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected}}
-	if len(values) == 0 {
-		return credential, errors.New("at least one value is required")
-	}
-	for name, value := range values {
-		if value == "" || strings.ContainsAny(value, "\r\n") {
-			return credential, fmt.Errorf("value for %s is empty or spans lines", name)
-		}
+func newStaticMCPCredential(account, kind, rawURL, label string, values native.MCPEnvironment) (mcpCredential, error) {
+	credential := mcpCredential{Kind: kind, Account: account, Label: strings.TrimSpace(label), State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected}}
+	if err := values.ValidateStaticValues(); err != nil {
+		return credential, err
 	}
 	switch kind {
 	case mcp.CredentialHeader:
@@ -1156,12 +1046,12 @@ func newStaticMCPCredential(account, kind, rawURL, label string, values map[stri
 		if err != nil {
 			return credential, err
 		}
-		for name := range values {
+		for name := range values.Names() {
 			if !headerNamePattern.MatchString(name) {
 				return credential, fmt.Errorf("invalid header name %q", name)
 			}
 		}
-		credential.Match, credential.State.Headers = match, values
+		credential.Match, credential.State.Headers = match, values.Headers()
 		if credential.Label == "" {
 			parsed, _ := url.Parse(match)
 			credential.Label = parsed.Host
@@ -1170,7 +1060,7 @@ func newStaticMCPCredential(account, kind, rawURL, label string, values map[stri
 		if rawURL != "" {
 			return credential, errors.New("an env credential applies to local servers and takes no URL")
 		}
-		for name := range values {
+		for name := range values.Names() {
 			if !envNamePattern.MatchString(name) {
 				return credential, fmt.Errorf("invalid environment variable name %q", name)
 			}

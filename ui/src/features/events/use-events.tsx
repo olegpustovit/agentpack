@@ -166,7 +166,8 @@ export function useConversationEvents() {
 // Mounted once in _app. A chat subscription changes the channels on this same browser stream.
 export function EventsProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
-  const multiplexed = useQuery(configQuery).data?.conversation_events === true
+  const config = useQuery(configQuery).data
+  const multiplexed = config?.conversation_events === true
   const [connected, setConnected] = useState(false)
   const [paused, setPaused] = useState<{ lastReceivedAt?: number }>()
   const [reconnectRequest, setReconnectRequest] = useState(0)
@@ -286,7 +287,7 @@ export function EventsProvider({ children }: { children: ReactNode }) {
     }
   }, [conversation, multiplexed, queryClient, reconnectRequest])
   return (
-    <EventsContext value={connected}>
+    <EventsContext value={connected && config?.partial_gateway_events !== true}>
       <PausedEventsContext value={paused ? { ...paused, reconnect: () => setReconnectRequest((n) => n + 1) } : null}>
         <ConversationEventsContext value={multiplexed ? subscribe : undefined}>{children}</ConversationEventsContext>
       </PausedEventsContext>

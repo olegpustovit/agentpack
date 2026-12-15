@@ -11,6 +11,19 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
+func prepareFetchedTree(root, expected string) (native.PreparedCacheTree, bool, error) {
+	return native.PrepareCacheTree(root, expected, func() (string, string, string, error) {
+		project, err := manifest.Load(root)
+		if err != nil {
+			return "", "", "", err
+		}
+		if project == nil {
+			return "", "", "", fmt.Errorf("manifest missing: %s", paths.ManifestPath(root))
+		}
+		return project.Name, project.Version, project.Description, nil
+	})
+}
+
 func NormalizePluginLayout(root string) error {
 	if !HasPluginManifest(root) && !paths.IsRegularFile(filepath.Join(root, "SKILL.md")) && !paths.IsRegularFile(filepath.Join(root, paths.ManifestName)) {
 		if _, err := materializeSinglePluginMarketplace(root); err != nil {

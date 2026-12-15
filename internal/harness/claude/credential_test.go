@@ -22,14 +22,14 @@ func TestAuthStatusFallsBackToSyncedCredential(t *testing.T) {
 	}
 	fallback := append(os.Environ(), "TEST_CLAUDE_AUTH=synced")
 	t.Setenv("TEST_CLAUDE_AUTH", "native")
-	if status, env, err := authStatusWithFallback(t.Context(), cli, fallback); err != nil || !*status.LoggedIn || env != nil {
+	if status, env, err := authStatusWithFallback(t.Context(), cli, fallback, nativePlan); err != nil || !*status.LoggedIn || env != nil {
 		t.Fatalf("working native login must win: %v", err)
 	}
 	t.Setenv("TEST_CLAUDE_AUTH", "expired")
-	if status, env, err := authStatusWithFallback(t.Context(), cli, fallback); err != nil || !*status.LoggedIn || env == nil {
+	if status, env, err := authStatusWithFallback(t.Context(), cli, fallback, nativePlan); err != nil || !*status.LoggedIn || env == nil {
 		t.Fatalf("expired native login must use the working fallback: %v", err)
 	}
-	if status, env, err := authStatusWithFallback(t.Context(), cli, os.Environ()); err != nil || *status.LoggedIn || env != nil {
+	if status, env, err := authStatusWithFallback(t.Context(), cli, os.Environ(), nativePlan); err != nil || *status.LoggedIn || env != nil {
 		t.Fatalf("an expired fallback must still report signed out: %v", err)
 	}
 }

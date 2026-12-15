@@ -3,7 +3,6 @@ package crew
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -28,7 +27,6 @@ type ChatRuntime struct {
 	StartTimeout     time.Duration
 	Start            func(context.Context, session.Actor, session.SessionInfo) (session.SessionInfo, error)
 	Resume           func(context.Context, string, string, string) (session.SessionInfo, error)
-	StopAndWait      func(context.Context, session.SessionInfo) (session.SessionInfo, error)
 	WorkerRecord     func(context.Context, string) (network.WorkerRecord, error)
 	SupportsCodeMode func(string) bool
 	MachineNames     func(context.Context) (display, dns string)
@@ -96,21 +94,21 @@ func (g ChatRuntime) RunCrewTurn(ctx context.Context, agent state.CrewAgent, har
 		return out, err
 	}
 	startCursor := cursor
-	queueID := crewPromptID(binding.TurnID, binding.Attempt)
+	queueID := network.CrewAttemptID(binding.TurnID, binding.Attempt)
 	status, err := crewWorkerRequest(ctx, record, http.MethodPost, path, queueID, body)
 	if err != nil || status != http.StatusOK {
 		// Submission can race with a canceled or lost HTTP response.
-		return out, errors.Join(err, fmt.Errorf("submit crew prompt: HTTP %d", status), g.stopCrewPrompt(ctx, record, queueID, startCursor))
+		return out, errors.Join(err, fmt.Errorf("submit crew prompt: HTTP %d", status), stopCrewPrompt(ctx, record, queueID))
 	}
 	reply := crewChatReply{queueID: queueID}
 	for {
 		done, err := g.readCrewReply(ctx, info.ID, &cursor, &reply)
 		if ctx.Err() != nil {
 			out.Usage = reply.usage
-			return out, errors.Join(ctx.Err(), g.stopCrewPrompt(ctx, record, queueID, startCursor))
+			return out, errors.Join(ctx.Err(), stopCrewPrompt(ctx, record, queueID))
 		}
 		if err != nil {
-			return out, errors.Join(err, g.stopCrewPrompt(ctx, record, queueID, startCursor))
+			return out, errors.Join(err, stopCrewPrompt(ctx, record, queueID))
 		}
 		if done {
 			if final := g.finalCrewReply(ctx, info.ID, queueID, startCursor); final.started {
@@ -177,10 +175,6 @@ func (g ChatRuntime) crewChat(ctx context.Context, b runtimecrew.Binding, name, 
 		return info, errors.New("enable Agentpack tools in the crew chat to run another turn")
 	}
 	return info, nil
-}
-
-func crewPromptID(turn string, attempt int) string {
-	return fmt.Sprintf("crew-%x", sha256.Sum256(fmt.Appendf(nil, "%s:%d", turn, attempt)))
 }
 
 func crewWorkerRequest(ctx context.Context, record network.WorkerRecord, method, path, operation string, body any) (int, error) {
@@ -371,47 +365,29 @@ func (g ChatRuntime) readCrewReply(ctx context.Context, id string, cursor *int64
 	return false, nil
 }
 
-func (g ChatRuntime) stopCrewPrompt(ctx context.Context, record network.WorkerRecord, queueID string, cursor int64) error {
+func stopCrewPrompt(ctx context.Context, record network.WorkerRecord, queueID string) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
-	status, err := crewWorkerRequest(ctx, record, http.MethodDelete, "/conversation/queue/"+queueID, "", nil)
-	if err == nil && status == http.StatusOK {
-		return nil
-	}
-	// It may already have left the queue. Wait for its own prompt boundary before canceling.
-	reply := crewChatReply{queueID: queueID}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	canceled := false
-	for ctx.Err() == nil {
-		done, err := g.readCrewReply(ctx, record.ID, &cursor, &reply)
-		if done {
-			return nil
-		}
+	for {
+		status, err := crewWorkerRequest(ctx, record, http.MethodDelete, "/conversation/crew-attempts/"+queueID, "", nil)
 		if err != nil {
-			break
+			return fmt.Errorf("drain stopped crew attempt: %w", err)
 		}
-		if reply.started && !canceled {
-			status, err := crewWorkerRequest(ctx, record, http.MethodPost, "/conversation/cancel", "", nil)
-			canceled = err == nil && status == http.StatusOK
+		switch status {
+		case http.StatusNoContent:
+			return nil
+		case http.StatusAccepted:
+		default:
+			return fmt.Errorf("drain stopped crew attempt: HTTP %d", status)
 		}
 		select {
 		case <-ctx.Done():
+			return fmt.Errorf("drain stopped crew attempt: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
-	// A wedged adapter must release this turn before another attempt can use the chat.
-	cleanup, end := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer end()
-	info, err := session.StoredSession(cleanup, g.Store.Reader, record.ID)
-	if err != nil || !info.EndedAt.IsZero() {
-		return err
-	}
-	_, err = g.StopAndWait(cleanup, info)
-	if err != nil {
-		return fmt.Errorf("drain stopped crew prompt: %w", err)
-	}
-	return nil
 }
 
 // copyCrewImages puts a thread's attachments in the agent chat's blob store, where its prompt reads them.

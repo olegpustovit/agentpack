@@ -1,0 +1,864 @@
+mod generation;
+mod plugin;
+pub(crate) mod provenance;
+
+use super::super::{digest, valid_digest, verify};
+use crate::libraries::{self, Handle};
+use ap_abi::{
+    ERR_OK, ERR_UNSUPPORTED, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
+    OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_PINS, OP_PM_PREPARE_PROJECT_TREE,
+    OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
+};
+use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags, CWD};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        io::OwnedFd,
+    },
+    path::{Component, Path, PathBuf},
+};
+
+const MAX_WIRE: usize = 16 * 1024 * 1024;
+const PREPARE_MISMATCH: i32 = 3;
+const PREPARE_NEEDS_MANIFEST: i32 = 5;
+
+pub(super) enum Error {
+    Unsupported(String),
+    Refused(String),
+}
+
+impl From<String> for Error {
+    fn from(reason: String) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+fn unsupported(reason: impl Into<String>) -> Error {
+    Error::Unsupported(reason.into())
+}
+fn rejected(reason: impl Into<String>) -> Error {
+    Error::Refused(reason.into())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lock {
+    #[serde(default)]
+    packages: Vec<Package>,
+    #[serde(default)]
+    config: Config,
+    #[serde(default)]
+    legacy_content_hashes: usize,
+    #[serde(default)]
+    mcp_servers: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config {
+    #[serde(default)]
+    disabled_plugins: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Package {
+    module: String,
+    kind: String,
+    url: String,
+    owner: String,
+    repo: String,
+    path: String,
+    commit: String,
+    cache_key: String,
+    content_hash: String,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    #[serde(default)]
+    mcp: Option<serde::de::IgnoredAny>,
+    modes: std::collections::BTreeMap<String, ModeDefinition>,
+}
+
+#[derive(Deserialize)]
+struct ModeDefinition {
+    base: String,
+    #[serde(default)]
+    enable: Vec<String>,
+    #[serde(default)]
+    disable: Vec<String>,
+}
+
+struct Input<'a> {
+    package: &'a Package,
+    source: PathBuf,
+    files: Vec<PathBuf>,
+    stage: bool,
+    restore: bool,
+}
+
+pub(super) fn sync(project: &Path, destination: Option<&Path>) -> Result<serde_json::Value, Error> {
+    let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
+    let builder = if destination.is_none() {
+        Some(generation::Builder::open(&project)?)
+    } else {
+        None
+    };
+    let lock_path = project.join("pack.lock");
+    let manifest_path = project.join("agentpack.toml");
+    let raw_lock = required_document(&lock_path)?;
+    let raw_manifest = document(&manifest_path)?;
+    let library = libraries::load_pinned("pm")?;
+    for (op, purpose) in [
+        (OP_PM_DIGEST, "tree digest"),
+        (OP_PM_CACHE_VERIFY, "tree verification"),
+        (OP_PM_STAGE_FILES, "package file listing"),
+        (OP_PM_STAGE_OVERLAY, "package selection"),
+        (OP_PM_LOCK_PINS, "lock pin check"),
+        (OP_PM_PREPARE_PROJECT_TREE, "package preparation"),
+        (OP_PM_DECODE_PROJECT_LOCK, "raw project lock decode"),
+        (OP_PM_DECODE_PROJECT_MANIFEST, "raw project manifest decode"),
+    ] {
+        if library.info.caps & (1 << (op - 1)) == 0 {
+            return Err(unsupported(format!("pinned PM lacks {purpose} (op {op})")));
+        }
+    }
+    let mut pm = library.allocate()?;
+    let lock: Lock = decode(
+        &mut pm,
+        OP_PM_DECODE_PROJECT_LOCK,
+        &[&raw_lock],
+        "pack.lock",
+    )?;
+    check_pins(&mut pm, &lock.packages)?;
+    let manifest = raw_manifest
+        .as_deref()
+        .map(|bytes| decode_manifest(&mut pm, bytes, &project))
+        .transpose()?;
+    let mode_all = staging_profile(&project, manifest.as_ref(), &lock)?;
+    let selections = overlay(&mut pm, &lock)?;
+    let cache = libraries::agentpack_home()
+        .ok_or_else(|| rejected("cannot find the Agentpack home"))?
+        .join("cache");
+    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &selections, mode_all)?;
+    let parent = match (destination, &builder) {
+        (Some(path), _) => path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+        (None, Some(builder)) => &builder.modes,
+        (None, None) => unreachable!("generation builder required"),
+    };
+    let parent = fs::canonicalize(parent).map_err(|error| io_error(parent, error))?;
+    if fs::canonicalize(&cache).is_ok_and(|cache| parent.starts_with(cache))
+        || inputs.iter().any(|entry| parent.starts_with(&entry.source))
+        || builder.is_some() && parent.starts_with(&project)
+    {
+        return Err(rejected(
+            "output directory lies within a package input or the cache",
+        ));
+    }
+
+    let reservation = builder
+        .as_ref()
+        .map(generation::Builder::reserve)
+        .transpose()?;
+    let result = (|| {
+        let destination = if let Some(reservation) = &reservation {
+            let plugins = reservation.root.join("plugins");
+            fs::create_dir(&plugins).map_err(|error| io_error(&plugins, error))?;
+            plugins.join("agentpack-bundle")
+        } else {
+            parent.join(
+                destination
+                    .and_then(Path::file_name)
+                    .ok_or_else(|| rejected("output directory must have a name"))?,
+            )
+        };
+        if exists(&destination)? {
+            return Err(rejected("output directory already exists"));
+        }
+        let scratch = tempfile::Builder::new()
+            .prefix(".ap-frozen-")
+            .tempdir_in(
+                reservation
+                    .as_ref()
+                    .map_or(parent.as_path(), |reservation| reservation.root.as_path()),
+            )
+            .map_err(|error| io_error(&destination, error))?;
+        let stage = scratch.path().join("stage");
+        fs::create_dir(&stage).map_err(|error| io_error(&stage, error))?;
+        let mut staged = 0;
+        let mut staged_plugins = 0;
+        let mut restored = 0;
+        for entry in inputs {
+            if !entry.stage && !entry.restore {
+                continue;
+            }
+            let snapshot = tempfile::tempdir_in(scratch.path())
+                .map_err(|error| io_error(scratch.path(), error))?;
+            copy_input(&entry, snapshot.path())?;
+            if entry.restore {
+                prepare_local(&mut pm, snapshot.path(), entry.package)?;
+                restored += 1;
+            } else {
+                // Verify the exact private bytes the projection will consume.
+                verify(&mut pm, snapshot.path(), &entry.package.content_hash)?;
+            }
+            if entry.stage {
+                if entry.package.kind == "plugin" {
+                    staged +=
+                        plugin::stage(&mut pm, snapshot.path(), &stage, &entry.package.module)?;
+                    staged_plugins += 1;
+                } else {
+                    stage_skill(snapshot.path(), &stage, entry.package)?;
+                    staged += 1;
+                }
+            }
+        }
+        if required_document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
+            return Err(rejected("project definition changed during frozen sync"));
+        }
+        let stage_digest = digest(&mut pm, stage.as_os_str().as_encoded_bytes())?;
+        renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
+            .map_err(|error| io_error(&destination, error.into()))?;
+        let lock_hex: String = Sha256::digest(&raw_lock)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let mut receipt = serde_json::json!({
+            "lockDigest": format!("sha256:{lock_hex}"),
+            "stageDigest": stage_digest,
+            "stagedSkills": staged,
+            "stagedPlugins": staged_plugins,
+            "localRestores": restored,
+        });
+        if let Some(reservation) = &reservation {
+            crate::pm::inventory::write_and_verify(
+                &reservation.root,
+                rustix::process::geteuid().as_raw(),
+            )
+            .map_err(|(code, error)| {
+                if code == 2 {
+                    unsupported(error)
+                } else {
+                    rejected(error)
+                }
+            })?;
+            receipt["checkedGeneration"] =
+                serde_json::json!(reservation.root.file_name().unwrap().to_str().unwrap());
+        }
+        Ok(receipt)
+    })();
+    if let Some(reservation) = reservation {
+        reservation.discard()?;
+    }
+    result
+}
+
+fn required_document(path: &Path) -> Result<Vec<u8>, Error> {
+    document(path)?.ok_or_else(|| rejected(format!("missing {}", path.display())))
+}
+
+fn document(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    let file = match openat(CWD, path, input_flags(), Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(io_error(path, error.into())),
+    };
+    if !file
+        .metadata()
+        .map_err(|error| io_error(path, error))?
+        .is_file()
+    {
+        return Err(unsupported(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    let mut data = Vec::new();
+    file.take((MAX_WIRE + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|error| io_error(path, error))?;
+    if data.len() > MAX_WIRE {
+        return Err(unsupported(format!(
+            "{} exceeds the native input limit",
+            path.display()
+        )));
+    }
+    Ok(Some(data))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    pm: &mut Handle,
+    op: u32,
+    parts: &[&[u8]],
+    label: &str,
+) -> Result<T, Error> {
+    let (status, [data]) = pm.invoke(op, parts, MAX_WIRE)?;
+    match status {
+        ERR_OK => serde_json::from_slice(&data)
+            .map_err(|_| rejected(format!("native PM returned an invalid {label} record"))),
+        ERR_UNSUPPORTED => Err(unsupported(format!(
+            "{label} requires the full TOML decoder"
+        ))),
+        _ => {
+            let kind = serde_json::from_slice::<serde_json::Value>(&data)
+                .ok()
+                .and_then(|value| match value["error"].as_str() {
+                    Some("malformedHash") => Some("invalid content_hash"),
+                    Some("invalidKind") => Some("invalid package kind"),
+                    Some("invalidModeBase") => Some("invalid mode base"),
+                    Some("versionConflict" | "unsupportedVersion") => {
+                        Some("invalid lockfile_version")
+                    }
+                    _ => None,
+                })
+                .unwrap_or("invalid input");
+            Err(rejected(format!("{label}: {kind}")))
+        }
+    }
+}
+
+fn decode_manifest(pm: &mut Handle, data: &[u8], root: &Path) -> Result<Manifest, Error> {
+    let basename = root
+        .file_name()
+        .unwrap_or(root.as_os_str())
+        .to_str()
+        .ok_or_else(|| unsupported("project directory name requires UTF-8"))?;
+    decode(
+        pm,
+        OP_PM_DECODE_PROJECT_MANIFEST,
+        &[data, basename.as_bytes()],
+        "agentpack.toml",
+    )
+}
+
+fn nul_field(wire: &mut Vec<u8>, field: &str) -> Result<(), Error> {
+    if field.as_bytes().contains(&0) {
+        return Err(unsupported("pin fields containing NUL"));
+    }
+    wire.extend_from_slice(field.as_bytes());
+    wire.push(0);
+    Ok(())
+}
+
+fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
+    let mut wire = vec![0];
+    for entry in packages {
+        wire.push(if entry.content_hash.is_empty() {
+            b'0'
+        } else {
+            b'1'
+        });
+        for field in [
+            &entry.module,
+            &entry.kind,
+            &entry.url,
+            &entry.owner,
+            &entry.repo,
+            &entry.path,
+            &entry.commit,
+            &entry.cache_key,
+            &entry.content_hash,
+        ] {
+            nul_field(&mut wire, field)?;
+        }
+    }
+    let (status, [result]) = pm.invoke(OP_PM_LOCK_PINS, &[&wire], 73)?;
+    if status == ERR_UNSUPPORTED {
+        return Err(unsupported("pin identity requires host canonicalization"));
+    }
+    if status != ERR_OK || result.len() < 9 {
+        return Err(rejected("invalid native pin check result"));
+    }
+    if result == [0; 9] {
+        return Ok(());
+    }
+    let index = usize::try_from(u64::from_le_bytes(result[1..9].try_into().unwrap())).ok();
+    let Some(entry) = index.and_then(|index| packages.get(index)) else {
+        return Err(rejected("invalid native pin check index"));
+    };
+    match (result[0], result.len()) {
+        (1, 9) => Err(rejected(format!(
+            "missing GitHub pins for {}",
+            entry.module
+        ))),
+        (2, 73) => {
+            let expected = std::str::from_utf8(&result[9..])
+                .map_err(|_| rejected("invalid expected cache key"))?;
+            Err(rejected(format!(
+                "pack.lock entry for {} has cache_key {}, expected {expected}",
+                entry.module, entry.cache_key
+            )))
+        }
+        _ => Err(rejected("invalid native pin decision")),
+    }
+}
+
+fn staging_profile(
+    project: &Path,
+    manifest: Option<&Manifest>,
+    lock: &Lock,
+) -> Result<bool, Error> {
+    if exists(&project.join(".agents"))? {
+        return Err(unsupported("workspace .agents inputs"));
+    }
+    if !lock.mcp_servers.is_empty() || manifest.is_some_and(|manifest| manifest.mcp.is_some()) {
+        return Err(unsupported("MCP staging"));
+    }
+    if lock.legacy_content_hashes != 0 {
+        return Err(unsupported("pack.lock contains legacy content hashes"));
+    }
+    if lock.packages.iter().any(|entry| {
+        !matches!(entry.kind.as_str(), "skill" | "plugin") || !valid_digest(&entry.content_hash)
+    }) {
+        return Err(unsupported(
+            "frozen staging requires content-hashed skill or plugin packages",
+        ));
+    }
+    let Some(mode) = manifest.and_then(|manifest| manifest.modes.get("default")) else {
+        return Ok(true);
+    };
+    if !mode.enable.is_empty() || !mode.disable.is_empty() {
+        return Err(unsupported("default mode selectors"));
+    }
+    match mode.base.as_str() {
+        "all" => Ok(true),
+        "none" => Ok(false),
+        _ => Err(rejected("invalid default mode base")),
+    }
+}
+
+fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
+    if lock.packages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut packages = Vec::new();
+    let mut disabled = Vec::new();
+    for entry in &lock.packages {
+        packages.push(if entry.kind == "plugin" { b'p' } else { b's' });
+        for field in [
+            &entry.cache_key,
+            &entry.owner,
+            &entry.repo,
+            &entry.commit,
+            &entry.path,
+        ] {
+            nul_field(&mut packages, field)?;
+        }
+    }
+    for key in &lock.config.disabled_plugins {
+        nul_field(&mut disabled, key)?;
+    }
+    let (status, [flags]) = pm.invoke(
+        OP_PM_STAGE_OVERLAY,
+        &[&packages, &disabled],
+        lock.packages.len(),
+    )?;
+    if status != ERR_OK
+        || flags.len() != lock.packages.len()
+        || flags.iter().any(|flag| flag & !7 != 0)
+    {
+        return Err(rejected("invalid native package overlay decision"));
+    }
+    Ok(flags)
+}
+
+fn plan_inputs<'a>(
+    pm: &mut Handle,
+    cache: &Path,
+    packages: &'a [Package],
+    selections: &[u8],
+    mode_all: bool,
+) -> Result<Vec<Input<'a>>, Error> {
+    let mut entries = Vec::new();
+    for (entry, flags) in packages.iter().zip(selections) {
+        if entry.cache_key.len() != 64
+            || !entry
+                .cache_key
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(rejected(format!("invalid cache_key for {}", entry.module)));
+        }
+        let stage = mode_all && *flags == 0;
+        let cached = cache.join(&entry.cache_key);
+        let (source, restore) = match fs::symlink_metadata(&cached) {
+            Ok(info) if info.is_dir() => {
+                if fs::read_dir(&cached)
+                    .map_err(|error| io_error(&cached, error))?
+                    .next()
+                    .is_none()
+                {
+                    (local_source(entry)?, true)
+                } else {
+                    verify(pm, &cached, &entry.content_hash)?;
+                    (cached, false)
+                }
+            }
+            Ok(_) => {
+                return Err(rejected(format!(
+                    "cache entry {} is not a directory",
+                    cached.display()
+                )))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
+            Err(error) => return Err(io_error(&cached, error)),
+        };
+        let files = if restore || stage {
+            let files = list_files(pm, &source)?;
+            if restore
+                && files.iter().any(|path| {
+                    path.components().any(|part| {
+                        matches!(part.as_os_str().to_str(), Some(".git" | ".gitignore"))
+                    })
+                })
+            {
+                return Err(unsupported(format!(
+                    "local Git ignore evaluation for {}",
+                    entry.module
+                )));
+            }
+            files
+        } else {
+            Vec::new()
+        };
+        let markers: &[&str] = if entry.kind == "plugin" {
+            &plugin::MANIFESTS
+        } else {
+            &["SKILL.md"]
+        };
+        if (!restore || entry.kind == "skill")
+            && !markers.iter().any(|marker| {
+                if stage || restore {
+                    files.iter().any(|file| file == Path::new(marker))
+                } else {
+                    fs::symlink_metadata(source.join(marker)).is_ok_and(|info| info.is_file())
+                }
+            })
+        {
+            return Err(unsupported(format!(
+                "{} has no regular package marker",
+                entry.module
+            )));
+        }
+        entries.push(Input {
+            package: entry,
+            source,
+            files,
+            stage,
+            restore,
+        });
+    }
+    Ok(entries)
+}
+
+fn skill_folder(entry: &Package) -> Result<String, Error> {
+    let tail = entry.path.trim_end_matches('/').rsplit('/').next().unwrap();
+    let name = if matches!(tail, "" | ".") {
+        &entry.repo
+    } else {
+        tail
+    };
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(unsupported(format!(
+            "skill folder name for {}",
+            entry.module
+        )));
+    }
+    Ok(name.to_owned())
+}
+
+fn local_source(entry: &Package) -> Result<PathBuf, Error> {
+    let source = entry
+        .url
+        .strip_prefix("file://")
+        .filter(|path| path.starts_with('/') && !path.contains(['?', '#', '\\']))
+        .and_then(|path| {
+            percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .ok()
+        })
+        .filter(|path| {
+            !path.contains(['%', '\0']) && !path.split('/').any(|part| matches!(part, "." | ".."))
+        })
+        .map(|path| PathBuf::from(path.as_ref()))
+        .ok_or_else(|| {
+            unsupported(format!(
+                "{} needs a restore outside the supported local file URL form",
+                entry.module
+            ))
+        })?;
+    let source = fs::canonicalize(&source).map_err(|error| io_error(&source, error))?;
+    if !source.is_dir() {
+        return Err(rejected(format!(
+            "local source for {} is not a directory",
+            entry.module
+        )));
+    }
+    for ancestor in source.ancestors() {
+        if exists(&ancestor.join(".git"))? {
+            return Err(unsupported(format!(
+                "local Git worktree restore for {}",
+                entry.module
+            )));
+        }
+    }
+    Ok(source)
+}
+
+fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
+    let (status, [data]) = pm.invoke(
+        OP_PM_STAGE_FILES,
+        &[source.as_os_str().as_encoded_bytes()],
+        MAX_WIRE,
+    )?;
+    if status == ERR_UNSUPPORTED {
+        return Err(unsupported(format!(
+            "nonregular file or unsupported listing in {}",
+            source.display()
+        )));
+    }
+    if status != ERR_OK {
+        return Err(rejected(format!("cannot list {}", source.display())));
+    }
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
+    let data = data
+        .strip_suffix(b"\0")
+        .ok_or_else(|| rejected("invalid PM file listing"))?;
+    std::str::from_utf8(data)
+        .map_err(|_| unsupported("non-UTF-8 package filename"))?
+        .split('\0')
+        .map(|value| {
+            if value.contains('\\') || value.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                Err(unsupported("unsafe package relative path"))
+            } else {
+                Ok(PathBuf::from(value))
+            }
+        })
+        .collect()
+}
+
+fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
+    let root = openat(CWD, &entry.source, directory_flags(), Mode::empty())
+        .map_err(|error| io_error(&entry.source, error.into()))?;
+    for relative in &entry.files {
+        let mut input = open_package_file(&root, relative)
+            .map_err(|error| io_error(&entry.source.join(relative), error))?;
+        let meta = input
+            .metadata()
+            .map_err(|error| io_error(&entry.source.join(relative), error))?;
+        if !meta.is_file() {
+            return Err(unsupported("nonregular package file"));
+        }
+        let mode = 0o644 | meta.permissions().mode() & 0o111;
+        let target = output.join(relative);
+        let parent = target.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(mode)
+            .open(&target)
+            .map_err(|error| io_error(&target, error))?;
+        io::copy(&mut input, &mut file).map_err(|error| io_error(&target, error))?;
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|error| io_error(&target, error))?;
+    }
+    Ok(())
+}
+
+fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {
+    let mut components = path.components().peekable();
+    let mut directory = None;
+    while let Some(Component::Normal(name)) = components.next() {
+        let parent = directory.as_ref().unwrap_or(root);
+        if components.peek().is_none() {
+            return Ok(File::from(openat(
+                parent,
+                name,
+                input_flags(),
+                Mode::empty(),
+            )?));
+        }
+        directory = Some(openat(parent, name, directory_flags(), Mode::empty())?);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "invalid package relative path",
+    ))
+}
+
+fn input_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC
+}
+fn directory_flags() -> OFlags {
+    input_flags() | OFlags::DIRECTORY
+}
+
+fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), Error> {
+    let args = [
+        root.as_os_str().as_encoded_bytes(),
+        package.content_hash.as_bytes(),
+    ];
+    let (status, [data]) = pm.invoke(OP_PM_PREPARE_PROJECT_TREE, &args, MAX_WIRE)?;
+    if matches!(status, ERR_UNSUPPORTED | PREPARE_NEEDS_MANIFEST) {
+        return Err(unsupported(format!(
+            "local package layout for {}",
+            package.module
+        )));
+    }
+    if status == PREPARE_MISMATCH {
+        let actual = data
+            .get(1..)
+            .and_then(|digest| std::str::from_utf8(digest).ok())
+            .filter(|digest| valid_digest(digest))
+            .ok_or_else(|| rejected("invalid prepared digest"))?;
+        return Err(rejected(format!(
+            "{}: expected {}, got {actual}",
+            package.module, package.content_hash
+        )));
+    }
+    if status != ERR_OK {
+        return Err(rejected(format!(
+            "cannot prepare local package {} (native PM status {status})",
+            package.module
+        )));
+    }
+    let expected_kind = if package.kind == "plugin" { 2 } else { 1 };
+    if data.first() != Some(&expected_kind) {
+        return Err(unsupported(format!(
+            "local package {} does not match the locked {} kind",
+            package.module, package.kind
+        )));
+    }
+    if data.get(1..) != Some(package.content_hash.as_bytes()) {
+        return Err(rejected("invalid prepared digest"));
+    }
+    Ok(())
+}
+
+fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
+    let skill = snapshot.join("SKILL.md");
+    render_markdown_file(&skill, &skill, &entry.module, MarkdownKind::Skill)?;
+    fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
+        .map_err(|error| io_error(snapshot, error))?;
+    let target = stage.join("skills").join(skill_folder(entry)?);
+    stage_member(snapshot, &target)
+}
+
+enum MarkdownKind {
+    Skill,
+    Command,
+    Agent,
+}
+
+fn render_markdown_file(
+    source: &Path,
+    target: &Path,
+    module: &str,
+    kind: MarkdownKind,
+) -> Result<(), Error> {
+    let data = required_document(source)?;
+    let filename = source.file_name().unwrap().to_str().unwrap();
+    let rendered = render_markdown(&data, kind, filename)
+        .ok_or_else(|| unsupported(format!("frontmatter in {filename} for {module}")))?;
+    write_rendered(target, rendered)
+}
+
+fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
+    fs::write(target, rendered).map_err(|error| io_error(target, error))?;
+    fs::set_permissions(target, fs::Permissions::from_mode(0o644))
+        .map_err(|error| io_error(target, error))
+}
+
+fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
+    let parent = target.parent().unwrap();
+    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    match renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::EXIST) => Err(unsupported(format!(
+            "multiple packages own output {}",
+            target.display()
+        ))),
+        Err(error) => Err(io_error(target, error.into())),
+    }
+}
+
+// shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
+fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
+    let (header, body) = text.split_once("\n---\n")?;
+    let (name, description) = match header.split_once('\n') {
+        Some((first, second)) if first.starts_with("name: ") => (
+            first.strip_prefix("name: ")?,
+            second.strip_prefix("description: ")?,
+        ),
+        Some((first, second)) => (
+            second.strip_prefix("name: ")?,
+            first.strip_prefix("description: ")?,
+        ),
+        None if matches!(kind, MarkdownKind::Command | MarkdownKind::Agent) => (
+            filename.rsplit_once('.')?.0,
+            header.strip_prefix("description: ")?,
+        ),
+        None => return None,
+    };
+    if !plain_scalar(name) || !plain_scalar(description) {
+        return None;
+    }
+    let body = body.trim_start_matches('\n');
+    let newline = if body.is_empty() || body.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let fields = match kind {
+        MarkdownKind::Skill | MarkdownKind::Agent => {
+            format!("name: {name}\ndescription: {description}")
+        }
+        MarkdownKind::Command => format!("description: {description}\nname: {name}"),
+    };
+    Some(format!("---\n{fields}\n---\n\n{body}{newline}"))
+}
+
+fn plain_scalar(value: &str) -> bool {
+    value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-'))
+        && !value.ends_with(' ')
+        && !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n"
+        )
+}
+
+fn exists(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(path, error)),
+    }
+}
+
+fn io_error(path: &Path, error: io::Error) -> Error {
+    rejected(format!("{}: {error}", path.display()))
+}

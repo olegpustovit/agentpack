@@ -23,6 +23,7 @@ name = "ap-host"
 version = "0.1.0"
 dependencies = [
  "ap_abi",
+ "base64",
  "bcrypt",
  "chrono",
  "ctrlc",
@@ -32,7 +33,9 @@ dependencies = [
  "httpdate",
  "ipnet",
  "percent-encoding",
+ "ring",
  "rpassword",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "semver",
@@ -45,6 +48,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -66,7 +70,6 @@ version = "0.1.0"
 dependencies = [
  "ap_abi",
  "cc",
- "flate2",
 ]
 
 [[package]]
@@ -1039,8 +1042,6 @@ dependencies = [
 [[package]]
 name = "tiny_http"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
 dependencies = [
  "ascii",
  "chunked_transfer",

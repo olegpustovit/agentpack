@@ -46,7 +46,7 @@ fn render_stubs(name: &str, version: &str, description: &str, display: &str) -> 
     ).into_bytes()
 }
 
-struct JsonString<'a>(&'a str);
+pub(crate) struct JsonString<'a>(pub(crate) &'a str);
 
 impl fmt::Display for JsonString<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {

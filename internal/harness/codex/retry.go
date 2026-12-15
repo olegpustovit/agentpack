@@ -29,7 +29,7 @@ var retryLogPoll, retryLogWait = 500 * time.Millisecond, 30 * time.Second
 
 // adaptAgentLine turns codex-acp's retry notice (session_info_update with _meta.codex.error and
 // willRetry) into a retry_status row, then adds the wait Codex logged for that attempt.
-func adaptAgentLine(home string) func([]byte) base.AgentAdaptResult {
+func adaptAgentLine(home string, plan planCall) func([]byte) base.AgentAdaptResult {
 	return func(line []byte) base.AgentAdaptResult {
 		if !bytes.Contains(line, []byte(`"willRetry":true`)) {
 			return base.AgentAdaptResult{}
@@ -61,13 +61,11 @@ func adaptAgentLine(home string) func([]byte) base.AgentAdaptResult {
 			return base.AgentAdaptResult{}
 		}
 		details := cmp.Or(failure.AdditionalDetails, failure.Message)
-		status := map[string]any{"sessionUpdate": "retry_status", "title": retryTitle(failure.CodexErrorInfo, details), "details": details}
-		match := retryAttempt.FindStringSubmatch(failure.Message)
-		if match == nil {
+		title, attempt, limit, hasAttempt := retryPolicy(failure.CodexErrorInfo, details, failure.Message, plan)
+		status := map[string]any{"sessionUpdate": "retry_status", "title": title, "details": details}
+		if !hasAttempt {
 			return base.AgentAdaptResult{Log: []base.LogKind{{Kind: "retry_status", Payload: mustJSON(status)}}}
 		}
-		attempt, _ := strconv.Atoi(match[1])
-		limit, _ := strconv.Atoi(match[2])
 		status["attempt"], status["maxAttempts"] = attempt, limit
 		thread, seen := message.Params.SessionID, time.Now()
 		return base.AgentAdaptResult{
@@ -84,9 +82,9 @@ func adaptAgentLine(home string) func([]byte) base.AgentAdaptResult {
 	}
 }
 
-// retryTitle names the failure from Codex's codexErrorInfo (a string or a one-key object). Codex
+// retryPolicy reads Codex's codexErrorInfo (a string or a one-key object). Codex
 // reports a capacity retry as responseStreamDisconnected, so its fixed capacity text decides first.
-func retryTitle(info json.RawMessage, details string) string {
+func retryPolicy(info json.RawMessage, details, message string, plan planCall) (title string, attempt, limit int, hasAttempt bool) {
 	capacity := strings.Contains(details, "Selected model is at capacity")
 	var name string
 	if json.Unmarshal(info, &name) != nil {
@@ -107,9 +105,27 @@ func retryTitle(info json.RawMessage, details string) string {
 	if capacity {
 		condition = "capacity"
 	}
-	if result := nativePlan(3, name, condition); len(result) == 1 {
-		return result[0]
+	if result := plan(opRetry, name, condition, message); len(result) == 1 {
+		return result[0], 0, 0, false
+	} else if len(result) == 4 && result[0] == "plan" {
+		attempt, _ := strconv.Atoi(result[2])
+		limit, _ := strconv.Atoi(result[3])
+		return result[1], attempt, limit, true
 	}
+	if result := plan(3, name, condition); len(result) == 1 {
+		title = result[0]
+	} else {
+		title = retryTitle(name, capacity)
+	}
+	if match := retryAttempt.FindStringSubmatch(message); match != nil {
+		attempt, _ := strconv.Atoi(match[1])
+		limit, _ := strconv.Atoi(match[2])
+		return title, attempt, limit, true
+	}
+	return title, 0, 0, false
+}
+
+func retryTitle(name string, capacity bool) string {
 	if capacity {
 		return "Model at capacity"
 	}

@@ -41,6 +41,9 @@ type turnRunner struct {
 	SeenPrompts   map[string]struct{}
 	starting      bool
 	running       bool // a turn loop owns the agent
+	crewAttempt   string
+	crewPrompting bool
+	crewRevoked   bool
 	queuesPrompts bool // the agent takes a prompt in while its turn runs (harness.ACPLaunch.QueuesPrompts)
 	delivering    int  // prompts the agent has not answered yet
 	// steer joins the running turn (harness.ACPLaunch.Steers); nil when steering must cancel.
@@ -171,8 +174,8 @@ func (cs *ConversationSession) Submit(ctx context.Context, input acp.PromptInput
 		cs.mu.Unlock()
 		return "", nil, err
 	}
-	// An agent message must not wait out a long turn if the agent cannot take it queued.
-	steer = steer || input.From != nil && cs.steer != nil && !cs.queuesPrompts
+	// An agent message may steer, but a Crew attempt must be sent by the turn runner.
+	steer = !isCrewAttemptID(input.QueueID) && (steer || input.From != nil && cs.steer != nil && !cs.queuesPrompts)
 	// While the person owes an answer, only they may dismiss the request.
 	held := cs.state == string(StateNeedsYou)
 	if held && input.From != nil {
@@ -365,6 +368,9 @@ func (cs *ConversationSession) RemoveQueued(ctx context.Context, id string) erro
 
 // SteerQueued sends a queued prompt into the running turn or moves it to the front of the queue.
 func (cs *ConversationSession) SteerQueued(ctx context.Context, id string) error {
+	if isCrewAttemptID(id) {
+		return errors.New("crew attempt cannot be steered from the conversation queue")
+	}
 	cs.queueMu.Lock()
 	defer cs.queueMu.Unlock()
 	cs.mu.Lock()
@@ -412,7 +418,7 @@ func (cs *ConversationSession) deliverDuringTurnLocked(cycleEnd bool) {
 	}
 	var send []QueuedPrompt
 	cs.Queue = slices.DeleteFunc(cs.Queue, func(item QueuedPrompt) bool {
-		take := !item.Steer && (item.Input.From != nil || cycleEnd)
+		take := !isCrewAttemptID(item.ID) && !item.Steer && (item.Input.From != nil || cycleEnd)
 		if take {
 			cycleEnd = cycleEnd && item.Input.From != nil // one user prompt per cycle
 			send = append(send, item)
@@ -525,6 +531,8 @@ func (cs *ConversationSession) nextPrompt() (_ acp.PromptInput, ok bool) {
 	cs.queueMu.Lock()
 	defer cs.queueMu.Unlock()
 	cs.mu.Lock()
+	cs.crewAttempt = ""
+	cs.crewRevoked = false
 	if cs.closedErr() != nil || cs.state == "needs_you" || len(cs.Queue) == 0 && !cs.goalWantsTurn() {
 		cs.running = false
 		cs.mu.Unlock()
@@ -538,6 +546,9 @@ func (cs *ConversationSession) nextPrompt() (_ acp.PromptInput, ok bool) {
 	}
 	item := cs.Queue[0]
 	cs.Queue = cs.Queue[1:]
+	if isCrewAttemptID(item.ID) {
+		cs.crewAttempt = item.ID
+	}
 	cs.mu.Unlock()
 	return item.Input, true
 }

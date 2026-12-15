@@ -21,6 +21,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustGatewayRegistrationGoParity(t *testing.T) {
@@ -60,6 +61,7 @@ printf 'loginctl %s\n' "$*" >> "$FAKE_SERVICE_CALLS"
 	}
 	t.Setenv("PATH", managers+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	var goDefinition string
 	for _, name := range []string{"go", "rust"} {
 		t.Run(name, func(t *testing.T) {
@@ -199,6 +201,18 @@ printf 'loginctl %s\n' "$*" >> "$FAKE_SERVICE_CALLS"
 			default:
 				t.Fatal("stop bypassed the running gateway")
 			}
+			store, err := state.Open(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := lock.TryLock(); err != nil || !ok {
+				t.Fatalf("fake gateway restart lock: %t %v", ok, err)
+			}
+			run("start", 0, "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open "+gatewayServer.URL+" now\n", "")
+			assertCalls("--user show-environment", showManager, "--user daemon-reload", "--user enable "+unitName, "--user restart "+unitName, "loginctl --no-ask-password enable-linger "+owner.Username)
 			t.Setenv("FAKE_SERVICE_FAIL_DISABLE", "1")
 			run("uninstall", 1, "", "exit status 1")
 			assertCalls("--user disable --now " + unitName)
@@ -242,7 +256,7 @@ printf 'loginctl %s\n' "$*" >> "$FAKE_SERVICE_CALLS"
 				if err := os.WriteFile(unitPath, []byte(public), 0600); err != nil {
 					t.Fatal(err)
 				}
-				for _, action := range []string{"install", "stop", "uninstall"} {
+				for _, action := range []string{"install", "start", "stop", "uninstall"} {
 					run(action, 1, "", "installed by ap deploy")
 				}
 				assertCalls()

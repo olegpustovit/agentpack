@@ -5,16 +5,58 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/olegpustovit/agentpack/internal/harness"
-	"github.com/olegpustovit/agentpack/internal/harness/registry"
-	"github.com/olegpustovit/agentpack/internal/network"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
+	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/network"
 )
+
+// The original row type also supplies fixtures for the pre-existing wire format.
+type sharedAgentCredential struct {
+	Data     []byte `json:"data,omitempty"`
+	Rev      int64  `json:"rev,omitempty"`
+	Modified int64  `json:"modified"`
+	Node     string `json:"node,omitempty"`
+	sealed   bool
+}
+
+func (c sharedAgentCredential) signIn() (native.AgentSignIn, error) {
+	value, err := json.Marshal(c)
+	if err != nil {
+		return native.AgentSignIn{}, err
+	}
+	return native.DecodeAgentSignIn(value)
+}
+
+func (g *Gateway) sharedAgentCredential(ctx context.Context, key string) (sharedAgentCredential, error) {
+	signIn, sealed, err := g.sharedAgentSignIn(ctx, key)
+	fixture := sharedAgentCredential{Rev: signIn.Rev, Modified: signIn.Modified, Node: signIn.Node, sealed: sealed}
+	signIn.Inspect(func(value []byte) { fixture.Data = value })
+	return fixture, err
+}
+
+func (g *Gateway) publishAgentCredential(ctx context.Context, key string, fixture sharedAgentCredential) error {
+	signIn, err := fixture.signIn()
+	if err != nil {
+		return err
+	}
+	return g.publishAgentSignIn(ctx, key, signIn)
+}
+
+func (g *Gateway) recordAgentCredential(ctx context.Context, key string, fixture sharedAgentCredential) error {
+	signIn, err := fixture.signIn()
+	if err != nil {
+		return err
+	}
+	return g.recordAgentSignIn(ctx, key, signIn)
+}
 
 // The newest sign-in file wins across nodes, and a web UI sign-out stops sharing without deleting files.
 func TestAgentCredentialsShareTheNewestSignIn(t *testing.T) {
@@ -494,5 +536,60 @@ func TestAgentCredentialOnlyMainRenewsWhileThereIsOne(t *testing.T) {
 	peerPublish(row)
 	if renews() != 0 || shared().Node != "birch" {
 		t.Fatal("a released Main claimed a row")
+	}
+}
+
+func TestAgentCredentialBorrowingUsesRegisteredLocalRecipients(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AGENTPACK_HOME", filepath.Join(home, "ap"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "omp"))
+	t.Setenv("OMP_PROFILE", "")
+	credentialPath := func(target harness.Target) string {
+		t.Helper()
+		entry, err := registry.ByTarget(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry.Login.Credential()
+	}
+	source := credentialPath(harness.Codex)
+	destination := credentialPath(harness.OpenCode)
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := new(Gateway)
+	write(source, `{"OPENAI_API_KEY":"fixture-api-key"}`)
+	g.borrowAgentCredentials(t.Context())
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("API-key-only sign-in reached OpenCode: %v", err)
+	}
+
+	const access = "h.eyJleHAiOjQwNzA5MDg4MDB9.s"
+	const sourceJSON = `{"tokens":{"access_token":"` + access + `","refresh_token":"fixture-refresh","account_id":"fixture-account"}}`
+	write(source, sourceJSON)
+	g.borrowAgentCredentials(t.Context())
+	borrowed, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var providers map[string]map[string]any
+	if err := json.Unmarshal(borrowed, &providers); err != nil {
+		t.Fatal(err)
+	}
+	entry := providers["openai"]
+	if len(providers) != 1 || len(entry) != 5 || entry["type"] != "oauth" || entry["access"] != access || entry["accountId"] != "fixture-account" || entry["refresh"] != "" || entry["expires"] != float64(4070908800000) {
+		t.Fatal("registered recipient did not receive exactly the access grant")
+	}
+	if lender, err := os.ReadFile(source); err != nil || string(lender) != sourceJSON {
+		t.Fatal("borrowing changed the lender's credential")
 	}
 }

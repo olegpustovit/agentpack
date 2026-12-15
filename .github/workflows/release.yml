@@ -8,7 +8,10 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot]
+        options: [ui-only, host-snapshot, native-qualification]
+      native_tag:
+        description: Candidate tag for native-qualification, or published DB, Secrets, or harness tag for host-snapshot installed-pin qualification
+        type: string
       ui_run_id:
         description: Successful UI-only run ID for a host snapshot
         type: string
@@ -49,7 +52,7 @@ permissions:
 
 env:
   CGO_ENABLED: '0'
-  NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+  NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' && inputs.native_tag) || '' }}
 
 jobs:
   ui-only:
@@ -122,8 +125,28 @@ jobs:
             bun run e2e --project=chromium --project=phone --project=webkit --shard="$PART/2" --workers=4
           fi
 
+  native-selection:
+    if: >-
+      github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification')
+    runs-on: ubuntu-24.04
+    outputs:
+      library: ${{ steps.release.outputs.library }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select native library
+        id: release
+        shell: bash
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            : "${NATIVE_RELEASE_TAG:?Set native_tag to a candidate such as lib/pm/v0.1.3}"
+          fi
+          python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
   native-build:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/'))
+    needs: [native-selection]
     strategy:
       fail-fast: false
       matrix:
@@ -139,12 +162,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Select native library
-        id: release
-        run: python3 scripts/release-native.py select "$NATIVE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - name: Install Linux cross-linker
         if: matrix.goos == 'linux'
         run: |
@@ -156,11 +178,11 @@ jobs:
           cargo install --locked --version 0.24.1 cargo-zigbuild
       - name: Build native library
         env:
-          LIBRARY: ${{ steps.release.outputs.library }}
-          AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name == 'push' && '1' || '0' }}
+          LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_RELEASE_LIB: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: ./scripts/build-release-lib.sh "$LIBRARY" ${{ matrix.goos }} ${{ matrix.goarch }} .release-assets/native-input
       - name: Sign independent macOS library
-        if: github.event_name == 'push' && matrix.goos == 'darwin'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/') && matrix.goos == 'darwin'
         env:
           MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
@@ -170,6 +192,8 @@ jobs:
           source scripts/setup-macos-signing.sh
           scripts/sign-macos-library.sh .release-assets/native-input/libap_*-darwin_${{ matrix.goarch }}.dylib
       - name: Smoke the native ABI
+        env:
+          AGENTPACK_REQUIRE_DB_BOOTSTRAP: ${{ needs.native-selection.outputs.library == 'db' && '1' || '0' }}
         run: python3 scripts/release-native.py smoke-asset .release-assets/native-input ${{ matrix.goos }}/${{ matrix.goarch }} "$NATIVE_RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
@@ -177,34 +201,91 @@ jobs:
           path: .release-assets/native-input/*
           include-hidden-files: true
           if-no-files-found: error
+      - name: Set up Go for native qualification
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
+          ((matrix.goarch == 'amd64' && matrix.goos != 'windows') ||
+           (needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux'))
+        uses: actions/setup-go@v5
+        timeout-minutes: 5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Qualify the smoked native artifact
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
+          ((matrix.goarch == 'amd64' && matrix.goos != 'windows') ||
+           (needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux'))
+        timeout-minutes: 30
+        env:
+          LIBRARY: ${{ needs.native-selection.outputs.library }}
+          AGENTPACK_TEST_SECRETS_REQUIRE_OP6: '1'
+        run: |
+          reports=.release-assets/qualification
+          mkdir -p "$reports"
+          shopt -s nullglob
+          assets=(.release-assets/native-input/libap_"$LIBRARY"-${{ matrix.goos }}_${{ matrix.goarch }}.*)
+          if [[ ${#assets[@]} != 1 ]]; then
+            echo 'Qualification requires exactly one built native library for this target.' >&2
+            exit 1
+          fi
+          set -o pipefail
+          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" "$reports" "${assets[0]}" 2>&1 | tee "$reports/run.log"
+      - uses: actions/upload-artifact@v4
+        if: >-
+          !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
+          hashFiles('.release-assets/qualification/*') != ''
+        with:
+          name: qualification-evidence-${{ matrix.runner }}
+          path: .release-assets/qualification/
+          include-hidden-files: true
+          if-no-files-found: error
 
   native-qualification:
+    needs: [native-selection, native-build]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lib/')
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.native-selection.outputs.library == 'pm' && '["ubuntu-24.04", "windows-latest"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the built PM for this runner
+        if: needs.native-selection.outputs.library == 'pm'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.runner == 'windows-latest' && 'native-windows-amd64' || 'native-linux-amd64' }}
+          path: .release-assets/qualification-native
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Qualify tagged native library
+      - name: Compare native library and Go behavior
         shell: bash
+        env:
+          PM_LIBRARY: ${{ needs.native-selection.outputs.library == 'pm' && (matrix.runner == 'windows-latest' && '.release-assets/qualification-native/libap_pm-windows_amd64.dll' || '.release-assets/qualification-native/libap_pm-linux_amd64.so') || '' }}
         run: |
           mkdir -p .release-assets/qualification
           set -o pipefail
-          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification 2>&1 | tee .release-assets/qualification/run.log
+          ./scripts/qualify-release-lib.sh "$NATIVE_RELEASE_TAG" .release-assets/qualification "$PM_LIBRARY" 2>&1 | tee .release-assets/qualification/run.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qualification-evidence
+          name: ${{ matrix.runner == 'windows-latest' && 'qualification-evidence-windows-latest' || 'qualification-evidence' }}
           path: .release-assets/qualification/
           include-hidden-files: true
           if-no-files-found: error
 
   native-pin:
     needs: [native-build, native-qualification]
-    if: always() && needs.native-build.result == 'success' && (needs.native-qualification.result == 'success' || (needs.native-qualification.result == 'skipped' && github.event_name == 'pull_request'))
+    if: >-
+      !cancelled() && needs.native-build.result == 'success' &&
+      ((github.event_name == 'push' && needs.native-qualification.result == 'success') ||
+      (github.event_name == 'pull_request' && needs.native-qualification.result == 'skipped'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -263,10 +344,27 @@ jobs:
       actions: read
     outputs:
       ui_sha256: ${{ steps.ui.outputs.ui_sha256 }}
+      installed_native_tag: ${{ steps.installed-native.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the requested installed native pin
+        id: installed-native
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && inputs.native_tag != ''
+        env:
+          INSTALLED_NATIVE_TAG: ${{ inputs.native_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          selection=$(python3 scripts/release-native.py select "$INSTALLED_NATIVE_TAG")
+          if grep -Fxq 'library=pm' <<< "$selection"; then
+            echo 'Host snapshot installed-pin qualification accepts DB, Secrets and harness tags.' >&2
+            exit 1
+          fi
+          gh release view "$INSTALLED_NATIVE_TAG" -R olegpustovit/agentpack --json isDraft --jq '.isDraft' | grep -Fx false
+          printf 'tag=%s\n' "$INSTALLED_NATIVE_TAG" >> "$GITHUB_OUTPUT"
+        shell: bash
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -382,6 +480,7 @@ jobs:
     needs: [goreleaser]
     if: >-
       !cancelled() && needs.goreleaser.result == 'success'
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -399,6 +498,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ (startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/claude/') || startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/codex/')) && '0' || '1' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -426,12 +526,25 @@ jobs:
           esac
           test "$result" = ok
       - uses: actions/setup-go@v5
+        timeout-minutes: 5
         with:
           go-version-file: go.mod
       - name: Compare packaged PM archive operations with Go
         env:
           AGENTPACK_TEST_PACKAGED_PM: ${{ github.workspace }}/smoke
         run: go test -count=1 -v ./internal/cache -run '^TestInstalledPM012ArchiveParity$'
+      - name: Require parity on the packaged PM pin
+        env:
+          AGENTPACK_TEST_PACKAGED_PM: smoke
+        run: |
+          library=$(python3 scripts/release-native.py packaged-pm smoke ${{ matrix.goos }}/${{ matrix.goarch }})
+          ./scripts/qualify-release-lib.sh "lib/pm/v$(cat scripts/release-pm-version)" smoke/pm-qualification "$library"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('smoke/pm-qualification/context.txt') != '' }}
+        with:
+          name: packaged-pm-evidence-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: smoke/pm-qualification/
+          if-no-files-found: error
       - name: Compare packaged PM with the Go fallback
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
@@ -445,6 +558,30 @@ jobs:
           AGENTPACK_RUST_HOST="$PWD/rustlibs/target/debug/ap-host" \
           AGENTPACK_RUST_DB="$PWD/rustlibs/target/debug/libap_db.so" \
             go test -count=1 ./integration -run '^TestRustStateSelfcheckGoParity$'
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && (startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/claude/') || startsWith(needs.goreleaser.outputs.installed_native_tag, 'lib/harness/codex/'))
+        timeout-minutes: 5
+        with:
+          node-version: '24'
+      - name: Qualify the independently installed native pin
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && needs.goreleaser.outputs.installed_native_tag != ''
+        env:
+          INSTALLED_NATIVE_TAG: ${{ needs.goreleaser.outputs.installed_native_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case '${{ matrix.goos }}' in
+            windows) product=smoke/ap.exe ;;
+            *) product=smoke/ap ;;
+          esac
+          mkdir -p .release-assets/installed-pin-evidence
+          ./scripts/qualify-product-native.sh --upgrade "$INSTALLED_NATIVE_TAG" "$product" .release-assets/installed-pin-evidence \
+            2>&1 | tee .release-assets/installed-pin-evidence/run.log
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' && needs.goreleaser.outputs.installed_native_tag != ''
+        with:
+          name: installed-pin-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .release-assets/installed-pin-evidence/
+          if-no-files-found: warn
   macos-dmg:
     needs: [goreleaser]
     if: >-

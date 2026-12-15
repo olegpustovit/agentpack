@@ -458,14 +458,7 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 	if err != nil {
 		return SyncResult{}, file, err
 	}
-	plugins := lock.Plugins()
-	shadowed := 0
-	for _, skill := range lock.Skills() {
-		if staging.SkillIsShadowed(skill, plugins) {
-			shadowed++
-		}
-	}
-	result := SyncResult{Skills: lock.SkillCount(), Plugins: lock.PluginCount(), Shadowed: shadowed, Mode: effective}
+	result := SyncResult{Skills: lock.SkillCount(), Plugins: lock.PluginCount(), Shadowed: staging.PlanPackOverlay(lock).ShadowedCount(), Mode: effective}
 	if options.DryRun {
 		return result, file, nil
 	}

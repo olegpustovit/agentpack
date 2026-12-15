@@ -102,11 +102,34 @@ def verified_library(root, target):
     return path
 
 
+def verified_independent_library(root, target, tag, installed=False):
+    name, version = release_selection(tag)
+    if name == "pm":
+        raise ValueError("use the packaged PM qualification for PM")
+    if installed:
+        manifest = json.loads((root / "libs.lock").read_text(encoding="utf-8"))["pins"][name]
+    else:
+        manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    library, = manifest["libraries"]
+    if manifest["abi_major"] != ABI_MAJOR or library["name"] != name or library["version"] != version:
+        raise ValueError(f"expected independent pin {tag}")
+    expected = library["sha256"][target]
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError(f"invalid independent library hash: {tag} {target}")
+    if installed:
+        path = root / "agentpack-libs" / name / version / expected / (f"libap_{name}" + TARGETS[target])
+    else:
+        path = asset(root, target, name)
+    if path.is_symlink() or digest(path) != expected:
+        raise ValueError(f"independent library hash mismatch: {tag} {target}")
+    return path.resolve()
+
+
 def smoke(root, target):
     smoke_library(verified_library(root, target), target, "pm")
 
 
-def smoke_library(path, target, name):
+def smoke_library(path, target, name, require_product_caps=False):
     library = ctypes.CDLL(str(path.resolve()))
     prefix = "libap_" if name == "secrets" or name.startswith("harness_") else "ap_"
     abi, open_handle, call, free, close = (
@@ -167,6 +190,21 @@ def smoke_library(path, target, name):
             rows, error = invoke(2, b"SELECT 1", outputs=2)
             if not rows or error:
                 raise ValueError(f"packaged DB returned no rows: {target}")
+            bootstrap = info.caps & (1 << 12)
+            if bootstrap or os.environ.get("AGENTPACK_REQUIRE_DB_BOOTSTRAP") == "1":
+                if info.minor < 2 or not bootstrap:
+                    raise ValueError(f"packaged DB lacks the fresh bootstrap capability: {target}")
+                expected = invoke(2, b"SELECT 1 AS bootstrap", outputs=2)
+                for _ in range(2):
+                    invoke(39, b"")
+                    actual = invoke(2, b"""SELECT (length(site) = 16
+                        AND (SELECT count(*) FROM schema_meta) = 1
+                        AND (SELECT node_id FROM local_node WHERE id = 1) = 'site:' || lower(hex(site))
+                        AND (SELECT count(*) FROM sqlite_schema
+                             WHERE name IN ('crew_memory_fts', 'crew_items_fts')) = 2) AS bootstrap
+                        FROM sync_meta WHERE id = 1""", outputs=2)
+                    if actual != expected:
+                        raise ValueError(f"packaged DB returned invalid fresh state: {target}")
         elif name == "secrets":
             message = b"agentpack release ABI smoke"
             key = bytes(range(32))
@@ -178,6 +216,13 @@ def smoke_library(path, target, name):
             rejected, = invoke(2, sealed[:-1] + bytes([sealed[-1] ^ 1]), key, expected_status=2)
             if opened != message or rejected:
                 raise ValueError(f"packaged secrets authentication failed: {target}")
+            if require_product_caps:
+                if not info.caps & 2:
+                    raise ValueError(f"packaged secrets lacks the Keychain metadata capability: {target}")
+                attributes = b'    "mdat"<timedate>=0x32303236313230383132333435365A00  "20261208123456Z\000"'
+                timestamp, = invoke(5, attributes)
+                if timestamp != b"20261208123456":
+                    raise ValueError(f"packaged secrets returned invalid Keychain metadata: {target}")
         else:
             result, = invoke(1)
             if not result:
@@ -465,6 +510,8 @@ if __name__ == "__main__":
             stage(Path(root), Path(output))
         case ["smoke", root, target]:
             smoke(Path(root), target)
+        case ["packaged-pm", root, target]:
+            print(verified_library(Path(root), target).resolve().as_posix())
         case ["smoke-external-ui", root, target]:
             smoke_external_ui(Path(root), target)
         case ["extract" | "archive" as mode, dist, output, target]:
@@ -476,6 +523,14 @@ if __name__ == "__main__":
         case ["smoke-asset", root, target, tag]:
             name, _ = release_selection(tag)
             smoke_library(asset(Path(root), target, name), target, name)
+        case ["independent-asset", root, target, tag]:
+            print(verified_independent_library(Path(root), target, tag).as_posix())
+        case ["installed-pin", root, target, tag]:
+            print(verified_independent_library(Path(root), target, tag, installed=True).as_posix())
+        case ["smoke-installed-pin", root, target, tag]:
+            path = verified_independent_library(Path(root), target, tag, installed=True)
+            name, _ = release_selection(tag)
+            smoke_library(path, target, name, require_product_caps=True)
         case ["smoke-macos-bundle", root, target]:
             smoke_macos_bundle(Path(root), target)
         case ["pin-macos-bundle", root]:

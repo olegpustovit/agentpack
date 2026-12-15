@@ -1,13 +1,28 @@
 mod browser_auth;
+#[cfg(target_os = "linux")]
+mod claude_launch;
 mod conversation;
+mod crew_threads;
+// The dispatcher must supply a live attempt before the Crew MCP route can use this guard.
+#[cfg(all(test, target_os = "linux"))]
+mod crew_tool_auth;
+pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
+#[cfg(target_os = "macos")]
+#[path = "agent_defaults/launchd.rs"]
+pub(crate) mod service;
+#[cfg(windows)]
+#[path = "agent_defaults/scheduler.rs"]
+pub(crate) mod service;
+mod service_process;
+mod worker_conversation;
 
 use super::{
-    DB_EXEC, DB_PREPARE, Handle, accounts, bound_rows, current_schema, db_string, execute, integer,
-    take, take_integer, text_param,
+    accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
+    text_param, Handle, DB_EXEC, DB_PREPARE,
 };
 use crate::{libraries, ui};
 use serde_json::Value;
@@ -51,7 +66,6 @@ pub(crate) fn serve_service() -> Result<(), String> {
 
 pub(crate) fn stop_gateway() -> Result<(), String> {
     let home = lifecycle::home()?;
-    #[cfg(target_os = "linux")]
     if service::stop_installed(&home)? {
         return Ok(());
     }
@@ -100,11 +114,14 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     if mode != Listener::Service {
         println!("{origin}");
     }
+    #[cfg(target_os = "linux")]
+    let mut claude_launches = claude_launch::Launches::default();
     let archive = conversation::ArchiveSource {
         home: &home,
         library: &library,
     };
     let mut login_limits = browser_auth::LoginLimits::default();
+    let worker_slots = worker_conversation::DispatchSlots::default();
     let stopping = || {
         lifecycle
             .as_ref()
@@ -149,6 +166,60 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
                     Ok(false) => error(403, "unclaimed"),
                     Err((status, message)) => error(status, message),
                 },
+                #[cfg(target_os = "linux")]
+                "/api/events" if managed => {
+                    claude_launches.browser_events(&mut db, request, &home);
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some(id) =
+                        claude_launch::session_id(path, "/conversation/native-prompt") =>
+                {
+                    claude_launches.prompt(&mut db, request, same_origin, &home, &id);
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some(id) = claude_launch::session_id(path, "/conversation/launch") =>
+                {
+                    claude_launches
+                        .respond(&mut db, &mut request, same_origin, &home, &id)
+                        .unwrap_or_else(|(status, message)| error(status, message))
+                }
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some(id) = claude_launch::session_id(path, "/conversation")
+                    && claude_launches.stream(&mut db, &id, &request) =>
+                {
+                    claude_launches.follow(&mut db, request, &home, id);
+                    continue;
+                }
+                path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
+                    &mut db,
+                    &mut request,
+                    lifecycle.as_ref(),
+                    same_origin,
+                    &home,
+                ),
+                #[cfg(target_os = "linux")]
+                path if managed
+                    && let Some((id, kind)) = claude_launches.answer_route(&home, path) =>
+                {
+                    claude_launches.answer(&mut db, &mut request, same_origin, &home, &id, kind)
+                        .unwrap_or_else(|(status, message)| error(status, message))
+                }
+                path if let Some(route) = worker_conversation::Route::parse(path) => {
+                    route.respond(
+                        &mut db,
+                        request,
+                        lifecycle.as_ref(),
+                        same_origin,
+                        &home,
+                        &worker_slots,
+                    );
+                    continue;
+                }
                 path if is_ui_path(path) => ui::respond(&request, &build, &host),
                 _ => route(
                     &mut request,

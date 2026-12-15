@@ -166,7 +166,7 @@ pub(crate) fn respond(request: &Request, build: &Build, origin: &str) -> Reply {
         return error(400, "bad request\n");
     };
     if name == "api/config" {
-        let mut config = json!({"ui_build_id":build.id,"conversation_events":true,"conversation_config_log":true});
+        let mut config = json!({"ui_build_id":build.id,"conversation_events":true,"partial_gateway_events":true,"conversation_config_log":true});
         if header(request, "Host").eq_ignore_ascii_case(origin)
             && [
                 "Forwarded",

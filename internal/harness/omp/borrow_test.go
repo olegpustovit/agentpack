@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/harness/grok"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 // ompSchema is the part of OMP 18.20's agent.db that Borrow touches, triggers included.
@@ -108,18 +109,47 @@ func jsonInt(n int64) string {
 	return string(b)
 }
 
-// lend is what the gateway hands Borrow: the tokens Codex's and Grok's files lend.
-func lend(t *testing.T, codexFile, grokFile []byte) map[string]base.BorrowedToken {
-	tokens := map[string]base.BorrowedToken{}
+// lend exercises the same Secrets entry point as the gateway with local fixtures.
+func lend(t *testing.T, codexFile, grokFile []byte) native.AgentCredentialLoans {
+	t.Helper()
+	var loans native.AgentCredentialLoans
 	for _, lent := range []struct {
-		lend func([]byte) (string, base.BorrowedToken, bool)
-		file []byte
-	}{{codex.Lend, codexFile}, {grok.Lend, grokFile}} {
-		provider, token, ok := lent.lend(lent.file)
-		if !ok {
-			t.Fatalf("not lent: %s", lent.file)
+		lend  func([]byte) (string, native.BorrowedAgentToken, bool)
+		valid func([]byte) bool
+		file  []byte
+	}{{codex.Lend, codex.ValidCredential, codexFile}, {grok.Lend, grok.ValidCredential, grokFile}} {
+		path := filepath.Join(t.TempDir(), "auth.json")
+		if err := os.WriteFile(path, lent.file, 0o600); err != nil {
+			t.Fatal(err)
 		}
-		tokens[provider] = token
+		if !loans.AddLocal(path, lent.valid, lent.lend) {
+			t.Fatal("fixture did not lend a grant")
+		}
 	}
-	return tokens
+	return loans
+}
+
+func TestBorrowRollsBackWhenSecondRecipientWriteFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ompSchema + `
+CREATE TRIGGER reject_second_loan BEFORE INSERT ON auth_credentials
+WHEN (SELECT count(*) FROM auth_credentials) > 1
+BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END;
+`); err != nil {
+		t.Fatal(err)
+	}
+	loans := lend(t, []byte(`{"tokens":{"access_token":"h.eyJleHAiOjQwNzA5MDg4MDB9.s"}}`),
+		[]byte(`{"https://auth.x.ai::fixture":{"key":"fixture-xai","refresh_token":"fixture-refresh","expires_at":"2099-01-01T00:00:00Z"}}`))
+	if wrote, err := borrowInto(t.Context(), path, loans, time.Now()); wrote || err == nil {
+		t.Fatalf("borrow rollback: wrote=%v err=%v", wrote, err)
+	}
+	var rows, revision int
+	if err := db.QueryRow("SELECT (SELECT count(*) FROM auth_credentials), revision FROM auth_change_revision").Scan(&rows, &revision); err != nil || rows != 1 || revision != 1 {
+		t.Fatalf("partial borrow committed: rows=%d revision=%d err=%v", rows, revision, err)
+	}
 }

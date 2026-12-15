@@ -1,19 +1,27 @@
 package opencode
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	"unsafe"
 
-	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"golang.org/x/sys/windows"
 )
 
 func TestBorrowRestrictsCredentialACL(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	if wrote, err := Borrow(t.Context(), map[string]base.BorrowedToken{
-		"xai": {Access: "test-token", Expires: time.Now().Add(time.Hour)},
-	}); err != nil || !wrote {
+	path := filepath.Join(t.TempDir(), "fixture.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var loans native.AgentCredentialLoans
+	loans.AddLocal(path, nil, func([]byte) (string, native.BorrowedAgentToken, bool) {
+		return "xai", native.BorrowedAgentToken{Access: "test-token", Expires: time.Now().Add(time.Hour)}, true
+	})
+	if wrote, err := Borrow(t.Context(), loans); err != nil || !wrote {
 		t.Fatalf("Borrow = %v, %v", wrote, err)
 	}
 	security, err := windows.GetNamedSecurityInfo(CredentialFile(), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -22,9 +23,9 @@ func TestProjectMCPLoginChecksTheCredential(t *testing.T) {
 	}
 	save := func(account, kind, url string) string {
 		t.Helper()
-		credential, err := newStaticMCPCredential(account, kind, "", "login", map[string]string{"TOKEN": "x"})
+		credential, err := newStaticMCPCredential(account, kind, "", "login", native.NewMCPEnvironment(map[string]string{"TOKEN": "x"}))
 		if kind == mcp.CredentialHeader {
-			credential, err = newStaticMCPCredential(account, kind, url, "", map[string]string{"Authorization": "Bearer x"})
+			credential, err = newStaticMCPCredential(account, kind, url, "", native.NewMCPEnvironment(map[string]string{"Authorization": "Bearer x"}))
 		}
 		if err != nil {
 			t.Fatal(err)

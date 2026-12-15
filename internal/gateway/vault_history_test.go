@@ -36,8 +36,7 @@ func TestVaultHistoryServing(t *testing.T) {
 	key := [32]byte{43, 4}
 	capability := native.MeshSecretCapability(&key, true)
 	wrongKey := native.MeshSecretCapability(&[32]byte{44, 5}, true)
-	legacy := []byte("{\"rev\":1}")
-	if err := source.Credentials().PublishAgent(ctx, "legacy", legacy, nil); err != nil {
+	if err := source.Credentials().PublishAgentSignIn(ctx, "legacy", native.AgentSignIn{Rev: 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before, err := source.Replicator().Position(ctx, site)
@@ -50,15 +49,11 @@ func TestVaultHistoryServing(t *testing.T) {
 	}
 	publishSealed := func(id string, key *[32]byte) {
 		t.Helper()
-		envelope, err := (vaultCodec{key: key}).seal(agentSealRecord(id), 0, legacy)
+		body, err := sealAgent(vaultCodec{key: key}, id, nil, native.AgentSignIn{Rev: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := json.Marshal(sealedAgentCell{vaultEnvelope: envelope, Rev: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := source.Credentials().PublishAgent(ctx, id, legacy, func([]byte) ([]byte, error) { return body, nil }); err != nil {
+		if err := source.Credentials().PublishAgentSignIn(ctx, id, native.AgentSignIn{Rev: 1}, func([]byte) ([]byte, error) { return body, nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

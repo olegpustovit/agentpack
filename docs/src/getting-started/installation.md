@@ -165,6 +165,23 @@ the pin. The publish job reuses the already-staged UI and map files and
 verifies them against the same committed pin. Keep the upstream artifacts
 available until staging completes.
 
+To reproduce the pinned product build locally, download both artifacts from
+that run and pass the same external-UI build tag used by the hosted workflow.
+Run this after fetching the pinned PM assets above.
+
+```sh
+read -r run_id ui_sha256 maps_sha256 <<EOF
+$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
+EOF
+gh run download "$run_id" -n standalone-ui -D .release-assets/ui-input
+gh run download "$run_id" -n standalone-ui-maps -D .release-assets/ui-maps
+AGENTPACK_RELEASE_UI_ROOT=.release-assets/ui-input \
+AGENTPACK_RELEASE_UI_MAPS=.release-assets/ui-maps \
+AGENTPACK_RELEASE_UI_SHA256="$ui_sha256" \
+AGENTPACK_RELEASE_UI_MAPS_SHA256="$maps_sha256" \
+AGENTPACK_EXTERNAL_UI=1 GOFLAGS=-tags=agentpack_external_ui make release-check
+```
+
 The hosted snapshot uses an unsigned DMG by default. The repository owner can
 dispatch `host-snapshot` on a trusted branch with `sign_snapshot` enabled to
 download a notarized DMG from the run's `signed-macos-snapshot` artifact. The
@@ -199,13 +216,23 @@ with the current host binary to preserve all pins in that file.
 For the first independent release, use `lib/pm/v0.1.0`, `lib/db/v0.1.0`,
 `lib/secrets/v0.1.0`, and `lib/harness/<agent>/v0.1.0` for each of `agy`,
 `claude`, `codex`, `cursor`, `grok`, `omp`, and `opencode`. Each tag runs the
-selected crate's tests on the five targets. DB and harness tags also run their
-scoped qualification. The Darwin jobs sign and verify each library before CI
-records its hash.
+selected crate's tests on the five targets and its scoped Go qualification on
+Linux. The Darwin jobs sign and verify each library before CI records its hash.
 
 Each independent release contains a `release-manifest.json` and one `libap_<library>-<os>_<arch>` file per target with the platform's shared-library extension. The product archives continue to select the independently pinned PM release.
 
 For unpublished builds, use the library name in `scripts/build-release-lib.sh LIBRARY GOOS GOARCH OUTPUT`. Collect the five files in `OUTPUT` and run `python3 scripts/release-native.py pin OUTPUT TAG` with the intended tag.
+
+For hosted qualification before tagging, dispatch Release with
+`mode=native-qualification` and the intended `native_tag`, such as
+`lib/db/v0.1.1` or `lib/harness/opencode/v0.1.0`. The workflow builds the
+selected library and requires Rust tests and ABI smoke on all five targets.
+Linux amd64 and Intel macOS compare native and Go behavior using each job's
+built library. PM also runs parity on Apple Silicon and linked marketplace
+parity on Windows. Each target uploads its evidence independently. Download the unsigned
+libraries from `native-*` and the Go reports from `qualification-evidence-*`.
+The dispatch uses read-only repository access. Signing and release publication
+require a native-library tag push.
 
 Before tagging the product, verify that the PM release exists with its five target
 assets and manifest. The product tag builds the five CLI archives and source-map

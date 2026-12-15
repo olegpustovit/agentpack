@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
 func TestLimitWindowsMapsEveryBucket(t *testing.T) {
@@ -63,6 +65,11 @@ func TestLimitWindowsFallsBackToSingleBucket(t *testing.T) {
 }
 
 func TestReadLimitsUsesSharedAgentpackCredentials(t *testing.T) {
+	checkLimitsProbe(t, ReadLimits)
+}
+
+func checkLimitsProbe(t *testing.T, read func(context.Context, string) base.LimitSnapshot) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
@@ -83,13 +90,17 @@ func TestReadLimitsUsesSharedAgentpackCredentials(t *testing.T) {
 IFS= read -r fixture_initialize || exit 1
 IFS= read -r fixture_initialized || exit 1
 IFS= read -r fixture_limits || exit 1
+[ "$1" = 'app-server' ] || exit 2
+[ "$fixture_initialize" = '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpack","version":"agentpack"}}}' ] || exit 2
+[ "$fixture_initialized" = '{"method":"initialized"}' ] || exit 2
+[ "$fixture_limits" = '{"id":2,"method":"account/rateLimits/read","params":null}' ] || exit 2
 printf '%s\n' 'starting app-server' '{"id":1,"result":{}}' '{"method":"account/updated"}' '{"id":"2","result":{"rateLimits":{"primary":{"usedPercent":25}}}}'
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CODEX_PATH", script)
-	snapshot := ReadLimits(context.Background(), "")
-	if snapshot.State != "available" || len(snapshot.Windows) != 1 {
+	snapshot := read(t.Context(), "")
+	if snapshot.State != "available" || len(snapshot.Windows) != 1 || snapshot.Windows[0].UsedPercent == nil || *snapshot.Windows[0].UsedPercent != 25 {
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
 }

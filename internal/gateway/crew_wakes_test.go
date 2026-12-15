@@ -3,6 +3,7 @@ package gateway
 import (
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -19,7 +20,7 @@ func TestCrewWakeUsesProjectGitIdentity(t *testing.T) {
 	}
 	creds := store.Credentials()
 	for _, id := range []string{"default", "repo", "folder"} {
-		err := creds.InsertGitIdentity(ctx, state.GitIdentity{ID: id, Account: email, Name: "Author", Email: email, Secret: state.GitIdentitySecret{GHToken: id + "-token"}})
+		err := creds.InsertGitIdentity(ctx, state.GitIdentity{ID: id, Account: email, Name: "Author", Email: email, Secret: native.GitIdentitySecret{GHToken: native.NewGitHubToken(id + "-token")}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +45,7 @@ func TestCrewWakeUsesProjectGitIdentity(t *testing.T) {
 	assertToken := func(want string) {
 		t.Helper()
 		token, err := g.crewWakeGitHubToken(ctx, account, spec)
-		if err != nil || token != want+"-token" {
+		if err != nil || token.Digest() != native.NewGitHubToken(want+"-token").Digest() {
 			t.Fatalf("did not select %s identity: %v", want, err)
 		}
 	}

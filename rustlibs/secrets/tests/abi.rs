@@ -118,10 +118,14 @@ fn seals_and_authenticates_with_zero_allocations_after_warmup() {
     assert_eq!(status, ERR_OK);
     assert!(empty_opened.ptr.is_null());
     assert_eq!(empty_opened.len, 0);
-    assert_eq!(call(handle, 6, &[]).0, ERR_UNSUPPORTED);
+    assert_eq!(call(handle, u32::MAX, &[]).0, ERR_UNSUPPORTED);
     unsafe { libap_secrets_free(empty_sealed) };
     libap_secrets_close(handle);
     extracts_only_the_keychain_modification_timestamp();
+    formats_oauth_authorization();
+    redacts_github_diagnostics();
+    encodes_authorized_static_header_json();
+    screens_authorized_mcp_vault_values();
 }
 
 fn extracts_only_the_keychain_modification_timestamp() {
@@ -153,5 +157,155 @@ fn extracts_only_the_keychain_modification_timestamp() {
     assert_eq!(libap_secrets_alloc_count(), before);
     unsafe { libap_secrets_free(out) };
     assert_eq!(call(handle, 5, &[]).0, ERR_FAILED);
+    libap_secrets_close(handle);
+}
+
+fn formats_oauth_authorization() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let access = "fixture/🦀".as_bytes();
+    for (kind, expected) in [("", "Bearer"), ("bEaReR", "Bearer"), ("DPoP", "DPoP")] {
+        let inputs = [descriptor(kind.as_bytes()), descriptor(access)];
+        let (status, out) = call(handle, 6, &inputs);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), format!("{expected} fixture/🦀").as_bytes());
+        unsafe { libap_secrets_free(out) };
+        let before = libap_secrets_alloc_count();
+        let (status, out) = call(handle, 6, &inputs);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(libap_secrets_alloc_count(), before);
+        unsafe { libap_secrets_free(out) };
+    }
+    for (name, value, expected) in [
+        (
+            b"FIXTURE".as_slice(),
+            b"a=b\0\xff".as_slice(),
+            b"FIXTURE=a=b\0\xff".as_slice(),
+        ),
+        (b"", b"", b"="),
+    ] {
+        let (status, out) = call(handle, 8, &[descriptor(name), descriptor(value)]);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), expected);
+        unsafe { libap_secrets_free(out) };
+    }
+    assert_eq!(call(handle, 8, &[descriptor(b"FIXTURE")]).0, ERR_FAILED);
+    let (status, out) = call(handle, 6, &[descriptor(b"Bearer"), descriptor(b"")]);
+    assert_eq!(status, ERR_OK);
+    assert_eq!(bytes(&out), b"Bearer ");
+    unsafe { libap_secrets_free(out) };
+    assert_eq!(call(handle, 6, &[descriptor(access)]).0, ERR_FAILED);
+    libap_secrets_close(handle);
+}
+
+fn encodes_authorized_static_header_json() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let inputs = [
+        descriptor(b"A-First"),
+        descriptor(b""),
+        descriptor(b"x-fixture"),
+        descriptor("a\t\r\n\x00<&>\"\\\u{2028}🦀Z".as_bytes()),
+    ];
+    let expected =
+        r#"{"A-First":"","x-fixture":"a\t\r\n\u0000\u003c\u0026\u003e\"\\\u2028🦀Z"}"#.as_bytes();
+    for warm in [false, true] {
+        let before = libap_secrets_alloc_count();
+        let (status, out) = call(handle, 9, &inputs);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), expected);
+        if warm {
+            assert_eq!(libap_secrets_alloc_count(), before);
+        }
+        unsafe { libap_secrets_free(out) };
+    }
+    let invalid = ApBuf {
+        ptr: ptr::null_mut(),
+        len: 1,
+    };
+    assert_eq!(
+        call(handle, 9, &[descriptor(b"X-Fixture"), invalid]).0,
+        ERR_FAILED
+    );
+    assert_eq!(call(handle, 9, &inputs[..3]).0, ERR_FAILED);
+    assert_eq!(
+        call(handle, 9, &[descriptor(b"X-Fixture"), descriptor(b"\xff")]).0,
+        ERR_FAILED
+    );
+    libap_secrets_close(handle);
+}
+
+fn screens_authorized_mcp_vault_values() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    for (text, expected) in [
+        ("public result", 0),
+        ("Bearer former-fixture-token", 1),
+        (r#"{"echo":"value\n🦀"}"#, 1),
+        ("value\n🦀", 0),
+    ] {
+        let inputs = [
+            descriptor(text.as_bytes()),
+            descriptor(b"former-fixture-token"),
+            descriptor(r"value\n🦀".as_bytes()),
+        ];
+        let (status, out) = call(handle, 10, &inputs);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), &[expected]);
+        unsafe { libap_secrets_free(out) };
+    }
+    assert_eq!(call(handle, 10, &[descriptor(b"")]).0, ERR_FAILED);
+    let invalid = ApBuf {
+        ptr: ptr::null_mut(),
+        len: 1,
+    };
+    assert_eq!(
+        call(handle, 10, &[descriptor(b"fixture"), invalid]).0,
+        ERR_FAILED
+    );
+    assert_eq!(
+        call(handle, 10, &[descriptor(b"\xff"), descriptor(b"fixture")]).0,
+        ERR_FAILED
+    );
+    let long_text = [b'a'; (16 << 20) / 256 + 1];
+    let mut many = vec![descriptor(&long_text)];
+    many.extend((0..256).map(|_| descriptor(b"fixture")));
+    assert_eq!(call(handle, 10, &many).0, ERR_FAILED);
+    libap_secrets_close(handle);
+}
+
+fn redacts_github_diagnostics() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    for (text, token, want) in [
+        (
+            b"Basic eC1hY2Nlc3MtdG9rZW46eHk= and xy".as_slice(),
+            b"xy".as_slice(),
+            b"Basic [redacted] and [redacted]".as_slice(),
+        ),
+        (b"\xffxxx\0", b"x", b"\xff[redacted][redacted][redacted]\0"),
+        (b"no credential", b"", b"no credential"),
+        (b"", b"a", b""),
+    ] {
+        let (status, out) = call(handle, 7, &[descriptor(text), descriptor(token)]);
+        assert_eq!(status, ERR_OK);
+        assert_eq!(bytes(&out), want);
+        unsafe { libap_secrets_free(out) };
+    }
+    let (status, malformed) = call(
+        handle,
+        7,
+        &[
+            descriptor(b"fixture"),
+            ApBuf {
+                ptr: ptr::null_mut(),
+                len: 1,
+            },
+        ],
+    );
+    assert_eq!(status, ERR_FAILED);
+    assert!(malformed.ptr.is_null());
+    assert_eq!(malformed.len, 0);
+    assert_eq!(call(handle, 7, &[descriptor(b"fixture")]).0, ERR_FAILED);
     libap_secrets_close(handle);
 }

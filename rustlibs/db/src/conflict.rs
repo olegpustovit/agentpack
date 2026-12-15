@@ -48,19 +48,55 @@ pub unsafe extern "C" fn ap_db_field_conflict(input: *const FieldConflict) -> i3
     if c.row_deleted > 1 {
         return -1;
     }
-    if c.row_deleted == 1
-        && !accepts(
-            (c.row_hlc, row_node, c.row_version),
-            (c.effective_hlc, effective_node, c.incoming_version),
-        )
-    {
-        return 0;
+    i32::from(decide_field(
+        Stamp {
+            hlc: c.current_hlc,
+            node: current_node,
+            version: c.current_version,
+        },
+        c.current_revision,
+        (c.row_deleted == 1).then_some(Stamp {
+            hlc: c.row_hlc,
+            node: row_node,
+            version: c.row_version,
+        }),
+        Stamp {
+            hlc: c.incoming_hlc,
+            node: incoming_node,
+            version: c.incoming_version,
+        },
+        c.incoming_revision,
+        (c.effective_hlc, effective_node),
+    ))
+}
+
+pub(super) struct Stamp<'a> {
+    pub hlc: i64,
+    pub node: &'a [u8],
+    pub version: i64,
+}
+
+pub(super) fn decide_field(
+    current: Stamp<'_>,
+    current_revision: i64,
+    tombstone: Option<Stamp<'_>>,
+    incoming: Stamp<'_>,
+    incoming_revision: i64,
+    effective: (i64, &[u8]),
+) -> u8 {
+    if let Some(row) = tombstone {
+        if !accepts(
+            (row.hlc, row.node, row.version),
+            (effective.0, effective.1, incoming.version),
+        ) {
+            return 0;
+        }
     }
-    if c.incoming_revision > c.current_revision
-        || c.incoming_revision == c.current_revision
+    if incoming_revision > current_revision
+        || incoming_revision == current_revision
             && accepts(
-                (c.current_hlc, current_node, c.current_version),
-                (c.incoming_hlc, incoming_node, c.incoming_version),
+                (current.hlc, current.node, current.version),
+                (incoming.hlc, incoming.node, incoming.version),
             )
     {
         2

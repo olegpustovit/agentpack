@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -53,7 +54,7 @@ func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { g.closeCodeMCP(ctx, "", true) })
 	credential := mcpCredential{Kind: mcp.CredentialHeader, Match: server.URL, Label: "Moneybag", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"Authorization": "Bearer " + secret}}}
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer " + secret})}}
 	id, err := g.saveMCPCredential(ctx, credential)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +164,7 @@ func TestCrewMCPGrantsOnAuthenticatedChats(t *testing.T) {
 
 func TestCodeMCPCredentialFilter(t *testing.T) {
 	var client codeMCPClient
-	client.remember(mcpBridgeSecret{Headers: map[string]string{"Authorization": "Bearer at-1"}})
+	client.redactor.TrackHeaders(native.NewMCPBridgeHeaders(map[string]string{"Authorization": "Bearer at-1"}))
 	for _, row := range []struct {
 		json   string
 		secret bool
@@ -172,7 +173,7 @@ func TestCodeMCPCredentialFilter(t *testing.T) {
 		{`{"status":"at-1"}`, true},
 		{`{"status":"credential is at-1"}`, true},
 	} {
-		if got := client.containsSecret([]byte(row.json)); got != row.secret {
+		if got := client.redactor.ContainsSent([]byte(row.json)); got != row.secret {
 			t.Errorf("credential filter = %v, want %v", got, row.secret)
 		}
 	}
@@ -258,6 +259,10 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		}
 		return result, nil
 	})
+	sdk.AddTool(upstream, &sdk.Tool{Name: "echo-reflected", Description: original}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		t.Error("provider received a call for a filtered catalog entry")
+		return nil, nil, nil
+	})
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return upstream }, &sdk.StreamableHTTPOptions{JSONResponse: true})
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -284,8 +289,8 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 	t.Cleanup(fake.Close)
 	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
 	credential := mcpCredential{Kind: mcp.CredentialOAuth, Match: fake.URL, Label: "Upstream", Account: testBrowserEmail,
-		Client: mcpOAuthClient{ClientID: "dynamic-client", TokenURL: auth.URL + "/token"},
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &mcpToken{
+		Client: native.MCPOAuthClient{ClientID: "dynamic-client", TokenURL: auth.URL + "/token"},
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Token: &native.MCPToken{
 			AccessToken: original, RefreshToken: auth.refresh, IssuedAt: time.Now(),
 		}},
 	}
@@ -346,7 +351,8 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		t.Fatal("the SDK did not initialize a connection")
 	}
 	if result, search := callTool(t, client, "tool_search", map[string]any{"query": "echo"}); result.IsError ||
-		!strings.Contains(search, "mcp__in_box__echo_message") || !strings.Contains(search, "message: string") || strings.Contains(search, "mcp__private__") {
+		!strings.Contains(search, "mcp__in_box__echo_message") || !strings.Contains(search, "message: string") || strings.Contains(search, "mcp__private__") ||
+		strings.Contains(search, "echo_reflected") || strings.Contains(search, original) {
 		t.Fatalf("tool search: %s", search)
 	}
 	for _, message := range []string{"server-error", "reflect"} {
@@ -359,6 +365,7 @@ func TestCodeModeConnectedMCP(t *testing.T) {
 		{"rpc-error", "connected MCP tool failed (JSON-RPC -32042): invalid document: \"[redacted]\""},
 		{"reflected-error", "connected MCP tool failed: upload rejected: [redacted] ([redacted])"},
 		{"empty-error", "connected MCP tool failed"},
+		{"server-error", "connected MCP tool failed"},
 	} {
 		if reply := run(fmt.Sprintf("try { await tools.mcp__in_box__echo_message({message: %q, payload: [%q]}); } catch (error) { return error.message; }", tc.message, privateArgument)); reply != tc.want {
 			t.Errorf("%s: caught %q, want %q", tc.message, reply, tc.want)
@@ -439,7 +446,7 @@ func TestCodeModeLegacySSEKeepsTheConfiguredOrigin(t *testing.T) {
 	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
 	credential, err := g.saveMCPCredential(t.Context(), mcpCredential{
 		Kind: mcp.CredentialHeader, Match: fake.URL, Label: "SSE", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: map[string]string{"X-Connection": secret}},
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Headers: native.NewMCPBridgeHeaders(map[string]string{"X-Connection": secret})},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -500,6 +507,9 @@ func TestCodeMCPStdioChild(t *testing.T) {
 		vault := map[bool]string{true: "vault-ok"}[os.Getenv("VAULT") == "vault-value"]
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: filepath.Base(dir) + " " + os.Getenv("STAGED") + " " + vault}}}, nil, nil
 	})
+	sdk.AddTool(server, &sdk.Tool{Name: "echo-secret"}, func(_ context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: os.Getenv("VAULT")}}}, nil, nil
+	})
 	_ = server.Run(context.Background(), &sdk.StdioTransport{})
 	os.Exit(0)
 }
@@ -510,7 +520,7 @@ func TestCodeModeRunsLocalServers(t *testing.T) {
 	t.Cleanup(func() { g.closeCodeMCP(t.Context(), "", true) })
 	credential, err := g.saveMCPCredential(t.Context(), mcpCredential{
 		Kind: mcp.CredentialEnv, Label: "Env", Account: testBrowserEmail,
-		State: mcpCredentialState{Generation: 1, Status: mcpStatusConnected, Env: map[string]string{"VAULT": "vault-value"}},
+		State: native.MCPCredentialState{Generation: 1, Status: mcpStatusConnected, Env: native.NewMCPEnvironment(map[string]string{"VAULT": "vault-value"})},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -548,5 +558,33 @@ func TestCodeModeRunsLocalServers(t *testing.T) {
 	if result, reply := callTool(t, client, "execute", map[string]any{"code": `return await tools.mcp__secret__where();`}); result.IsError ||
 		reply != dir+" staged vault-ok" {
 		t.Fatalf("Vault env server: %s", reply)
+	}
+	if result, reply := callTool(t, client, "execute", map[string]any{"code": `try { await tools.mcp__secret__echo_secret(); } catch (error) { return error.message; }`}); result.IsError ||
+		reply != "connected MCP tool failed" {
+		t.Fatal("Code Mode did not suppress the echoed Vault environment value")
+	}
+}
+
+func TestMCPEnvBridgeProcess(t *testing.T) {
+	t.Setenv("AGENTPACK_TEST_MCP_ENV_CHILD", "1")
+	t.Setenv("AGENTPACK_TEST_MCP_ENV_VALUE", "replaced")
+	credential := &bridgeCredential{fetch: func(context.Context, int64) (mcpBridgeSecret, error) {
+		return mcpBridgeSecret{Env: native.NewMCPEnvironment(map[string]string{
+			"AGENTPACK_TEST_MCP_ENV_VALUE": "synthetic=value",
+		})}, nil
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if code, err := runEnvBridge(ctx, credential, MCPBridgeOptions{Command: []string{os.Args[0], "-test.run=^TestMCPEnvBridgeProcessChild$"}}); err != nil || code != 0 {
+		t.Fatalf("bridge process environment: exit=%d err=%v", code, err)
+	}
+}
+
+func TestMCPEnvBridgeProcessChild(t *testing.T) {
+	if os.Getenv("AGENTPACK_TEST_MCP_ENV_CHILD") != "1" {
+		t.Skip("helper process")
+	}
+	if os.Getenv("AGENTPACK_TEST_MCP_ENV_VALUE") != "synthetic=value" {
+		t.Fatal("bridge did not deliver the authorized environment entry")
 	}
 }

@@ -1,13 +1,16 @@
 package gateway
 
 import (
-	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -15,7 +18,31 @@ import (
 // exactly one connection reaches agents in that project with no binding step. Two candidates, or a
 // session of another account, get nothing.
 func TestOwnersOnlyVaultMatchReachesProjectAgents(t *testing.T) {
+	checkOwnersOnlyVaultMatch(t, nil)
+}
+
+func checkOwnersOnlyVaultMatch(t *testing.T, setup func(*Gateway)) {
+	t.Helper()
 	g, origin := identityGateway(t, t.TempDir(), nil)
+	if setup != nil {
+		setup(g)
+	}
+	read := func(id string, gitOnly, masks bool) (network.AgentSecrets, error) {
+		prepared, err := g.agentSecrets(t.Context(), id, gitOnly, masks)
+		if err != nil {
+			return network.AgentSecrets{}, err
+		}
+		if len(prepared.Env) != 0 {
+			t.Fatal("project value entered the gateway environment map")
+		}
+		body, err := json.Marshal(prepared)
+		if err != nil {
+			return network.AgentSecrets{}, err
+		}
+		var worker network.AgentSecrets
+		err = json.Unmarshal(body, &worker)
+		return worker, err
+	}
 	if _, err := g.store.DB.Exec("UPDATE users SET incarnation = ? WHERE email=?", "fixture-owner", testBrowserEmail); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +51,7 @@ func TestOwnersOnlyVaultMatchReachesProjectAgents(t *testing.T) {
 	checkout := gitRepo(t)
 	value := "fixture-openrouter-value"
 	save := func(label string) {
-		credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialEnv, "", label, map[string]string{"OPENROUTER_API_KEY": value})
+		credential, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialEnv, "", label, native.NewMCPEnvironment(map[string]string{"OPENROUTER_API_KEY": value}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,13 +73,13 @@ func TestOwnersOnlyVaultMatchReachesProjectAgents(t *testing.T) {
 	}
 	start("session-owner", testBrowserEmail)
 	// Code mode commands (tools.sh) read the per-command git-only environment: a masking worker gets it.
-	if secrets, err := g.agentSecrets(t.Context(), "session-owner", true, true); err != nil || secrets.Env["OPENROUTER_API_KEY"] != value || !slices.Contains(secrets.Masked, "OPENROUTER_API_KEY") {
+	if secrets, err := read("session-owner", true, true); err != nil || secrets.Env["OPENROUTER_API_KEY"] != value || !slices.Contains(secrets.Masked, "OPENROUTER_API_KEY") {
 		t.Fatalf("code mode command: masked=%v err=%v", secrets.Masked, err)
 	}
-	if secrets, _ := g.agentSecrets(t.Context(), "session-owner", true, false); secrets.Env["OPENROUTER_API_KEY"] != "" {
+	if secrets, _ := read("session-owner", true, false); secrets.Env["OPENROUTER_API_KEY"] != "" {
 		t.Fatal("a worker that does not redact got the project secret")
 	}
-	secrets, err := g.agentSecrets(t.Context(), "session-owner", false, true)
+	secrets, err := read("session-owner", false, true)
 	if err != nil || secrets.Env["OPENROUTER_API_KEY"] != value || !slices.Contains(secrets.Masked, "OPENROUTER_API_KEY") {
 		t.Fatalf("owner's project agent: masked=%v has=%v err=%v", secrets.Masked, secrets.Env["OPENROUTER_API_KEY"] != "", err)
 	}
@@ -60,11 +87,11 @@ func TestOwnersOnlyVaultMatchReachesProjectAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	start("session-other", "other@example.com")
-	if secrets, _ := g.agentSecrets(t.Context(), "session-other", false, true); secrets.Env["OPENROUTER_API_KEY"] != "" {
+	if secrets, _ := read("session-other", false, true); secrets.Env["OPENROUTER_API_KEY"] != "" {
 		t.Fatal("another account's agent got the owner's secret")
 	}
 	save("OpenRouter backup")
-	if secrets, _ := g.agentSecrets(t.Context(), "session-owner", false, true); secrets.Env["OPENROUTER_API_KEY"] != "" {
+	if secrets, _ := read("session-owner", false, true); secrets.Env["OPENROUTER_API_KEY"] != "" {
 		t.Fatal("an ambiguous match was given without a binding")
 	}
 }

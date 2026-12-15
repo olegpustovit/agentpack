@@ -20,9 +20,9 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
-	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func mcpClient(t *testing.T, h *oauthHarness, token string) *mcp.ClientSession {
@@ -216,7 +216,7 @@ func TestRunHelperInheritsExplicitGitIdentity(t *testing.T) {
 	if err := remember(h.gateway.options.Home, session.SessionInfo{Directory: dir, Harness: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := h.gateway.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, state.GitIdentitySecret{})
+	identity, err := h.gateway.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{Name: "Work", Email: "work@example.com"}, native.GitIdentitySecret{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestChatAgentStartsStandaloneChatWithChosenOptions(t *testing.T) {
 	h.gateway.options.Start = func(_ context.Context, info session.SessionInfo, _ string) (string, error) { return info.ID, nil }
 	identity, err := h.gateway.CreateGitIdentity(t.Context(), testBrowserEmail, GitIdentityInput{
 		Label: "Work", Name: "Work User", Email: "work@example.com", Key: "none",
-	}, state.GitIdentitySecret{})
+	}, native.GitIdentitySecret{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestChatToolsRelayFollowsTheGatewayAcrossRestarts(t *testing.T) {
 	defer first.Close()
 	defer second.Close()
 	point(first)
-	tools := network.NewChatTools(home, "session-relay")
+	tools := network.NewChatTools(home, "session-relay", nil)
 	if tools.Close == nil {
 		t.Fatal("no relay")
 	}

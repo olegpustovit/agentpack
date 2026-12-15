@@ -17,6 +17,7 @@ import (
 	"time"
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -158,16 +159,16 @@ type oauthEntry struct {
 // Borrow signs OpenCode in to OpenAI and xAI with the access tokens other agents lend, with an
 // empty refresh token (OpenCode 1.19 uses it as is until it expires). A provider's own unexpired
 // sign-in or API key is kept.
-func Borrow(_ context.Context, tokens map[string]base.BorrowedToken) (bool, error) {
+func Borrow(_ context.Context, loans native.AgentCredentialLoans) (bool, error) {
 	borrowed := map[string]oauthEntry{}
 	for _, provider := range []string{"openai", "xai"} {
-		if token, ok := tokens[provider]; ok {
+		loans.Deliver(provider, func(token native.BorrowedAgentToken) {
 			entry := oauthEntry{Type: "oauth", Access: token.Access, Expires: token.Expires.UnixMilli()}
 			if provider == "openai" {
 				entry.AccountID = token.AccountID
 			}
 			borrowed[provider] = entry
-		}
+		})
 	}
 	if len(borrowed) == 0 {
 		return false, nil
