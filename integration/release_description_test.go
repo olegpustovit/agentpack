@@ -506,3 +506,65 @@ func TestReleaseRunsFullSuiteOnceAfterUIStaging(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseQualifiesUnsignedRustHost(t *testing.T) {
+	contents, err := os.ReadFile("../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		Run, Uses string
+		With      map[string]string
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			If          string
+			Needs       []string
+			Permissions map[string]string
+			Steps       []step
+			Strategy    struct {
+				Matrix struct{ Include []map[string]string }
+			}
+		}
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	inputs := workflow.Jobs["rust-host-inputs"]
+	for _, gate := range []string{"github.event_name == 'workflow_dispatch'", "inputs.mode == 'rust-host-qualification'", "github.ref_type == 'branch'", "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner", "!inputs.sign_snapshot"} {
+		if !strings.Contains(inputs.If, gate) {
+			t.Errorf("Rust host dispatch is missing gate %q", gate)
+		}
+	}
+	if !slices.ContainsFunc(inputs.Steps, func(s step) bool {
+		return strings.Contains(s.Run, "grep -Fxq 'library=db'") && strings.Contains(s.Run, "publishedAt") &&
+			strings.Contains(s.Run, "ui-release-pin scripts/release-ui-pin.json") && strings.Contains(s.Run, "verify-ui-run")
+	}) || !slices.ContainsFunc(inputs.Steps, func(s step) bool {
+		return strings.Contains(s.Run, "independent-asset") && strings.Contains(s.Run, "cat scripts/release-pm-version") &&
+			strings.Contains(s.Run, "release-native.py ui-stage") && strings.Contains(s.Run, "--external-only")
+	}) {
+		t.Fatal("Rust host inputs must verify the published DB, PM and UI pins")
+	}
+	qualify := workflow.Jobs["rust-host-qualification"]
+	var targets []string
+	for _, target := range qualify.Strategy.Matrix.Include {
+		targets = append(targets, target["goos"]+"/"+target["goarch"])
+	}
+	if !slices.Equal(qualify.Needs, []string{"rust-host-inputs"}) ||
+		!slices.Equal(targets, []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}) ||
+		!slices.ContainsFunc(qualify.Steps, func(s step) bool {
+			return strings.Contains(s.Run, "python3 -u scripts/qualify-rust-host.py") &&
+				strings.Contains(s.Run, "$DB_TAG == lib/db/v0.1.1") && strings.Contains(s.Run, "args+=(--require-bootstrap)")
+		}) {
+		t.Fatal("Rust host qualification must use the verified inputs on all five targets")
+	}
+	for _, name := range []string{"rust-host-inputs", "rust-host-qualification"} {
+		job := workflow.Jobs[name]
+		if job.Permissions["contents"] != "read" || slices.ContainsFunc(job.Steps, func(s step) bool {
+			return strings.HasPrefix(s.Uses, "actions/setup-go@") || strings.Contains(s.Run, "gh release create") ||
+				strings.Contains(s.Run, "codesign") || strings.Contains(s.Run, "notarytool")
+		}) {
+			t.Errorf("%s must qualify with read-only access and no Go, signing or publishing steps", name)
+		}
+	}
+}

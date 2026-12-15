@@ -8,9 +8,9 @@ on:
         description: Release work to run
         required: true
         type: choice
-        options: [ui-only, host-snapshot, native-qualification]
+        options: [ui-only, host-snapshot, native-qualification, rust-host-qualification]
       native_tag:
-        description: Candidate tag for native-qualification, or published DB, Secrets, or harness tag for host-snapshot installed-pin qualification
+        description: Candidate tag for native-qualification, published independent tag for host-snapshot, or published DB tag for rust-host-qualification
         type: string
       ui_run_id:
         description: Successful UI-only run ID for a host snapshot
@@ -55,6 +55,137 @@ env:
   NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' && inputs.native_tag) || '' }}
 
 jobs:
+  rust-host-inputs:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'rust-host-qualification' &&
+      github.ref_type == 'branch' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner && !inputs.sign_snapshot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Select the pinned UI run and published DB tag
+        id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DB_TAG: ${{ inputs.native_tag }}
+        shell: bash
+        run: |
+          test -n "$DB_TAG"
+          selection=$(python3 scripts/release-native.py select "$DB_TAG")
+          grep -Fxq 'library=db' <<< "$selection"
+          gh release view "$DB_TAG" --json isDraft,publishedAt --jq 'select(.isDraft == false and .publishedAt != null) | .isDraft' | grep -Fx false
+          pin=$(python3 scripts/release-native.py ui-release-pin scripts/release-ui-pin.json)
+          read -r run_id ui_sha maps_sha <<< "$pin"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | python3 scripts/release-native.py verify-ui-run "$GITHUB_REPOSITORY"
+          printf 'run_id=%s\nui_sha=%s\nmaps_sha=%s\n' "$run_id" "$ui_sha" "$maps_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-ui
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.pins.outputs.run_id }}
+          path: .release-assets/ui-input
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-ui-maps
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.pins.outputs.run_id }}
+          path: .release-assets/ui-maps
+      - name: Stage and verify the Rust host inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DB_TAG: ${{ inputs.native_tag }}
+          UI_RUN_ID: ${{ steps.pins.outputs.run_id }}
+          UI_SHA: ${{ steps.pins.outputs.ui_sha }}
+          MAPS_SHA: ${{ steps.pins.outputs.maps_sha }}
+        shell: bash
+        run: |
+          root=.release-assets/rust-host-inputs
+          pm_tag="lib/pm/v$(cat scripts/release-pm-version)"
+          gh release view "$pm_tag" --json isDraft,publishedAt --jq 'select(.isDraft == false and .publishedAt != null) | .isDraft' | grep -Fx false
+          gh release download "$pm_tag" --pattern 'libap_pm-*' --pattern release-manifest.json --dir .release-assets/pm-input
+          gh release download "$DB_TAG" --pattern 'libap_db-*' --pattern release-manifest.json --dir "$root/db"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            python3 scripts/release-native.py independent-asset "$root/db" "$target" "$DB_TAG"
+          done
+          python3 scripts/release-native.py stage .release-assets/pm-input "$root/payload"
+          python3 scripts/release-native.py ui-stage .release-assets/ui-input .release-assets/ui-maps "$UI_SHA" "$MAPS_SHA" --external-only
+          python3 scripts/release-native.py ui-copy .release-assets/ui-input "$UI_SHA" "$root/payload"
+          printf 'revision=%s\npm_tag=%s\ndb_tag=%s\nui_run_id=%s\nui_sha256=%s\nmaps_sha256=%s\n' "$GITHUB_SHA" "$pm_tag" "$DB_TAG" "$UI_RUN_ID" "$UI_SHA" "$MAPS_SHA" > "$root/inputs.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-host-inputs
+          path: .release-assets/rust-host-inputs/
+          if-no-files-found: error
+
+  rust-host-qualification:
+    needs: [rust-host-inputs]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm }
+          - { goos: darwin, goarch: amd64, runner: macos-26-intel }
+          - { goos: darwin, goarch: arm64, runner: macos-26 }
+          - { goos: windows, goarch: amd64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-host-inputs
+          path: .release-assets/rust-host-inputs
+      - name: Install Linux cross-linker
+        if: matrix.goos == 'linux'
+        run: |
+          python3 -m pip install ziglang==0.15.2
+          mkdir -p .release-assets/tools
+          ln -s "$(python3 -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')" .release-assets/tools/zig
+          echo "$PWD/.release-assets/tools" >> "$GITHUB_PATH"
+          cd rustlibs
+          cargo install --locked --version 0.24.1 cargo-zigbuild
+      - name: Qualify the unsigned Rust archive
+        env:
+          DB_TAG: ${{ inputs.native_tag }}
+        run: |
+          root=.release-assets/rust-host-inputs
+          output=.release-assets/rust-host-output
+          mkdir -p "$output"
+          cp "$root/inputs.txt" "$output/"
+          grep -Fxq "revision=$GITHUB_SHA" "$output/inputs.txt"
+          grep -Fxq "db_tag=$DB_TAG" "$output/inputs.txt"
+          args=("$root/payload" "$root/db" "$output")
+          if [[ $DB_TAG == lib/db/v0.1.1 ]]; then
+            args+=(--require-bootstrap)
+          fi
+          python3 -u scripts/qualify-rust-host.py "${args[@]}" 2>&1 | tee "$output/qualification.log"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('.release-assets/rust-host-output/qualification.log') != '' }}
+        with:
+          name: rust-host-unsigned-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .release-assets/rust-host-output/
+          if-no-files-found: error
+
   ui-only:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'ui-only'
     runs-on: ubuntu-24.04
