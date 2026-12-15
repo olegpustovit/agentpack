@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -44,7 +46,8 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		}
 		return prompt, steer, ok
 	}
-	if record, err := g.workerRecord(ctx, id); err == nil {
+	record, workerErr := g.workerRecord(ctx, id)
+	if workerErr == nil {
 		if session.AuthorizeWrite(w, r, record.Session) {
 			if _, _, ok := readPrompt(record.Session); ok {
 				network.ProxyWorkerConversation(w, r, record, suffix)
@@ -60,6 +63,10 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	if !session.AuthorizeWrite(w, r, info) {
 		return
 	}
+	if !errors.Is(workerErr, fs.ErrNotExist) {
+		promptQueueError(w, r, "could not read the chat's worker record", workerErr)
+		return
+	}
 	if info.EndedAt.IsZero() && info.ConversationState != "starting" {
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return
@@ -71,15 +78,16 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 	prompt.From = network.PromptFromContext(ctx)
 	directory := filepath.Join(g.options.Home, "network", "sessions", id)
 	if err := paths.EnsurePrivateDirectory(directory); err != nil {
-		promptQueueError(w, r, err)
+		promptQueueError(w, r, "could not access chat storage", err)
 		return
 	}
 	lock, err := network.LockPromptHandoff(ctx, directory)
 	if err != nil {
-		promptQueueError(w, r, err)
+		promptQueueError(w, r, "could not lock the prompt queue", err)
 		return
 	}
-	if record, err := g.workerRecord(ctx, id); err == nil {
+	record, workerErr = g.workerRecord(ctx, id)
+	if workerErr == nil {
 		_ = lock.Close()
 		if session.AuthorizeWrite(w, r, record.Session) {
 			network.ProxyWorkerConversation(w, r, record, suffix)
@@ -87,13 +95,17 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lock.Close()
+	if !errors.Is(workerErr, fs.ErrNotExist) {
+		promptQueueError(w, r, "could not read the chat's worker record", workerErr)
+		return
+	}
 	if prompt.QueueID == "" {
 		prompt.QueueID = rand.Text()
 	}
 	store := g.store
 	seen, err := network.StoredPromptID(ctx, store, id, prompt.QueueID)
 	if err != nil {
-		promptQueueError(w, r, err)
+		promptQueueError(w, r, "could not check whether the prompt was queued", err)
 		return
 	}
 	if seen {
@@ -108,7 +120,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		case err != nil:
-			promptQueueError(w, r, err)
+			promptQueueError(w, r, "could not resume the chat to queue the prompt", err)
 			return
 		}
 	}
@@ -121,7 +133,7 @@ func (g *Gateway) ServePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		promptQueueError(w, r, err)
+		promptQueueError(w, r, "could not save the prompt to the queue", err)
 		return
 	}
 
@@ -175,9 +187,9 @@ func (g *Gateway) RemoveStartingPrompt(ctx context.Context, id, queueID string) 
 	return err == nil, err
 }
 
-func promptQueueError(w http.ResponseWriter, r *http.Request, err error) {
+func promptQueueError(w http.ResponseWriter, r *http.Request, message string, err error) {
 	if event := obs.From(r.Context()); event != nil {
-		event.Fail(err)
+		event.Fail(fmt.Errorf("%s: %w", message, err))
 	}
-	http.Error(w, "could not queue prompt", http.StatusServiceUnavailable)
+	http.Error(w, message, http.StatusServiceUnavailable)
 }

@@ -399,6 +399,8 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 	}
 	if _, err := os.Stat(info.Directory); err == nil {
 		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat chat workspace: %w", err)
 	}
 	folder, ok := g.workspaceFor(ctx, info.Directory)
 	if !ok {
@@ -436,6 +438,10 @@ func (g *Gateway) restoreSessionWorktree(ctx context.Context, info session.Sessi
 	// park ref: deleting it would drop the only copy of uncommitted files without applying them.
 	if _, err := os.Stat(root); err == nil {
 		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		err = fmt.Errorf("stat parked worktree: %w", err)
+		event.Fail(err)
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
 		event.Fail(err)
