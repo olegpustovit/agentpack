@@ -666,7 +666,7 @@ func (g *Gateway) addProjectSecrets(ctx context.Context, info session.SessionInf
 	if err != nil {
 		return
 	}
-	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
+	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation, "")
 	if err != nil {
 		_, event := obs.Start(ctx, "gateway", "project_agent_env")
 		event.Set("session_id", info.ID)

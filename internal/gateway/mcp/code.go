@@ -69,7 +69,7 @@ const codeInstructions = "execute is how you act: it runs JavaScript in which ev
 	"chain the next step on their results (for example edit, then run the tests), and return only the lines you need. " +
 	"To delegate, give each helper a short task name and a full prompt. Start them with Promise.all(jobs.map(({name, prompt}) => tools.run_helper({name, prompt}))) and get their replies with await answers(started). " +
 	"To point the person at an existing chat, find it with list_sessions, which lists only chats they may open, and write [its name](/sessions/<node_id>/<id>) on a line of its own in your reply: the app shows that chat's card and opens it on its machine. " +
-	"A reference only links; read a chat with read_conversation, and message it with send_message only when asked."
+	"A reference only links; read a chat with read_conversation, and message it with send_message only when asked. " + appInstructions
 
 func newCodeEngine(m *Server) *codeEngine {
 	return &codeEngine{m: m, cells: map[string]*codeCell{}, store: map[string]*codeStore{}}

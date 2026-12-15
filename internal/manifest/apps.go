@@ -14,13 +14,14 @@ import (
 )
 
 type AppSpec struct {
-	Run       string            `json:"run" toml:"run"`
-	Prepare   []string          `json:"prepare,omitempty" toml:"prepare,omitempty"`
-	Cwd       string            `json:"cwd,omitempty" toml:"cwd,omitempty"`
-	URLPath   string            `json:"url_path,omitempty" toml:"url_path,omitempty"`
-	ReadyPath string            `json:"ready_path,omitempty" toml:"ready_path,omitempty"`
-	Port      uint16            `json:"port,omitempty" toml:"port,omitempty"`
-	Env       map[string]string `json:"env,omitempty" toml:"env,omitempty"`
+	GitIdentity string            `json:"git_identity,omitempty" toml:"git_identity,omitempty"`
+	Run         string            `json:"run" toml:"run"`
+	Prepare     []string          `json:"prepare,omitempty" toml:"prepare,omitempty"`
+	Cwd         string            `json:"cwd,omitempty" toml:"cwd,omitempty"`
+	URLPath     string            `json:"url_path,omitempty" toml:"url_path,omitempty"`
+	ReadyPath   string            `json:"ready_path,omitempty" toml:"ready_path,omitempty"`
+	Port        uint16            `json:"port,omitempty" toml:"port,omitempty"`
+	Env         map[string]string `json:"env,omitempty" toml:"env,omitempty"`
 }
 
 type AppEnv struct {
@@ -61,6 +62,9 @@ func (c AppConfig) Validate() error {
 	for name, app := range c.Apps {
 		if !ValidAppName(name) || !validAppCommand(app.Run) || len(app.Prepare) > 16 || len(app.Env) > 64 || app.Port > 65526 {
 			return errors.New("invalid app definition")
+		}
+		if len(app.GitIdentity) > 128 || strings.ContainsAny(app.GitIdentity, "\r\n\x00") {
+			return errors.New("invalid app Git identity ID")
 		}
 		for _, command := range app.Prepare {
 			if !validAppCommand(command) {

@@ -3,12 +3,14 @@ package network
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,13 +215,18 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 	if err := ready(a.RunID); err != nil {
 		return 1, err
 	}
-	secrets, err := appEnvironment(started, home, record, a.Secrets)
+	secrets, err := appEnvironment(started, home, record, a.Secrets, a.Spec.GitIdentity)
 	if err != nil {
 		phase, code = appOutcome(lifetime, "secret_unavailable")
 		logs.append("App Vault environment unavailable\n")
 		return 0, nil
 	}
 	env := appProcessEnvironment(a, port, secrets)
+	if a.Spec.GitIdentity != "" {
+		gitEnv, basicAuth := appGitEnvironment(secrets["GH_TOKEN"])
+		env = append(env, gitEnv...)
+		secrets["git authorization"] = basicAuth
+	}
 	if !a.SkipPrepare {
 		for i, step := range a.Spec.Prepare {
 			logs.append(fmt.Sprintf("Preparing (%d/%d)\n", i+1, len(a.Spec.Prepare)))
@@ -318,7 +325,7 @@ func appPort(ctx context.Context, store *state.Store, run string, fixed int, wor
 	return 0, nil, errors.New("app port block unavailable")
 }
 
-func appEnvironment(ctx context.Context, home string, record WorkerRecord, expected map[string]bool) (map[string]string, error) {
+func appEnvironment(ctx context.Context, home string, record WorkerRecord, expected map[string]bool, gitIdentity string) (map[string]string, error) {
 	if len(expected) == 0 {
 		return nil, nil
 	}
@@ -327,6 +334,9 @@ func appEnvironment(ctx context.Context, home string, record WorkerRecord, expec
 		return nil, err
 	}
 	path := strings.Replace(AppEnvironmentPath, "{run}", record.ID, 1)
+	if gitIdentity != "" {
+		path += "?" + (url.Values{"git_identity": {gitIdentity}}).Encode()
+	}
 	res, err := LocalRequest(ctx, WorkerRecord{Address: node.Address, Secret: node.Secret}, http.MethodGet, path, record.Secret, 5*time.Second)
 	if err != nil {
 		return nil, err
@@ -371,6 +381,23 @@ func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []s
 		}
 	}
 	return append(env, "PORT="+strconv.Itoa(port), "AGENTPACK_WORKTREE="+a.Worktree)
+}
+
+func appGitEnvironment(token string) ([]string, string) {
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	config := [...][2]string{
+		{"credential.https://github.com/.helper", ""},
+		{"http.https://github.com/.extraHeader", ""},
+		{"http.https://github.com/.extraHeader", "Authorization: Basic " + basic},
+		{"url.https://github.com/.insteadOf", "git@github.com:"},
+		{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
+		{"url.https://github.com/.insteadOf", "git://github.com/"},
+	}
+	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(config))}
+	for i, entry := range config {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, entry[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, entry[1]))
+	}
+	return env, basic
 }
 
 func runAppCommand(started, lifetime context.Context, childFile string, a AppLaunch, script string, env []string, secrets map[string]string, logs *appLog, probe func(context.Context) bool) (string, *int) {

@@ -88,6 +88,11 @@
                   "maximum": 65535,
                   "description": "Only if the app cannot read PORT and always listens on one fixed port. Applies to the main checkout only; worktrees always get an allocated port block."
                 },
+                "git_identity": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "description": "ID of a connected GitHub identity from list_secrets. Supplies GH_TOKEN, GITHUB_TOKEN, NODE_AUTH_TOKEN and GitHub Git authentication to prepare and run."
+                },
                 "env": {
                   "type": "object",
                   "maxProperties": 64,
@@ -187,7 +192,7 @@
   },
   {
     "name": "start_app",
-    "description": "Start a saved app in this checkout (default: the chat's directory) and wait for its URL, or a failure with the log tail and the ports the process listens on. Starting a running app returns its URL. Start runs prepare first; set restart to replace the process without rerunning prepare. Other checkouts' copies are not touched. AGENTPACK_WORKTREE (worktree name, empty on main) is set for opt-in isolation, e.g. DB_NAME=app_${AGENTPACK_WORKTREE:-main}; databases are shared by default.",
+    "description": "Start a saved app in this checkout (default: the chat's directory) and wait for its URL and resolved checkout directory, or a failure with the log tail and the ports the process listens on. Starting a running app returns its URL. Start runs prepare first; set restart to replace the process without rerunning prepare. Other checkouts' copies are not touched. AGENTPACK_WORKTREE (worktree name, empty on main) is set for opt-in isolation, e.g. DB_NAME=app_${AGENTPACK_WORKTREE:-main}; databases are shared by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
