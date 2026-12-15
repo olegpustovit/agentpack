@@ -332,6 +332,32 @@ while calling ApplyLog and Apply. It covers empty pages that skip or enter
 the writer, deferred replay, and untracked apply. Injected position and HLC
 failures verify rollback, and retry verifies the exact relay bytes.
 
+## Phase 2 native replication default admission (2026-12-15)
+
+Default admission requires the native connector and every capability used by
+the typed replication path. It checks typed reads, reservation, capture
+installation, replay completion, typed event and field writes, deferred replay
+and persistence, page and batch transaction control and finalization, tombstone
+collection, typed archive journal and reads, field/session/Crew arbitration,
+legacy incarnation lookup, and the empty-page probe. Fresh bootstrap and
+migration script dispatch have separate gates. The change leaves the schema,
+mesh wire, pinned-library discovery, and the capture trigger SQL as before.
+
+AGENTPACK_IMPL_DB=go selects the whole Go backend. The apply and capture
+overrides accept go to retain the Go path on a native connector. Their explicit
+rust mode still allows older libraries to use the operations they support.
+With neither override, incomplete native libraries retain the prior Go apply
+and capture behavior on their existing connector.
+
+The strict lane verifies the capability set and default operation dispatch.
+The installed-pin test uses no DB environment override. A mixed gateway test
+injects a failed origin-position write in both directions, checks rollback,
+and compares the relayed bytes after retry. Before integrating this default
+switch, qualify the exact packaged host and DB pin on each supported target,
+exercise the default and rollback paths against an older installed pin, and
+review repeated empty, field-heavy and historical-page timings against the
+previous default.
+
 ## Phase 2 replicated field mutation (2026-12-14)
 
 DB ABI 1.1, capability bit 11, adds op 38. It runs the accepted row upsert

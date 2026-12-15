@@ -49,17 +49,17 @@ set -- ./internal/state ./internal/session ./internal/obs ./internal/gateway ./i
 # macOS sh can retain assignments made before a shell function call.
 (
     AGENTPACK_REQUIRE_DB_TOMBSTONE_COLLECTION=1 AGENTPACK_REQUIRE_DB_TYPED_ARCHIVE_JOURNAL=1 AGENTPACK_REQUIRE_DB_TYPED_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_STORED_FIELD_CONFLICT=1 AGENTPACK_REQUIRE_DB_STORED_SESSION_OWNER=1 AGENTPACK_REQUIRE_DB_CREW_THREAD_OWNER=1 AGENTPACK_REQUIRE_DB_LEGACY_INCARNATION=1 AGENTPACK_REQUIRE_DB_ARCHIVE_READS=1 AGENTPACK_REQUIRE_DB_CREW_MEMORY_DECISION=1 AGENTPACK_REQUIRE_DB_BATCH_TX=1 AGENTPACK_REQUIRE_DB_TYPED_APPLY_PATH=1 \
-    AGENTPACK_LIB_DB="$db_library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_BOOTSTRAP=1 AGENTPACK_REQUIRE_DB_TYPED_EVENT=1 AGENTPACK_REQUIRE_DB_DEFERRED_REPLAY=1 AGENTPACK_REQUIRE_DB_BATCH_PERSIST=1 AGENTPACK_REQUIRE_DB_PAGE_FINISH=1 AGENTPACK_REQUIRE_DB_PAGE_TX=1 CGO_ENABLED=0 \
+    AGENTPACK_LIB_DB="$db_library" AGENTPACK_IMPL_DB= AGENTPACK_IMPL_DB_APPLY= AGENTPACK_IMPL_DB_CAPTURE= AGENTPACK_REQUIRE_DB_FIELD_WRITE=1 AGENTPACK_REQUIRE_DB_BOOTSTRAP=1 AGENTPACK_REQUIRE_DB_TYPED_EVENT=1 AGENTPACK_REQUIRE_DB_DEFERRED_REPLAY=1 AGENTPACK_REQUIRE_DB_BATCH_PERSIST=1 AGENTPACK_REQUIRE_DB_PAGE_FINISH=1 AGENTPACK_REQUIRE_DB_PAGE_TX=1 CGO_ENABLED=0 \
         test_backend native "$@"
 )
-AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go CGO_ENABLED=0 \
+AGENTPACK_LIB_DB= AGENTPACK_IMPL_DB=go AGENTPACK_IMPL_DB_APPLY= AGENTPACK_IMPL_DB_CAPTURE= CGO_ENABLED=0 \
     test_backend go "$@"
 
 if [ -n "$reports" ]; then
     for test in TestStatePoolsUseSelectedBackend TestStateRollbackReopensNativeDatabase TestNativeReplicationReadsMatchGo TestNativeApplyPersistenceMatchesGo \
         TestNativeBootstrapMatchesGo TestNativeCaptureInstallationMatchesGo TestNativeFieldConflictMatchesGo TestNativeStoredFieldConflictMatchesGo TestNativeSessionOwnerMatchesGo TestNativeStoredSessionOwnerMatchesGo TestNativeCrewThreadOwnerMatchesGo TestNativeLegacyIncarnationMatchesGo TestNativeCrewMemoryDecisionMatchesGo \
         TestNativeTypedEventReplayWireMatchesGo TestConversationEventApplyArbitrationAndRollback TestCompleteReplayVisibilityRollback \
-        TestApplyPageRollsBackBeforeCursorAndSignal TestFinishApplyPageCursorModes TestApplyPageTransactionRequiresFinalization TestNativeApplyBatchTransaction TestNativeApplyPathUsesTypedDatabaseOperations TestStateCanceledBusyWriterReleasesConnection \
+        TestApplyPageRollsBackBeforeCursorAndSignal TestFinishApplyPageCursorModes TestApplyPageTransactionRequiresFinalization TestNativeApplyBatchTransaction TestNativeApplyPathUsesTypedDatabaseOperations TestDefaultNativeAndGoMeshRollbackParity/native-to-go TestDefaultNativeAndGoMeshRollbackParity/go-to-native TestStateCanceledBusyWriterReleasesConnection \
         TestTombstoneCollectionRollsBack TestStandaloneArchivePruneCollectsTombstones \
         TestNativeArchiveReadsAndPruneRollback TestArchiveJournalAcknowledgementAndRollback TestArchiveJournalReplayWireAndRollback TestTypedReplicatedFieldSchema \
         TestDeferredReplayReconciliationRollsBack/native TestDeferredReplayReconciliationRollsBack/go \
