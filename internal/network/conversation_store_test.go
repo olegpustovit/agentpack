@@ -509,9 +509,10 @@ func TestConversationPersistTimeoutCoversBusyWait(t *testing.T) {
 		defer log.Close()
 		tx := hold()
 		defer tx.Rollback()
-		log.Append("prompt", 1, json.RawMessage(`{}`))
+		// Republish forces a single sink write. An append can let the background
+		// flusher take the first deadline and leave Flush observing a retry.
 		done := make(chan error, 1)
-		go func() { done <- log.Flush() }()
+		go func() { done <- log.Republish() }()
 		// Wait until the flusher has a connection and its deadline is running.
 		tick := time.NewTicker(time.Millisecond)
 		defer tick.Stop()
@@ -541,8 +542,10 @@ func TestConversationPersistTimeoutCoversBusyWait(t *testing.T) {
 	if err := flushUnderLock("session-busy-ok", 300*time.Millisecond, 50*time.Millisecond); err != nil {
 		t.Fatalf("deadline past the busy wait must commit: %v", err)
 	}
-	var count int
-	if err := store.Reader.QueryRow("SELECT count(*) FROM conversation_events WHERE session_id='session-busy-ok'").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("persisted events=%d err=%v", count, err)
+	for id, want := range map[string]int{"session-busy-short": 0, "session-busy-ok": 1} {
+		var count int
+		if err := store.Reader.QueryRow("SELECT count(*) FROM conversation_checkpoints WHERE session_id=?", id).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s persisted checkpoints=%d want=%d err=%v", id, count, want, err)
+		}
 	}
 }
