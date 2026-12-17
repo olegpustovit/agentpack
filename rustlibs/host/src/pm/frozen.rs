@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+pub(crate) use unix::launch::Prepared;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
 #[cfg(target_os = "linux")]
@@ -13,7 +15,7 @@ pub(crate) enum Output<'a> {
     #[cfg(unix)]
     ClaudeLaunch(&'a Path, &'a [u8]),
     #[cfg(unix)]
-    LaunchOverlay(&'a Path),
+    LaunchOverlay(&'a Path, &'static str),
     CheckGeneration,
 }
 
@@ -82,29 +84,86 @@ pub(crate) fn stage_record(
 #[cfg(unix)]
 pub(crate) fn prepare_claude(
     project: &Path,
+    strict_external: bool,
     companions: &[u8],
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare(project, companions).map_err(launch_error)
+    unix::launch::prepare(project, strict_external, companions).map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_omp(
     project: &Path,
+    strict_external: bool,
     inherited: &[std::path::PathBuf],
     render: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_omp(project, inherited, render).map_err(launch_error)
+    unix::launch::prepare_omp(project, strict_external, inherited, render).map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_agy<T>(
     project: &Path,
+    strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
     render: impl FnOnce(&Path, &Path) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_agy(project, inherited, verify, render, finish).map_err(launch_error)
+    unix::launch::prepare_agy(project, strict_external, inherited, verify, render, finish)
+        .map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_codex<T>(
+    project: &Path,
+    strict_external: bool,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(
+        &Path,
+        &Path,
+        &mut crate::libraries::Handle,
+    ) -> Result<(std::path::PathBuf, T), String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare_codex(project, strict_external, inherited, verify, render, finish)
+        .map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_grok<T>(
+    project: &Path,
+    strict_external: bool,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, String> {
+    unix::launch::prepare_grok(project, strict_external, inherited, verify, render, finish)
+        .map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_cursor<T>(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare_cursor(project, inherited, verify, render, finish).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_opencode(
+    project: &Path,
+    strict_external: bool,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path) -> bool,
+    render: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Prepared, String> {
+    unix::launch::prepare_opencode(project, strict_external, inherited, verify, render)
+        .map_err(launch_error)
 }
 
 #[cfg(unix)]

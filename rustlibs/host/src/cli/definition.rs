@@ -1,4 +1,4 @@
-mod document;
+pub(crate) mod document;
 mod environment;
 mod extra;
 mod github;
@@ -110,6 +110,46 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
         }
         _ => mode::run(inv, &args, &roots, &home, manifest, project, lock.as_ref()),
     }
+}
+
+// The frozen launcher holds the same project mutation lock as this CLI.
+#[cfg(unix)]
+pub(crate) fn resolve_launch_dependencies(
+    pm: &mut Handle,
+    home: &Path,
+    project: &Path,
+    manifest: &[u8],
+) -> Result<(), String> {
+    let text = std::str::from_utf8(manifest).map_err(|_| "agentpack.toml must be UTF-8")?;
+    let definition = decode_manifest(pm, text, base(project))?;
+    let mut previous = lock::load(pm, project)
+        .map_err(|error| error.message)?
+        .unwrap_or_else(|| {
+            lock::empty(
+                definition["name"].as_str().unwrap_or(base(project)),
+                definition["version"].as_str().unwrap_or("0.0.1"),
+            )
+        });
+    ensure_home(home)?;
+    let next = package::resolve(
+        pm,
+        home,
+        project,
+        &definition,
+        &previous,
+        false,
+        false,
+        &[],
+        &mut github::Client::new(home),
+    )?;
+    if read(&project.join(MANIFEST))?.as_deref() != Some(text) {
+        return Err("project definition changed during launch resolution".into());
+    }
+    if next != previous.packages {
+        previous.packages = next;
+        previous.save(project)?;
+    }
+    Ok(())
 }
 
 pub(super) fn no_args(args: &[&str], code: u8) -> Result<(), Failure> {

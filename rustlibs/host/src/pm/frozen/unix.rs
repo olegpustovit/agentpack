@@ -92,6 +92,7 @@ struct Manifest {
     dependencies: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
     #[serde(default)]
     mcp: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
 
@@ -112,29 +113,7 @@ struct Input<'a> {
     restore: bool,
 }
 
-pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_json::Value, Error> {
-    use super::Output;
-    let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
-    let destination = match output {
-        Output::Overlay(path) | Output::ClaudeBundle(path) | Output::ClaudeLaunch(path, _) | Output::LaunchOverlay(path) => {
-            Some(path)
-        }
-        Output::CheckGeneration => None,
-    };
-    let builder = if matches!(output, Output::CheckGeneration) {
-        Some(generation::Builder::open(&project)?)
-    } else {
-        None
-    };
-    let lock_path = project.join("pack.lock");
-    let manifest_path = project.join("agentpack.toml");
-    let launching = matches!(output, Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_));
-    let raw_lock = if launching {
-        document(&lock_path)?
-    } else {
-        Some(required_document(&lock_path)?)
-    };
-    let raw_manifest = document(&manifest_path)?;
+fn staging_pm() -> Result<Handle, Error> {
     let library = libraries::load_pinned("pm")?;
     for (op, purpose) in [
         (OP_PM_DIGEST, "tree digest"),
@@ -150,22 +129,64 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
             return Err(unsupported(format!("pinned PM lacks {purpose} (op {op})")));
         }
     }
-    let mut pm = library.allocate()?;
-    let lock = read_lock(&mut pm, raw_lock.as_deref())?;
-    check_pins(&mut pm, &lock.packages)?;
+    Ok(library.allocate()?)
+}
+
+pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_json::Value, Error> {
+    sync_with_pm(project, output, &mut staging_pm()?)
+}
+
+fn sync_with_pm(
+    project: &Path,
+    output: super::Output<'_>,
+    pm: &mut Handle,
+) -> Result<serde_json::Value, Error> {
+    use super::Output;
+    let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
+    let destination = match output {
+        Output::Overlay(path)
+        | Output::ClaudeBundle(path)
+        | Output::ClaudeLaunch(path, _)
+        | Output::LaunchOverlay(path, _) => Some(path),
+        Output::CheckGeneration => None,
+    };
+    let builder = if matches!(output, Output::CheckGeneration) {
+        Some(generation::Builder::open(&project)?)
+    } else {
+        None
+    };
+    let lock_path = project.join("pack.lock");
+    let manifest_path = project.join("agentpack.toml");
+    let launching = matches!(
+        output,
+        Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_, _)
+    );
+    let raw_lock = if launching {
+        document(&lock_path)?
+    } else {
+        Some(required_document(&lock_path)?)
+    };
+    let raw_manifest = document(&manifest_path)?;
+    let lock = read_lock(pm, raw_lock.as_deref())?;
+    check_pins(pm, &lock.packages)?;
     let manifest = raw_manifest
         .as_deref()
-        .map(|bytes| decode_manifest(&mut pm, bytes, &project))
+        .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
-    if launching {
-        require_frozen_launch(manifest.as_ref())?;
-    }
     let mode_all = staging_profile(&project, manifest.as_ref(), &lock)?;
-    let selections = overlay(&mut pm, &lock)?;
+    let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
+    if matches!(output, Output::LaunchOverlay(_, _))
+        && !cursor
+        && mode_all
+        && lock.packages.iter().any(|entry| entry.kind == "plugin")
+    {
+        return Err(unsupported("target-specific frozen plugin projection"));
+    }
+    let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
-    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &selections, mode_all)?;
+    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, mode_all)?;
     let parent = match (destination, &builder) {
         (Some(path), _) => path
             .parent()
@@ -224,16 +245,16 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
                 .map_err(|error| io_error(scratch.path(), error))?;
             copy_input(&entry, snapshot.path())?;
             if entry.restore {
-                prepare_local(&mut pm, snapshot.path(), entry.package)?;
+                prepare_local(pm, snapshot.path(), entry.package)?;
                 restored += 1;
             } else {
                 // Verify the exact private bytes the projection will consume.
-                verify(&mut pm, snapshot.path(), &entry.package.content_hash)?;
+                verify(pm, snapshot.path(), &entry.package.content_hash)?;
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
                     staged +=
-                        plugin::stage(&mut pm, snapshot.path(), &stage, &entry.package.module)?;
+                        plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, cursor)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -244,8 +265,8 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
-        let stage_digest = digest(&mut pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_)) {
+        let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _)) {
             None
         } else {
             let companions = match output {
@@ -253,7 +274,7 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
                 _ => None,
             };
             claude::write_companions(&stage, companions)?;
-            Some(digest(&mut pm, stage.as_os_str().as_encoded_bytes())?)
+            Some(digest(pm, stage.as_os_str().as_encoded_bytes())?)
         };
         renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
             .map_err(|error| io_error(&destination, error.into()))?;
@@ -299,13 +320,6 @@ fn read_lock(pm: &mut Handle, input: Option<&[u8]>) -> Result<Lock, Error> {
         Some(input) => decode(pm, OP_PM_DECODE_PROJECT_LOCK, &[input], "pack.lock"),
         None => Ok(Lock::default()),
     }
-}
-
-fn require_frozen_launch(manifest: Option<&Manifest>) -> Result<(), Error> {
-    if manifest.is_some_and(|manifest| !manifest.dependencies.is_empty()) {
-        return Err(unsupported("manifest dependencies require resolution"));
-    }
-    Ok(())
 }
 
 fn required_document(path: &Path) -> Result<Vec<u8>, Error> {

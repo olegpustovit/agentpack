@@ -1,3 +1,5 @@
+mod staging;
+
 use std::ffi::c_void;
 
 use ap_abi::output::{publish, reclaim, Output};
@@ -12,6 +14,7 @@ const OP_LOGIN: u32 = 7;
 const OP_RUN_ERROR: u32 = 8;
 const OP_REFUSE: u32 = 9;
 const OP_STAGE_BUNDLE: u32 = 10;
+const OP_STAGE_POLICY: u32 = 11;
 const STAGE_BUNDLE: &[u8] = concat!(
     r#"{
   "metadata": {
@@ -70,8 +73,8 @@ pub unsafe extern "C" fn libap_harness_cursor_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 3;
-    info.caps = 0b1_1111;
+    info.abi_minor = 4;
+    info.caps = 0b11_1111;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -235,7 +238,10 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
                 b"0"
             }
         }
-        (OP_STAGE_BUNDLE, [name]) if unsafe { input_bytes(name) } == b"agentpack-bundle" => STAGE_BUNDLE,
+        (OP_STAGE_BUNDLE, [name]) if unsafe { input_bytes(name) } == b"agentpack-bundle" => {
+            STAGE_BUNDLE
+        }
+        (OP_STAGE_POLICY, []) => staging::POLICY,
         (OP_REFUSE, [kind]) => {
             if matches!(
                 unsafe { input_bytes(kind) },
@@ -313,7 +319,16 @@ fn warm_calls_do_not_allocate() {
         ),
         (OP_REFUSE, &[input(b"execute")]),
         (OP_STAGE_BUNDLE, &[input(b"agentpack-bundle")]),
-        (OP_LAUNCH, &[input(b"terminal"), input(b"/workspace"), input(b"true"), input(b"--print")]),
+        (OP_STAGE_POLICY, &[]),
+        (
+            OP_LAUNCH,
+            &[
+                input(b"terminal"),
+                input(b"/workspace"),
+                input(b"true"),
+                input(b"--print"),
+            ],
+        ),
     ] {
         let call = || {
             let mut out = input(b"");
@@ -335,7 +350,11 @@ fn warm_calls_do_not_allocate() {
             covered |= 1 << (op - OP_LAUNCH);
         }
     }
-    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    assert_eq!(
+        abi.caps & !covered,
+        0,
+        "missing fixtures for capability bits"
+    );
     let mut out = input(b"");
     let args = [b"terminal".as_slice(), b"/workspace", b"true", b"--print"].map(input);
     let expected = b"plan\0--trust\0--force\0--workspace\0/workspace\0--print";

@@ -1,4 +1,4 @@
-use super::{decode_manifest, document, input_flags, libraries, ModeDefinition};
+use super::{document, input_flags, Manifest, ModeDefinition};
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -104,10 +104,19 @@ pub(super) fn fingerprints(
     stage: &Path,
     mode: &str,
 ) -> Result<(String, String), &'static str> {
-    fingerprints_for(home, state, definition, workspace, stage, mode, "claude", &[])
+    fingerprints_for(
+        home,
+        state,
+        definition,
+        workspace,
+        stage,
+        mode,
+        "claude",
+        &[],
+    )
 }
 
-pub(super) fn fingerprints_for(
+pub(crate) fn fingerprints_for(
     home: &Path,
     state: &Path,
     definition: &Path,
@@ -117,11 +126,11 @@ pub(super) fn fingerprints_for(
     target: &str,
     inherited: &[PathBuf],
 ) -> Result<(String, String), &'static str> {
-    let per_target = (target == "omp")
-        .then(|| fingerprint_files(inherited).map_err(|_| "cannot fingerprint OMP configuration"))
-        .transpose()?;
-    let staged = staged_digest(home, state, definition, workspace, stage, mode, target, per_target.as_deref())?;
-    let ambient = ambient(workspace, target, inherited).map_err(|_| "cannot fingerprint workspace configuration")?;
+    let staged = staged_for(
+        home, state, definition, workspace, stage, mode, target, inherited,
+    )?;
+    let ambient = ambient(workspace, target, inherited)
+        .map_err(|_| "cannot fingerprint workspace configuration")?;
     let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
     let materialized = format!(
         "sha256:{}",
@@ -130,6 +139,33 @@ pub(super) fn fingerprints_for(
         )))
     );
     Ok((staged, materialized))
+}
+
+pub(super) fn staged_for(
+    home: &Path,
+    state: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+    target: &str,
+    inherited: &[PathBuf],
+) -> Result<String, &'static str> {
+    let per_target = matches!(target, "omp" | "codex" | "cursor" | "grok" | "opencode")
+        .then(|| {
+            fingerprint_files(inherited).map_err(|_| "cannot fingerprint harness configuration")
+        })
+        .transpose()?;
+    staged_digest(
+        home,
+        state,
+        definition,
+        workspace,
+        stage,
+        mode,
+        target,
+        per_target.as_deref(),
+    )
 }
 
 fn staged_digest(
@@ -200,11 +236,15 @@ fn mode_input(
     mode: &str,
 ) -> Result<String, &'static str> {
     let selected = if let Some(raw) = manifest {
-        let mut pm = libraries::load_pinned("pm")
-            .and_then(|library| library.allocate())
-            .map_err(|_| "pinned PM required for manifest provenance")?;
-        let mut manifest = decode_manifest(&mut pm, raw, definition)
+        let name = definition
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid definition path")?;
+        let text = std::str::from_utf8(raw).map_err(|_| "invalid manifest encoding")?;
+        let value = crate::cli::definition::document::decode_manifest(text, name)
             .map_err(|_| "unsupported manifest provenance")?;
+        let mut manifest: Manifest =
+            serde_json::from_value(value).map_err(|_| "invalid manifest provenance")?;
         manifest.modes.remove(mode)
     } else {
         None
@@ -323,7 +363,10 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
         }
     }
     if target == "claude" {
-        roots.extend([home.join(".claude.json"), home.join(".claude/settings.json")]);
+        roots.extend([
+            home.join(".claude.json"),
+            home.join(".claude/settings.json"),
+        ]);
     }
     roots.extend_from_slice(inherited);
     fingerprint_files(&roots)

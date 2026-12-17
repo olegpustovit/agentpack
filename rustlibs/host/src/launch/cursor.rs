@@ -1,0 +1,488 @@
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+use serde_json::{json, Map, Value};
+
+use super::files::read_regular;
+use crate::libraries::{self, Handle};
+
+const OP_LAUNCH: u32 = 6;
+const OP_STAGE_BUNDLE: u32 = 10;
+const OP_STAGE_POLICY: u32 = 11;
+const BUNDLE: &str = "agentpack-bundle";
+const OVERLAY: &str = "cursor-overlay.manifest";
+const ARTIFACTS: [&str; 7] = [
+    "commands", "agents", "skills", "rules", "hooks", "assets", "scripts",
+];
+const MUTABLE_FILES: [&str; 4] = [
+    "machineid",
+    "agent-cli-state.json",
+    "argv.json",
+    "ide_state.json",
+];
+
+pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
+    if launch.strict_external {
+        return Err("cursor requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)".into());
+    }
+    let (definition, workspace) = launch.frozen_roots()?;
+    let home = env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or("cannot find the user home")?;
+    let native = home.join(".cursor");
+    let seeds =
+        ["cli-config.json", "mcp.json", "skills", "hooks.json"].map(|name| native.join(name));
+    let mut library = libraries::load_pinned("harness_cursor")?.allocate()?;
+    let prepared = crate::pm::frozen::prepare_cursor(
+        &definition,
+        &seeds,
+        |bundle, state| verify(bundle, state, &workspace),
+        |bundle, state, pm| {
+            stage(&mut library, pm, bundle, &home, &native)?;
+            Ok((bundle.to_owned(), state.to_owned()))
+        },
+        |(bundle, state)| install_overlay(&bundle, &state, &workspace),
+    )?;
+    if launch.debug {
+        eprintln!(
+            "agentpack: target=cursor mode=default definition={} workspace={} fast-sync={}",
+            definition.display(),
+            workspace.display(),
+            prepared.warm
+        );
+    }
+    let fake = prepared.root.join("cursor-home");
+    let mut fields = vec![
+        b"terminal".as_slice(),
+        workspace.as_os_str().as_encoded_bytes(),
+        if launch.yolo { b"true" } else { b"false" },
+    ];
+    fields.extend(launch.arguments.iter().map(|arg| arg.as_encoded_bytes()));
+    let (status, [plan]) = library.invoke(OP_LAUNCH, &fields, 1 << 20)?;
+    let plan = plan
+        .strip_prefix(b"plan\0")
+        .filter(|_| status == ap_abi::ERR_OK)
+        .ok_or("invalid Cursor terminal plan")?;
+    let mut command =
+        super::process::command("Cursor", "CURSOR_AGENT_PATH", "cursor-agent", &workspace)?;
+    command
+        .args(super::process::arguments(plan))
+        .env("HOME", &fake)
+        .env("CURSOR_CONFIG_DIR", fake.join(".cursor"));
+    if cfg!(target_os = "linux") {
+        command
+            .env("XDG_CONFIG_HOME", fake.join(".config"))
+            .env("XDG_DATA_HOME", fake.join(".local/share"));
+    }
+    for (key, path) in [
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+        ("DOCKER_CONFIG", ".docker"),
+        ("CURSOR_DATA_DIR", ".cursor"),
+    ] {
+        if env::var_os(key).is_none() {
+            command.env(key, home.join(path));
+        }
+    }
+    link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
+    file_login(&mut command, &native, &fake.join(".cursor"))?;
+    let _signals = super::process::Signals::install()?;
+    let child = command
+        .spawn()
+        .map_err(|error| format!("start Cursor: {error}"))?;
+    let status = super::presence::wait(child, &workspace, "cursor")?;
+    drop(prepared);
+    Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+fn stage(
+    library: &mut Handle,
+    pm: &mut Handle,
+    bundle: &Path,
+    home: &Path,
+    native: &Path,
+) -> Result<(), String> {
+    let outer = bundle.parent().unwrap();
+    let fake = outer.parent().unwrap().join("cursor-home");
+    let cursor = fake.join(".cursor");
+    let (status, [manifests]) = library.invoke(OP_STAGE_BUNDLE, &[BUNDLE.as_bytes()], 65536)?;
+    let manifests: Vec<_> = manifests.split(|byte| *byte == 0).collect();
+    let [market, plugin, readme] = manifests.as_slice() else {
+        return Err("invalid Cursor bundle manifests".into());
+    };
+    if status != ap_abi::ERR_OK {
+        return Err("invalid Cursor bundle manifests".into());
+    }
+    super::copy_seed_using(
+        pm,
+        native,
+        outer,
+        &["cli-config.json", "mcp.json"].map(OsString::from),
+    )?;
+    // Native skills are seeded before the selected package contents take precedence.
+    let skills = bundle.join("skills");
+    if native.join("skills").is_dir() {
+        fs::create_dir_all(&skills).map_err(|error| error.to_string())?;
+        let staged = native.join("skills");
+        let entries = fs::read_dir(&staged)
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|entry| entry.file_name()))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .map_err(|error| error.to_string())?;
+        let entries: Vec<_> = entries
+            .into_iter()
+            .filter(|name| skills.join(name).symlink_metadata().is_err())
+            .collect();
+        if !entries.is_empty() {
+            super::copy_seed_using(pm, &staged, &skills, &entries)?;
+        }
+    }
+    write(&outer.join(".cursor-plugin/marketplace.json"), market)?;
+    write(&bundle.join(".cursor-plugin/plugin.json"), plugin)?;
+    write(&bundle.join("README.md"), readme)?;
+    fs::create_dir_all(&cursor).map_err(|error| error.to_string())?;
+    for name in ARTIFACTS {
+        link_present(&bundle.join(name), &cursor.join(name))?;
+    }
+    if let Some(user) = read_regular(&native.join("mcp.json"))? {
+        let value: Value =
+            serde_json::from_slice(&user).map_err(|_| "invalid Cursor MCP configuration")?;
+        let servers = value
+            .get("mcpServers")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        write_json(
+            &cursor.join("mcp.json"),
+            &json!({"mcpServers": servers}),
+            true,
+        )?;
+    }
+    let (status, [policy]) = library.invoke(OP_STAGE_POLICY, &[], 4096)?;
+    let [attribution, matcher] = policy
+        .split(|byte| *byte == 0)
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| "invalid Cursor staging policy")?;
+    if status != ap_abi::ERR_OK {
+        return Err("invalid Cursor staging policy".into());
+    }
+    if !super::keep_attribution() {
+        let defaults: Map<String, Value> =
+            serde_json::from_slice(attribution).map_err(|_| "invalid Cursor attribution policy")?;
+        for (root, source) in [(outer, outer), (bundle, bundle), (cursor.as_path(), native)] {
+            let config = root.join("cli-config.json");
+            let mut value = read_regular(&source.join("cli-config.json"))?
+                .and_then(|data| serde_json::from_slice::<Map<_, _>>(&data).ok())
+                .unwrap_or_default();
+            let mut entry = value
+                .remove("attribution")
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+            entry.extend(defaults.clone());
+            value.insert("attribution".into(), entry.into());
+            write_json(&config, &value.into(), false)?;
+        }
+    }
+    let bytes = read_regular(&native.join("hooks.json"))?;
+    let mut events = match bytes {
+        Some(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .map_err(|_| "invalid Cursor hooks configuration")?
+            .get("hooks")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        None => Map::new(),
+    };
+    let executable = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
+    let executable = executable
+        .to_str()
+        .ok_or("invalid UTF-8 Agentpack executable path")?;
+    let word = if executable
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
+    {
+        executable.to_owned()
+    } else {
+        format!("'{}'", executable.replace('\'', "'\\''"))
+    };
+    let matcher = std::str::from_utf8(matcher).map_err(|_| "invalid Cursor hook matcher")?;
+    let pre = events
+        .entry("preToolUse")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    pre.as_array_mut().ok_or("invalid Cursor preToolUse hooks")?.push(json!({"type":"command", "matcher":matcher, "command":format!("{word} hook-exec code-mode --target cursor")}));
+    write_json(
+        &cursor.join("hooks.json"),
+        &json!({"hooks":events,"version":1}),
+        false,
+    )?;
+    fs::create_dir_all(native).map_err(|error| error.to_string())?;
+    for name in MUTABLE_FILES {
+        dir_link(&native.join(name), &cursor.join(name))?;
+    }
+    link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
+    storage(home, &fake, native, &cursor)
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fs::create_dir_all(path.parent().unwrap())
+        .and_then(|()| fs::write(path, bytes))
+        .map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+fn write_json(path: &Path, value: &Value, newline: bool) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    let mut text = crate::pm::go_json_escapes(&text);
+    if newline {
+        text.push('\n');
+    }
+    write(path, text.as_bytes())
+}
+
+fn dir_link(source: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest.parent().unwrap())
+        .and_then(|()| symlink(source, dest))
+        .or_else(|error| match fs::read_link(dest) {
+            Ok(current) if current == source => Ok(()),
+            _ => Err(error),
+        })
+        .map_err(|error| format!("link {}: {error}", dest.display()))
+}
+
+fn link_present(source: &Path, dest: &Path) -> Result<(), String> {
+    match source.metadata() {
+        Ok(_) => dir_link(source, dest),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("read {}: {error}", source.display())),
+    }
+}
+
+fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(), String> {
+    let (electron, paths) = if cfg!(target_os = "macos") {
+        let app = "Library/Application Support/Cursor";
+        (
+            home.join(app).join("User"),
+            vec![
+                (home.join(app), fake.join(app)),
+                (
+                    home.join("Library/Keychains"),
+                    fake.join("Library/Keychains"),
+                ),
+            ],
+        )
+    } else {
+        let xdg = |name, default| {
+            env::var_os(name)
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| home.join(default), PathBuf::from)
+        };
+        let config = xdg("XDG_CONFIG_HOME", ".config");
+        let data = xdg("XDG_DATA_HOME", ".local/share");
+        (
+            config.join("Cursor/User"),
+            vec![
+                (config.join("Cursor"), fake.join(".config/Cursor")),
+                (config.join("cursor"), fake.join(".config/cursor")),
+                (data.join("Cursor"), fake.join(".local/share/Cursor")),
+            ],
+        )
+    };
+    for name in ["globalStorage", "workspaceStorage"] {
+        let candidate = electron.join(name);
+        let legacy = native.join("User").join(name);
+        let source = if !candidate.exists() && legacy.is_dir() {
+            legacy
+        } else {
+            candidate
+        };
+        fs::create_dir_all(&source)
+            .map_err(|error| format!("create Cursor user storage: {error}"))?;
+        dir_link(&source, &cursor.join("User").join(name))?;
+    }
+    for (source, dest) in paths {
+        fs::create_dir_all(&source)
+            .map_err(|error| format!("create Cursor platform storage: {error}"))?;
+        dir_link(&source, &dest)?;
+    }
+    Ok(())
+}
+
+fn file_login(command: &mut Command, native: &Path, cursor: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "macos")
+        || env::var("AGENT_CLI_CREDENTIAL_STORE").as_deref() == Ok("memory")
+    {
+        return Ok(());
+    }
+    let source = native.join("auth.json");
+    let Some(bytes) = read_regular(&source)? else {
+        return Ok(());
+    };
+    if !crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes) {
+        return Ok(());
+    }
+    let dest = cursor.join("auth.json");
+    if !dest.symlink_metadata().is_ok_and(|info| info.is_file()) {
+        dir_link(&source, &dest)?;
+    }
+    command.env("AGENT_CLI_CREDENTIAL_STORE", "file");
+    Ok(())
+}
+
+fn has_overlay(path: &Path) -> Result<bool, String> {
+    match fs::read_dir(path) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| error.to_string())?;
+                if !entry
+                    .file_type()
+                    .map_err(|error| error.to_string())?
+                    .is_dir()
+                    && entry.path().extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdc")
+                    })
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("read Cursor overlay source: {error}")),
+    }
+}
+
+fn overlay_paths(state: &Path, workspace: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(bytes) = read_regular(&state.join(OVERLAY))? else {
+        return Ok(Vec::new());
+    };
+    let manifest = std::str::from_utf8(&bytes).map_err(|_| "invalid Cursor overlay manifest")?;
+    let parent = workspace.join(".cursor");
+    let allowed = [parent.join("agents"), parent.join("rules")];
+    manifest
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let path = PathBuf::from(line);
+            if allowed.contains(&path) {
+                Ok(path)
+            } else {
+                Err("invalid Cursor overlay destination".into())
+            }
+        })
+        .collect()
+}
+
+fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String> {
+    if !bundle
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("cursor-home/.cursor")
+        .is_dir()
+    {
+        return Ok(false);
+    }
+    let owned = overlay_paths(state, workspace)?;
+    for name in ["agents", "rules"] {
+        let source = bundle.join(name);
+        let dest = workspace.join(".cursor").join(name);
+        if owned.contains(&dest) {
+            if fs::read_link(&dest).as_deref().ok() != Some(source.as_path()) {
+                return Ok(false);
+            }
+        } else if has_overlay(&source)?
+            && !dest
+                .symlink_metadata()
+                .is_ok_and(|info| info.is_dir() || info.is_file())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn clear_overlay(state: &Path, workspace: &Path) -> Result<(), String> {
+    let paths = overlay_paths(state, workspace)?;
+    if !paths.is_empty() {
+        let parent = workspace.join(".cursor");
+        match parent.symlink_metadata() {
+            Ok(info) if info.is_dir() => {
+                for path in paths {
+                    if path.symlink_metadata().is_ok_and(|info| info.is_symlink()) {
+                        fs::remove_file(&path).map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+            Ok(_) => return Err("Cursor workspace .cursor must be a directory".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("inspect Cursor workspace: {error}")),
+        }
+    }
+    match fs::remove_file(state.join(OVERLAY)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn install_overlay(bundle: &Path, state: &Path, workspace: &Path) -> Result<(), String> {
+    let parent = workspace.join(".cursor");
+    let previous = overlay_paths(state, workspace)?;
+    match parent.symlink_metadata() {
+        Ok(info) if !info.is_dir() => {
+            return Err("Cursor workspace .cursor must be a directory".into())
+        }
+        Ok(_) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(format!("inspect Cursor workspace: {error}")),
+    }
+    let mut installed = Vec::new();
+    for name in ["agents", "rules"] {
+        let dest = parent.join(name);
+        let source = bundle.join(name);
+        let wanted = has_overlay(&source)?;
+        let info = dest.symlink_metadata();
+        match info {
+            Ok(info) if previous.contains(&dest) && info.is_symlink() => {
+                if !wanted {
+                    fs::remove_file(&dest).map_err(|error| error.to_string())?;
+                    continue;
+                }
+                let scratch = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
+                let link = scratch.path().join(name);
+                symlink(&source, &link)
+                    .and_then(|()| fs::rename(link, &dest))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !wanted {
+                    continue;
+                }
+                dir_link(&source, &dest)?;
+            }
+            Err(error) => return Err(format!("inspect Cursor overlay: {error}")),
+        }
+        installed.extend_from_slice(dest.as_os_str().as_encoded_bytes());
+        installed.push(b'\n');
+    }
+    let record = state.join(OVERLAY);
+    if installed.is_empty() {
+        match fs::remove_file(&record) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
+            _ => (),
+        }
+        return Ok(());
+    }
+    super::files::write_private(&record, &installed)
+}

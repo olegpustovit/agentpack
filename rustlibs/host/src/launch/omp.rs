@@ -16,9 +16,10 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let (definition, workspace) = launch.frozen_roots()?;
     let inherited = config_inputs(&workspace)?;
     let mut library = libraries::load_pinned("harness_omp")?.allocate()?;
-    let prepared = crate::pm::frozen::prepare_omp(&definition, &inherited, |root| {
-        write_companions(&mut library, root)
-    })?;
+    let prepared =
+        crate::pm::frozen::prepare_omp(&definition, launch.strict_external, &inherited, |root| {
+            write_companions(&mut library, root)
+        })?;
     if launch.debug {
         eprintln!(
             "agentpack: target=omp mode=default definition={} workspace={} fast-sync={}",
