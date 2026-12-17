@@ -29,6 +29,13 @@ fn main() -> ExitCode {
         }
         [] => gateway::entrypoint::open(),
         [command] if command == "ap" => gateway::entrypoint::open(),
+        [command, action, rest @ ..] if command == "gateway" && action == "main" => gateway::replication::main::command(rest),
+        [command, action, rest @ ..] if command == "gateway" && action == "vault-init" => gateway::credentials::vault_fence::cli_vault_init(rest),
+        [command, action, rest @ ..] if command == "gateway" && action == "vault-finish-login" => gateway::credentials::vault_fence::cli_vault_finish_login(rest),
+        [command, action, rest @ ..] if command == "gateway" && (action == "vault-finish-rotation" || action == "vault-seal-mcp") => gateway::credentials::vault_fence::cli_vault_credential_action(&action.to_string_lossy(), rest),
+        [command, rest @ ..] if command == "git" => gateway::credentials::git_cli::run(rest),
+        [command, rest @ ..] if command == "mcp" => gateway::credentials::mcp_cli::run_mcp(rest),
+        [command, rest @ ..] if command == "mcp-bridge" => return gateway::credentials::mcp_cli::run_mcp_bridge(rest),
         [command, action, rest @ ..] if command == "gateway" && (action == "sharing" || action == "join") => {
             match gateway::mesh::cli::command(action, rest) {
                 Ok(operation) => operation.run(),
@@ -126,7 +133,12 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            state::obs::command_failure(&args);
+            // Inspection of a missing home must leave it absent, including the spool.
+            if !args.starts_with(&["state".into(), "inspect".into()])
+                || libraries::agentpack_home().is_some_and(|home| home.is_dir())
+            {
+                state::obs::command_failure(&args);
+            }
             eprintln!("ap-host: {error}");
             if args
                 .first()
