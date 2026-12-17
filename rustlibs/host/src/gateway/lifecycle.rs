@@ -96,6 +96,10 @@ impl Lifecycle {
         self.stopped.load(Ordering::Relaxed)
     }
 
+    pub(super) fn stop_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stopped)
+    }
+
     pub(super) fn trusted_bearer(&self, request: &Request) -> bool {
         unique_header(request, "Authorization")
             .ok()

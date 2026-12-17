@@ -354,6 +354,11 @@ pub(crate) fn open_test_db(path: &Path) -> Result<VerifiedLibrary, String> {
     open_verified(path, "libap_db")
 }
 
+#[cfg(test)]
+pub(crate) fn open_test_lib(path: &Path, expected_name: &str) -> Result<VerifiedLibrary, String> {
+    open_verified(path, expected_name)
+}
+
 pub(crate) fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
     if let Some(home) = agentpack_home() {
         let lock = home.join("libs.lock");
