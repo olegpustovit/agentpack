@@ -170,7 +170,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -183,7 +183,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, _| {
+        |root, state, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -191,7 +191,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state)?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
         },
         finish,
     )

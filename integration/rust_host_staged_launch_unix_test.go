@@ -21,6 +21,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	packsync "github.com/olegpustovit/agentpack/internal/sync"
+	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
 )
 
@@ -146,6 +147,7 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	}
 	goBundle := getBundle(wantArgs)
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	var rustGrokHome string
 	run := func(warm bool) string {
 		t.Helper()
 		var diagnostics bytes.Buffer
@@ -163,6 +165,9 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
 		}
 		bundle := getBundle(gotArgs)
+		if target == "grok" {
+			rustGrokHome = string(gotArgs[1])
+		}
 		if target == "omp" {
 			gotArgs[2] = wantArgs[2]
 		} else if target == "grok" || target == "opencode" || target == "cursor" {
@@ -245,7 +250,18 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			config, nativeRoot = "mcp_config.json", overlayRoot
 			generation = func(bundle string) string { return filepath.Dir(filepath.Dir(bundle)) }
 		}
-		if got, want := read(filepath.Join(nativeRoot, config)), read(filepath.Join(goBundle, config)); !bytes.Equal(got, want) {
+		if target == "grok" {
+			generation = func(bundle string) string { return filepath.Dir(filepath.Dir(bundle)) }
+			var goConfig, rustConfig map[string]any
+			for path, decoded := range map[string]*map[string]any{filepath.Join(string(wantArgs[1]), "config.toml"): &goConfig, filepath.Join(rustGrokHome, "config.toml"): &rustConfig} {
+				if err := toml.Unmarshal(read(path), decoded); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(rustConfig, goConfig) {
+				t.Fatalf("Rust Grok configuration %v; Go %v", rustConfig, goConfig)
+			}
+		} else if got, want := read(filepath.Join(nativeRoot, config)), read(filepath.Join(goBundle, config)); !bytes.Equal(got, want) {
 			t.Fatalf("%s native MCP config differs from Go\nRust: %s\nGo: %s", target, got, want)
 		}
 		codeServers := func(bundle string) []byte {
