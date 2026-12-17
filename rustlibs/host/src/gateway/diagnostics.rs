@@ -396,7 +396,26 @@ pub(super) fn telemetry(
         let day = text_param(&today().to_string());
         transaction(g.db, true, |db| {
             for row in uses {
-                bound_rows(db,DB_PREPARE,b"INSERT INTO ui_usage(day,id,route,device,n) VALUES (?,?,?,?,?) ON CONFLICT(day,id,route,device) DO UPDATE SET n=n+excluded.n",&[&day,&text_param(&row.id),&text_param(&row.route),&text_param(&row.device),&integer(row.n)],0,|_|Ok(())).map_err(|e|{g.logs.hook.fail(&e);(503,"could not store interface use")})?;
+                let sql = b"INSERT INTO ui_usage(day,id,route,device,n) VALUES (?,?,?,?,?) ON CONFLICT(day,id,route,
+                    device) DO UPDATE SET n=n+excluded.n";
+                bound_rows(
+                    db,
+                    DB_PREPARE,
+                    sql,
+                    &[
+                        &day,
+                        &text_param(&row.id),
+                        &text_param(&row.route),
+                        &text_param(&row.device),
+                        &integer(row.n),
+                    ],
+                    0,
+                    |_| Ok(()),
+                )
+                .map_err(|e| {
+                    g.logs.hook.fail(&e);
+                    (503, "could not store interface use")
+                })?;
             }
             Ok(())
         })?;
@@ -420,7 +439,22 @@ pub(super) fn usage(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Rep
         g.logs.hook.fail(&s);
         (503, "could not read interface use")
     };
-    bound_rows(g.db,DB_PREPARE,b"SELECT id,sum(n),count(distinct day) FROM ui_usage WHERE day>=? AND id NOT LIKE 'view.%' AND id NOT LIKE 'untagged.%' GROUP BY id ORDER BY sum(n) DESC,id",&[&since],3,|row|{let id=db_string(row)?;let uses=take_integer(row)?;let days=take_integer(row)?;rows.push(json!({"id":id,"uses":uses,"days":days}));Ok(())}).map_err(failure)?;
+    bound_rows(
+        g.db,
+        DB_PREPARE,
+        b"SELECT id,sum(n),count(distinct day) FROM ui_usage WHERE day>=? AND id NOT LIKE 'view.%'
+            AND id NOT LIKE 'untagged.%' GROUP BY id ORDER BY sum(n) DESC,id",
+        &[&since],
+        3,
+        |row| {
+            let id = db_string(row)?;
+            let uses = take_integer(row)?;
+            let days = take_integer(row)?;
+            rows.push(json!({"id":id,"uses":uses,"days":days}));
+            Ok(())
+        },
+    )
+    .map_err(failure)?;
     bound_rows(
         g.db,
         DB_PREPARE,

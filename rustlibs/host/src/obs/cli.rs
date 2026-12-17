@@ -36,7 +36,11 @@ fn since(s: &str) -> Result<DateTime<Utc>, String> {
 fn local(home: &Path, path: &str) -> Result<Vec<u8>, String> {
     let dir = home.join("network");
     let stopped = "gateway is stopped";
-    let lock = fs::File::open(dir.join("gateway.lock")).map_err(|_| stopped)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("gateway.lock"))
+        .map_err(|_| stopped)?;
     if !matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)) {
         return Err(stopped.into());
     }

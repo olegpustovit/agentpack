@@ -130,6 +130,14 @@ pub(crate) fn targets(
 ) -> Result<BTreeMap<String, Option<SocketAddr>>, String> {
     let mut peers = BTreeMap::new();
     let main = main_node(db)?;
-    for node in select::<String>(db,"SELECT json_quote(node_id) FROM registry_peers WHERE mesh=1 AND removed=0 AND node_id<>(SELECT node_id FROM local_node WHERE id=1) AND (? OR node_id=?)",&[&integer(i64::from(all)),&text_param(&main)])?{let addr=PEER_TARGET.get().and_then(|resolve|resolve(&node));peers.insert(node,addr);}
+    for node in select::<String>(
+        db,
+        "SELECT json_quote(node_id) FROM registry_peers WHERE mesh=1 AND removed=0 AND
+            node_id<>(SELECT node_id FROM local_node WHERE id=1) AND (? OR node_id=?)",
+        &[&integer(i64::from(all)), &text_param(&main)],
+    )? {
+        let addr = PEER_TARGET.get().and_then(|resolve| resolve(&node));
+        peers.insert(node, addr);
+    }
     Ok(peers)
 }
