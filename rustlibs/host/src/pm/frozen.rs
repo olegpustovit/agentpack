@@ -2,6 +2,8 @@
 mod unix;
 #[cfg(unix)]
 pub(crate) use unix::launch::Prepared;
+#[cfg(unix)]
+pub(crate) use unix::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
 #[cfg(target_os = "linux")]

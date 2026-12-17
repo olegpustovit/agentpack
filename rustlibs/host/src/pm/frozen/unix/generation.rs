@@ -117,17 +117,7 @@ impl Builder {
         guard
             .lock_shared()
             .map_err(|error| io_error(&guard_path, error))?;
-        if !super::exists(root)? {
-            return Ok(None);
-        }
-        private_dir(root, self.owner)?;
-        let path = root.with_extension("lease");
-        let file = open_lock(&path, self.owner, false)?;
-        match file.try_lock_shared() {
-            Ok(()) => Ok(Some(file)),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(error) => Err(io_error(&path, error.into())),
-        }
+        lease_root(root, self.owner)
     }
 
     pub(super) fn reclaim_alongside_launch(&self, target: &str) {
@@ -238,6 +228,52 @@ impl Builder {
         }
         Err(rejected("could not reserve a unique staging generation"))
     }
+}
+
+fn lease_root(root: &Path, owner: u32) -> Result<Option<LockedFile>, Error> {
+    if !super::exists(root)? {
+        return Ok(None);
+    }
+    private_dir(root, owner)?;
+    let path = root.with_extension("lease");
+    let file = open_lock(&path, owner, false)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(error) => Err(io_error(&path, error.into())),
+    }
+}
+
+pub(crate) fn lease_published(
+    modes: &Path,
+    state: &Path,
+    component: &str,
+) -> Result<Option<(PathBuf, LockedFile)>, String> {
+    published(modes, state, component).map_err(super::super::launch_error)
+}
+
+fn published(
+    modes: &Path,
+    state: &Path,
+    component: &str,
+) -> Result<Option<(PathBuf, LockedFile)>, Error> {
+    let pointer = modes.join(format!("{component}.current"));
+    if !super::exists(&pointer)? {
+        return Ok(None);
+    }
+    let owner = rustix::process::geteuid().as_raw();
+    private_dir(modes, owner)?;
+    let guard_path = pointer.with_extension("current.lock");
+    let guard = open_lock(&guard_path, owner, false)?;
+    guard.lock_shared().map_err(|error| io_error(&guard_path, error))?;
+    if component == "default" && super::exists(&state.join(PUBLICATION_JOURNAL))? {
+        return Err(rejected("staging publication is pending recovery"));
+    }
+    let name = read_pointer_file(&pointer, owner, component)?;
+    let root = modes.join(name);
+    let lease = lease_root(&root, owner)?
+        .ok_or_else(|| rejected("staging generation named by the pointer is unavailable"))?;
+    Ok(Some((root, lease)))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -366,21 +402,28 @@ fn check_definition_journal(home: &Path, hash: &str) -> Result<(), Error> {
 }
 
 pub(super) fn generation_name(name: &str) -> bool {
-    name.strip_prefix("default-g-").is_some_and(|suffix| {
+    matches_generation(name, "default")
+}
+
+fn matches_generation(name: &str, component: &str) -> bool {
+    name.strip_prefix(component).and_then(|suffix| suffix.strip_prefix("-g-")).is_some_and(|suffix| {
         !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
     })
 }
 
 pub(super) fn read_pointer(modes: &Path, owner: u32) -> Result<String, Error> {
-    let pointer = modes.join("default.current");
+    read_pointer_file(&modes.join("default.current"), owner, "default")
+}
+
+fn read_pointer_file(pointer: &Path, owner: u32, component: &str) -> Result<String, Error> {
     let mut name = String::new();
-    let file = open_lock(&pointer, owner, false)?;
+    let file = open_lock(pointer, owner, false)?;
     (&*file)
         .take(1025)
         .read_to_string(&mut name)
-        .map_err(|error| io_error(&pointer, error))?;
-    if name.len() > 1024 || !generation_name(name.trim()) {
-        return Err(rejected("invalid default-mode generation pointer"));
+        .map_err(|error| io_error(pointer, error))?;
+    if name.len() > 1024 || !matches_generation(name.trim(), component) {
+        return Err(rejected(format!("invalid staging generation pointer {}", pointer.display())));
     }
     Ok(name.trim().to_owned())
 }
@@ -447,6 +490,25 @@ fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<LockedFile, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_reader_holds_named_mode_lease() {
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path();
+        let owner = rustix::process::geteuid().as_raw();
+        let root = directory.join("debug-0b8e9e99-g-1");
+        fs::create_dir(&root).unwrap();
+        fs::write(directory.join("debug-0b8e9e99.current"), b"debug-0b8e9e99-g-1\n").unwrap();
+        open_lock(&directory.join("debug-0b8e9e99.current.lock"), owner, true).unwrap();
+        let reclaimer = open_lock(&root.with_extension("lease"), owner, true).unwrap();
+        let (selected, lease) = lease_published(directory, directory, "debug-0b8e9e99")
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected, root);
+        assert!(matches!(reclaimer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(lease);
+        reclaimer.try_lock().unwrap();
+    }
 
     #[test]
     fn reclaimer_keeps_current_recorded_and_leased_generations() {

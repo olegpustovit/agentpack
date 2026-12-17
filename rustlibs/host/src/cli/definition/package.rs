@@ -806,22 +806,12 @@ pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace:
     );
     let component = mode_component(mode);
     let modes = stage.join("modes");
-    let (generation, record) = match read(&modes.join(format!("{component}.current")))? {
-        Some(selected) => {
-            let selected = selected.trim();
-            let prefix = format!("{component}-g-");
-            if !selected.strip_prefix(&prefix).is_some_and(|suffix| {
-                !suffix.is_empty()
-                    && suffix
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            }) {
-                return Err(format!("invalid staging generation for mode {mode:?}"));
-            }
-            let root = modes.join(selected);
-            let record = root.join(".staged.json");
-            (root, record)
-        }
+    #[cfg(unix)]
+    let published = crate::pm::frozen::lease_published(&modes, &state, &component)?;
+    #[cfg(not(unix))]
+    let published: Option<(PathBuf, ())> = None;
+    let (generation, record) = match &published {
+        Some((root, _)) => (root.clone(), root.join(".staged.json")),
         None => (
             modes.join(&component),
             state.join(format!("staged-{component}.json")),

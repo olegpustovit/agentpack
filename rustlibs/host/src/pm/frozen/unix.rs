@@ -1,5 +1,6 @@
 mod claude;
 mod generation;
+pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
