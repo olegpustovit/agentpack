@@ -856,7 +856,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ask_agent` | missing | — | — | WP13 |
 | `ask_owner` | missing | — | — | WP13 |
 | `cancel` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `define_app` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"define_app" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `define_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"define_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `execute` | missing | — | — | WP08 |
 | `forget` | missing | — | — | WP13 |
 | `fork_session` | missing | — | — | WP08 |
@@ -867,7 +867,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `get_usage` | missing | — | — | WP08 |
 | `handoff` | missing | — | — | WP13 |
 | `install_package` | missing | — | — | WP08 |
-| `list_apps` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_apps" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `list_apps` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"list_apps"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_chat_options` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_chat_options" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_issues` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_issues" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_nodes` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_nodes" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -877,7 +877,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `list_secrets` | done | `rustlibs/host/src/gateway/mcp/tools.rs#fn list_secrets` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `post_update` | missing | — | — | WP13 |
-| `read_app_logs` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_app_logs" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `read_app_logs` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"read_app_logs"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `read_conversation` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_conversation" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `read_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `recall` | missing | — | — | WP13 |
@@ -891,12 +891,12 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `save_project_package` | missing | — | — | WP08 |
 | `save_skill` | missing | — | — | WP13 |
 | `send_message` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"send_message" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `set_project_env` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"set_project_env" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `set_project_env` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"set_project_env"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `show` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"show" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `start_app` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"start_app" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `start_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"start_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_build` | missing | — | — | WP13 |
 | `start_session` | missing | — | — | WP08 |
-| `stop_app` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_app" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `stop_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"stop_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tell_agent` | missing | — | — | WP13 |
