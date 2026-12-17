@@ -7,6 +7,7 @@ mod terminal;
 
 mod agent;
 pub(in crate::gateway) mod controls;
+mod daemon;
 mod history;
 mod prompt;
 mod questions;
@@ -25,6 +26,23 @@ pub(in crate::gateway) fn valid_operation(key: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+// A probe failure keeps the generation. Only a confirmed idle daemon can be stopped.
+pub(crate) fn can_retire_codex(home: &Path) -> bool {
+    let socket = home.join("app-server-control/app-server-control.sock");
+    match socket.try_exists() {
+        Ok(false) => return true,
+        Ok(true) => (),
+        Err(_) => return false,
+    }
+    match daemon::stop_idle(&socket, home) {
+        Ok(idle) => idle,
+        Err(_) => {
+            failure("acp.codex_daemon", 500, "");
+            false
+        }
+    }
 }
 
 pub(super) fn claim(dir: &Path) -> Result<fs::File> {
