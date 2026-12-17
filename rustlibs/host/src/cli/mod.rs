@@ -240,17 +240,12 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
                 Failure::command(2, "--proxy is only supported with \x60agentpack claude\x60"),
             ));
         }
-        let option = |name| {
-            let value = invoke.global(name);
-            (!value.is_empty()).then(|| value.into())
-        };
+        let roots = definition::Roots::resolve(&invoke).map_err(|error| (command.path, error))?;
         let launch = crate::launch::Invocation {
             target: command.path,
-            project_root: option("project-root"),
-            definition: option("definition-root"),
-            workspace: option("workspace"),
-            mode: option("mode"),
-            environment: option("env"),
+            definition: roots.definition,
+            workspace: roots.workspace,
+            mode: invoke.global("mode").to_owned(),
             yolo: invoke.global("yolo") == "true",
             debug: invoke.global("debug") == "true",
             proxy: invoke.global("proxy") == "true",

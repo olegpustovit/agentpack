@@ -4,14 +4,12 @@ package integration
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -23,20 +21,27 @@ import (
 )
 
 func TestRustLaunchGoParity(t *testing.T) {
-	t.Run("claude", testRustClaudeLaunchGoParity)
-	t.Run("codex", testRustCodexLaunchGoParity)
-	t.Run("cursor", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
-	})
-	t.Run("opencode", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH")
-	})
-	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
-	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
-	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
+	testRustLaunchModeGoParity(t, "default")
+	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
+	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false) })
+	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true) })
 }
 
-func testRustClaudeLaunchGoParity(t *testing.T) {
+func testRustLaunchModeGoParity(t *testing.T, mode string) {
+	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false) })
+	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
+	t.Run("cursor", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
+	})
+	t.Run("opencode", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH")
+	})
+	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
+	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
+	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
+}
+
+func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
@@ -69,6 +74,28 @@ func testRustClaudeLaunchGoParity(t *testing.T) {
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
+	writeLaunchMode(t, project, mode)
+	if directMCP {
+		path := paths.ManifestPath(project)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(path, strings.Replace(string(data), "[dependencies]", `
+[mcp.servers.fixture]
+command = "fixture-server"
+args = ["fixture", "<argument>"]
+env = { EXAMPLE = "<fixture>" }
+cwd = "/fixture"
+
+[mcp.servers.disabled]
+command = "disabled-server"
+
+[mcp.enabled]
+disabled = false
+
+[dependencies]`, 1), 0644)
+	}
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
 	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
@@ -82,14 +109,23 @@ func testRustClaudeLaunchGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
-	args := []string{"--debug", "claude", "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	workspace := project
+	args := []string{"--debug"}
+	if external {
+		workspace, err = filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--env", project, "--strict-external")
+	}
+	args = append(args, "claude", "--workspace", workspace, "--mode", mode, "--yolo", "fixture", "--", "--mode=child")
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
 	if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
 		t.Fatalf("Go launch status %d, %v: %s", code, err, goErr.Bytes())
 	}
-	goBundle, err := paths.StagingBundleDir(project, "default", "plugins")
+	goBundle, err := paths.StagingBundleDir(project, mode, "plugins")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,11 +138,11 @@ func testRustClaudeLaunchGoParity(t *testing.T) {
 
 	// The same pinned inputs feed two independently published generations.
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
-	state, err := paths.LaunchSyncStatePath(project, "default", "claude")
+	state, err := paths.LaunchSyncStatePath(project, mode, "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{state, filepath.Join(filepath.Dir(state), "materialized-default-claude.json")} {
+	for _, suffix := range []string{state, filepath.Join(filepath.Dir(state), "materialized-"+paths.ModePathComponent(mode)+"-claude.json")} {
 		if err := os.Remove(suffix); err != nil {
 			t.Fatal(err)
 		}
@@ -192,33 +228,21 @@ func testRustClaudeLaunchGoParity(t *testing.T) {
 	}
 }
 
-func appendLaunchLibrary(t *testing.T, binary, name, library string) {
+func writeLaunchMode(t *testing.T, project, mode string) {
 	t.Helper()
-	root := filepath.Dir(binary)
-	pinPath := filepath.Join(root, "release-manifest.json")
-	pinData, err := os.ReadFile(pinPath)
+	if mode == "default" {
+		return
+	}
+	path := paths.ManifestPath(project)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pin struct {
-		ABI       int              "json:\"abi_major\""
-		Libraries []map[string]any "json:\"libraries\""
-	}
-	if err := json.Unmarshal(pinData, &pin); err != nil {
-		t.Fatal(err)
-	}
-	libraryDir := filepath.Join(root, "agentpack-libs", name, "0.1.0")
-	if err := os.MkdirAll(libraryDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	data := copyParityFile(t, library, filepath.Join(libraryDir, rustParityLibraryName(name)), 0700)
-	pin.Libraries = append(pin.Libraries, map[string]any{"name": name, "version": "0.1.0", "sha256": map[string]string{runtime.GOOS + "/" + runtime.GOARCH: fmt.Sprintf("%x", sha256.Sum256(data))}})
-	pinData, err = json.Marshal(pin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pinPath, pinData, 0600); err != nil {
-		t.Fatal(err)
-	}
+	definition := fmt.Sprintf(`[modes.%s]
+base = "all"
 
+[dependencies]`, mode)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "[dependencies]", definition, 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
 }

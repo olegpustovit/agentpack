@@ -20,9 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
 func isolatedConversationHome(t *testing.T) string {
@@ -32,7 +38,7 @@ func isolatedConversationHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	// Workers and gateways discover native credentials independently of AGENTPACK_HOME.
-	for _, key := range []string{"HOME", "USERPROFILE", "AGENTPACK_HOME", "AGENTPACK_COMPUTER_HOME", "AGENTPACK_STAGING_ROOT", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "CURSOR_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_HOME", "AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME", "GH_CONFIG_DIR"} {
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENTPACK_HOME", "AGENTPACK_COMPUTER_HOME", "AGENTPACK_STAGING_ROOT", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "CURSOR_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_HOME", "OPENCODE_STATE_DIR", "OPENCODE_DATA_DIR", "XDG_RUNTIME_DIR", "GEMINI_CLI_HOME", "APPDATA", "LOCALAPPDATA", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_HOME", "AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME", "GH_CONFIG_DIR"} {
 		dir := filepath.Join(root, key)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -53,6 +59,9 @@ func conversationCall(t *testing.T, rec network.WorkerRecord, method, path strin
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+rec.Secret)
+	if path == "/restart?when=idle" {
+		req.Header.Set("Idempotency-Key", "wp06-deferred-restart")
+	}
 	if path == "/restart" {
 		req.Header.Set("Idempotency-Key", "wp06-renew-agent-operation")
 	}
@@ -249,6 +258,37 @@ func TestRustWorkerConversationStoreGoParity(t *testing.T) {
 }
 
 // Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
+func writeACPFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedTestAdapters(t *testing.T, home string) {
+	t.Helper()
+	for name, version := range map[string]string{"@agentclientprotocol/claude-agent-acp": "0.100.0", "@agentclientprotocol/codex-acp": "2.8.0"} {
+		relative, bin := "node_modules/"+name, "adapter.js"
+		tree := []mcp.NPMTreeEntry{{Path: relative, Version: version, Integrity: "sha512-fixture"}}
+		spec := mcp.TreeSpec{Server: name + "@" + version, Package: name, Version: version, Registry: "https://registry.npmjs.org", Bin: bin, Tree: tree, TreeDigest: mcp.TreeDigest(tree)}
+		slot := filepath.Join(home, "adapters", strings.NewReplacer("/", "_", "@", "_").Replace(name)+"@"+version)
+		key := strings.TrimPrefix(spec.TreeDigest, mcp.TreeDigestPrefix)
+		install := filepath.Join(slot, key)
+		writeACPFile(t, filepath.Join(slot, key+".lock"), "")
+		writeACPFile(t, filepath.Join(install, relative, bin), "fixture")
+		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s\x00true\x00%x\n", relative, bin, sha256.Sum256([]byte("fixture")))))
+		writeACPFile(t, filepath.Join(install, ".agentpack-tree-complete"), fmt.Sprintf("%s\nfiles-sha256:%x\n", spec.TreeDigest, digest))
+		payload, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeACPFile(t, filepath.Join(slot, "adapter.json"), string(payload))
+	}
+}
+
 func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	host := rustHost(t)
 	lib := os.Getenv("AGENTPACK_RUST_DB")
@@ -259,17 +299,19 @@ func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	binary := installBrowserParity(t, root, host, lib)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
-	write := func(path, data string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fake := filepath.Join(root, "fixture")
-	write(fake, `#!/bin/sh
+	writeACPFile(t, fake, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
+case "$WP06_HARNESS" in
+ codex) printf '%s' "$CODEX_HOME" > staged-codex ;;
+ grok) printf '%s' "$GROK_HOME" > staged-grok ;;
+ cursor) printf '%s' "$HOME" > staged-cursor ;;
+ opencode) [ -n "$OPENCODE_CONFIG_CONTENT" ] || exit 14 ;;
+esac
+[ "$AGENTPACK_SESSION" = 1 ] && [ -z "$AGENTPACK_SESSION_ID$AGENTPACK_SESSION_WORKER" ] || exit 12
+case "$1" in
+ *claude-agent-acp*) case ",$AGENTPACK_SHARED_ENV," in *,CLAUDE_CODE_EXECUTABLE,*) ;; *) exit 13 ;; esac ;;
+esac
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
@@ -352,13 +394,13 @@ done
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	write(filepath.Join(os.Getenv("GROK_HOME"), "auth.json"), "{}")
+	writeACPFile(t, filepath.Join(os.Getenv("HOME"), ".grok", "auth.json"), "{}")
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
-	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
+	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CODEX_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
 	}
 	fixture := filepath.Join(root, "replay.jsonl")
-	write(fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
+	writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	goHome := filepath.Join(root, "go")
 	seedWorkerCancellation(t, goHome)
@@ -417,57 +459,57 @@ done
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	home := filepath.Join(root, "rust")
 	seedWorkerCancellation(t, home)
-	for name, version := range map[string]string{"@agentclientprotocol/claude-agent-acp": "0.100.0", "@agentclientprotocol/codex-acp": "2.8.0"} {
-		relative, bin := "node_modules/"+name, "adapter.js"
-		tree := []mcp.NPMTreeEntry{{Path: relative, Version: version, Integrity: "sha512-fixture"}}
-		spec := mcp.TreeSpec{Server: name + "@" + version, Package: name, Version: version, Registry: "https://registry.npmjs.org", Bin: bin, Tree: tree, TreeDigest: mcp.TreeDigest(tree)}
-		slot := filepath.Join(home, "adapters", strings.NewReplacer("/", "_", "@", "_").Replace(name)+"@"+version)
-		key := strings.TrimPrefix(spec.TreeDigest, mcp.TreeDigestPrefix)
-		install := filepath.Join(slot, key)
-		write(filepath.Join(slot, key+".lock"), "")
-		write(filepath.Join(install, relative, bin), "fixture")
-		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s\x00true\x00%x\n", relative, bin, sha256.Sum256([]byte("fixture")))))
-		write(filepath.Join(install, ".agentpack-tree-complete"), fmt.Sprintf("%s\nfiles-sha256:%x\n", spec.TreeDigest, digest))
-		payload, err := json.Marshal(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(filepath.Join(slot, "adapter.json"), string(payload))
+	seedTestAdapters(t, home)
+	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
+	installProjectParityLibrary(t, root, "pm", filepath.Join(filepath.Dir(lib), rustParityLibraryName("pm")))
+	harnesses := []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"}
+	for _, harness := range harnesses {
+		name := "harness_" + harness
+		installProjectParityLibrary(t, root, name, filepath.Join(filepath.Dir(lib), rustParityLibraryName(name)))
 	}
 	gateway, _, _ := startManagedRust(t, binary, home)
-	for _, harness := range []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"} {
+	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
 			t.Setenv("AGENTPACK_TEST_ACP", "2")
 			want := run(t, conversationWorker(t, goHome, "", root, harness), "")
 			if harness == "opencode" {
 				asks := filepath.Join(root, "requests.jsonl")
-				write(asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
+				writeACPFile(t, asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
 {"seq":2,"ts":11,"kind":"elicitation","payload":{"elicitationId":"color","prompt":"choose","choices":["blue","green"]}}`)
 				t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", asks)
 				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)
 			}
 			t.Setenv("AGENTPACK_TEST_ACP", "")
-			name := "harness_" + harness
-			file := rustParityLibraryName(name)
-			src := filepath.Join(filepath.Dir(lib), file)
-			data, err := os.ReadFile(src)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checksum := sha256.Sum256(data)
-			write(filepath.Join(home, "libs.lock"), fmt.Sprintf(`{"pins":{%q:{"abi_major":1,"libraries":[{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}}}`, name, name, runtime.GOOS, runtime.GOARCH, checksum))
-			dest := filepath.Join(home, "agentpack-libs", name, "1.2.3", fmt.Sprintf("%x", checksum), file)
-			write(dest, string(data))
+			t.Setenv("WP06_HARNESS", harness)
 			rec := conversationWorker(t, home, binary, root, harness)
 			got := run(t, rec, "http://"+gateway.Address)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("turn: %q, want %q", got, want)
 			}
 			path := filepath.Join(home, "network", "sessions", rec.ID, "environment")
-			var stamp struct{ Binary, Digest string }
-			data, err = os.ReadFile(path)
-			if err != nil || json.Unmarshal(data, &stamp) != nil || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
+			var stamp network.Environment
+			data, err := os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &stamp) != nil || stamp.Stamp == "" || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
 				t.Fatalf("invalid launch fingerprint: %v", err)
+			}
+			if harness == "codex" || harness == "grok" || harness == "cursor" {
+				staged, err := os.ReadFile(filepath.Join(root, "staged-"+harness))
+				if err != nil || !filepath.IsAbs(string(staged)) || string(staged) == os.Getenv("HOME") {
+					t.Fatal("missing staged harness home")
+				}
+				if harness != "cursor" {
+					paths := []string{"sessions"}
+					if harness == "codex" {
+						paths = append(paths, "history.jsonl", "archived_sessions", "thread-writer-locks")
+					}
+					for _, name := range paths {
+						src, a := os.Stat(filepath.Join(os.Getenv("HOME"), "."+harness, name))
+						dst, b := os.Stat(filepath.Join(string(staged), name))
+						if a != nil || b != nil || !os.SameFile(src, dst) {
+							t.Fatalf("staged %s does not share native %s", harness, name)
+						}
+					}
+				}
 			}
 			if harness == "codex" {
 				_, history := conversationCall(t, rec, "GET", "/conversation", nil)
@@ -608,8 +650,9 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
 	const starting = "session-cancel-missing"
 	gw.ID, rw.ID = starting, starting
-	for _, home := range []string{goHome, rustHome} {
-		if _, err := openCrewThreadStore(t, home).DB.Exec("UPDATE sessions SET conversation_state='starting',ended_at=0 WHERE id=?", starting); err != nil {
+	dbs := map[string]*sql.DB{"Go": openCrewThreadStore(t, goHome).DB, "Rust": openCrewThreadStore(t, rustHome).DB}
+	for _, db := range dbs {
+		if _, err := db.Exec("UPDATE sessions SET conversation_state='starting',ended_at=0 WHERE id=?", starting); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -622,12 +665,62 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	}
 	compare("owner", "POST", "/conversation/prompt/images", fmt.Sprintf(`{"text":"look","images":[{"sha":%q,"name":"photo.png"}]}`, sha), 200)
 	compare("owner", "DELETE", "/conversation/queue/wp06-prompt-operation", "", 404)
-	for _, home := range []string{goHome, rustHome} {
+	ask := `{"kind":"ask","task":"t_abcdefgh12345678","from_session":"session-sender","operation":"wp06-starting-task","text":"fixture ask"}`
+	compare("owner", "POST", "/conversation/message", ask, 200)
+	compare("owner", "POST", "/conversation/message", ask, 200)
+	cancel := `{"kind":"cancel","task":"t_abcdefgh12345678","from_session":"session-sender"}`
+	compare("owner", "POST", "/conversation/message", cancel, 200)
+	compare("owner", "POST", "/conversation/message", cancel, 409)
+	reply := `{"kind":"reply","task":"t_wp06reply1234567","from_session":"session-sender","operation":"wp06-starting-reply","state":"completed","text":"fixture reply"}`
+	compare("owner", "POST", "/conversation/message", reply, 410)
+	for _, db := range dbs {
+		if _, err := db.Exec(`INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06reply1234567','out',?,'session-sender','submitted',1,1)`, starting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare("owner", "POST", "/conversation/message", `{"kind":"status","task":"t_wp06reply1234567","from_session":"session-sender","text":"running"}`, 200)
+	for range 2 {
+		compare("owner", "POST", "/conversation/message", reply, 200)
+	}
+	for host, db := range dbs {
+		var received int
+		err := db.QueryRow(`SELECT count(*) FROM agent_tasks a
+            JOIN conversation_events c ON c.session_id=a.from_session
+            WHERE a.id='t_wp06reply1234567' AND a.state='completed' AND a.result='fixture reply'
+            AND json_extract(c.body,'$.payload.from.task')=a.id AND json_extract(c.body,'$.payload.from.state')=a.state`).Scan(&received)
+		if err != nil || received != 1 {
+			t.Fatalf("reply metadata on %s: %d, %v", host, received, err)
+		}
 		var title, model string
-		var seq, spoof int
-		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_type(body,'$.payload.from') IS NOT NULL) FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof)
-		if err != nil || title != "first prompt" || model != "one" || seq != 2 || spoof != 0 {
-			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", filepath.Base(home), seq, spoof, title == "first prompt", model == "one", err)
+		var seq, spoof, removed int
+		err = db.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),
+            (SELECT count(*) FROM conversation_events WHERE session_id=id AND json_extract(body,'$.payload.from.session')='session-spoof'),
+            (SELECT count(*) FROM conversation_events WHERE session_id=id AND kind='dequeued_prompt' AND json_extract(body,'$.payload.queueId')='wp06-starting-task')
+            FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof, &removed)
+		if err != nil || title != "first prompt" || model != "one" || seq != 5 || spoof != 0 || removed != 1 {
+			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", host, seq, spoof, title == "first prompt", model == "one", err)
+		}
+	}
+	// Retried operations on a stopped chat must not start another worker.
+	for _, db := range dbs {
+		if _, err := db.Exec("UPDATE sessions SET ended_at=10,closed_at=10,conversation_state='idle' WHERE id=?", starting); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE agent_tasks SET state='working',result='' WHERE id='t_wp06reply1234567'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare("owner", "POST", "/conversation/prompt", `{"text":" first   prompt "}`, 200)
+	compare("owner", "POST", "/conversation/prompt/images", fmt.Sprintf(`{"text":"look","images":[{"sha":%q,"name":"photo.png"}]}`, sha), 200)
+	compare("owner", "POST", "/conversation/message", reply, 409)
+	for host, db := range dbs {
+		var received int
+		err := db.QueryRow(`SELECT count(*) FROM agent_tasks a
+            JOIN sessions s ON a.from_session=s.id
+            WHERE a.id='t_wp06reply1234567' AND a.state='completed' AND a.result='fixture reply'
+            AND s.ended_at<>0 AND s.closed_at<>0 AND s.last_seq=5`).Scan(&received)
+		if err != nil || received != 1 {
+			t.Fatalf("closed reply on %s: %v", host, err)
 		}
 	}
 }
@@ -702,6 +795,12 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 	send := func(method, path, data string, want int) map[string]any {
 		t.Helper()
 		status, result := conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
+		// Go publishes turn_end before it releases the prompt lock.
+		deadline := time.Now().Add(time.Second)
+		for path == "revert" && status == http.StatusConflict && strings.TrimSpace(string(result)) == "a turn is running" && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			status, result = conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
+		}
 		if status != want {
 			t.Fatalf("%s: %d want %d", path, status, want)
 		}
@@ -782,6 +881,17 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 		wait("turn_end")
 		if wait("notice")["title"] != "The agent stopped unexpectedly" {
 			t.Fatal("missing lost-session restart")
+		}
+		wait("agent_configuration")
+		send("POST", "prompt", `{"text":"hold this prompt"}`, 200)
+		wait("prompt")
+		status, body := conversationCall(t, rec, "POST", "/restart?when=idle", nil)
+		if status != 200 || !bytes.Contains(body, []byte(`"deferred":true`)) {
+			t.Fatalf("restart cut off an active turn: %d", status)
+		}
+		send("POST", "cancel", "", 200)
+		if wait("turn_end")["stopReason"] != "cancelled" {
+			t.Fatal("turn lost before deferred restart")
 		}
 		wait("agent_configuration")
 		return
@@ -918,4 +1028,408 @@ func checkDeadWorker(t *testing.T, home, binary, root string, worker network.Wor
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the interrupted turn never resumed")
+}
+
+func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
+	host, db, pm := rustHost(t), os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM")
+	if runtime.GOOS == "windows" || db == "" || pm == "" {
+		t.Skip("requires POSIX fake adapter and the DB and PM libraries")
+	}
+	root := isolatedConversationHome(t)
+	binary := installBrowserParity(t, root, host, db)
+	installProjectParityLibrary(t, root, "pm", pm)
+	targets := []harness.Target{harness.Codex, harness.Cursor, harness.OpenCode, harness.OMP, harness.Grok, harness.Agy}
+	for _, target := range append(targets, harness.Claude) {
+		name := "harness_" + string(target)
+		installProjectParityLibrary(t, root, name, filepath.Join(filepath.Dir(db), rustParityLibraryName(name)))
+		t.Setenv("AGENTPACK_IMPL_"+strings.ToUpper(name), "go")
+	}
+	home := os.Getenv("AGENTPACK_HOME")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	t.Setenv("AGENTPACK_TEST_ACP", "")
+	seedWorkerCancellation(t, home)
+	seedTestAdapters(t, home)
+	project, source := filepath.Join(root, "workspace"), filepath.Join(root, "skill")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	writeACPFile(t, filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
+	key, rev, _, content, err := cache.CopyPackageDirToCache(source, "fixture:wp06")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := lockfile.EmptyForProject(project)
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: rev, CacheKey: key, ContentHash: content}}
+	b, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want, items, err := packSync.SelectedEnvironment(project, project, "default", harness.Claude)
+	if err != nil || len(items) == 0 {
+		t.Fatalf("select Go environment: %v", err)
+	}
+	fake := filepath.Join(root, "node")
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CODEX_PATH", "CLAUDE_CODE_PATH"} {
+		t.Setenv(key, fake)
+	}
+	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
+	writeACPFile(t, fake, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
+while IFS= read -r line; do
+ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ case "$line" in
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ *'"method":"session/new"'*) printf '%s' "$line" > captured-session.json; result='{"sessionId":"test-claude"}' ;;
+ *'"method":"session/prompt"'*) result='{"stopReason":"end_turn"}' ;;
+ *'"id":'*) result='{}' ;;
+ *) continue ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	lock.Packages = nil
+	empty, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startManagedRust(t, binary, home)
+	for _, tc := range []struct{ name, host string }{{"Go", ""}, {"Rust", binary}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(root, tc.name+"-stage"))
+			if err := os.Mkdir(os.Getenv("AGENTPACK_STAGING_ROOT"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(project, "captured-session.json")); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+			id := startParityWorker(t, home, tc.host, network.WorkerLaunch{Program: fake, Directory: project, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: project, StartedBy: &owner}})
+			t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+			var opening struct {
+				Params struct {
+					Meta struct {
+						Claude struct {
+							Options struct{ Plugins []struct{ Path string } }
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+			}
+			raw, err := os.ReadFile(filepath.Join(project, "captured-session.json"))
+			if err != nil || json.Unmarshal(raw, &opening) != nil {
+				t.Fatal("missing session parameters")
+			}
+			plugins := opening.Params.Meta.Claude.Options.Plugins
+			if len(plugins) == 0 || !strings.HasPrefix(plugins[0].Path, os.Getenv("AGENTPACK_STAGING_ROOT")+string(os.PathSeparator)) {
+				t.Fatal("Claude did not receive staged plugins")
+			}
+			path := filepath.Join(home, "network", "sessions", id, "environment")
+			var env network.Environment
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				data, err := os.ReadFile(path)
+				if err == nil && json.Unmarshal(data, &env) == nil {
+					break
+				}
+				time.Sleep(time.Millisecond * 10)
+			}
+			if env.Stamp == "" || env.Digest != want || !reflect.DeepEqual(env.Items, items) {
+				t.Fatal("selected environment differs from Go")
+			}
+			if err := os.WriteFile(paths.LockPath(project), empty, 0600); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := network.ReadWorkerRecord(home, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status, _ := conversationCall(t, rec, "POST", "/conversation/prompt", []byte(`{"text":"after pack change"}`)); status != 200 {
+				t.Fatalf("prompt after change: %d", status)
+			}
+			var after network.Environment
+			data, err := os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &after) != nil || after.Stamp == "" || after.Stamp == env.Stamp || after.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) || len(after.Items) != 0 {
+				t.Fatal("removed skill still in selected environment")
+			}
+			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+			if !bytes.Contains(history, []byte("Reloaded: −"+items[0])) {
+				t.Fatal("missing removed skill notice")
+			}
+		})
+	}
+	if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		t.Run(string(target), func(t *testing.T) {
+			digest, items, err := packSync.SelectedEnvironment(project, project, "default", target)
+			if err != nil || len(items) == 0 {
+				t.Fatalf("select Go environment: %v", err)
+			}
+			rec := conversationWorker(t, home, binary, project, string(target))
+			data, err := os.ReadFile(filepath.Join(home, "network", "sessions", rec.ID, "environment"))
+			var env network.Environment
+			if err != nil || json.Unmarshal(data, &env) != nil || env.Stamp == "" || env.Digest != digest || !reflect.DeepEqual(env.Items, items) {
+				t.Fatal("selected environment differs from Go")
+			}
+		})
+	}
+}
+
+func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
+	host, lib := rustHost(t), os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedWorkerCancellation(t, goHome)
+	const chat = "session-cancel-missing"
+	const other = "session-cancel-private"
+	const secret = "synthetic-wp06-only-value"
+	const phrase = "Use my personal fixture key for wp06-unique-purpose @Taylor Swift"
+	seed := openCrewThreadStore(t, goHome)
+	for _, stmt := range []string{
+		`UPDATE local_node SET account_email='owner@example.com' WHERE id=1`,
+		`INSERT INTO crew_agents(id,account,spec) VALUES ('short','owner-fixture','{"name":"Taylor"}'),('long','owner-fixture','{"name":"Taylor Swift"}'),('hidden','member-fixture','{"name":"Taylor Swift"}')`,
+		`INSERT INTO mcp_credentials(id,kind,label,account,state) VALUES ('mine','env','Fixture Key (personal)','owner@example.com','{"env":{"FIXTURE_KEY":"` + secret + `"}}'),('theirs','env','Other key','member@example.com','{"env":{"FOREIGN_KEY":"synthetic-foreign"}}')`,
+	} {
+		if _, err := seed.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	for _, tc := range []struct {
+		name, home string
+		node       network.NodeRecord
+	}{{"Go", goHome, g}, {"Rust", rustHome, r}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openCrewThreadStore(t, tc.home)
+			if _, err := db.DB.Exec(`UPDATE sessions SET conversation_state='starting',ended_at=0,code_mode=1,last_used=? WHERE id IN ('session-cancel-missing','session-cancel-private')`, time.Now().UnixNano()); err != nil {
+				t.Fatal(err)
+			}
+			call := func(id, path, user, data string, want int) []byte {
+				t.Helper()
+				method := "GET"
+				if data != "" {
+					method = "POST"
+				}
+				base := "http://" + tc.node.Address
+				req, err := http.NewRequestWithContext(t.Context(), method, base+"/api/sessions/"+id+path, strings.NewReader(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if user == "" {
+					req.Header.Set("Authorization", "Bearer "+tc.node.Secret)
+					if data != "" {
+						req.Header.Set("Idempotency-Key", "crew-synthetic-prompt-attempt")
+					}
+				} else {
+					req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: user})
+					req.Header.Set("Origin", base)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Agentpack-Mentions", `[{"id":"forged","name":"Taylor"}]`)
+				resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				b, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != want {
+					t.Fatalf("%s: %d want %d", path, resp.StatusCode, want)
+				}
+				if want == 200 && strings.HasPrefix(path, "/agent-env?git=1") && resp.Header.Get("X-Agentpack-Agent-Env") != "git" {
+					t.Fatal("worker would discard the command environment")
+				}
+				return b
+			}
+			env := func(id, query string, want bool) network.AgentSecrets {
+				t.Helper()
+				var result network.AgentSecrets
+				data := call(id, "/agent-env"+query, "", "", 200)
+				if json.Unmarshal(data, &result) != nil || result.Env["FOREIGN_KEY"] != "" {
+					t.Fatalf("invalid or foreign command environment for %s %s", id, query)
+				}
+				if !want {
+					if _, present := result.Env["FIXTURE_KEY"]; present || bytes.Contains(data, []byte(secret)) {
+						t.Fatalf("unexpected chat grant for %s %s", id, query)
+					}
+				} else if result.Env["FIXTURE_KEY"] != secret || !reflect.DeepEqual(result.Masked, []string{"FIXTURE_KEY"}) || !reflect.DeepEqual(result.Credentials, []string{"mine"}) {
+					t.Fatalf("masked delivery failed for %s %s", id, query)
+				}
+				return result
+			}
+			const command = "?git=1&masked=1"
+			const prompt = "/conversation/prompt"
+			body := fmt.Sprintf(`{"text":%q}`, phrase)
+			call(chat, prompt, "member", body, 403)
+			call(chat, prompt, "", body, 200)
+			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"ask","task":"t_abcdefgh12345678","from_session":"session-sender","from_agent":"claude","operation":"wp06-starting-task","text":%q}`, phrase), 200)
+			if _, err := db.DB.Exec(`INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06helper123456','out',?,'session-helper','submitted',1,1)`, chat); err != nil {
+				t.Fatal(err)
+			}
+			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"reply","task":"t_wp06helper123456","from_session":"session-helper","operation":"wp06-helper-reply","state":"completed","text":%q}`, phrase), 200)
+			env(chat, command, false)
+			call(chat, prompt, "owner", `{"text":"Use the other key"}`, 200)
+			call(chat, prompt, "owner", `{"text":"Use FIXTURE_KEY for this but never actually use the value"}`, 200)
+			env(chat, command, false)
+			call(chat, prompt, "owner", body, 200)
+			env(other, command, false)
+			env(chat, "", false)
+			env(chat, "?git=1", false)
+			if tc.name == "Rust" { // A restart is an agent launch, never a code-mode command.
+				env(chat, "?masked=1", false)
+			}
+			call(chat, "/agent-env"+command, "owner", "", 403)
+			delivery := env(chat, command, true)
+			runEnv := []string{"PATH=" + os.Getenv("PATH"), "FIXTURE_KEY=" + delivery.Env["FIXTURE_KEY"], "AGENTPACK_MASKED_ENV=" + strings.Join(delivery.Masked, ",")}
+			output, err := network.RunCommand(t.Context(), root, runEnv, network.ExecRequest{Cmd: `printf %s "$FIXTURE_KEY"; printf %s "$FIXTURE_KEY" >&2`})
+			if err != nil || output.Stdout != "[redacted]" || output.Stderr != "[redacted]" || strings.Contains(output.Output, secret) {
+				t.Fatal("command output was not redacted")
+			}
+			var mentions, forged int
+			err = db.DB.QueryRow(`SELECT count(*) FILTER(WHERE json_extract(body,'$.payload.mentions[0].id')='long' AND json_array_length(body,'$.payload.mentions')=1 AND json_extract(body,'$.payload.from') IS NULL),count(*) FILTER(WHERE json_extract(body,'$.payload.mentions') IS NOT NULL) FROM conversation_events WHERE session_id=?`, chat).Scan(&mentions, &forged)
+			if err != nil || mentions != 1 || forged != 1 {
+				t.Fatalf("owner mentions %d of %d: %v", mentions, forged, err)
+			}
+			fixture := filepath.Join(root, "direct.jsonl")
+			writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`)
+			t.Setenv("AGENTPACK_TEST_ACP", "2")
+			t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+			var binary string
+			if tc.name == "Rust" {
+				binary = filepath.Join(root, filepath.Base(host))
+			}
+			live := conversationWorker(t, tc.home, binary, root, "opencode")
+			env(live.ID, command, false)
+			call(live.ID, prompt, "owner", body, 200)
+			env(live.ID, command, true)
+			var mention string
+			if err := db.Reader.QueryRow(`SELECT json_extract(body,'$.payload.mentions[0].id') FROM conversation_events WHERE session_id=? AND kind='prompt'`, live.ID).Scan(&mention); err != nil || mention != "long" {
+				t.Fatalf("live prompt mention %q: %v", mention, err)
+			}
+			logs, err := filepath.Glob(filepath.Join(tc.home, "logs", "*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			checked := 0
+			for _, p := range logs {
+				if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+					checked++
+					b, err := os.ReadFile(p)
+					if err != nil || bytes.Contains(b, []byte(secret)) || bytes.Contains(b, []byte("wp06-unique-purpose")) {
+						t.Fatal("diagnostic content check failed")
+					}
+				}
+			}
+			if checked == 0 {
+				t.Fatal("no diagnostics to inspect")
+			}
+		})
+	}
+}
+
+func TestRustGatewayConversationResumeGoParity(t *testing.T) {
+	host, lib := rustHost(t), os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	fixture := filepath.Join(root, "reply.jsonl")
+	writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"resumed"}}}`)
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, "fixture-cancel-node")
+	store := openCrewThreadStore(t, goHome)
+	folder, err := network.FolderIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+	const operation = "wp06-resume-once"
+	cases := []struct{ id, path, body string }{
+		{"session-reopen-text", "prompt", `{"text":"resume"}`},
+		{"session-reopen-images", "prompt/images", `{"text":"resume","images":[]}`},
+		{"session-reopen-ask", "message", `{"kind":"ask","task":"t_wp06abcdefgh1234","from_session":"session-sender","operation":"wp06-resume-once","text":"resume"}`},
+	}
+	for _, c := range cases {
+		info := session.SessionInfo{ID: c.id, Directory: root, FolderID: folder, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: &actor, StartedAt: time.Now(), LastUsed: time.Now()}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET ended_at=?, conversation_state='idle' WHERE id=?", time.Now().UnixNano(), c.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	for _, tc := range []struct {
+		name, home string
+		node       network.NodeRecord
+	}{{"Go", goHome, g}, {"Rust", rustHome, r}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openCrewThreadStore(t, tc.home)
+			base := "http://" + tc.node.Address
+			for _, c := range cases {
+				t.Run(c.path, func(t *testing.T) {
+					t.Cleanup(func() { _ = network.StopWorker(context.Background(), tc.home, c.id) })
+					for range 2 {
+						req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/api/sessions/"+c.id+"/conversation/"+c.path, strings.NewReader(c.body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+						req.Header.Set("Origin", base)
+						req.Header.Set("Idempotency-Key", operation)
+						res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						res.Body.Close()
+						if res.StatusCode != 200 {
+							t.Fatalf("submit to stopped chat: %d", res.StatusCode)
+						}
+					}
+					deadline := time.Now().Add(3 * time.Second)
+					for {
+						var queued, prompts, ends int
+						err := db.Reader.QueryRow(`SELECT count(*) FILTER(WHERE kind='queued_prompt' AND json_extract(body,'$.payload.queueId')=?), count(*) FILTER(WHERE kind='prompt'), count(*) FILTER(WHERE kind='turn_end') FROM conversation_events WHERE session_id=?`, operation, c.id).Scan(&queued, &prompts, &ends)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if queued == 1 && prompts == 1 && ends == 1 {
+							break
+						}
+						if time.Now().After(deadline) {
+							var state, kinds string
+							_ = db.Reader.QueryRow("SELECT conversation_state, (SELECT group_concat(kind) FROM conversation_events WHERE session_id=s.id) FROM sessions s WHERE id=?", c.id).Scan(&state, &kinds)
+							t.Fatalf("retry delivered %d queued, %d prompts, %d ends, state=%s kinds=%s", queued, prompts, ends, state, kinds)
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				})
+			}
+		})
+	}
 }

@@ -5,7 +5,6 @@ mod startup;
 
 use std::{
     cell::RefCell,
-    env,
     ffi::OsString,
     fs::{self, OpenOptions},
     os::unix::fs::{symlink, MetadataExt, OpenOptionsExt},
@@ -26,7 +25,7 @@ const DURABLE_DIRECTORIES: [&str; 3] = ["sessions", "archived_sessions", "thread
 const HISTORY: &str = "history.jsonl";
 const CONFIG: &str = "config.toml";
 
-struct LaunchHome {
+pub(super) struct LaunchHome {
     home: Home,
     credentials: Credentials,
 }
@@ -35,15 +34,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("--proxy requires claude".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
-    let native = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".codex"))
-        .ok_or("cannot find the user home")?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
+    let native = super::user_home()?.join(".codex");
     let ap_home = libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
     let mut library = libraries::load_pinned("harness_codex")?.allocate()?;
     let (prepared, launch_home) = setup(
         &definition,
+        &workspace,
+        mode,
         launch.strict_external,
         &native,
         &ap_home,
@@ -51,7 +49,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     )?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=codex mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=codex mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm,
@@ -74,7 +72,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err(format!("Codex terminal plan failed: status {status}"));
     }
     let arguments = plan.next().into_iter().flat_map(super::process::arguments);
-    launch_home.credentials.reconcile(&launch_home.home.root)?;
+    launch_home.reconcile()?;
     let login = if mode == b"login" {
         let temp = tempfile::Builder::new()
             .prefix(".codex-login-")
@@ -99,9 +97,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         .env("CODEX_HOME", native_home)
         .spawn()
         .map_err(|error| format!("start Codex: {error}"))?;
-    launch_home
-        .home
-        .reclaim_alongside_launch(launch_home.credentials.clone());
+    launch_home.reclaim_alongside_launch();
     let status = super::presence::wait(child, &workspace, "codex")?;
     if let Err(error) = launch_home.credentials.finish_auth(
         &launch_home.home.root,
@@ -112,29 +108,36 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         }
         return Err(error);
     }
-    launch_home.credentials.reconcile(&launch_home.home.root)?;
+    launch_home.reconcile()?;
     drop(launch_home);
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn setup(
+pub(super) fn config_inputs(native: &Path) -> [PathBuf; 5] {
+    [CONFIG, "AGENTS.md", "hooks.json", "skills", "themes"].map(|name| native.join(name))
+}
+
+pub(super) fn setup(
     project: &Path,
+    workspace: &Path,
+    mode: &str,
     strict_external: bool,
     native: &Path,
     ap_home: &Path,
     library: &mut Handle,
 ) -> Result<(crate::pm::frozen::Prepared, LaunchHome), String> {
-    let inherited =
-        [CONFIG, "AGENTS.md", "hooks.json", "skills", "themes"].map(|name| native.join(name));
+    let inherited = config_inputs(native);
     let selected = RefCell::new(None);
     let prepared = crate::pm::frozen::prepare_codex(
         project,
+        workspace,
+        mode,
         strict_external,
         &inherited,
         |bundle, state| {
             let credentials = Credentials::new(native, ap_home, state);
-            let Some(home) = Home::current(project, bundle.parent().unwrap(), state)? else {
+            let Some(home) = Home::current(project, bundle.parent().unwrap(), state, mode)? else {
                 return Ok(false);
             };
             if !verify_history(&home.root, native) || !credentials.verify(&home.root)? {
@@ -144,19 +147,15 @@ fn setup(
             Ok(true)
         },
         |bundle, state, pm| {
-            let home = Home::reserve(project, state)?;
-            let credentials = Credentials::new(native, ap_home, state);
-            prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
+            let staged =
+                LaunchHome::stage(project, mode, state, native, ap_home, bundle, library, pm)?;
             Ok((
-                home.root.clone(),
-                (
-                    bundle.parent().unwrap().to_owned(),
-                    LaunchHome { home, credentials },
-                ),
+                staged.root().to_owned(),
+                (bundle.parent().unwrap().to_owned(), staged),
             ))
         },
         |(stage, mut launch_home)| {
-            launch_home.home.publish(&stage)?;
+            launch_home.publish(&stage)?;
             *selected.borrow_mut() = Some(launch_home);
             Ok(())
         },
@@ -167,6 +166,40 @@ fn setup(
             .into_inner()
             .ok_or("Codex launch has no staged home")?,
     ))
+}
+
+impl LaunchHome {
+    pub(super) fn reconcile(&self) -> Result<(), String> {
+        self.credentials.reconcile(&self.home.root)
+    }
+
+    pub(super) fn reclaim_alongside_launch(&self) {
+        self.home.reclaim_alongside_launch(self.credentials.clone());
+    }
+
+    pub(super) fn stage(
+        project: &Path,
+        mode: &str,
+        state: &Path,
+        native: &Path,
+        ap_home: &Path,
+        bundle: &Path,
+        library: &mut Handle,
+        pm: &mut Handle,
+    ) -> Result<Self, String> {
+        let home = Home::reserve(project, state, mode)?;
+        let credentials = Credentials::new(native, ap_home, state);
+        prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
+        Ok(Self { home, credentials })
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.home.root
+    }
+
+    pub(super) fn publish(&mut self, stage: &Path) -> Result<(), String> {
+        self.home.publish(stage)
+    }
 }
 
 fn prepare_home(

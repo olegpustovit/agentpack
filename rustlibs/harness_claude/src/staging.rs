@@ -8,7 +8,54 @@ macro_rules! companions {
 pub(super) fn empty_companions(keep_attribution: &[u8]) -> Option<&'static [u8]> {
     match keep_attribution {
         b"true" => Some(companions!("{\n  \"enabledMcpjsonServers\": []\n}")),
-        b"false" => Some(companions!("{\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },\n  \"enabledMcpjsonServers\": [],\n  \"includeCoAuthoredBy\": false\n}")),
+        b"false" => Some(companions!(
+            "{\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },\n  \"enabledMcpjsonServers\": [],\n  \"includeCoAuthoredBy\": false\n}"
+        )),
         _ => None,
     }
+}
+
+fn indent(output: &mut Vec<u8>, json: &[u8]) {
+    let mut lines = json.split(|byte| *byte == b'\n');
+    if let Some(first) = lines.next() {
+        output.extend_from_slice(first);
+    }
+    for line in lines {
+        output.extend_from_slice(b"\n  ");
+        output.extend_from_slice(line);
+    }
+}
+
+pub(super) fn mcp_companions(
+    output: &mut Vec<u8>,
+    keep: &[u8],
+    names: &[u8],
+    servers: &[u8],
+) -> bool {
+    if !matches!(keep, b"true" | b"false")
+        || !names.starts_with(b"[")
+        || !names.ends_with(b"]")
+        || !servers.starts_with(b"{")
+        || !servers.ends_with(b"}")
+        || names.contains(&0)
+        || servers.contains(&0)
+        || names.len().saturating_add(servers.len()) > 1 << 20
+    {
+        return false;
+    }
+    output.extend_from_slice(b"mcp\0{");
+    if keep == b"false" {
+        output.extend_from_slice(
+            b"\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },",
+        );
+    }
+    output.extend_from_slice(b"\n  \"enabledMcpjsonServers\": ");
+    indent(output, names);
+    if keep == b"false" {
+        output.extend_from_slice(b",\n  \"includeCoAuthoredBy\": false");
+    }
+    output.extend_from_slice(b"\n}\0{\n  \"mcpServers\": ");
+    indent(output, servers);
+    output.extend_from_slice(b"\n}");
+    output.len() <= 1 << 20
 }
