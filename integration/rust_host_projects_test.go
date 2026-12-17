@@ -69,15 +69,16 @@ esac
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "--", "a.txt", "b & c.txt"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", "a.txt", "b & c.txt"}, {"remote", "add", "origin", "https://github.com/Test/Fixture.git"}} {
 		command := exec.CommandContext(t.Context(), git, args...)
 		command.Dir = project
 		if out, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	seedProjectPackageSession(t, goHome, project)
-	seedProjectPackageSession(t, rustHome, project)
+	launched := time.Now()
+	seedProjectPackageSession(t, goHome, project, launched)
+	seedProjectPackageSession(t, rustHome, project, launched)
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
 		AgentSettings: &omp.NetworkSettings{},
 		ReadProjectMCP: func(directory, name string) (mcp.ServerInput, error) {
@@ -120,6 +121,9 @@ esac
 		}
 		return got
 	}
+	check("GET", "/api/projects?directory=relative", "", "owner", 400)
+	check("GET", "/api/projects", "", "owner", 200)
+	check("GET", "/api/projects?directory="+url.QueryEscape(project), "", "owner", 200)
 	path := "/api/projects/files?directory=" + url.QueryEscape(project)
 	files := check("GET", path, "", "member", 200)
 	if !reflect.DeepEqual(files.body, map[string]any{"files": []any{"a.txt", "b & c.txt"}, "truncated": false}) {
@@ -307,6 +311,43 @@ direct = true
 			t.Fatalf("completed worker logs: %+v", logs)
 		}
 	}
+	clone := filepath.Join(root, "clone")
+	if err := os.Mkdir(clone, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		directory string
+		args      []string
+	}{
+		{clone, []string{"init", "-q"}},
+		{clone, []string{"remote", "add", "origin", "git@github.com:test/fixture.git"}},
+	} {
+		command := exec.CommandContext(t.Context(), git, fixture.args...)
+		command.Dir = fixture.directory
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git fixture: %v %s", err, out)
+		}
+	}
+	identity, err := network.FolderIdentity(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := session.SessionInfo{ID: "session-clone-fixture", Directory: clone, FolderID: identity, Harness: "claude", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: launched.Add(-time.Second)}
+		err = session.UpsertSession(t.Context(), store.DB, info)
+		store.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	grouped := check("GET", "/api/projects", "", "owner", 200).body.([]any)
+	if len(grouped) != 1 || grouped[0].(map[string]any)["project_origin"] != "github.com/test/fixture" || len(grouped[0].(map[string]any)["checkouts"].([]any)) != 2 {
+		t.Fatalf("project clones did not group by origin: %+v", grouped)
+	}
 }
 
 func testSealedAppEnvironment(t *testing.T, client *http.Client, project string, goURL, goHome, rustURL, rustHome string) {
@@ -318,7 +359,7 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 	const fixtureToken = "fixture-github-token"
 	const fixtureKey = "fixture-ssh-key"
 	const workerScript = `test "$APP_PARITY_VALUE" = fixture-delivered && test "$GITHUB_TOKEN" = fixture-github-token && test -n "$GIT_SSH_COMMAND" && printf 'sealed-worker-ok\n' && sleep 60`
-	checkoutKey := "local:projects-node:" + filepath.Join(project, ".git")
+	checkoutKey := "github.com/test/fixture"
 	folder := filepath.Join(project, "agentpack.toml")
 	manifest := "[env]\n" + variable + " = { secret = true }\n[apps.secure]\nrun = 'echo fixture'\ngit_identity = 'fixture-git'\n[apps.sealed-worker]\nrun = " + strconv.Quote(workerScript) + "\ngit_identity = 'fixture-git'\n"
 	if err := os.WriteFile(folder, []byte(manifest), 0600); err != nil {
@@ -524,7 +565,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, options gateway.GatewayOptions) (string, string) {
 	t.Helper()
 	socket, only := mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly
-	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(root, "offline.sock"), true
+	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(os.TempDir(), "ap-offline-"+network.RandomToken()[:14]+".sock"), true
 	t.Cleanup(func() { mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = socket, only })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -564,7 +605,7 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	return goURL, startRustBrowser(t, binary, rustHome)
 }
 
-func seedProjectPackageSession(t *testing.T, home, directory string) {
+func seedProjectPackageSession(t *testing.T, home, directory string, launched time.Time) {
 	t.Helper()
 	folderID, err := network.FolderIdentity(directory)
 	if err != nil {
@@ -578,7 +619,7 @@ func seedProjectPackageSession(t *testing.T, home, directory string) {
 	if _, err := store.DB.Exec("INSERT INTO omp_settings(key,value) VALUES ('modelRoles.default',?)", `"fixture/initial"`); err != nil {
 		t.Fatal(err)
 	}
-	info := session.SessionInfo{ID: "session-project-fixture", Directory: directory, FolderID: folderID, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), StartedAt: time.Now()}
+	info := session.SessionInfo{ID: "session-project-fixture", Directory: directory, FolderID: folderID, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: launched, StartedAt: launched}
 	if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
 		t.Fatal(err)
 	}
@@ -624,6 +665,8 @@ func projectParityHomes(t *testing.T) (root, goHome, rustHome, host, db string) 
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("AGENTPACK_ACTIVE_PROBES", "0")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	var err error
 	root, err = filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

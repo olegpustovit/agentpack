@@ -109,6 +109,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/nodes", Stream(mesh::nodes)),
     route!("GET /api/topology", Stream(mesh::topology)),
     route!("GET /api/settings", Serve(mesh::settings)),
+    route!("GET /api/projects", Stream(projects::projects), peer: Read),
     route!("GET /api/projects/files", Serve(projects::tracked_files), peer: Read),
     route!("GET /api/projects/mcp-command", Serve(projects::mcp_command), policy: Owner, peer: Write, no_etag: true),
     route!("GET /api/packages", Serve(projects::packages), peer: Read),
