@@ -114,7 +114,7 @@ impl Agent {
                     recipe(target, 12, &[&replace, &code.to_string()])?
                 };
                 let pin = plan.first().ok_or("empty bootstrap")?;
-                let (adapter, lock) = cache::verified_adapter(home, pin)?;
+                let (adapter, lock) = cache::ensure_adapter(home, pin)?;
                 lease = Some(lock);
                 cmd = Command::new("node");
                 cmd.arg(adapter);
