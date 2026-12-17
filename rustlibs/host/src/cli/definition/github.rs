@@ -1,10 +1,10 @@
 mod catalog;
 
 use super::{
-    base, decode_manifest, env, fs, io, io_detail, libraries, lock::Package, package, read, Handle,
-    Path, Value, MANIFEST,
+    Handle, MANIFEST, Path, Value, base, decode_manifest, env, fs, io, io_detail, libraries,
+    lock::Package, package, read,
 };
-use crate::state::{bound_rows, db_string, execute, now_ms, scan_bound_rows, DB_EXEC, DB_PREPARE};
+use crate::state::{DB_EXEC, DB_PREPARE, bound_rows, db_string, execute, now_ms, scan_bound_rows};
 use ap_abi::{
     ERR_OK, OP_PM_ARCHIVE_HEADER, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_GITHUB_CACHE_KEY,
     OP_PM_RESOLVE_CANDIDATE,
@@ -164,6 +164,33 @@ pub(super) struct Client<'a> {
     token: Option<String>,
     index: Option<Handle>,
     archives: BTreeMap<String, fs::File>,
+}
+
+pub(super) enum FetchError {
+    Failed(String),
+    Marketplace(Vec<(String, Source)>),
+}
+
+impl From<String> for FetchError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<FetchError> for String {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Failed(error) => error,
+            FetchError::Marketplace(entries) => format!(
+                "marketplace contains multiple plugins ({}); add the marketplace or select a plugin with --plugin",
+                entries
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
 }
 
 impl<'a> Client<'a> {
@@ -562,7 +589,12 @@ impl<'a> Client<'a> {
         Ok(file)
     }
 
-    pub fn catalog_plugin(&mut self, pm: &mut Handle, spec: &str, plugin: &str) -> Result<Source, String> {
+    pub fn catalog_plugin(
+        &mut self,
+        pm: &mut Handle,
+        spec: &str,
+        plugin: &str,
+    ) -> Result<Source, String> {
         let source = Source::from_spec(spec).map_err(|error| {
             if spec.trim().starts_with("http://") || spec.trim().starts_with("https://") {
                 format!("--plugin needs a GitHub marketplace repository: {error}")
@@ -583,7 +615,7 @@ impl<'a> Client<'a> {
         reference: &str,
         previous: Option<&Package>,
         refresh: bool,
-    ) -> Result<Package, String> {
+    ) -> Result<Package, FetchError> {
         let commit = self.commit(pm, &source, reference, refresh)?;
         if source.blob {
             let archive = self.archive(&source, &commit)?;
@@ -600,11 +632,11 @@ impl<'a> Client<'a> {
             64,
         )?;
         if status != ERR_OK || key.len() != 64 {
-            return Err("invalid GitHub cache identity".into());
+            return Err("invalid GitHub cache identity".to_owned().into());
         }
-        let key = String::from_utf8(key).map_err(|_| "invalid GitHub cache key")?;
+        let key = String::from_utf8(key).map_err(|_| "invalid GitHub cache key".to_owned())?;
         if !package::valid_cache_key(&key) {
-            return Err("invalid GitHub cache key".into());
+            return Err("invalid GitHub cache key".to_owned().into());
         }
         let destination = self.home.join("cache").join(&key);
         let existing = previous.filter(|p| p.cache_key == key && !p.content_hash.is_empty());
@@ -621,9 +653,35 @@ impl<'a> Client<'a> {
         let manifest = read(&staged.path().join(MANIFEST))?
             .map(|text| decode_manifest(pm, &text, base(staged.path())))
             .transpose()?;
-        let prepared = package::prepare(pm, staged.path(), manifest.as_ref())?;
+        let conventional_package = manifest.is_some()
+            || [
+                "SKILL.md",
+                ".claude-plugin/plugin.json",
+                ".cursor-plugin/plugin.json",
+                ".codex-plugin/plugin.json",
+                ".omp-plugin/plugin.json",
+            ]
+            .iter()
+            .any(|path| {
+                staged
+                    .path()
+                    .join(path)
+                    .metadata()
+                    .is_ok_and(|info| info.is_file())
+            });
+        let prepared = match package::prepare(pm, staged.path(), manifest.as_ref()) {
+            Ok(prepared) => prepared,
+            Err(error) if conventional_package => return Err(error.into()),
+            Err(error) => {
+                let entries = catalog::multiple(staged.path(), &source)?;
+                if entries.is_empty() {
+                    return Err(error.into());
+                }
+                return Err(FetchError::Marketplace(entries));
+            }
+        };
         let content_hash = String::from_utf8(prepared[1..].to_vec())
-            .map_err(|_| "PM returned an invalid package digest")?;
+            .map_err(|_| "PM returned an invalid package digest".to_owned())?;
         let pkg = Package {
             module: source.module(),
             kind: if prepared[0] == 1 { "skill" } else { "plugin" }.into(),
@@ -641,7 +699,8 @@ impl<'a> Client<'a> {
                 return Err(format!(
                     "content hash mismatch for {}: nothing was cached or staged",
                     pkg.module
-                ));
+                )
+                .into());
             }
         }
         if destination.exists() {
@@ -652,7 +711,8 @@ impl<'a> Client<'a> {
                     "publish cache entry {}: {}",
                     destination.display(),
                     io_detail(&error)
-                ));
+                )
+                .into());
             }
             package::verify(pm, self.home, &pkg)?;
         }
@@ -665,7 +725,7 @@ fn blob(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn advertise_listing(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use gix_packetline::{blocking_io::StreamingPeekableIter, PacketLineRef};
+    use gix_packetline::{PacketLineRef, blocking_io::StreamingPeekableIter};
     let mut reader = StreamingPeekableIter::new(bytes, &[], false);
     let invalid = "invalid Git upload-pack service advertisement";
     if !matches!(
