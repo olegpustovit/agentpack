@@ -46,6 +46,7 @@ fn main() -> ExitCode {
         [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
+        [command, args @ ..] if command == "logs" => state::obs::cli::run(args),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
         [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
@@ -86,6 +87,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            state::obs::command_failure(&args);
             eprintln!("ap-host: {error}");
             if args
                 .first()

@@ -1,3 +1,5 @@
+#[path = "obs/mod.rs"]
+pub(crate) mod obs;
 pub(crate) mod accounts;
 pub(crate) mod bootstrap;
 pub(crate) mod selfcheck;
