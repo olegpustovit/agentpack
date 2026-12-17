@@ -1133,3 +1133,120 @@ done
 		})
 	}
 }
+
+func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
+	host, lib := rustHost(t), os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedWorkerCancellation(t, goHome)
+	const chat = "session-cancel-missing"
+	const other = "session-cancel-private"
+	const secret = "synthetic-wp06-only-value"
+	const phrase = "Use my personal fixture key for wp06-unique-purpose @Taylor Swift"
+	seed := openCrewThreadStore(t, goHome)
+	for _, stmt := range []string{
+
+		`INSERT INTO crew_agents(id,account,spec) VALUES ('short','owner-fixture','{"name":"Taylor"}'),('long','owner-fixture','{"name":"Taylor Swift"}'),('hidden','member-fixture','{"name":"Taylor Swift"}')`,
+		`INSERT INTO mcp_credentials(id,kind,label,account,state) VALUES ('mine','env','Fixture Key (personal)','owner@example.com','{"env":{"FIXTURE_KEY":"` + secret + `"}}'),('theirs','env','Other key','member@example.com','{"env":{"FOREIGN_KEY":"synthetic-foreign"}}')`,
+	} {
+		if _, err := seed.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	for _, tc := range []struct {
+		name, home string
+		node       network.NodeRecord
+	}{{"Go", goHome, g}, {"Rust", rustHome, r}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openCrewThreadStore(t, tc.home)
+			if _, err := db.DB.Exec(`UPDATE sessions SET conversation_state='starting',ended_at=0,code_mode=1,last_used=? WHERE id IN ('session-cancel-missing','session-cancel-private')`, time.Now().UnixNano()); err != nil {
+				t.Fatal(err)
+			}
+			call := func(id, path, user, data string, want int) []byte {
+				t.Helper()
+				method := "GET"
+				if data != "" {
+					method = "POST"
+				}
+				base := "http://" + tc.node.Address
+				req, err := http.NewRequestWithContext(t.Context(), method, base+"/api/sessions/"+id+path, strings.NewReader(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if user == "" {
+					req.Header.Set("Authorization", "Bearer "+tc.node.Secret)
+				} else {
+					req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: user})
+					req.Header.Set("Origin", base)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Agentpack-Mentions", `[{"id":"forged","name":"Taylor"}]`)
+				resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				b, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != want {
+
+					t.Fatalf("%s: %d want %d", path, resp.StatusCode, want)
+				}
+				return b
+			}
+			env := func(id, query string, want bool) network.AgentSecrets {
+				t.Helper()
+				var result network.AgentSecrets
+				data := call(id, "/agent-env"+query, "", "", 200)
+				if json.Unmarshal(data, &result) != nil || (result.Env["FIXTURE_KEY"] == secret) != want || result.Env["FOREIGN_KEY"] != "" || want && !reflect.DeepEqual(result.Masked, []string{"FIXTURE_KEY"}) || !want && bytes.Contains(data, []byte(secret)) {
+					t.Fatalf("unexpected command environment or mask for %s %s", id, query)
+				}
+				return result
+			}
+			const command = "?git=1&masked=1"
+			const prompt = "/conversation/prompt"
+			body := fmt.Sprintf(`{"text":%q}`, phrase)
+			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"ask","task":"t_abcdefgh12345678","from_session":"session-sender","operation":"wp06-starting-task","text":%q}`, phrase), 200)
+			env(chat, command, false)
+			call(chat, prompt, "owner", `{"text":"Use the other key"}`, 200)
+			call(chat, prompt, "owner", `{"text":"Use FIXTURE_KEY but never actually use the value"}`, 200)
+			env(chat, command, false)
+			call(chat, prompt, "owner", body, 200)
+			env(other, command, false)
+			env(chat, "", false)
+			env(chat, "?git=1", false)
+			call(chat, "/agent-env"+command, "owner", "", 403)
+			delivery := env(chat, command, true)
+			runEnv := []string{"PATH=" + os.Getenv("PATH"), "FIXTURE_KEY=" + delivery.Env["FIXTURE_KEY"], "AGENTPACK_MASKED_ENV=" + strings.Join(delivery.Masked, ",")}
+			output, err := network.RunCommand(t.Context(), root, runEnv, network.ExecRequest{Cmd: `printf %s "$FIXTURE_KEY"; printf %s "$FIXTURE_KEY" >&2`})
+			if err != nil || output.Stdout != "[redacted]" || output.Stderr != "[redacted]" || strings.Contains(output.Output, secret) {
+				t.Fatal("command output was not redacted")
+			}
+			var mentions, forged int
+			err = db.DB.QueryRow(`SELECT count(*) FILTER(WHERE json_extract(body,'$.payload.mentions[0].id')='long' AND json_array_length(body,'$.payload.mentions')=1 AND json_extract(body,'$.payload.from') IS NULL),count(*) FILTER(WHERE json_extract(body,'$.payload.mentions') IS NOT NULL) FROM conversation_events WHERE session_id=?`, chat).Scan(&mentions, &forged)
+			if err != nil || mentions != 1 || forged != 1 {
+				t.Fatalf("owner mentions %d of %d: %v", mentions, forged, err)
+			}
+			logs, err := filepath.Glob(filepath.Join(tc.home, "logs", "*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range logs {
+				if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+					b, err := os.ReadFile(p)
+					if err != nil || bytes.Contains(b, []byte(secret)) || bytes.Contains(b, []byte("wp06-unique-purpose")) {
+						t.Fatal("diagnostic content check failed")
+					}
+				}
+			}
+		})
+	}
+}
