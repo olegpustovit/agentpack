@@ -33,7 +33,7 @@ fn body(req: &mut Request, path: &str) -> Api<Value> {
     }
     Ok(p)
 }
-fn fields(p: &Value, names: &[&str]) -> Api<()> {
+pub(super) fn fields(p: &Value, names: &[&str]) -> Api<()> {
     if p.as_object()
         .is_some_and(|o| o.keys().all(|k| names.contains(&k.as_str())))
     {
@@ -224,81 +224,6 @@ impl Chat<'_> {
             _ => return Err((404, "404 page not found")),
         }
         Ok(json!({"accepted":true}))
-    }
-    fn answer(&mut self, kind: &str, p: &Value) -> Api<()> {
-        let permission = kind == "permission";
-        let key = if permission {
-            fields(p, &["request_id", "option_id"])?;
-            field(p, "request_id")
-        } else {
-            fields(p, &["elicitation_id", "value"])?;
-            field(p, "elicitation_id")
-        };
-        if key.is_empty() || permission && field(p, "option_id").is_empty() {
-            return Err((
-                400,
-                if permission {
-                    "request_id and option_id are required"
-                } else {
-                    "elicitation_id is required"
-                },
-            ));
-        }
-        let stale = (
-            409,
-            if permission {
-                "This request is no longer waiting for an answer."
-            } else {
-                "could not answer elicitation"
-            },
-        );
-        let (id, question) = self.pending.get(key).ok_or(stale)?;
-        if permission != question["toolCall"].is_object() {
-            return Err(stale);
-        }
-        let (outcome, entry, payload) = if permission {
-            let option = field(p, "option_id");
-            if !question["options"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|o| o["optionId"] == option))
-            {
-                return Err(stale);
-            }
-            (
-                json!({"outcome":{"outcome":"selected","optionId":option}}),
-                "permission_result",
-                json!({"requestId":key,"optionId":option}),
-            )
-        } else {
-            let value = field(p, "value");
-            let form = question["requestedSchema"]["properties"].as_object();
-            let name = form
-                .filter(|o| o.len() == 1)
-                .and_then(|o| o.keys().next())
-                .map(String::as_str)
-                .unwrap_or("value");
-            let content = serde_json::from_str::<Value>(value)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({(name):value}));
-            let result = if question["url"].is_string() {
-                json!({"action":if value=="decline"{"decline"}else{"accept"}})
-            } else {
-                json!({"action":"accept","content":content})
-            };
-            (
-                result,
-                "elicitation_result",
-                json!({"elicitationId":key,"value":value}),
-            )
-        };
-        self.agent
-            .as_ref()
-            .ok_or(stale)?
-            .answer(id, outcome)
-            .map_err(|_| stale)?;
-        self.pending.remove(key);
-        self.log.append(entry, payload).map_err(|_| FAILED)
     }
     fn goal(&mut self, method: &str, p: &Value) -> Api<()> {
         fields(p, &["action", "objective", "checks", "limits"])?;

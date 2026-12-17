@@ -517,6 +517,25 @@ impl Agent {
     }
     pub fn adapt(&mut self, target: &str, frame: &mut Value, log: &mut Log) -> Result<bool> {
         let method = field(frame, "method");
+        if target == "cursor" && method.starts_with("cursor/") {
+            let plan = recipe(
+                &mut self.harness,
+                5,
+                &[method, &(!frame["id"].is_null()).to_string()],
+            )?;
+            if plan[0] == "drop" {
+                return Ok(false);
+            }
+            log.append(
+                &plan[0],
+                frame.get("params").cloned().unwrap_or_else(|| json!({})),
+            )?;
+            let Some(forward) = plan.get(1) else {
+                return Ok(false);
+            };
+            frame["method"] = json!(forward);
+            return Ok(true);
+        }
         if target == "grok" && !method.is_empty() {
             let plan = recipe(
                 &mut self.harness,
@@ -578,6 +597,15 @@ impl Agent {
                 }
             }
             log.append("retry_status", status)?;
+        }
+        if target == "cursor" && p["update"]["sessionUpdate"] == "agent_message_chunk" {
+            let line = field(&p["update"]["content"], "text")
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default();
+            if line.starts_with("Error: ") && recipe(&mut self.harness, 8, &[line])? == ["1"] {
+                log.append("notice",json!({"severity":"error","title":"Cursor's run failed","description":line.trim()}))?;
+            }
         }
         if target == "agy" && p["update"]["sessionUpdate"] == "agent_message_chunk" {
             let text = field(&p["update"]["content"], "text");

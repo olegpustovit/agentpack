@@ -239,10 +239,24 @@ while IFS= read -r line; do
  printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"willRetry":true,"message":"Reconnecting 1/5","codexErrorInfo":"rateLimitExceeded"}}}}}}'
  ;; esac ;;
 
+ *'cursor form'*)
+ printf '%s\n' '{"jsonrpc":"2.0","id":910,"method":"cursor/ask_question","params":{"toolCallId":"tool-Q","questions":[{"id":"one","prompt":"pick","options":[{"id":"a","label":"A"}]},{"id":"two","prompt":"pick two","allowMultiple":true,"options":[{"id":"b","label":"B"},{"id":"c","label":"C"}]}]}}'
+ IFS= read -r reply
+ case "$reply" in *'"selectedOptionIds":["a"]'*'"selectedOptionIds":["b","c"]'*) ;; *) exit 10 ;; esac
+ printf '%s\n' '{"jsonrpc":"2.0","id":911,"method":"cursor/create_plan","params":{"toolCallId":"tool-P","plan":"A plan","todos":[]}}'
+ IFS= read -r reply
+ case "$reply" in *'"outcome":"accepted"'*) ;; *) exit 11 ;; esac
+ printf '%s\n' '{"jsonrpc":"2.0","id":912,"method":"elicitation/create","params":{"mode":"url","elicitationId":"redirect","url":"https://example.invalid/fixture"}}'
+ IFS= read -r reply
+ case "$reply" in *'"action":"decline"'*) ;; *) exit 12 ;; esac
+ ;;
  *'ask before acting'*)
  printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","toolCall":{"toolCallId":"tool-A","kind":"read","title":"check"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
  IFS= read -r reply
- case "$reply" in *'"optionId":"allow"'*) ;; *) exit 8 ;; esac
+ case "$line" in
+ *'acting unknown'*) case "$reply" in *'"outcome":"cancelled"'*) ;; *) exit 8 ;; esac ;;
+ *) case "$reply" in *'"optionId":"allow"'*) ;; *) exit 8 ;; esac ;;
+ esac
  printf '%s\n' '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"message":"choose","requestedSchema":{"type":"object","properties":{"color":{"type":"string"}}}}}'
  IFS= read -r reply
  case "$reply" in *'"color":"blue"'*) ;; *) exit 9 ;; esac
@@ -267,7 +281,6 @@ done
 	fixture := filepath.Join(root, "replay.jsonl")
 	write(fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
-	t.Setenv("AGENTPACK_TEST_ACP", "2")
 	goHome := filepath.Join(root, "go")
 	seedWorkerCancellation(t, goHome)
 	run := func(t *testing.T, rec network.WorkerRecord, gateway string) []string {
@@ -322,7 +335,6 @@ done
 		t.Fatal("no turn end")
 		return nil
 	}
-	want := run(t, conversationWorker(t, goHome, "", root, "opencode"), "")
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	home := filepath.Join(root, "rust")
 	seedWorkerCancellation(t, home)
@@ -346,6 +358,16 @@ done
 	gateway, _, _ := startManagedRust(t, binary, home)
 	for _, harness := range []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"} {
 		t.Run(harness, func(t *testing.T) {
+			t.Setenv("AGENTPACK_TEST_ACP", "2")
+			want := run(t, conversationWorker(t, goHome, "", root, harness), "")
+			if harness == "opencode" {
+				asks := filepath.Join(root, "requests.jsonl")
+				write(asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
+{"seq":2,"ts":11,"kind":"elicitation","payload":{"elicitationId":"color","prompt":"choose","choices":["blue","green"]}}`)
+				t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", asks)
+				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)
+			}
+			t.Setenv("AGENTPACK_TEST_ACP", "")
 			name := "harness_" + harness
 			file := rustParityLibraryName(name)
 			src := filepath.Join(filepath.Dir(lib), file)
@@ -376,9 +398,10 @@ done
 				checkCodexRecovery(t, root, rec)
 			}
 			if harness == "opencode" || harness == "claude" {
-				checkLiveAgent(t, rec, harness)
+				checkLiveAgent(t, rec, harness, false)
 			}
 			if harness == "cursor" {
+				checkLiveAgent(t, rec, harness, false)
 				checkDeadWorker(t, home, binary, root, rec)
 			}
 		})
@@ -543,7 +566,7 @@ func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) 
 	}
 }
 
-func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string) {
+func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, replay bool) {
 	t.Helper()
 	send := func(method, path, data string, want int) map[string]any {
 		t.Helper()
@@ -585,7 +608,24 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string) {
 		t.Fatalf("missing %s after %d", kind, through)
 		return nil
 	}
-	wait("turn_end")
+	if !replay {
+		wait("turn_end")
+	}
+	if harness == "cursor" {
+		send("POST", "prompt", `{"text":"cursor form"}`, 200)
+		for _, value := range []string{"a", `["b","c"]`, "Accept plan", "decline"} {
+			ask := wait("elicitation")
+			answer, err := json.Marshal(map[string]any{"elicitation_id": ask["elicitationId"], "value": value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send("POST", "elicitation", string(answer), 200)
+		}
+		if wait("turn_end")["stopReason"] != "end_turn" {
+			t.Fatal("Cursor did not receive question and plan responses")
+		}
+		return
+	}
 	if harness == "claude" {
 		send("POST", "prompt", `{"text":"hold this prompt"}`, 200)
 		wait("prompt")
@@ -609,17 +649,26 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string) {
 		}
 		return
 	}
-	send("POST", "prompt", `{"text":"ask before acting"}`, 200)
-	permission := wait("permission_request")["requestId"]
-	key := send("POST", "prompt", `{"text":"queue me"}`, 200)["queued"].(string)
-	send("PATCH", "queue/"+key, `{"text":"edited"}`, 200)
-	send("DELETE", "queue/"+key, "", 200)
-	send("POST", "permission", fmt.Sprintf(`{"request_id":%q,"option_id":"stale"}`, permission), 409)
-	send("POST", "permission", fmt.Sprintf(`{"request_id":%q,"option_id":"allow"}`, permission), 200)
-	question := wait("elicitation")["elicitationId"]
-	send("POST", "elicitation", fmt.Sprintf(`{"elicitation_id":%q,"value":"blue"}`, question), 200)
-	if wait("turn_end")["stopReason"] != "end_turn" {
-		t.Fatal("wrong permission result")
+	for _, choice := range []string{"allow", "unknown"} {
+		send("POST", "prompt", fmt.Sprintf(`{"text":"ask before acting %s"}`, choice), 200)
+		permission := wait("permission_request")["requestId"]
+		key := send("POST", "prompt", `{"text":"queue me"}`, 200)["queued"].(string)
+		send("PATCH", "queue/"+key, `{"text":"edited"}`, 200)
+		send("DELETE", "queue/"+key, "", 200)
+		send("POST", "permission", `{"request_id":"stale","option_id":"allow"}`, 409)
+		answer := fmt.Sprintf(`{"request_id":%q,"option_id":%q}`, permission, choice)
+		send("POST", "permission", answer, 200)
+		send("POST", "permission", answer, 409)
+		question := wait("elicitation")["elicitationId"]
+		reply := fmt.Sprintf(`{"elicitation_id":%q,"value":"blue"}`, question)
+		send("POST", "elicitation", reply, 200)
+		send("POST", "elicitation", reply, 409)
+		if wait("turn_end")["stopReason"] != "end_turn" {
+			t.Fatal("wrong permission result")
+		}
+	}
+	if replay {
+		return
 	}
 	send("POST", "config", `{"key":"model","value":"one"}`, 200)
 	send("POST", "prompt", `{"text":"crash this adapter"}`, 200)

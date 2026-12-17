@@ -9,6 +9,7 @@ mod agent;
 pub(in crate::gateway) mod controls;
 mod history;
 mod prompt;
+mod questions;
 mod rollout;
 use agent::Agent;
 use std::collections::{BTreeMap, VecDeque};
@@ -259,7 +260,7 @@ struct Chat<'a> {
     session: String,
     fixture: String,
     replay: Vec<Value>,
-    pending: BTreeMap<String, (Value, Value)>,
+    pending: BTreeMap<String, (Value, questions::Pending)>,
     current: Option<(u64, String)>,
     steer: Option<(u64, Value)>,
     config: BTreeMap<u64, (Request, Value, Instant)>,
@@ -444,38 +445,48 @@ impl Chat<'_> {
                 self.used_tools = true;
             }
             self.log.append(&kind, u)?;
-        } else if method == "session/request_permission"
-            || method == "elicitation/create"
-            || method == "_session/elicitation"
-        {
+        } else if method == "session/request_permission" {
             let key = token()?;
             let call = &p["toolCall"];
-            if method == "session/request_permission" {
-                if agent.refuse(&self.launch.session, call)? {
-                    return agent.answer(id, json!({"outcome":{"outcome":"cancelled"}}));
-                }
-                let options: Vec<_> = p["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|o| json!({"id":o["optionId"],"label":o["name"],"kind":o["kind"]}))
-                    .collect();
-                if field(call, "toolCallId").is_empty() || options.is_empty() {
-                    return agent.reject(id);
-                }
-                self.log.append("permission_request",json!({"requestId":key,"toolCallId":call["toolCallId"],"tool":field(call,"kind"),"summary":field(call,"title"),"options":options}))?;
-            } else {
-                let mut question = json!({"elicitationId":key,"prompt":p["message"]});
-                if !p["url"].is_null() {
-                    question["url"] = p["url"].clone();
-                    question["agentElicitationId"] = p["elicitationId"].clone();
-                }
-                if let Some(props) = p["requestedSchema"]["properties"].as_object() {
-                    question["fields"]=json!(props.iter().map(|(name,v)|json!({"name":name,"type":v["type"],"title":v["title"],"description":v["description"]})).collect::<Vec<_>>());
-                }
-                self.log.append("elicitation", question)?;
+            let Some(choices) = p["options"].as_array() else {
+                return agent.reject(id);
+            };
+            if field(call, "toolCallId").is_empty()
+                || choices.is_empty()
+                || choices.iter().any(|o| field(o, "optionId").is_empty())
+            {
+                return agent.reject(id);
             }
-            self.pending.insert(key, (id.clone(), p.clone()));
+            if agent.refuse(&self.launch.session, call)? {
+                self.log.append("tool_call_update",json!({"toolCallId":call["toolCallId"],"status":"failed","_codeModeRefused":true}))?;
+                let reject = ["reject_once", "reject_always"]
+                    .into_iter()
+                    .find_map(|kind| choices.iter().find(|o| o["kind"] == kind));
+                let answer = match reject {
+                    Some(option) => json!({"outcome":"selected","optionId":option["optionId"]}),
+                    None => json!({"outcome":"cancelled"}),
+                };
+                return agent.answer(id, json!({"outcome":answer}));
+            }
+            let options: Vec<_> = choices
+                .iter()
+                .map(|o| json!({"id":o["optionId"],"label":o["name"],"kind":o["kind"]}))
+                .collect();
+            self.log.append("permission_request", json!({"requestId":key,"toolCallId":call["toolCallId"],"tool":field(call,"kind"),"summary":field(call,"title"),"options":options}))?;
+            let ids = choices
+                .iter()
+                .map(|o| field(o, "optionId").to_owned())
+                .collect();
+            self.pending
+                .insert(key, (id.clone(), questions::Pending::Permission(ids)));
+        } else if matches!(
+            method,
+            "elicitation/create"
+                | "_session/elicitation"
+                | "_agentpack/cursor/ask_question"
+                | "_agentpack/cursor/create_plan"
+        ) {
+            self.elicit(id, method, p)?;
         } else if !id.is_null() {
             let result = if method.starts_with("terminal/") {
                 agent.terminals.call(&self.launch.directory, id, method, p)
