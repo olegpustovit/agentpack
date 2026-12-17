@@ -437,8 +437,13 @@ done
 		}
 		write(filepath.Join(slot, "adapter.json"), string(payload))
 	}
+	harnesses := []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"}
+	for _, harness := range harnesses {
+		name := "harness_" + harness
+		installProjectParityLibrary(t, root, name, filepath.Join(filepath.Dir(lib), rustParityLibraryName(name)))
+	}
 	gateway, _, _ := startManagedRust(t, binary, home)
-	for _, harness := range []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"} {
+	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
 			t.Setenv("AGENTPACK_TEST_ACP", "2")
 			want := run(t, conversationWorker(t, goHome, "", root, harness), "")
@@ -450,17 +455,6 @@ done
 				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)
 			}
 			t.Setenv("AGENTPACK_TEST_ACP", "")
-			name := "harness_" + harness
-			file := rustParityLibraryName(name)
-			src := filepath.Join(filepath.Dir(lib), file)
-			data, err := os.ReadFile(src)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checksum := sha256.Sum256(data)
-			write(filepath.Join(home, "libs.lock"), fmt.Sprintf(`{"pins":{%q:{"abi_major":1,"libraries":[{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}}}`, name, name, runtime.GOOS, runtime.GOARCH, checksum))
-			dest := filepath.Join(home, "agentpack-libs", name, "1.2.3", fmt.Sprintf("%x", checksum), file)
-			write(dest, string(data))
 			rec := conversationWorker(t, home, binary, root, harness)
 			got := run(t, rec, "http://"+gateway.Address)
 			if !reflect.DeepEqual(got, want) {
@@ -468,7 +462,7 @@ done
 			}
 			path := filepath.Join(home, "network", "sessions", rec.ID, "environment")
 			var stamp struct{ Binary, Digest string }
-			data, err = os.ReadFile(path)
+			data, err := os.ReadFile(path)
 			if err != nil || json.Unmarshal(data, &stamp) != nil || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
 				t.Fatalf("invalid launch fingerprint: %v", err)
 			}
@@ -711,6 +705,12 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 	send := func(method, path, data string, want int) map[string]any {
 		t.Helper()
 		status, result := conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
+		// Go publishes turn_end before it releases the prompt lock.
+		deadline := time.Now().Add(time.Second)
+		for path == "revert" && status == http.StatusConflict && strings.TrimSpace(string(result)) == "a turn is running" && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			status, result = conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
+		}
 		if status != want {
 			t.Fatalf("%s: %d want %d", path, status, want)
 		}
