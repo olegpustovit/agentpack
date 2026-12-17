@@ -39,7 +39,7 @@ fn warm_advertised_operations_do_not_allocate() {
     fs::write(skill.join("SKILL.md"), content).unwrap();
     let digest = tree_files_digest(&[TreeFile {
         executable: false,
-        path: b"demo/SKILL.md",
+        path: b"SKILL.md",
         data: content,
     }]);
     let root = root.as_os_str().as_encoded_bytes();
@@ -47,12 +47,24 @@ fn warm_advertised_operations_do_not_allocate() {
     let destination = dest.as_os_str().as_encoded_bytes();
     let project_path = project.as_os_str().as_encoded_bytes();
     let lock = b"lockfile_version = 2\n[[packages]]\nmodule = 'demo'\nkind = 'plugin'\n";
+    let mut staged_roots = b"codex\0".to_vec();
+    staged_roots.extend_from_slice(root);
+    staged_roots.push(0);
+    fs::create_dir(fixture.0.join("source/skills")).unwrap();
+    fs::write(fixture.0.join("source/skills/staged.md"), b"content").unwrap();
+    #[cfg(unix)]
+    {
+        fs::create_dir(fixture.0.join("source/linked")).unwrap();
+        std::os::unix::fs::symlink("../demo/SKILL.md", fixture.0.join("source/linked/alias"))
+            .unwrap();
+        std::os::unix::fs::symlink("../demo", fixture.0.join("source/linked/dir")).unwrap();
+    }
     let candidate = [0; 33];
     let fixtures: &[(u32, &[&[u8]], usize)] = &[
-        (OP_PM_DIGEST, &[root], 1),
+        (OP_PM_DIGEST, &[skill], 1),
         (OP_PM_LOCK_CHECK, &[lock], 0),
-        (OP_PM_CACHE_VERIFY, &[root, &digest], 0),
-        (OP_PM_STAGE_FILES, &[root], 1),
+        (OP_PM_CACHE_VERIFY, &[skill, &digest], 0),
+        (OP_PM_STAGE_FILES, &[skill], 1),
         (OP_PM_ARCHIVE_LINK, &[b"demo/link", b"SKILL.md"], 0),
         (OP_PM_RESOLVE_WAVE, &[b"demo\0next\0demo\0"], 1),
         (OP_PM_RESOLVE_EDGE, &[b"\x02new", b"old"], 1),
@@ -62,7 +74,7 @@ fn warm_advertised_operations_do_not_allocate() {
             &[b"skills/a/SKILL.md\0README.md\0", b""],
             1,
         ),
-        (OP_PM_STAGE_SNAPSHOT, &[root], 1),
+        (OP_PM_STAGE_SNAPSHOT, &[skill], 1),
         (OP_PM_RESOLVE_CANDIDATE, &[&candidate], 1),
         (
             OP_PM_ARCHIVE_PACKAGE_ROOT,
@@ -107,7 +119,7 @@ fn warm_advertised_operations_do_not_allocate() {
         ),
         (
             OP_PM_MATERIALIZE_LINKED_MARKETPLACE,
-            &[root, destination, b"demo"],
+            &[root, destination, b"linked"],
             1,
         ),
         (
@@ -141,6 +153,8 @@ fn warm_advertised_operations_do_not_allocate() {
             &[b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v1\n"],
             1,
         ),
+        (OP_PM_STAGED_MANIFEST, &[project_path, &staged_roots], 1),
+        (OP_PM_STAGE_SEED, &[root, destination, b"demo\0missing"], 1),
     ];
     // High Windows bits advertise platform variants of operations already covered by the table.
     // Bit 34 describes handle lifetime rather than a separate operation.
@@ -178,6 +192,7 @@ fn warm_advertised_operations_do_not_allocate() {
                 OP_PM_MATERIALIZE_MARKETPLACE
                     | OP_PM_MATERIALIZE_LINKED_MARKETPLACE
                     | OP_PM_MATERIALIZE_WINDOWS_LINKS
+                    | OP_PM_STAGE_SEED
             ) {
                 fs::remove_dir_all(&dest).unwrap();
                 fs::create_dir(&dest).unwrap();

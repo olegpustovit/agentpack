@@ -52,14 +52,14 @@ extern "C" {
 }
 
 #[derive(Default)]
-pub(super) struct WalkScratch {
+pub(crate) struct WalkScratch {
     #[cfg(target_os = "linux")]
     buffers: Vec<[u8; DIR_BUFFER]>,
     path: Vec<u8>,
 }
 
 impl WalkScratch {
-    pub(super) fn walk(
+    pub(crate) fn walk(
         &mut self,
         root: &Path,
         mut visit: impl FnMut(&Path, Metadata) -> io::Result<()>,
@@ -185,7 +185,7 @@ fn dirent(bytes: &[u8]) -> io::Result<(usize, &[u8])> {
     Ok((length, name))
 }
 
-pub(super) fn open_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(NOFOLLOW | NONBLOCK)
@@ -196,7 +196,7 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn link_target<'a>(path: &Path, buffer: &'a mut [u8]) -> io::Result<&'a [u8]> {
+pub(crate) fn link_target<'a>(path: &Path, buffer: &'a mut [u8]) -> io::Result<&'a [u8]> {
     let raw = path.as_os_str().as_bytes();
     let mut c_path = [0; DIR_BUFFER];
     if raw.len() >= c_path.len() || raw.contains(&0) {

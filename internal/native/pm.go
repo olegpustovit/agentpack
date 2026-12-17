@@ -50,6 +50,8 @@ const (
 	pmOpGitRef                       = 27
 	pmOpGitHubCacheKey               = 28
 	pmOpGitTags                      = 29
+	pmOpStagedManifest               = 30
+	pmOpStageSeed                    = 31
 	pmOK                             = 0
 	pmUnsupported                    = 1
 	pmMismatch                       = 3
@@ -850,6 +852,55 @@ func GitRemoteTags(listing string) ([]string, bool) {
 	}
 	fields := strings.Split(pairs, "\x00")
 	return fields, len(fields)%2 == 0
+}
+
+// StagedManifest renders a snapshot from sorted, NUL-separated target/root pairs.
+func StagedManifest(projectAgents string, roots []byte) ([]byte, bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return nil, false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpStagedManifest, &output, []byte(projectAgents), roots)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK || output.ptr == nil || output.len == 0 {
+		return nil, false
+	}
+	return bytes.Clone(unsafe.Slice(output.ptr, output.len)), true
+}
+
+// CopyStageSeed copies selected ordinary configuration entries into staging.
+func CopyStageSeed(source, destination string, entries []string) (bool, error) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpStageSeed-1)) == 0 {
+		return false, nil
+	}
+	for _, entry := range entries {
+		if strings.IndexByte(entry, 0) >= 0 {
+			return false, nil
+		}
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpStageSeed, &output, []byte(source), []byte(destination), []byte(strings.Join(entries, "\x00")))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil {
+		return true, err
+	}
+	switch status {
+	case pmOK:
+		return true, nil
+	case pmUnsupported:
+		return false, nil
+	default:
+		if output.ptr != nil && output.len != 0 {
+			return true, fmt.Errorf("stage configuration from %s: %s", source, unsafe.Slice(output.ptr, output.len))
+		}
+		return true, fmt.Errorf("stage configuration from %s: status %d", source, status)
+	}
 }
 
 // ArchivePackageRoot selects the first marked directory, or len(directories)

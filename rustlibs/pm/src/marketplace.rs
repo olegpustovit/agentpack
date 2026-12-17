@@ -1,8 +1,9 @@
 use crate::prepare::{copy_mode, copy_package_file, create_directory, is_link};
 use std::{
     cell::RefCell,
-    ffi::OsString,
+    ffi::OsStr,
     fs, io,
+    ops::Range,
     path::{Component, Path, PathBuf},
 };
 
@@ -42,6 +43,8 @@ struct MarketplaceScratch {
 struct Plan {
     entries: Vec<Entry>,
     used: usize,
+    link_paths: Vec<PathBuf>,
+    link: LinkScratch,
     #[cfg(unix)]
     ancestors: Vec<(u64, u64)>,
     #[cfg(windows)]
@@ -156,8 +159,85 @@ pub(crate) fn materialize<'a>(
                 root,
                 plan,
                 follow_links,
+                seed_permissions: false,
             }
             .entry(source, target, 0, LinkWalk::default())?;
+        }
+        plan.apply()
+    })
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+pub(crate) fn seed<'a>(
+    root: &Path,
+    destination: &Path,
+    entries: impl Iterator<Item = &'a Path>,
+) -> Result<(), MarketplaceError> {
+    use MarketplaceError::Unsupported;
+    if !root.is_absolute() || !destination.is_absolute() {
+        return Err(Unsupported);
+    }
+    let source_meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !source_meta.is_dir() || !fs::symlink_metadata(destination).is_ok_and(|meta| meta.is_dir()) {
+        return Err(Unsupported);
+    }
+    let (mut root_buffer, mut destination_buffer) = ([0; 4096], [0; 4096]);
+    let root = crate::tree::unix::canonical(root, &mut root_buffer)?;
+    let destination = crate::tree::unix::canonical(destination, &mut destination_buffer)?;
+    if destination.starts_with(root) || root.starts_with(destination) {
+        return Err(Unsupported);
+    }
+    SCRATCH.with_borrow_mut(|scratch| {
+        let MarketplaceScratch {
+            source,
+            destination: target,
+            plan,
+        } = scratch;
+        plan.used = 0;
+        for entry in entries {
+            let mut components = entry.components();
+            let (Some(Component::Normal(name)), None) = (components.next(), components.next())
+            else {
+                return Err(Unsupported);
+            };
+            source.clear();
+            source.push(root);
+            source.push(name);
+            let meta = match fs::symlink_metadata(&source) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+                Ok(meta) if meta.is_symlink() => return Err(Unsupported),
+                Ok(meta) => meta,
+            };
+            target.clear();
+            target.push(destination);
+            target.push(name);
+            Planner {
+                root,
+                plan,
+                follow_links: false,
+                seed_permissions: true,
+            }
+            .resolved(source, target, 0, LinkWalk::default(), meta)?;
+        }
+        for entry in &plan.entries[..plan.used] {
+            match fs::symlink_metadata(&entry.destination) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(meta) if entry.file_mode.is_some() && meta.is_file() => {}
+                Ok(meta) if entry.file_mode.is_none() && meta.is_dir() => {}
+                Ok(_) => return Err(Unsupported),
+            }
         }
         plan.apply()
     })
@@ -167,6 +247,7 @@ struct Planner<'a> {
     root: &'a Path,
     plan: &'a mut Plan,
     follow_links: bool,
+    seed_permissions: bool,
 }
 
 impl Planner<'_> {
@@ -187,11 +268,21 @@ impl Planner<'_> {
             if !self.follow_links {
                 return Err(Unsupported);
             }
-            let Some((mut resolved, meta)) = resolve_link(self.root, source.clone(), &mut walk)?
-            else {
-                return Ok(());
+            if self.plan.link_paths.len() <= depth {
+                self.plan.link_paths.resize_with(depth + 1, PathBuf::new);
+            }
+            let mut resolved = std::mem::take(&mut self.plan.link_paths[depth]);
+            let result = match self
+                .plan
+                .link
+                .resolve(self.root, source, &mut resolved, &mut walk)
+            {
+                Ok(Some(meta)) => self.resolved(&mut resolved, destination, depth, walk, meta),
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
             };
-            return self.resolved(&mut resolved, destination, depth, walk, meta);
+            self.plan.link_paths[depth] = resolved;
+            return result;
         }
         self.resolved(source, destination, depth, walk, meta)
     }
@@ -206,8 +297,18 @@ impl Planner<'_> {
     ) -> Result<(), MarketplaceError> {
         use MarketplaceError::Unsupported;
         if meta.is_file() {
-            self.plan
-                .add(source, destination, Some(copy_mode(source, &meta)?));
+            let mode = if self.seed_permissions {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    meta.mode() & 0o777 | 0o600
+                }
+                #[cfg(not(unix))]
+                return Err(Unsupported);
+            } else {
+                copy_mode(source, &meta)?
+            };
+            self.plan.add(source, destination, Some(mode));
             return Ok(());
         }
         if !meta.is_dir() {
@@ -317,7 +418,7 @@ use crate::tree::unix::Directory;
 )))]
 struct Directory {
     entries: fs::ReadDir,
-    name: OsString,
+    name: std::ffi::OsString,
 }
 
 #[cfg(not(any(
@@ -331,7 +432,7 @@ impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             entries: fs::read_dir(path)?,
-            name: OsString::new(),
+            name: std::ffi::OsString::new(),
         })
     }
 
@@ -344,83 +445,132 @@ impl Directory {
     }
 }
 
-// Resolve each component before opening it. Checking only the final canonical
-// path would allow symlinks to leave the catalog and return through another link.
-fn resolve_link(
-    root: &Path,
-    mut directory: PathBuf,
-    walk: &mut LinkWalk,
-) -> Result<Option<(PathBuf, fs::Metadata)>, MarketplaceError> {
-    use MarketplaceError::Unsupported;
-    let Some(name) = directory.file_name() else {
-        return Err(Unsupported);
-    };
-    let mut pending = vec![name.to_os_string()];
-    directory.pop();
-    while let Some(name) = pending.pop() {
-        if name == "." {
-            continue;
-        }
-        if name == ".." {
-            // Stay inside Go's Root restart budget even for long paths.
-            if directory == root || walk.parents == 8 {
-                return Err(Unsupported);
+#[derive(Default)]
+struct LinkScratch {
+    names: Vec<u8>,
+    pending: Vec<Range<usize>>,
+}
+
+impl LinkScratch {
+    fn push(&mut self, name: &OsStr) {
+        let start = self.names.len();
+        self.names.extend_from_slice(name.as_encoded_bytes());
+        self.pending.push(start..self.names.len());
+    }
+
+    // Check each component so links cannot leave the catalog and return through another link.
+    fn resolve(
+        &mut self,
+        root: &Path,
+        source: &Path,
+        directory: &mut PathBuf,
+        walk: &mut LinkWalk,
+    ) -> Result<Option<fs::Metadata>, MarketplaceError> {
+        use MarketplaceError::Unsupported;
+        self.names.clear();
+        self.pending.clear();
+        directory.clear();
+        directory.push(source.parent().ok_or(Unsupported)?);
+        self.push(source.file_name().ok_or(Unsupported)?);
+        while let Some(range) = self.pending.pop() {
+            // Every range was copied from a complete OsStr on this platform.
+            let name = unsafe { OsStr::from_encoded_bytes_unchecked(&self.names[range]) };
+            if name == "." {
+                continue;
             }
-            directory.pop();
-            walk.parents += 1;
-            continue;
-        }
-        let candidate = directory.join(name);
-        let meta = match fs::symlink_metadata(&candidate) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        if is_link(&meta) {
-            if walk.links == 8 {
-                return Err(Unsupported);
-            }
-            walk.links += 1;
-            if cfg!(windows) && !meta.is_symlink() {
-                return Err(Unsupported);
-            }
-            let target = fs::read_link(&candidate).map_err(|error| {
-                if cfg!(windows) {
-                    Unsupported
-                } else {
-                    error.into()
-                }
-            })?;
-            let bytes = target.as_os_str().as_encoded_bytes();
-            if bytes.is_empty() {
-                return Err(Unsupported);
-            }
-            if cfg!(windows) {
-                if !windows_relative_target(&target) {
+            if name == ".." {
+                if directory == root || walk.parents == 8 {
                     return Err(Unsupported);
                 }
-            } else if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
-                // Path components discard terminal separators that require a directory.
-                pending.push(OsString::from("."));
+                directory.pop();
+                walk.parents += 1;
+                continue;
             }
-            for component in target.components().rev() {
-                match component {
-                    Component::Normal(name) => pending.push(name.to_os_string()),
-                    Component::ParentDir => pending.push(OsString::from("..")),
-                    Component::CurDir => {}
-                    _ => return Err(Unsupported),
+            directory.push(name);
+            let meta = match fs::symlink_metadata(&directory) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            if is_link(&meta) {
+                if walk.links == 8 {
+                    return Err(Unsupported);
                 }
+                walk.links += 1;
+                if cfg!(windows) && !meta.is_symlink() {
+                    return Err(Unsupported);
+                }
+                self.push_target(directory)?;
+                directory.pop();
+            } else if self.pending.is_empty() {
+                return Ok(Some(meta));
+            } else if !meta.is_dir() {
+                return Err(Unsupported);
             }
-        } else if pending.is_empty() {
-            return Ok(Some((candidate, meta)));
-        } else if meta.is_dir() {
-            directory = candidate;
-        } else {
+        }
+        Ok(Some(fs::symlink_metadata(directory)?))
+    }
+
+    fn push_target(&mut self, path: &Path) -> Result<(), MarketplaceError> {
+        use MarketplaceError::Unsupported;
+        #[cfg(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        ))]
+        let mut buffer = [0; 4096];
+        #[cfg(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        ))]
+        let target = {
+            use std::os::unix::ffi::OsStrExt;
+            Path::new(OsStr::from_bytes(crate::tree::unix::link_target(
+                path,
+                &mut buffer,
+            )?))
+        };
+        #[cfg(not(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        let target = &*fs::read_link(path).map_err(|error| {
+            if cfg!(windows) {
+                Unsupported
+            } else {
+                error.into()
+            }
+        })?;
+        let bytes = target.as_os_str().as_encoded_bytes();
+        if bytes.is_empty() {
             return Err(Unsupported);
         }
+        if cfg!(windows) {
+            if !windows_relative_target(target) {
+                return Err(Unsupported);
+            }
+        } else if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
+            // Path components discard terminal separators that require a directory.
+            self.push(OsStr::new("."));
+        }
+        for component in target.components().rev() {
+            match component {
+                Component::Normal(name) => self.push(name),
+                Component::ParentDir => self.push(OsStr::new("..")),
+                Component::CurDir => {}
+                _ => return Err(Unsupported),
+            }
+        }
+        Ok(())
     }
-    let meta = fs::symlink_metadata(&directory)?;
-    Ok(Some((directory, meta)))
 }
 
 fn windows_relative_target(target: &Path) -> bool {

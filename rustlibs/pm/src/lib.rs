@@ -9,6 +9,14 @@ mod project_manifest;
 mod project_text;
 mod resolve;
 mod sha256;
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+mod staged_manifest;
 mod staging;
 mod tree;
 
@@ -25,6 +33,7 @@ pub use project_manifest::{decode_project_manifest, ProjectManifestDecodeError};
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
 use ap_abi::output::{publish, reclaim};
+use ap_abi::OP_PM_STAGE_SEED;
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
@@ -33,8 +42,8 @@ use ap_abi::{
     OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
     OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_NORMALIZE_TREE, OP_PM_PEER_ARCHIVE_ENTRY,
     OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE, OP_PM_PROJECT_MANIFEST_STUBS,
-    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY,
-    OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGED_MANIFEST,
+    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
 };
 pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
 use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
@@ -44,12 +53,12 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_GIT_TAGS - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SEED - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_GIT_TAGS) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_STAGE_SEED) - 1)
     & !(if cfg!(windows) {
         0
     } else {
@@ -64,6 +73,17 @@ const PM_CAPS: u64 = (((1 << OP_PM_GIT_TAGS) - 1)
         0
     } else {
         1 << (OP_PM_STAGE_SNAPSHOT - 1)
+    })
+    & !(if cfg!(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )) {
+        0
+    } else {
+        (1 << (OP_PM_STAGED_MANIFEST - 1)) | (1 << (OP_PM_STAGE_SEED - 1))
     }))
     | PM_CONCURRENT_HANDLE
     | if cfg!(windows) {
@@ -101,6 +121,14 @@ struct Scratch {
     output: String,
     tags: resolve::Tags,
     overlay: staging::OverlayScratch,
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    staged: staged_manifest::Manifest,
 }
 
 /// # Safety
@@ -136,6 +164,28 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_DECODE_PROJECT_LOCK
         | OP_PM_RESOLVE_CANDIDATE
         | OP_PM_GIT_TAGS => (1, 1),
+        OP_PM_STAGED_MANIFEST
+            if cfg!(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )) =>
+        {
+            (2, 1)
+        }
+        OP_PM_STAGE_SEED
+            if cfg!(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )) =>
+        {
+            (3, 1)
+        }
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS | OP_PM_MATERIALIZE_MARKETPLACE => {
@@ -409,11 +459,39 @@ pub unsafe extern "C" fn ap_pm_call(
     let Some(path) = path_bytes(first) else {
         return ERR_FAILED;
     };
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    if op == OP_PM_STAGED_MANIFEST {
+        let Some(roots) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let scratch = unsafe { &*h.cast::<Mutex<Scratch>>() };
+        let Ok(mut scratch) = scratch.lock() else {
+            return ERR_FAILED;
+        };
+        let Scratch { staged, output, .. } = &mut *scratch;
+        let result = staged.write(path, roots, output);
+        if result.is_ok() {
+            unsafe { write_variable_output(out, output.as_bytes()) };
+        }
+        project_text::erase(output);
+        return if result.is_ok() {
+            ERR_OK
+        } else {
+            ERR_UNSUPPORTED
+        };
+    }
     if matches!(
         op,
         OP_PM_MATERIALIZE_MARKETPLACE
             | OP_PM_MATERIALIZE_LINKED_MARKETPLACE
             | OP_PM_MATERIALIZE_WINDOWS_LINKS
+            | OP_PM_STAGE_SEED
     ) {
         let Some(destination) = (unsafe { bytes(&input[1]) }).and_then(path_bytes) else {
             return ERR_FAILED;
@@ -425,8 +503,30 @@ pub unsafe extern "C" fn ap_pm_call(
         if !sources.clone().all(|source| source.is_some()) {
             return ERR_UNSUPPORTED;
         }
-        let follow = op != OP_PM_MATERIALIZE_MARKETPLACE;
-        return match marketplace::materialize(path, destination, sources.flatten(), follow) {
+        let result = if op == OP_PM_STAGE_SEED {
+            #[cfg(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ))]
+            {
+                marketplace::seed(path, destination, sources.flatten())
+            }
+            #[cfg(not(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )))]
+            return ERR_UNSUPPORTED;
+        } else {
+            let follow = op != OP_PM_MATERIALIZE_MARKETPLACE;
+            marketplace::materialize(path, destination, sources.flatten(), follow)
+        };
+        return match result {
             Ok(()) => ERR_OK,
             Err(MarketplaceError::Unsupported) => ERR_UNSUPPORTED,
             Err(MarketplaceError::Io(error)) => {

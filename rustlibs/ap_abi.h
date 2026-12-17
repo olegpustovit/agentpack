@@ -129,6 +129,15 @@ typedef struct {
    returns the 64-byte package cache key. Non-ASCII owner/repo/commit defers.
    ABI 1.26 op 29 takes UTF-8 ls-remote text and returns sorted NUL-terminated
    tag name and SHA pairs, preferring peeled refs. An empty set has no buffer.
+   ABI 1.27 op 30 renders the staged manifest on Linux amd64/arm64 and macOS.
+   Inputs are the project .agents path and sorted NUL-separated target/root
+   pairs. The successful result is the UTF-8 .staged.json document. The host
+   owns publication. An unsupported tree defers to the host's snapshot.
+   ABI 1.28 op 31 copies selected user configuration entries into an existing
+   scratch directory on Linux amd64/arm64 and macOS. Inputs are absolute source
+   and destination paths and NUL-separated immediate entry names. Ordinary
+   files keep their mode with owner read and write enabled. Links and other
+   unsupported layouts defer before writes. The host owns the transaction.
    Manifest decode output is caller-owned sensitive configuration. It may include
    MCP env, header and OAuth values and must stay out of logs.
    PM capability bit 32 advertises Windows executable streams for tree digest,

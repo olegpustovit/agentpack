@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestFingerprintFilesRechecksGroupedAbsence(t *testing.T) {
@@ -71,5 +73,59 @@ func TestCopySelectedEntriesMakesReadOnlyConfigWritable(t *testing.T) {
 	data, err := os.ReadFile(config)
 	if err != nil || string(data) != "original" {
 		t.Fatalf("source changed: %q, %v", data, err)
+	}
+}
+
+func TestNativeCopySelectedEntriesParity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file modes")
+	}
+	source, generated, fallback := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(source, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]os.FileMode{"config.toml": 0o400, "skills/run.sh": 0o511}
+	for name, mode := range files {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries := []string{"config.toml", "skills", "absent"}
+	handled, err := native.CopyStageSeed(source, generated, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !handled && os.Getenv("AGENTPACK_TEST_PM_SEED") != "native" {
+		t.Skip("requires PM ABI 1.28")
+	}
+	if !handled {
+		t.Fatal("native PM deferred a regular configuration seed")
+	}
+	untouched := t.TempDir()
+	if err := os.Symlink("config.toml", filepath.Join(source, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := native.CopyStageSeed(source, untouched, []string{"skills", "link"}); handled || err != nil {
+		t.Fatalf("linked native seed handled=%v err=%v", handled, err)
+	}
+	if children, err := os.ReadDir(untouched); err != nil || len(children) != 0 {
+		t.Fatalf("deferred native seed wrote files: %v, %v", children, err)
+	}
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	if err := CopySelectedEntries(source, fallback, entries); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range files {
+		for _, destination := range []string{generated, fallback} {
+			path := filepath.Join(destination, name)
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != name {
+				t.Fatalf("seed %s: %q, %v", path, data, err)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Mode().Perm() != mode|0o600 {
+				t.Fatalf("seed mode %s: %v, %v", path, info, err)
+			}
+		}
 	}
 }

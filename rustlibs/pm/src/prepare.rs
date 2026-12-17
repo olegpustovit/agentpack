@@ -262,11 +262,14 @@ pub(crate) fn copy_package_file(
 ) -> io::Result<()> {
     let mut input = File::open(source)?;
     let mut output = if overwrite {
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(destination)?
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        options.open(destination)?
     } else {
         create_file(destination, mode)?
     };
