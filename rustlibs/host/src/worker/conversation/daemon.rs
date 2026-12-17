@@ -101,8 +101,11 @@ fn retire_only_after_empty_loaded_thread_list() -> Result<()> {
                             .unwrap();
                     }
                 }
+                // Keep the mock peer alive while the client reads the last response.
+                let _ = ws.read();
             });
-            assert_eq!(idle(&socket).ok(), expected);
+            let response = idle(&socket);
+            assert_eq!(response.as_ref().ok().copied(), expected, "{response:?}");
         });
     }
     Ok(())
