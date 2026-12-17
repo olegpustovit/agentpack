@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         }
         [] => gateway::entrypoint::open(),
         [command] if command == "ap" => gateway::entrypoint::open(),
+        [command, action, rest @ ..] if command == "gateway" && action == "main" => gateway::replication::main::command(rest),
         [command, action] if command == "gateway" && action == "start" => {
             gateway::entrypoint::start()
         }
@@ -116,7 +117,12 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            state::obs::command_failure(&args);
+            // Inspection of a missing home must leave it absent, including the spool.
+            if !args.starts_with(&["state".into(), "inspect".into()])
+                || libraries::agentpack_home().is_some_and(|home| home.is_dir())
+            {
+                state::obs::command_failure(&args);
+            }
             eprintln!("ap-host: {error}");
             if args
                 .first()

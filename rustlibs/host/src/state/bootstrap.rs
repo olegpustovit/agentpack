@@ -79,7 +79,10 @@ pub(crate) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
         )?;
         if !empty {
             // A concurrent bootstrap can commit between the version and emptiness reads.
-            super::current_schema(&mut db).map_err(|_| schema_error)?;
+            if super::current_schema(&mut db).is_err() {
+                crate::gateway::replication::migrations::upgrade(&mut db)?;
+                super::current_schema(&mut db).map_err(|_| schema_error)?;
+            }
         } else {
             require_bootstrap(library)?;
             #[cfg(unix)]

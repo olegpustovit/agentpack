@@ -1,6 +1,7 @@
 mod browser_auth;
 mod diagnostics;
 mod http;
+pub(crate) mod replication;
 mod routes;
 use http::{Call, Caller, Request};
 #[cfg(target_os = "linux")]
@@ -125,6 +126,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let router = routes::Router::new();
     let mut gateway = Gateway {
+        replication: Default::default(),
         db: &mut db,
         diagnostics: Some(Box::new(logs.hook.clone())),
         logs,
@@ -161,6 +163,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
 }
 
 struct Gateway<'a> {
+    replication: replication::Replication,
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
     logs: diagnostics::Logs,
