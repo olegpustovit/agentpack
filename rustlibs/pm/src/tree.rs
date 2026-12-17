@@ -180,7 +180,7 @@ impl TreeScratch {
 
     pub fn stage_files(&mut self, root: &Path) -> io::Result<Vec<u8>> {
         self.list(root, true)?;
-        let mut files = Vec::new();
+        let mut files = crate::output::VARIABLE.with(ap_abi::output::Output::take);
         for record in &self.records[..self.active] {
             files.extend_from_slice(&self.paths[record.relative.clone()]);
             files.push(0);

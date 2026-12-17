@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     fmt::{self, Write},
+    io::Write as _,
 };
 
 // The host resolves the source manifest and applies these bytes to missing layouts.
@@ -41,9 +42,12 @@ fn render_stubs(name: &str, version: &str, description: &str, display: &str) -> 
     let version = JsonString(version);
     let description = JsonString(description);
     let display = JsonString(display);
-    format!(
+    let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+    write!(
+        output,
         "{{\n  \"description\": {description},\n  \"name\": {name},\n  \"version\": {version}\n}}\0{{\n  \"description\": {description},\n  \"displayName\": {display},\n  \"name\": {name},\n  \"version\": {version}\n}}"
-    ).into_bytes()
+    ).unwrap();
+    output
 }
 
 pub(crate) struct JsonString<'a>(pub(crate) &'a str);

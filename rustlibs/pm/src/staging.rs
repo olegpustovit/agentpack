@@ -35,32 +35,31 @@ pub fn overlay_decisions<'a>(
         })
         .map(|pkg| (pkg.owner, pkg.repo, pkg.commit, trim_slashes(pkg.path)))
         .collect();
-    packages
-        .iter()
-        .map(|pkg| {
-            let mut decision = if disabled.contains(pkg.key) {
-                1
-            } else if pkg.key.len() > 16 && disabled.contains(&pkg.key[..16]) {
-                4
-            } else {
-                0
-            };
-            if pkg.kind == Skill && !roots.is_empty() {
-                let path = trim_slashes(pkg.path);
-                let contains = |parent| roots.contains(&(pkg.owner, pkg.repo, pkg.commit, parent));
-                if contains(b"")
-                    || contains(path)
-                    || path
-                        .iter()
-                        .enumerate()
-                        .any(|(i, &byte)| byte == b'/' && contains(&path[..i]))
-                {
-                    decision |= 2;
-                }
+    let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+    output.extend(packages.iter().map(|pkg| {
+        let mut decision = if disabled.contains(pkg.key) {
+            1
+        } else if pkg.key.len() > 16 && disabled.contains(&pkg.key[..16]) {
+            4
+        } else {
+            0
+        };
+        if pkg.kind == Skill && !roots.is_empty() {
+            let path = trim_slashes(pkg.path);
+            let contains = |parent| roots.contains(&(pkg.owner, pkg.repo, pkg.commit, parent));
+            if contains(b"")
+                || contains(path)
+                || path
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &byte)| byte == b'/' && contains(&path[..i]))
+            {
+                decision |= 2;
             }
-            decision
-        })
-        .collect()
+        }
+        decision
+    }));
+    output
 }
 
 fn trim_slashes(mut path: &[u8]) -> &[u8] {
@@ -108,7 +107,7 @@ pub(crate) fn classify(paths: &[u8], bare_skill: &[u8]) -> Option<Vec<u8>> {
     if bare_skill.contains(&0) {
         return None;
     }
-    let mut output = Vec::new();
+    let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
     let paths = paths.strip_suffix(b"\0")?;
     for path in paths.split(|&byte| byte == 0) {
         if path.is_empty() {

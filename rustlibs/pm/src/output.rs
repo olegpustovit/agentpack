@@ -1,9 +1,13 @@
 use crate::Digest;
-use ap_abi::ApBuf;
+use ap_abi::{output::Output, ApBuf};
 use std::{
     cell::UnsafeCell,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+thread_local! {
+    pub(crate) static VARIABLE: Output = const { Output::new() };
+}
 
 const SLOT_BYTES: usize = 1 + size_of::<Digest>();
 
@@ -55,40 +59,6 @@ pub(crate) unsafe fn release(buf: &ApBuf) -> bool {
             slot.in_use.store(false, Ordering::Release);
             return true;
         }
-    }
-    false
-}
-
-// A variable-length result stays live until free, even if its handle has closed.
-static VARIABLE_SLOTS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
-
-pub(crate) fn take_variable(bytes: &[u8]) -> ApBuf {
-    let mut slots = VARIABLE_SLOTS.lock().unwrap();
-    let index = slots
-        .iter()
-        .position(|slot| slot.is_empty() && slot.capacity() >= bytes.len())
-        .or_else(|| slots.iter().position(Vec::is_empty))
-        .unwrap_or_else(|| {
-            slots.push(Vec::new());
-            slots.len() - 1
-        });
-    let slot = &mut slots[index];
-    slot.extend_from_slice(bytes);
-    ApBuf {
-        ptr: slot.as_mut_ptr(),
-        len: slot.len(),
-    }
-}
-
-pub(crate) fn release_variable(buf: &ApBuf) -> bool {
-    let mut slots = VARIABLE_SLOTS.lock().unwrap();
-    if let Some(slot) = slots
-        .iter_mut()
-        .find(|slot| !slot.is_empty() && slot.as_ptr() == buf.ptr)
-    {
-        slot.fill(0);
-        slot.clear();
-        return true;
     }
     false
 }

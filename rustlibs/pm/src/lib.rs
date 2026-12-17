@@ -24,6 +24,7 @@ pub use project_lock::{decode_project_lock, ProjectLockDecodeError};
 pub use project_manifest::{decode_project_manifest, ProjectManifestDecodeError};
 pub use tree::{tree_files_digest, Digest, TreeFile};
 
+use ap_abi::output::{publish, reclaim};
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
@@ -213,7 +214,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 return ERR_UNSUPPORTED;
             }
             if !output.is_empty() {
-                unsafe { out.write(output::take_variable(output.as_bytes())) };
+                unsafe { write_variable_output(out, output.as_bytes()) };
             }
             output.clear();
         }
@@ -270,7 +271,7 @@ pub unsafe extern "C" fn ap_pm_call(
             status
         };
         if status != ERR_UNSUPPORTED {
-            unsafe { out.write(output::take_variable(output.as_bytes())) };
+            unsafe { write_variable_output(out, output.as_bytes()) };
         }
         project_text::erase(output);
         return status;
@@ -278,7 +279,7 @@ pub unsafe extern "C" fn ap_pm_call(
     if op == OP_PM_LOCK_PINS {
         return match lock::pins_wire(first) {
             Ok(Some(result)) => {
-                unsafe { write_output(out, result.into_boxed_slice()) };
+                unsafe { write_output(out, result) };
                 ERR_OK
             }
             Ok(None) => ERR_UNSUPPORTED,
@@ -299,7 +300,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(stubs) = stubs else {
             return ERR_UNSUPPORTED;
         };
-        unsafe { write_output(out, stubs.into_boxed_slice()) };
+        unsafe { write_output(out, stubs) };
         return ERR_OK;
     }
     if op == OP_PM_ARCHIVE_LINK {
@@ -374,21 +375,10 @@ pub unsafe extern "C" fn ap_pm_call(
         return ERR_OK;
     }
     if op == OP_PM_RESOLVE_WAVE {
-        let Some(pending) = first.strip_suffix(b"\0") else {
+        let Some(wave) = resolve::wave(first) else {
             return ERR_FAILED;
         };
-        let mut seen = std::collections::HashSet::new();
-        let mut wave = Vec::new();
-        for module in pending.split(|&byte| byte == 0) {
-            if module.is_empty() {
-                return ERR_FAILED;
-            }
-            if seen.insert(module) {
-                wave.extend_from_slice(module);
-                wave.push(0);
-            }
-        }
-        unsafe { write_output(out, wave.into_boxed_slice()) };
+        unsafe { write_output(out, wave) };
         return ERR_OK;
     }
     if op == OP_PM_STAGE_CLASSIFY {
@@ -398,7 +388,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(classes) = staging::classify(first, bare_skill) else {
             return ERR_FAILED;
         };
-        unsafe { write_output(out, classes.into_boxed_slice()) };
+        unsafe { write_output(out, classes) };
         return ERR_OK;
     }
     if op == OP_PM_STAGE_OVERLAY {
@@ -408,7 +398,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(decisions) = staging::overlay_wire(first, disabled) else {
             return ERR_FAILED;
         };
-        unsafe { write_output(out, decisions.into_boxed_slice()) };
+        unsafe { write_output(out, decisions) };
         return ERR_OK;
     }
     let Some(path) = path_bytes(first) else {
@@ -444,7 +434,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Ok(()) => ERR_OK,
             Err(MarketplaceError::Unsupported) => ERR_UNSUPPORTED,
             Err(MarketplaceError::Io(error)) => {
-                unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                unsafe { write_output(out, error.to_string().into_bytes()) };
                 ERR_FAILED
             }
         };
@@ -481,7 +471,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 Err(PrepareTreeError::NeedsProjectManifest) => ERR_NEEDS_PROJECT_MANIFEST,
                 Err(PrepareTreeError::Unsupported) => ERR_UNSUPPORTED,
                 Err(PrepareTreeError::Io(error)) => {
-                    unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                    unsafe { write_output(out, error.to_string().into_bytes()) };
                     ERR_FAILED
                 }
                 Err(PrepareTreeError::Mismatch(_)) => ERR_FAILED,
@@ -502,7 +492,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
             Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
             Err(PrepareTreeError::Io(error)) => {
-                unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                unsafe { write_output(out, error.to_string().into_bytes()) };
                 return ERR_FAILED;
             }
         };
@@ -515,7 +505,7 @@ pub unsafe extern "C" fn ap_pm_call(
     if op == OP_PM_STAGE_SNAPSHOT {
         #[cfg(target_os = "linux")]
         if let Ok(snapshot) = tree::stage_snapshot(path) {
-            unsafe { write_output(out, snapshot.into_boxed_slice()) };
+            unsafe { write_output(out, snapshot) };
             return ERR_OK;
         }
         return ERR_UNSUPPORTED;
@@ -531,7 +521,7 @@ pub unsafe extern "C" fn ap_pm_call(
     if op == OP_PM_STAGE_FILES {
         return match tree::with_scratch(|scratch| scratch.stage_files(path)) {
             Ok(files) => {
-                unsafe { write_output(out, files.into_boxed_slice()) };
+                unsafe { write_output(out, files) };
                 ERR_OK
             }
             Err(_) => ERR_UNSUPPORTED,
@@ -555,14 +545,30 @@ unsafe fn write_fixed_output<const N: usize>(out: *mut ApBuf, result: [u8; N]) {
     if let Some(buf) = output::take(&result) {
         unsafe { out.write(buf) };
     } else {
-        unsafe { write_output(out, Box::new(result)) };
+        let mut bytes = output::VARIABLE.with(ap_abi::output::Output::take);
+        bytes.extend_from_slice(&result);
+        unsafe { write_output(out, bytes) };
     }
 }
 
-unsafe fn write_output(out: *mut ApBuf, bytes: Box<[u8]>) {
-    let len = bytes.len();
-    let ptr = Box::into_raw(bytes).cast();
-    unsafe { out.write(ApBuf { ptr, len }) };
+unsafe fn write_variable_output(out: *mut ApBuf, data: &[u8]) {
+    let mut bytes = output::VARIABLE.with(ap_abi::output::Output::take);
+    bytes.extend_from_slice(data);
+    unsafe { write_output(out, bytes) };
+}
+
+unsafe fn write_output(out: *mut ApBuf, bytes: Vec<u8>) {
+    let buffer = if bytes.is_empty() {
+        output::VARIABLE.with(|slot| slot.recycle(bytes));
+        // The Go host distinguishes an empty successful result from an absent result.
+        ApBuf {
+            ptr: ptr::dangling_mut(),
+            len: 0,
+        }
+    } else {
+        publish(bytes)
+    };
+    unsafe { out.write(buffer) };
 }
 
 fn path_bytes(bytes: &[u8]) -> Option<&Path> {
@@ -592,8 +598,10 @@ unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
 /// buf must be an outstanding output from ap_pm_call, or an empty buffer.
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && !unsafe { output::release(&buf) } && !output::release_variable(&buf) {
-        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) });
+    if buf.len != 0 && !buf.ptr.is_null() && !unsafe { output::release(&buf) } {
+        let mut bytes = unsafe { reclaim(buf) };
+        bytes.fill(0);
+        let _ = output::VARIABLE.try_with(|slot| slot.recycle(bytes));
     }
 }
 

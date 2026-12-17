@@ -1,4 +1,38 @@
-use std::cmp::Ordering;
+use std::{cell::RefCell, cmp::Ordering, ops::Range};
+
+thread_local! {
+    static MODULES: RefCell<Vec<Range<usize>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn wave(wire: &[u8]) -> Option<Vec<u8>> {
+    let pending = wire.strip_suffix(b"\0")?;
+    MODULES.with(|modules| {
+        let mut modules = modules.borrow_mut();
+        modules.clear();
+        let mut start = 0;
+        for module in pending.split(|&byte| byte == 0) {
+            if module.is_empty() {
+                return None;
+            }
+            let end = start + module.len();
+            modules.push(start..end);
+            start = end + 1;
+        }
+        modules.sort_unstable_by(|a, b| {
+            pending[a.clone()]
+                .cmp(&pending[b.clone()])
+                .then(a.start.cmp(&b.start))
+        });
+        modules.dedup_by(|a, b| pending[a.clone()] == pending[b.clone()]);
+        modules.sort_unstable_by_key(|range| range.start);
+        let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+        output.reserve(wire.len());
+        for range in modules.iter() {
+            output.extend_from_slice(&wire[range.start..=range.end]);
+        }
+        Some(output)
+    })
+}
 
 // A tie at the maximum returns control to the host's existing tag sort.
 pub(crate) fn candidate(mut wire: &[u8]) -> Result<Option<u64>, ()> {
@@ -78,7 +112,14 @@ pub(crate) fn edge(flags: u8, exact: &[u8], current: &[u8]) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate, edge};
+    use super::{candidate, edge, wave};
+
+    #[test]
+    fn wave_preserves_the_order_of_first_occurrences() {
+        assert_eq!(wave(b"z\0a\0z\0b\0a\0"), Some(b"z\0a\0b\0".to_vec()));
+        assert_eq!(wave(b"valid\0\0"), None);
+        assert_eq!(wave(b"no-terminator"), None);
+    }
 
     #[test]
     fn candidate_excludes_lower_ties_and_rejects_truncation() {
