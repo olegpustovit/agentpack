@@ -92,6 +92,7 @@ struct Manifest {
     dependencies: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
     #[serde(default)]
     mcp: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
 
