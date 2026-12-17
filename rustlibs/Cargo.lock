@@ -53,6 +53,7 @@ dependencies = [
  "ignore",
  "ipnet",
  "jiff",
+ "jsonc-parser",
  "libc",
  "matchit",
  "nix 0.31.3",
@@ -1006,6 +1007,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
 dependencies = [
  "jiff-tzdb",
+]
+
+[[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

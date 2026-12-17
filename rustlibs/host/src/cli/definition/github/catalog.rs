@@ -1,5 +1,8 @@
-use super::{GzDecoder, Read, Source, Value, io_detail};
-use std::collections::BTreeMap;
+use super::{GzDecoder, Read, Source, Value, fs, io_detail};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const PATHS: [&str; 4] = [
     ".claude-plugin/marketplace.json",
@@ -45,13 +48,30 @@ pub(super) fn select(reader: impl Read, source: &Source, name: &str) -> Result<S
     if files.is_empty() {
         return Err("no marketplace catalog (.claude-plugin/marketplace.json, .cursor-plugin/marketplace.json or .agents/plugins/marketplace.json) at this source, so --plugin has nothing to select from".into());
     }
+    let documents = catalogs.iter().filter_map(|path| {
+        files
+            .get(path.as_str())
+            .map(|data| (path.as_str(), data.as_slice()))
+    });
+    let documents = documents
+        .map(|(path, data)| parse(path, data))
+        .collect::<Result<Vec<_>, _>>()?;
+    select_document(&documents, source, name)
+}
+
+fn parse(path: &str, data: &[u8]) -> Result<(String, Value), String> {
+    let document = serde_json::from_slice(data)
+        .map_err(|error| format!("parse marketplace catalog {path}: {error}"))?;
+    Ok((path.to_owned(), document))
+}
+
+fn select_document(
+    documents: &[(String, Value)],
+    source: &Source,
+    name: &str,
+) -> Result<Source, String> {
     let mut known = Vec::new();
-    for catalog in &catalogs {
-        let Some(data) = files.get(catalog.as_str()) else {
-            continue;
-        };
-        let document: Value = serde_json::from_slice(data)
-            .map_err(|error| format!("parse marketplace catalog {catalog}: {error}"))?;
+    for (catalog, document) in documents {
         let wanted = document["renames"][name].as_str().unwrap_or(name);
         for entry in document["plugins"].as_array().into_iter().flatten() {
             let entry_name = entry["name"].as_str().unwrap_or_default();
@@ -67,6 +87,52 @@ pub(super) fn select(reader: impl Read, source: &Source, name: &str) -> Result<S
         known.len(),
         known[..known.len().min(12)].join(", ")
     ))
+}
+
+pub(super) fn multiple(root: &Path, source: &Source) -> Result<Vec<(String, Source)>, String> {
+    let mut names = BTreeSet::new();
+    let mut documents = Vec::new();
+    for (index, relative) in PATHS.into_iter().enumerate() {
+        let path = root.join(relative);
+        if !path.symlink_metadata().is_ok_and(|info| info.is_file()) {
+            continue;
+        }
+        let catalog = join(&source.path, relative);
+        let mut bytes = Vec::new();
+        fs::File::open(&path)
+            .map_err(|error| io_detail(&error))?
+            .take((16 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| io_detail(&error))?;
+        if bytes.len() > 16 << 20 {
+            return Err(format!("marketplace catalog {catalog} exceeds size limit"));
+        }
+        let doc = parse(&catalog, &bytes)?;
+        if index != PATHS.len() - 1 || documents.is_empty() {
+            let mut seen = BTreeSet::new();
+            for entry in doc.1["plugins"].as_array().into_iter().flatten() {
+                let name = entry["name"].as_str().unwrap_or_default().trim();
+                if name.is_empty() || !seen.insert(name) {
+                    return Err(format!(
+                        "marketplace manifest {catalog} contains an empty or duplicate plugin name {name:?}"
+                    ));
+                }
+                names.insert(name.to_owned());
+            }
+        }
+        documents.push(doc);
+    }
+    if names.len() < 2 {
+        return Ok(Vec::new());
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let selected = select_document(&documents, source, &name)
+                .map_err(|error| format!("plugin {name} of {}: {error}", source.module()))?;
+            Ok((name, selected))
+        })
+        .collect()
 }
 
 fn coordinates(
@@ -182,5 +248,27 @@ mod tests {
         assert_eq!(remote.module(), "github.com/acme/remote/sub/dir");
         assert_eq!(remote.reference, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         assert!(select(&compressed[..], &repo, "outside").is_err());
+    }
+
+    #[test]
+    fn marketplace_expansion_keeps_catalog_priority_and_sorts_plugins() {
+        let root = tempfile::tempdir().unwrap();
+        for (path, data) in [
+            (PATHS[0], br#"{"plugins":[{"name":"two","source":"./claude-two"},{"name":"one","source":"./one"}]}"#.as_slice()),
+            (PATHS[1], br#"{"plugins":[{"name":"two","source":"./cursor-two"}]}"#.as_slice()),
+        ] {
+            let file = root.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, data).unwrap();
+        }
+        let repo = Source::from_spec("acme/repo/sub@v1").unwrap();
+        let result = multiple(root.path(), &repo).unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .map(|(name, source)| (name.as_str(), source.path.as_str()))
+                .collect::<Vec<_>>(),
+            [("one", "sub/one"), ("two", "sub/claude-two")]
+        );
     }
 }

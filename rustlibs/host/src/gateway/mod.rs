@@ -3,6 +3,7 @@ pub(crate) mod credentials;
 mod diagnostics;
 mod events;
 mod http;
+mod mcp;
 mod projects;
 pub(crate) mod presence;
 pub(crate) mod replication;
@@ -156,6 +157,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         },
         login_limits: browser_auth::LoginLimits::default(),
         credentials: credentials::Credentials::default(),
+        mcp: mcp::oauth::Limits::default(),
         worker_slots: worker_conversation::DispatchSlots::default(),
         sessions: sessions::Sessions::default(),
         events: hub,
@@ -165,6 +167,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     gateway.launches.attach_events(gateway.events.clone());
     if let Some(lc) = lifecycle.as_ref() {
+        sessions::reaper::spawn(home.clone(), gateway.sessions.clone(), gateway.logs.hook.logs(), lc.stop_signal());
         let stop = lc.stop_signal();
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
@@ -219,6 +222,7 @@ struct Gateway<'a> {
     archive: conversation::ArchiveSource<'a>,
     login_limits: browser_auth::LoginLimits,
     credentials: credentials::Credentials,
+    mcp: mcp::oauth::Limits,
     worker_slots: worker_conversation::DispatchSlots,
     sessions: sessions::Sessions,
     events: events::Hub,
@@ -234,13 +238,12 @@ fn not_found(_: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failur
     Ok(json_response("{\"error\":\"not found\"}\n".into()).with_status_code(404))
 }
 
-fn assets(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+fn assets(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let path = request.url().split('?').next().unwrap_or_default();
-    if matches!(path, "/api" | "/mcp")
-        || ["/mcp/", "/oauth/", "/.well-known/oauth-"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-    {
+    if path.starts_with("/.well-known/oauth-") {
+        return mcp::oauth::fallback(g, request, call);
+    }
+    if matches!(path, "/api" | "/mcp") || ["/mcp/", "/oauth/"].iter().any(|p| path.starts_with(p)) {
         return Err((404, "not found"));
     }
     Ok(ui::respond(request, &g.build, g.host))
@@ -321,6 +324,13 @@ fn agent_defaults(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
 fn account(db: &mut Handle, call: &Call) -> Result<lifecycle::LocalAccount, Failure> {
     if let Some(peer) = &call.peer {
         return peer.account(db);
+    }
+    if let Some(actor) = &call.actor {
+        return Ok(lifecycle::LocalAccount {
+            owner: actor.owner,
+            email: actor.email.clone(),
+            incarnation: actor.incarnation.clone(),
+        });
     }
     if let Some(hash) = call.hash.as_ref() {
         let browser = browser_auth::authenticate(db, hash, now_ms()?)
@@ -447,11 +457,31 @@ fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T
         return Err(error);
     }
     let mut decoder = serde_json::Deserializer::from_slice(&bytes);
-    let value = T::deserialize(&mut decoder).map_err(|_| error)?;
+    let value = <Value as serde::Deserialize>::deserialize(&mut decoder).map_err(|_| error)?;
     decoder
         .end()
         .map_err(|_| (400, "expected one JSON object"))?;
-    Ok(value)
+    T::deserialize(fold_keys(value)).map_err(|_| error)
+}
+
+// encoding/json matches object keys to (lowercase) field names case-insensitively, with Unicode
+// simple folding.
+// shortcut: keys that differ only in case resolve in sorted rather than document order; fine
+// until an input sends both spellings on purpose.
+fn fold_keys(value: Value) -> Value {
+    let Value::Object(object) = value else {
+        return value;
+    };
+    let fold = |key: String| -> String {
+        key.chars()
+            .map(|c| match c {
+                'ſ' => 's',
+                '\u{212A}' => 'k',
+                c => c.to_ascii_lowercase(),
+            })
+            .collect()
+    };
+    Value::Object(object.into_iter().map(|(k, v)| (fold(k), v)).collect())
 }
 
 fn read_changes(request: &mut Request) -> Result<Vec<(usize, bool)>, Failure> {
@@ -577,11 +607,26 @@ fn private_headers(mut reply: Reply, api: bool) -> Reply {
     {
         reply = add(reply, "X-Content-Type-Options", "nosniff");
     }
+    if reply
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("Referrer-Policy"))
+    {
+        return reply;
+    }
     add(reply, "Referrer-Policy", "no-referrer")
 }
 
 fn secure_headers(reply: Reply, api: bool) -> Reply {
     let reply = private_headers(reply, api);
+    // The OAuth consent page carries its own policy.
+    if reply
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("Content-Security-Policy"))
+    {
+        return reply;
+    }
     add(
         reply,
         "Content-Security-Policy",

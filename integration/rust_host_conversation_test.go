@@ -53,6 +53,9 @@ func conversationCall(t *testing.T, rec network.WorkerRecord, method, path strin
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+rec.Secret)
+	if path == "/restart" {
+		req.Header.Set("Idempotency-Key", "wp06-renew-agent-operation")
+	}
 	res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -270,10 +273,33 @@ func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
- *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ *'"method":"initialize"'*)
+ case "$@" in
+ *--add-dir*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"_meta":{"jetbrains":{"air":{"goal":{"version":1,"controlMethod":"_session/goal","actions":["pause"]}}}}}' ;;
+ *) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ esac ;;
+ *'"method":"_session/goal"'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"session_info_update","_meta":{"jetbrains":{"air":{"goal":{"status":"paused","objective":"native goal"}}}}}}}'
+ result='{}' ;;
  *'"method":"session/new"'*) result='{"sessionId":"01a00000-0000-7000-8000-000000000001"}' ;;
  *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
  *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
+ *'"method":"session/prompt"'*'renewal fixture'*)
+ printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+ continue ;;
+ *'"method":"session/prompt"'*'lost session fixture'*)
+ printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"Session not found"}}\n' "$id"
+ continue ;;
+ *'"method":"session/prompt"'*'network failure fixture'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"API Error: Connection error."}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/prompt"'*'metered goal'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"usage_update","size":4096,"used":128,"cost":{"amount":0.4,"currency":"USD"}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/prompt"'*'edit fixture file'*)
+ printf '%s' 'new file text long enough for compaction' > wp06-edit
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"tool_call","toolCallId":"edit","title":"edit","kind":"edit","status":"completed","rawInput":{"content":"new file text long enough for compaction"},"content":[{"type":"diff","path":"wp06-edit","oldText":"original","newText":"new file text long enough for compaction"}]}}}'
+ result='{"stopReason":"end_turn"}' ;;
  *'"method":"session/prompt"'*'hold this prompt'*) held=$id; continue ;;
  *'"method":"_session/steering"'*)
  printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"injected"}}\n' "$id"
@@ -326,6 +352,7 @@ done
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	write(filepath.Join(os.Getenv("GROK_HOME"), "auth.json"), "{}")
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
 	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
@@ -449,6 +476,14 @@ done
 				}
 				checkCodexRecovery(t, root, rec)
 			}
+			if harness == "agy" {
+				t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
+				t.Setenv("AGENTPACK_HOME", goHome)
+				realGo := conversationWorker(t, goHome, "", root, harness)
+				run(t, realGo, "")
+				checkLiveAgent(t, realGo, harness, false)
+				checkLiveAgent(t, rec, harness, false)
+			}
 			if harness == "opencode" || harness == "claude" {
 				checkLiveAgent(t, rec, harness, false)
 			}
@@ -494,11 +529,24 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 		}
 		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
 		req.Header.Set("Origin", origin)
+		if path == "/conversation/prompt" || path == "/conversation/prompt/images" {
+			key := "wp06-prompt-operation"
+			if strings.HasSuffix(path, "/images") {
+				key += "-images"
+			}
+			req.Header.Set("Idempotency-Key", key)
+			req.Header.Set("X-Agentpack-From", `{"session":"session-spoof","task":"t_abcdefgh12345678"}`)
+		}
 		res, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
+		if strings.Contains(path, "view=html") && res.StatusCode == 200 {
+			if res.Header.Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(res.Header.Get("Content-Security-Policy"), "sandbox allow-scripts;") || res.Header.Get("Content-Disposition") != "inline" {
+				t.Fatal("wrong HTML policy")
+			}
+		}
 		if strings.Contains(path, "stream=1") && res.StatusCode == 200 {
 			if res.Header.Get("Content-Type") != "text/event-stream" {
 				t.Fatal("wrong SSE type")
@@ -541,6 +589,13 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
 		t.Error("image contents")
 	}
+	html := "<!doctype html>\n<html><!-- comment --><head title='>'><title>demo</title>"
+	htmlSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(html)))
+	compare("owner", "POST", "/conversation/blobs", html, 200)
+	if !strings.Contains(compare("owner", "GET", "/blobs/"+htmlSHA+"?view=html", "", 200), "<head title='>'><script>") {
+		t.Fatal("missing HTML bridge")
+	}
+	compare("owner", "GET", "/blobs/"+sha+"?view=html", "", 415)
 	compare("owner", "PATCH", "/conversation/queue/unknown", `{"text":"edit"}`, 404)
 	compare("owner", "POST", "/conversation/queue/unknown/steer", "", 404)
 	compare("owner", "POST", "/conversation/config", "{}", 400)
@@ -551,6 +606,30 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "POST", "/conversation/goal", "{}", 400)
 	compare("owner", "PATCH", "/conversation/goal", `{"action":"pause"}`, 404)
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
+	const starting = "session-cancel-missing"
+	gw.ID, rw.ID = starting, starting
+	for _, home := range []string{goHome, rustHome} {
+		if _, err := openCrewThreadStore(t, home).DB.Exec("UPDATE sessions SET conversation_state='starting',ended_at=0 WHERE id=?", starting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
+		t.Fatal("missing local blob reuse")
+	}
+	compare("owner", "POST", "/conversation/config", `{"key":"model","value":"one"}`, 200)
+	for range 2 {
+		compare("owner", "POST", "/conversation/prompt", `{"text":" first   prompt "}`, 200)
+	}
+	compare("owner", "POST", "/conversation/prompt/images", fmt.Sprintf(`{"text":"look","images":[{"sha":%q,"name":"photo.png"}]}`, sha), 200)
+	compare("owner", "DELETE", "/conversation/queue/wp06-prompt-operation", "", 404)
+	for _, home := range []string{goHome, rustHome} {
+		var title, model string
+		var seq, spoof int
+		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_type(body,'$.payload.from') IS NOT NULL) FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof)
+		if err != nil || title != "first prompt" || model != "one" || seq != 2 || spoof != 0 {
+			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", filepath.Base(home), seq, spoof, title == "first prompt", model == "one", err)
+		}
+	}
 }
 
 func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) {
@@ -663,6 +742,50 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 	if !replay {
 		wait("turn_end")
 	}
+	if harness == "agy" {
+		send("POST", "prompt", `{"text":"edit fixture file"}`, 200)
+		wait("turn_end")
+		if send("POST", "revert", `{"turn":2}`, 200)["reverted"] != float64(1) {
+			t.Fatal("wrong file count")
+		}
+		content, err := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("HOME")), "wp06-edit"))
+		if err != nil || string(content) != "original" {
+			t.Fatal("revert lost the original file")
+		}
+		send("POST", "prompt", `{"text":"network failure fixture"}`, 200)
+		if wait("notice")["description"] != "Retrying in 30s (1 of 3)." {
+			t.Fatal("network retry was not scheduled")
+		}
+		send("POST", "goal", `{"objective":"native goal"}`, 200)
+		if wait("goal_update")["engine"] != "native" {
+			t.Fatal("missing AIR goal support")
+		}
+		wait("turn_end")
+		send("PATCH", "goal", `{"action":"pause"}`, 200)
+		if wait("goal_update")["state"] != "paused" {
+			t.Fatal("agent did not confirm pause")
+		}
+		send("DELETE", "goal", "", 200)
+		send("POST", "prompt", `{"text":"renewal fixture"}`, 200)
+		if notice := wait("notice"); notice["code"] != "auth_required" || notice["harness"] != "agy" {
+			t.Fatal("missing actionable sign-in notice")
+		}
+		wait("turn_end")
+		if status, _ := conversationCall(t, rec, "POST", "/restart", nil); status != 200 {
+			t.Fatalf("restart: %d", status)
+		}
+		if text := wait("prompt")["text"].(map[string]any)["text"]; text != "Your sign-in stopped working during your last turn and has been renewed. Continue where you left off." {
+			t.Fatal("renewed sign-in did not continue the failed turn")
+		}
+		wait("turn_end")
+		send("POST", "prompt", `{"text":"lost session fixture"}`, 200)
+		wait("turn_end")
+		if wait("notice")["title"] != "The agent stopped unexpectedly" {
+			t.Fatal("missing lost-session restart")
+		}
+		wait("agent_configuration")
+		return
+	}
 	if harness == "cursor" {
 		send("POST", "prompt", `{"text":"cursor form"}`, 200)
 		for _, value := range []string{"a", `["b","c"]`, "Accept plan", "decline"} {
@@ -693,6 +816,11 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 		}
 		send("DELETE", "goal", "", 200)
 		wait("goal_update")
+		send("POST", "goal", `{"objective":"metered goal","limits":{"tokens":128}}`, 200)
+		wait("goal_update")
+		if wait("goal_update")["last_reason"] != "token limit reached" {
+			t.Fatal("goal exceeded token limit")
+		}
 		send("POST", "goal", `{"objective":"hold this prompt"}`, 200)
 		wait("prompt")
 		send("POST", "cancel", "", 200)

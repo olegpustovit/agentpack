@@ -1,5 +1,7 @@
 /
 /api/
+/mcp
+/oauth/
 DELETE /api/agents/{harness}/login/{id}
 DELETE /api/crew/agents/{id}
 DELETE /api/crew/threads/{id}
@@ -18,6 +20,10 @@ DELETE /api/omp/settings/{key}
 DELETE /api/recent
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
+GET /.well-known/oauth-authorization-server
+GET /.well-known/oauth-authorization-server/mcp
+GET /.well-known/oauth-protected-resource
+GET /.well-known/oauth-protected-resource/mcp
 GET /api/agent-sessions
 GET /api/agent-snapshot
 GET /api/agents
@@ -75,6 +81,7 @@ GET /api/sessions/{id}/blobs/{sha}
 GET /api/sessions/{id}/blobs/{sha}/held
 GET /api/sessions/{id}/conversation
 GET /api/sessions/{id}/conversation/file
+GET /api/sessions/{id}/git
 GET /api/sessions/{id}/git-identity
 GET /api/sessions/{id}/output
 GET /api/sessions/{id}/shells
@@ -85,9 +92,11 @@ GET /api/sync/events
 GET /api/sync/log
 GET /api/topology
 GET /api/ui-usage
+GET /api/worktrees
 GET /api/worktrees/settings
 GET /healthz
 GET /mcp-oauth/callback
+GET /oauth/authorize
 PATCH /api/crew/agents/{id}
 PATCH /api/crew/threads/{id}
 PATCH /api/crew/wakes/{id}
@@ -154,6 +163,9 @@ POST /api/sessions/{id}/conversation/prompt/images
 POST /api/sessions/{id}/conversation/queue/{queueId}/steer
 POST /api/sessions/{id}/conversation/revert
 POST /api/sessions/{id}/detach-shell
+POST /api/sessions/{id}/git/commit
+POST /api/sessions/{id}/git/merge
+POST /api/sessions/{id}/git/pr
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
@@ -163,6 +175,12 @@ POST /api/settings/sharing
 POST /api/sync/main/release
 POST /api/sync/vault/mcp-proof
 POST /api/telemetry
+POST /api/worktrees/push
+POST /api/worktrees/remove
+POST /oauth/authorize
+POST /oauth/register
+POST /oauth/revoke
+POST /oauth/token
 PUT /api/agents/defaults
 PUT /api/git-identities/default
 PUT /api/git-identities/{id}/github

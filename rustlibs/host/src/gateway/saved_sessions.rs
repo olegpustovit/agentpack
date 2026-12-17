@@ -345,7 +345,7 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_capabilities: Option<Capabilities>,
     #[serde(skip_serializing_if = "String::is_empty")]
-    conversation_state: String,
+    pub(super) conversation_state: String,
     pub(super) state: Terminal,
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at: Option<String>,
@@ -354,9 +354,9 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     goal: Option<Goal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    subagents: Vec<Subagent>,
+    pub(super) subagents: Vec<Subagent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    waiting: Vec<WaitItem>,
+    pub(super) waiting: Vec<WaitItem>,
     #[serde(skip_serializing_if = "String::is_empty")]
     parent_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -370,12 +370,24 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "is_false")]
     pub(super) replace_shell: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    worktree_of: String,
+    pub(super) worktree_of: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) git_identity: Option<String>,
 }
 
 impl SessionRow {
+    pub(super) fn started_by(&self) -> Option<&Owner> {
+        self.started_by.as_ref()
+    }
+
+    pub(super) fn crew(&self) -> bool {
+        self.crew_link.is_some()
+    }
+
+    pub(super) fn code_mode(&self) -> bool {
+        self.code_mode
+    }
+
     pub(super) fn readable(&self, viewer: &lifecycle::LocalAccount) -> bool {
         self.readable_by(&viewer.email, &viewer.incarnation)
     }
@@ -410,14 +422,14 @@ struct CrewLink {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Owner {
-    kind: String,
+pub(super) struct Owner {
+    pub(super) kind: String,
     #[serde(skip_serializing_if = "is_false")]
     account: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    incarnation: String,
+    pub(super) incarnation: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    user: String,
+    pub(super) user: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     node: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -482,7 +494,7 @@ pub(super) struct Terminal {
     responder: u64,
     rows: u16,
     columns: u16,
-    exit_code: i64,
+    pub(super) exit_code: i64,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -533,7 +545,7 @@ struct GoalLimits {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Subagent {
+pub(super) struct Subagent {
     id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     title: String,
@@ -545,7 +557,7 @@ struct Subagent {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct WaitItem {
+pub(super) struct WaitItem {
     kind: String,
     #[serde(skip_serializing_if = "is_zero")]
     until: i64,

@@ -1,8 +1,8 @@
 use super::{
-    atomic, base, decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
+    Failure, Handle, Invocation, LOCK, MANIFEST, Path, PathBuf, Roots, Sha256, Value, atomic, base,
+    decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
     lock::{self, Lock, Package},
-    mode, quoted, read, stub, Failure, Handle, Invocation, Path, PathBuf, Roots, Sha256, Value,
-    LOCK, MANIFEST,
+    mode, quoted, read, stub,
 };
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_PREPARE_PROJECT_TREE};
 use sha2::Digest;
@@ -90,21 +90,20 @@ pub(super) fn run(
     let mut project = project.unwrap_or(Value::Null);
     let mut proposed = None;
     let mut changed_key = String::new();
+    let mut added = Vec::new();
     let mut remote = github::Client::new(home);
     if action == "add" {
-        let plugin = inv.flag("plugin");
+        let plugin = inv.changed("plugin").then(|| inv.flag("plugin"));
         if !quiet {
-            if !plugin.is_empty() {
-                println!(
-                    "Adding: plugin {} of marketplace {}",
-                    plugin,
-                    args[0]
-                );
+            if let Some(plugin) = plugin {
+                println!("Adding: plugin {} of marketplace {}", plugin, args[0]);
             } else {
                 println!("Adding: {}", args[0]);
             }
         }
-        let local = plugin.is_empty().then(|| fs::canonicalize(root.join(args[0])))
+        let local = plugin
+            .is_none()
+            .then(|| fs::canonicalize(root.join(args[0])))
             .and_then(Result::ok)
             .filter(|path| path.is_dir());
         let text = manifest
@@ -121,32 +120,47 @@ pub(super) fn run(
                 &spec,
                 false,
             )?);
+            added.push(changed_key.clone());
         } else {
-            let source = if plugin.is_empty() {
-                github::Source::from_spec(args[0])?
-            } else {
-                remote.catalog_plugin(pm, args[0], plugin)?
+            let source = match plugin {
+                Some(plugin) => remote.catalog_plugin(pm, args[0], plugin)?,
+                None => github::Source::from_spec(args[0])?,
             };
             let reference = source.reference.clone();
             let module = source.module();
             let old = previous.packages.iter().find(|p| p.module == module);
-            let pkg = remote.package(pm, source, &reference, old, false)?;
-            changed_key = pkg.module.clone();
-            let value = if reference == "HEAD" {
-                "{}".to_owned()
-            } else {
-                quoted(&reference)
+            let incoming = match remote.package(pm, source, &reference, old, false) {
+                Ok(pkg) => vec![(reference, pkg)],
+                Err(github::FetchError::Marketplace(entries)) if plugin.is_none() => {
+                    let mut selected = Vec::with_capacity(entries.len());
+                    for (name, source) in entries {
+                        let module = source.module();
+                        let reference = source.reference.clone();
+                        let old = previous.packages.iter().find(|p| p.module == module);
+                        let pkg = remote.package(pm, source, &reference, old, false).map_err(
+                            |error| {
+                                format!("plugin {name} of {}: {}", args[0], String::from(error))
+                            },
+                        )?;
+                        selected.push((reference, pkg));
+                    }
+                    selected
+                }
+                Err(error) => return Err(String::from(error).into()),
             };
-            proposed = Some(document::set(
-                &text,
-                &["dependencies"],
-                &changed_key,
-                &value,
-                true,
-            )?);
-            if old.is_none() {
+            let mut text = text;
+            for (reference, pkg) in incoming {
+                let value = if reference == "HEAD" {
+                    "{}".to_owned()
+                } else {
+                    quoted(&reference)
+                };
+                text = document::set(&text, &["dependencies"], &pkg.module, &value, true)?;
+                added.push(pkg.module.clone());
+                previous.packages.retain(|p| p.module != pkg.module);
                 previous.packages.push(pkg);
             }
+            proposed = Some(text);
         }
     } else if project.is_null() {
         return Err("agentpack.toml required".into());
@@ -237,7 +251,17 @@ pub(super) fn run(
                 args.join(", "),
                 path.display()
             ),
-            "add" => println!("Recorded {changed_key} in agentpack.toml and refreshed pack.lock."),
+            "add" => {
+                if added.len() > 1 {
+                    println!(
+                        "The marketplace lists {} plugins; added each one.",
+                        added.len()
+                    );
+                }
+                for module in added {
+                    println!("Recorded {module} in agentpack.toml and refreshed pack.lock.");
+                }
+            }
             "remove" => println!(
                 "Removed {changed_key} from {} and refreshed {}.",
                 root.join(MANIFEST).display(),
@@ -433,7 +457,9 @@ pub(super) fn resolve(
             } else {
                 reference.into()
             };
-            remote.package(pm, source, &selected_ref, old, refresh)?
+            remote
+                .package(pm, source, &selected_ref, old, refresh)
+                .map_err(String::from)?
         };
         let mut package = package;
         package.direct = direct;
@@ -597,14 +623,36 @@ pub(super) fn prepare(
         || data.len() != 1 + "sha256-tree-v2:".len() + 64
         || !matches!(data[0], 1 | 2)
     {
-        return Err(format!("invalid cache layout: {} is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin, .codex-plugin or .omp-plugin), agentpack.toml or marketplace manifest", path.display()));
+        return Err(format!(
+            "invalid cache layout: {} is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin, .codex-plugin or .omp-plugin), agentpack.toml or marketplace manifest",
+            path.display()
+        ));
     }
     Ok(data)
 }
 
 pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
-    if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
+    let Some(actual) = cache_mismatch(pm, home, pkg)? else {
         return Ok(());
+    };
+    let path = home.join("cache").join(&pkg.cache_key);
+    eprintln!(
+        "content hash mismatch: {}\n  expected  {}\n  actual    {}\n  cache     {}\n  commit    {}\n  repair    agentpack sync --repair   (re-fetches the commit and verifies it again)",
+        pkg.module,
+        pkg.content_hash,
+        actual,
+        path.display(),
+        pkg.commit
+    );
+    Err(format!(
+        "content hash mismatch for {}: nothing was staged from the cache entry",
+        pkg.module
+    ))
+}
+
+pub(super) fn cache_mismatch(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<Option<String>, String> {
+    if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
+        return Ok(None);
     }
     if !valid_cache_key(&pkg.cache_key) {
         return Err(format!("invalid cache key for {}", pkg.module));
@@ -621,7 +669,7 @@ pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), 
     let (status, _) =
         pm.invoke::<0>(OP_PM_CACHE_VERIFY, &[bytes, pkg.content_hash.as_bytes()], 0)?;
     if status == ERR_OK {
-        return Ok(());
+        return Ok(None);
     }
     let (status, [actual]) = pm.invoke(OP_PM_DIGEST, &[bytes], 79)?;
     if status != ERR_OK {
@@ -631,12 +679,7 @@ pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), 
             path.display()
         ));
     }
-    let actual = String::from_utf8_lossy(&actual);
-    eprintln!("content hash mismatch: {}\n  expected  {}\n  actual    {}\n  cache     {}\n  commit    {}\n  repair    agentpack sync --repair   (re-fetches the commit and verifies it again)", pkg.module, pkg.content_hash, actual, path.display(), pkg.commit);
-    Err(format!(
-        "content hash mismatch for {}: nothing was staged from the cache entry",
-        pkg.module
-    ))
+    Ok(Some(String::from_utf8_lossy(&actual).into_owned()))
 }
 
 pub(super) fn sync(
@@ -667,7 +710,10 @@ pub(super) fn sync(
         if !quiet {
             let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
             let plugins = lock.packages.iter().filter(|p| p.kind == "plugin").count();
-            println!("Dry-run: would sync {skills} skill(s), {plugins} plugin(s); {} skill(s) shadowed by plugins (omitted from staging); no changes made.", shadowed(pm, &lock)?);
+            println!(
+                "Dry-run: would sync {skills} skill(s), {plugins} plugin(s); {} skill(s) shadowed by plugins (omitted from staging); no changes made.",
+                shadowed(pm, &lock)?
+            );
         }
         return Ok(());
     }
@@ -684,7 +730,7 @@ pub(super) fn sync(
     Err("full multi-harness staging is unavailable in this Rust host".into())
 }
 
-fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
+pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
     if lock.packages.is_empty() {
         return Ok(0);
     }
@@ -732,22 +778,33 @@ fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
 }
 
 fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Result<(), String> {
+    let changes = staged_drift(pm, home, root, root, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
+    Err(format!(
+        "staged tree does not match the last sync: {} file(s) differ",
+        changes.len()
+    ))
+}
+
+pub(super) fn mode_component(mode: &str) -> String {
+    if mode == "default" {
+        return mode.into();
+    }
+    let name = super::environment::slug(mode);
+    format!("{}-{}", if name.is_empty() { "mode" } else { &name }, &hex(&Sha256::digest(mode))[..8])
+}
+
+pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str, selected_target: &str) -> Result<Option<Vec<String>>, String> {
     let state = super::state_dir(home, root);
     let hash = state.file_name().unwrap().to_string_lossy();
     let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
         || env::temp_dir().join(format!("agentpack-{hash}")),
         |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
     );
-    let component = if mode == "default" {
-        mode.into()
-    } else {
-        let name = super::environment::slug(mode);
-        format!(
-            "{}-{}",
-            if name.is_empty() { "mode" } else { &name },
-            &hex(&Sha256::digest(mode))[..8]
-        )
-    };
+    let component = mode_component(mode);
     let modes = stage.join("modes");
     let (generation, record) = match read(&modes.join(format!("{component}.current")))? {
         Some(selected) => {
@@ -770,7 +827,10 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
             state.join(format!("staged-{component}.json")),
         ),
     };
-    let expected: Value = read(&record)?.and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let Some(staged) = read(&record)? else {
+        return Ok(None);
+    };
+    let expected: Value = serde_json::from_str(&staged).map_err(|error| format!("read staged manifest {}: {error}", record.display()))?;
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -783,7 +843,7 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
         ("omp", "omp"),
         ("opencode", "opencode"),
     ] {
-        if expected.get(target).is_none() {
+        if (!selected_target.is_empty() && target != selected_target) || expected.get(target).is_none() {
             continue;
         }
         let mut path = generation.join(dir);
@@ -824,7 +884,7 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
         roots.push(0);
         paths.push((target, path));
     }
-    let agents = root.join(".agents");
+    let agents = workspace.join(".agents");
     let (status, [actual]) = pm.invoke(
         ap_abi::OP_PM_STAGED_MANIFEST,
         &[agents.as_os_str().as_encoded_bytes(), &roots],
@@ -855,13 +915,6 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
             }
         }
     }
-    if !changes.is_empty() {
-        changes.sort_unstable();
-        eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
-        return Err(format!(
-            "staged tree does not match the last sync: {} file(s) differ",
-            changes.len()
-        ));
-    }
-    Ok(())
+    changes.sort_unstable();
+    Ok(Some(changes))
 }

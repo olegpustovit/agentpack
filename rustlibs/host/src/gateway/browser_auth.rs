@@ -386,7 +386,7 @@ impl<'de> serde_core::Deserialize<'de> for Credentials {
     }
 }
 
-fn client_address(request: &Request) -> (IpAddr, bool) {
+pub(super) fn client_address(request: &Request) -> (IpAddr, bool) {
     let ip = request
         .client
         .or_else(|| {

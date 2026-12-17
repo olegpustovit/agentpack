@@ -21,6 +21,7 @@ regex = "1"
 ring = "0.17"
 tar = { version = "0.4.46", default-features = false }
 serde_json = { version = "1", features = ["raw_value"] }
+jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 sha2 = "0.11"
 tiny_http = { path = "vendor/tiny_http", version = "0.12" }
 semver = "1"
