@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 )
 
@@ -169,7 +170,10 @@ func runNativeSchemaScripts(ctx context.Context, conn *sql.Conn, op uint32, head
 	native := false
 	err := conn.Raw(func(driverConn any) error {
 		db, ok := driverConn.(*dbConn)
-		if !ok || (op == dbMigrate && !db.lib.migrationRange) || (op == dbInstallCapture && !db.lib.captureInstall) || (op == dbMigrationPolicy && !db.lib.migrationPolicy) {
+		if !ok || (op == dbMigrate && !db.lib.migrationRange) || (op == dbMigrationPolicy && !db.lib.migrationPolicy) {
+			return nil
+		}
+		if op == dbInstallCapture && (!db.lib.captureInstall || !db.lib.nativeReplication(os.Getenv("AGENTPACK_IMPL_DB_CAPTURE"))) {
 			return nil
 		}
 		native = true
