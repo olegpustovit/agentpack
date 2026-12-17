@@ -49,7 +49,15 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	fake := filepath.Join(t.TempDir(), target)
-	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	if target == "cursor" {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n", 0700)
+	} else if target == "opencode" {
+		write(fake, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n", 0700)
+	} else if target == "grok" {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n", 0700)
+	} else {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	}
 	t.Setenv(binaryKey, fake)
 	overlay := filepath.Join(apHome, "omp", "settings.yml")
 	write(overlay, "theme: fixture\n", 0600)
@@ -58,19 +66,31 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	}
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
-	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
+	kind := lockfile.PackageSkill
+	skill := filepath.Join(source, "SKILL.md")
+	if target == "cursor" {
+		kind = lockfile.PackagePlugin
+		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
+		write(filepath.Join(source, ".cursor-plugin", "plugin.json"), "{\"name\":\"fixture\"}\n", 0644)
+		write(filepath.Join(source, "agents", "fixture.md"), "---\nname: Fixture\ndescription: Tests the overlay\n---\nAgent body\n", 0644)
+	}
+	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:"+target+"-launch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: kind, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 	lockData, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
 
-	args := []string{"--debug", target, "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	launcher := target
+	if target == "cursor" {
+		launcher = "cursor-agent"
+	}
+	args := []string{"--debug", launcher, "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
@@ -89,6 +109,19 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		t.Helper()
 		if target == "omp" {
 			return string(args[2])
+		}
+		if target == "opencode" {
+			return string(args[1])
+		}
+		if target == "cursor" {
+			return filepath.Join(filepath.Dir(string(args[1])), "cursor", "agentpack-bundle")
+		}
+		if target == "grok" {
+			path, err := os.Readlink(filepath.Join(string(args[1]), "plugins", "agentpack-bundle"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return path
 		}
 		data, err := os.ReadFile(marker)
 		if err != nil {
@@ -117,6 +150,8 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		bundle := getBundle(gotArgs)
 		if target == "omp" {
 			gotArgs[2] = wantArgs[2]
+		} else if target == "grok" || target == "opencode" || target == "cursor" {
+			gotArgs[1] = wantArgs[1]
 		} else {
 			root := filepath.Dir(filepath.Dir(bundle))
 			pointer, err := os.ReadFile(filepath.Join(filepath.Dir(root), "default.current"))
@@ -153,7 +188,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	inventory := func(bundle string) map[string]map[string]map[string]any {
 		t.Helper()
 		stage := filepath.Dir(bundle)
-		if target == "agy" {
+		if target == "agy" || target == "grok" || target == "cursor" {
 			stage = filepath.Dir(stage)
 		}
 		data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
@@ -179,6 +214,44 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		if rebuilt := run(false); rebuilt == rustBundle {
 			t.Fatal("edited OMP configuration reused the previous generation")
 		}
+		return
+	}
+	if target == "cursor" {
+		stage := filepath.Dir(filepath.Dir(rustBundle))
+		fake := filepath.Join(stage, "cursor-home", ".cursor")
+		pointer, err := os.ReadFile(filepath.Join(filepath.Dir(stage), "default.current"))
+		if err != nil || strings.TrimSpace(string(pointer)) != filepath.Base(stage) {
+			t.Fatalf("Cursor overlay points outside the current generation: %q, %v", pointer, err)
+		}
+		if link, err := os.Readlink(filepath.Join(project, ".cursor", "agents")); err != nil || link != filepath.Join(rustBundle, "agents") {
+			t.Fatalf("Cursor workspace agents link %q: %v", link, err)
+		}
+		if link, err := os.Readlink(filepath.Join(fake, "skills")); err != nil || link != filepath.Join(rustBundle, "skills") {
+			t.Fatalf("Cursor fake home skills link %q: %v", link, err)
+		}
+		if link, err := os.Readlink(filepath.Join(fake, "agent-cli-state.json")); err != nil || link != filepath.Join(os.Getenv("HOME"), ".cursor", "agent-cli-state.json") {
+			t.Fatalf("Cursor fake home state link %q: %v", link, err)
+		}
+		if claude := os.Getenv("AGENTPACK_RUST_CLAUDE"); claude != "" {
+			appendLaunchLibrary(t, binary, "harness_claude", claude)
+			stub, err := exec.LookPath("true")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_PATH", stub)
+			command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project)
+			if out, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("switch to Claude: %v: %s", err, out)
+			}
+			if _, err := os.Lstat(filepath.Join(project, ".cursor", "agents")); !os.IsNotExist(err) {
+				t.Fatalf("switch away from Cursor left an owned workspace link: %v", err)
+			}
+			if rebuilt := run(false); rebuilt == rustBundle {
+				t.Fatal("Cursor reused a generation that was no longer published")
+			}
+		}
+	}
+	if target != "agy" {
 		return
 	}
 	wantSkill, err := os.ReadFile(filepath.Join(rustBundle, "skills", "fixture", "SKILL.md"))

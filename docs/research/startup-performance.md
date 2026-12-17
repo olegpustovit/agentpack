@@ -12,9 +12,44 @@ working directory. Use the build and run commands in the next section.
 | CodexSetup/cold | 5263639, 5272168, 5881236, 5946415, 6397338 | 5.881 | 20 |
 | CodexSetup/warm | 281165, 358272, 267170, 256258, 248479 | 0.267 | 1 |
 
-These runs exercise the Go launch path. The Rust host's frozen Claude launcher
-has separate integration coverage. The Rust Codex launcher still needs its
-startup measurements.
+These runs exercise the Go launch path. The Rust Codex results below use the
+same Linux ARM64 Colima reference VM.
+
+## Rust Codex launch setup (2026-12-17)
+
+The release host test exercised five batches of 40 iterations using a private
+32 MiB history fixture on the VM's tmpfs. The cold path rebuilt the staging and
+Codex home, and the warm path asserted reuse of the original leased generation.
+A first run using the earlier Rust implementation in VM `/tmp` had medians
+of 3.843 ms for materialization, 28.457 ms cold, and 7.968 ms warm. The new
+path reuses the already verified PM handle during cold staging and compares
+previously validated launch inputs before opening PM on a warm launch.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 242237, 202145, 192281, 122812, 105913 | 0.192 | <1 |
+| `BenchmarkCodexSetup/cold` | 5263825, 4864390, 4678037, 4706106, 4707105 | 4.707 | <20 |
+| `BenchmarkCodexSetup/warm` | 119471, 106704, 133573, 141819, 132471 | 0.132 | <1 |
+
+From `rustlibs/`, cross-build the pinned libraries and the host test binary.
+Use the executable for the `ap-host` test target from Cargo's JSON output.
+
+```sh
+cargo zigbuild --locked --offline --release --target aarch64-unknown-linux-gnu -p ap_pm -p ap_harness_codex
+cargo zigbuild --locked --offline --release --target aarch64-unknown-linux-gnu -p ap-host --tests --message-format=json
+```
+
+In Colima, set `AGENTPACK_RUST_PM` and `AGENTPACK_RUST_CODEX` to the matching
+release shared libraries and point `AGENTPACK_BENCH_SANDBOX` at a short private
+tmpfs directory such as one created by `mktemp -d /dev/shm/wXXXXXX`. Set `HOME`,
+`AGENTPACK_HOME`, `AGENTPACK_STAGING_ROOT`, and all harness profile overrides
+to separate directories inside it. A short `AGENTPACK_STAGING_ROOT` such as
+`$AGENTPACK_BENCH_SANDBOX/s` keeps Codex's Unix control socket path within its
+length limit. Run the test binary in that environment.
+
+```sh
+"$rust_host_test" --ignored --exact launch::codex::startup::benchmark_startup --nocapture --test-threads=1
+```
 
 ## PM decoder and staging operations (2026-12-17)
 

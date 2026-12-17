@@ -15,11 +15,36 @@ struct Tail {
     derived: String,
 }
 impl Tail {
+    fn merge_head(&mut self) -> bool {
+        let [(first, left), (_, right), ..] = self.lines.make_contiguous() else {
+            return false;
+        };
+        if left.len() + right.len() > 66000 || !left.contains("agent_message_chunk") {
+            return false;
+        }
+        let (Ok(a), Ok(b)) = (serde_json::from_str(left), serde_json::from_str(right)) else {
+            return false;
+        };
+        let Some(e) = chunk(&a, &b, false) else {
+            return false;
+        };
+        let line = e.to_string();
+        let seq = *first;
+        self.bytes -= left.len() + right.len() + 2;
+        self.bytes += line.len() + 1;
+        self.lines.pop_front();
+        self.lines[0] = (seq, line.into());
+        true
+    }
     fn push(&mut self, seq: i64, line: String) {
         self.seq = seq;
         self.bytes += line.len() + 1;
         self.lines.push_back((seq, line.into()));
         while self.bytes > BYTES {
+            self.truncated = true;
+            if self.merge_head() {
+                continue;
+            }
             let (id, removed) = self.lines.pop_front().unwrap();
             self.bytes -= removed.len() + 1;
             self.truncated = true;
@@ -40,6 +65,11 @@ pub(super) struct Log<'a> {
     pub fold: reduce::Thread,
     pub queue: VecDeque<Value>,
     pub goal: Value,
+    stored: Value,
+    restored: i64,
+    children: Children,
+    tools: ToolInputs,
+    title: String,
     feed: Arc<Feed>,
 }
 impl Drop for Log<'_> {
@@ -57,6 +87,11 @@ impl<'a> Log<'a> {
             fold: Default::default(),
             queue: VecDeque::new(),
             goal: Value::Null,
+            stored: Value::Null,
+            restored: 0,
+            children: Children::default(),
+            tools: ToolInputs::default(),
+            title: String::new(),
             feed: Arc::default(),
         };
         let key = text_param(id);
@@ -81,11 +116,21 @@ impl<'a> Log<'a> {
                     return Err("invalid sequence".into());
                 }
                 log.fold.apply(&e);
+                log.children.apply(&e);
+                if e["kind"] == "session_info_update" && !title(&e["payload"]).is_empty() {
+                    log.title = title(&e["payload"]).into();
+                }
+                if line.len() <= 4250 {
+                    log.stored = e.clone();
+                } else {
+                    log.stored = Value::Null;
+                }
                 update_queue(&mut log.queue, &e);
                 tail.push(seq, line);
                 Ok(true)
             },
         )?;
+        log.restored = log.seq;
         tail.seq = log.seq;
         tail.derived = log.derived();
         drop(tail);
@@ -102,6 +147,10 @@ impl<'a> Log<'a> {
         if !s.waiting.is_empty() {
             d["waiting"] = json!(s.waiting);
         }
+        let children = self.children.summaries();
+        if !children.is_empty() {
+            d["subagents"] = json!(children);
+        }
         d.to_string()
     }
     pub fn loss(&mut self) -> Result<()> {
@@ -113,8 +162,14 @@ impl<'a> Log<'a> {
     pub fn append(&mut self, kind: &str, payload: Value) -> Result<()> {
         self.record(kind, payload, now() / 1_000_000)
     }
-    pub fn record(&mut self, kind: &str, payload: Value, ts: i64) -> Result<()> {
+    pub fn record(&mut self, kind: &str, mut payload: Value, ts: i64) -> Result<()> {
         let seq = self.seq.checked_add(1).ok_or("sequence exhausted")?;
+        self.tools.compact(
+            kind,
+            seq,
+            self.feed.tail.lock().unwrap().evicted,
+            &mut payload,
+        );
         let e = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
         let line = e.to_string();
         if line.len() >= BYTES {
@@ -130,19 +185,38 @@ impl<'a> Log<'a> {
         } else {
             &payload
         };
-        let title = if kind == "session_info_update" {
-            field(&payload, "title").trim()
+        let mut children = self.children.clone();
+        children.apply(&e);
+        let summaries = children.summaries();
+        let subagents = if summaries.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&summaries)?
+        };
+        let next_title = if kind == "session_info_update" {
+            title(&payload)
         } else {
             ""
         };
+        let checkpoint_title = if next_title.is_empty() {
+            &self.title
+        } else {
+            next_title
+        };
         let key = text_param(&self.id);
         let index = integer(seq);
+        let joined = chunk(&self.stored, &e, true);
+        let stored_seq = joined
+            .as_ref()
+            .and_then(|v| v["seq"].as_i64())
+            .unwrap_or(seq);
+        let stored = joined.as_ref().map(Value::to_string);
         let waiting = if fold.state.waiting.is_empty() {
             String::new()
         } else {
             serde_json::to_string(&fold.state.waiting)?
         };
-        let checkpoint = json!({"thread":fold,"seq":seq,"goal":goal,"goal_known":true}).to_string();
+        let checkpoint = json!({"thread":fold,"seq":seq,"goal":goal,"goal_known":true,"subagents":children.0,"title":checkpoint_title}).to_string();
         let truncated = {
             let tail = self.feed.tail.lock().unwrap();
             tail.truncated || tail.bytes + line.len() + 1 > BYTES
@@ -159,7 +233,7 @@ impl<'a> Log<'a> {
                 self.db,
                 DB_PREPARE,
                 b"UPDATE sessions SET last_seq=?1,last_event_at=?2,conversation_state=?3,
-                  waiting=?4,goal=?5,title=coalesce(nullif(?6,''),title),
+                  waiting=?4,goal=?5,subagents=?10,title=coalesce(nullif(?6,''),title),
                   conversation_truncated=max(conversation_truncated,?9)
                   WHERE id=?7 AND last_seq=?8 AND archived_at=0
                   AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING 1",
@@ -169,10 +243,11 @@ impl<'a> Log<'a> {
                     &text_param(fold.state.status()),
                     &text_param(&waiting),
                     &text_param(&saved_goal),
-                    &text_param(title),
+                    &text_param(next_title),
                     &key,
                     &integer(self.seq),
                     &integer(i64::from(truncated)),
+                    &text_param(&subagents),
                 ],
                 1,
                 |row| {
@@ -187,12 +262,16 @@ impl<'a> Log<'a> {
                 self.db,
                 DB_EXEC,
                 &[
-                    b"INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)",
+                    b"INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?) ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body WHERE body<>excluded.body",
                     &key,
-                    &index,
-                    &text_param(&line),
+                    &integer(stored_seq),
+                    &text_param(stored.as_deref().unwrap_or(&line)),
                 ],
             )?;
+            usage::record(self.db, &key, &e, self.restored)?;
+            if kind == "agent_exit" {
+                execute(self.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(state,'$.running',json('false')) WHERE id=? AND json_extract(state,'$.running')=1",&key])?;
+            }
             execute(self.db,DB_EXEC,&[b"INSERT INTO conversation_checkpoints(session_id,seq,body) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq,body=excluded.body",&key,&index,&text_param(&checkpoint)])?;
             execute(self.db, DB_EXEC, &[b"COMMIT"])?;
             Ok(())
@@ -206,6 +285,17 @@ impl<'a> Log<'a> {
             self.goal = goal.clone();
         }
         self.seq = seq;
+        if !next_title.is_empty() {
+            self.title = next_title.into();
+        }
+        self.children = children;
+        self.stored = if matches!(kind, "agent_message_chunk" | "agent_thought_chunk")
+            && line.len() <= 4250
+        {
+            joined.unwrap_or_else(|| e.clone())
+        } else {
+            Value::Null
+        };
         self.fold = fold;
         update_queue(&mut self.queue, &e);
         let mut tail = self.feed.tail.lock().unwrap();
@@ -393,4 +483,192 @@ fn replay_bound_is_bytes() {
     assert_eq!(tail.evicted, 10000);
     assert_eq!(tail.bytes, BYTES);
     assert!(tail.truncated);
+}
+
+fn title(payload: &Value) -> &str {
+    let name = field(payload, "title").trim();
+    if name.chars().count() > 80 || name.chars().any(char::is_control) {
+        ""
+    } else {
+        name
+    }
+}
+
+fn chunk(a: &Value, b: &Value, stored: bool) -> Option<Value> {
+    let kind = field(a, "kind");
+    if !(kind == "agent_message_chunk" || stored && kind == "agent_thought_chunk")
+        || b["kind"] != kind
+    {
+        return None;
+    }
+    let left = &a["payload"];
+    let right = &b["payload"];
+    let limit = if stored { 4096 } else { 65536 };
+    if left["_subagent"] != right["_subagent"]
+        || left.to_string().len() + right.to_string().len() > limit
+    {
+        return None;
+    }
+    let mut images = Vec::new();
+    for p in [left, right] {
+        if stored
+            && (!p["text"]["text"].is_string()
+                || p["text"].as_object()?.len() != 1
+                || p.as_object()?
+                    .keys()
+                    .any(|k| k != "text" && k != "_subagent"))
+        {
+            return None;
+        }
+        if let Some(list) = p["images"].as_array() {
+            images.extend_from_slice(list);
+        } else {
+            for k in ["image", "resource_link"] {
+                if !p[k].is_null() {
+                    images.push(p[k].clone());
+                }
+            }
+        }
+    }
+    let mut merged = a.clone();
+    let mut payload = json!({"text":{"text":format!("{}{}",field(&left["text"],"text"),field(&right["text"],"text"))}});
+    if let Some(child) = left.get("_subagent") {
+        payload["_subagent"] = child.clone();
+    }
+    if !images.is_empty() {
+        payload["images"] = json!(images);
+    }
+    if !stored {
+        merged["ts"] = b["ts"].clone();
+    }
+    merged["payload"] = payload;
+    Some(merged)
+}
+
+#[derive(Clone, Default)]
+struct Children(BTreeMap<String, Value>);
+impl Children {
+    fn apply(&mut self, entry: &Value) {
+        let p = &entry["payload"];
+        let id = field(p, "sessionId");
+        match field(entry, "kind") {
+            "agent_exit" => self.0.clear(),
+            "subagent_update" if !id.is_empty() => {
+                let child = self
+                    .0
+                    .entry(id.into())
+                    .or_insert_with(|| json!({"state":"unknown","started_at":entry["ts"]}));
+                if p["title"].is_string() {
+                    child["title"] = p["title"].clone();
+                }
+                let state = field(&p["state"], "state");
+                if state == "idle" && child["state"] != "idle" {
+                    child["ended_at"] = entry["ts"].clone();
+                    child["ended_seq"] = entry["seq"].clone();
+                }
+                if !state.is_empty() {
+                    child["state"] = json!(state);
+                }
+            }
+            _ => (),
+        }
+    }
+    fn summaries(&self) -> Vec<Value> {
+        let mut children: Vec<_> = self.0.iter().collect();
+        children.sort_by_key(|(_, child)| std::cmp::Reverse(child["ended_seq"].as_i64()));
+        let mut finished = 0;
+        children.retain(|(_, c)| {
+            if c["state"] != "idle" {
+                return true;
+            }
+            finished += 1;
+            finished <= 5
+        });
+        children.sort_by_key(|(id, c)| (c["started_at"].as_i64(), *id));
+        children
+            .into_iter()
+            .map(|(id, c)| {
+                let mut item = c.clone();
+                let map = item.as_object_mut().unwrap();
+                map.remove("ended_seq");
+                if map["state"] != "idle" {
+                    map.remove("ended_at");
+                }
+                item["id"] = json!(id);
+                item
+            })
+            .collect()
+    }
+}
+
+#[derive(Default)]
+struct ToolInputs(BTreeMap<(String, String), (i64, [u8; 32])>);
+impl ToolInputs {
+    fn compact(&mut self, kind: &str, seq: i64, evicted: i64, p: &mut Value) {
+        use sha2::{Digest, Sha256};
+        if !matches!(kind, "tool_call" | "tool_call_update") {
+            return;
+        }
+        if let Some(text) = p["rawInput"]["content"]
+            .as_str()
+            .filter(|s| s.len() > 11)
+            .map(str::to_owned)
+        {
+            for block in p
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if block["type"] == "diff" && block["newText"] == text {
+                    block.as_object_mut().unwrap().remove("newText");
+                    block["newTextFromInput"] = json!(true);
+                }
+            }
+        }
+        let call = field(p, "toolCallId");
+        let child = field(p, "_subagent");
+        if call.is_empty() || call.len() + child.len() > 252 {
+            return;
+        }
+        let key = (call.into(), child.into());
+        let Some(input) = p.get("rawInput") else {
+            if kind == "tool_call" {
+                self.0.remove(&key);
+            }
+            return;
+        };
+        let hash: [u8; 32] = Sha256::digest(input.to_string()).into();
+        if kind == "tool_call" {
+            if self.0.len() == 128 {
+                self.0.clear();
+            }
+            self.0.insert(key, (seq, hash));
+        } else if let Some((original, previous)) = self.0.get(&key) {
+            if *previous != hash {
+                self.0.remove(&key);
+            } else if *original > evicted {
+                p.as_object_mut().unwrap().remove("rawInput");
+            }
+        }
+    }
+}
+
+#[test]
+fn coalesce_only_compatible_chunks() {
+    let a = json!({"kind":"agent_message_chunk","seq":4,"ts":10,"payload":{"text":{"text":"hi"}}});
+    let mut b =
+        json!({"kind":"agent_message_chunk","seq":5,"ts":11,"payload":{"text":{"text":"!"}}});
+    let merged = chunk(&a, &b, true).unwrap();
+    assert_eq!(merged["seq"], 4);
+    assert_eq!(merged["ts"], 10);
+    assert_eq!(merged["payload"]["text"]["text"], "hi!");
+    b["payload"]["image"] = json!({"blob":"sha256:image"});
+    assert!(chunk(&a, &b, true).is_none());
+    assert_eq!(
+        chunk(&a, &b, false).unwrap()["payload"]["images"][0],
+        b["payload"]["image"]
+    );
+    b["payload"]["_subagent"] = json!("other");
+    assert!(chunk(&a, &b, false).is_none());
 }
