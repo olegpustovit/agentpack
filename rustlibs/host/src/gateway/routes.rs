@@ -62,6 +62,10 @@ impl Route {
         self.pattern.split_once(' ').unwrap_or(("", self.pattern))
     }
 
+    pub(super) fn accepts_peer(&self, method: &Method) -> bool {
+        self.peer != PeerAccess::None && self.split().0 == method.as_str()
+    }
+
     pub(super) fn etag(&self) -> bool {
         !self.no_etag && self.split().1.starts_with("/api/")
     }
@@ -170,6 +174,34 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restrict_local_and_peer_routes() {
+        let cli = route!("GET /debug", Serve(not_found), policy: Policy::Cli);
+        assert!(Caller::Cli.access(&cli, &Method::Get, false).is_ok());
+        for caller in [Caller::Browser, Caller::Mcp] {
+            assert!(caller.access(&cli, &Method::Get, false).is_err());
+        }
+        let machine = route!("GET /machine", Serve(not_found), policy: Policy::Machine, peer: Read);
+        let peer = Caller::Peer {
+            forwarded: false,
+            account: false,
+        };
+        let browser = Caller::Peer {
+            forwarded: true,
+            account: true,
+        };
+        assert!(peer.access(&machine, &Method::Get, false).is_ok());
+        assert!(peer.access(&machine, &Method::Head, false).is_err());
+        assert!(peer.access(&machine, &Method::Get, true).is_err());
+        assert!(browser.access(&machine, &Method::Get, false).is_err());
+        let write = route!("POST /mesh", Serve(not_found), peer: Write, mesh_only: true);
+        assert!(browser.access(&write, &Method::Post, false).is_ok());
+        assert!(browser.access(&write, &Method::Post, true).is_err());
+        for caller in [Caller::Cli, Caller::Browser, peer] {
+            assert!(caller.access(&write, &Method::Post, false).is_err());
+        }
+    }
 
     #[test]
     fn go_wildcard_captures_the_remaining_path() {
