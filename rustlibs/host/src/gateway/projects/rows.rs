@@ -95,27 +95,12 @@ fn worktrees(group: &mut Group, directory: &Path, node: &str) {
     let Some(entries) = checkout::git(directory, &["worktree", "list", "--porcelain", "-z"]) else {
         return;
     };
-    let mut main = PathBuf::new();
-    for block in entries.split("\0\0") {
-        let mut lines = block.split('\0');
-        let Some(path) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else {
-            continue;
-        };
-        let path = PathBuf::from(path);
-        if main.as_os_str().is_empty() {
-            main = path.clone();
-        }
-        let mut branch = String::new();
-        let mut skip = false;
-        for line in lines {
-            if let Some(name) = line.strip_prefix("branch refs/heads/") {
-                branch = name.to_owned();
-            }
-            skip |= line == "bare" || line.starts_with("prunable");
-        }
-        if skip || !path.is_absolute() {
-            continue;
-        }
+    let mut entries = checkout::worktrees(&entries).peekable();
+    let Some(main) = entries.peek().map(|entry| entry.path.to_owned()) else {
+        return;
+    };
+    for entry in entries.filter(|entry| entry.available) {
+        let path = entry.path.to_owned();
         let worktree = path != main;
         group
             .checkouts
@@ -124,7 +109,7 @@ fn worktrees(group: &mut Group, directory: &Path, node: &str) {
                 directory: path,
                 kind: if worktree { "worktree" } else { "main" },
                 agentpack_worktree: false,
-                branch,
+                branch: entry.branch.into(),
                 dirty: 0,
                 sessions: 0,
                 main: main.clone(),
@@ -167,7 +152,7 @@ fn checkout_status(directory: &Path) -> Option<(String, String, usize, usize)> {
 }
 
 pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Call) {
-    use std::sync::{atomic::AtomicUsize, LazyLock};
+    use std::sync::{LazyLock, atomic::AtomicUsize};
 
     static READERS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
     let selected = call
@@ -437,14 +422,13 @@ fn project_rows(
                 checkout.dirty = dirty + untracked;
             }
         }
-        let mut pack = json!({"location":"none","state":"none","added":0,"changed":0,"removed":0});
+        let mut pack = pack::Pack::from_repository(None);
         let mut installed = Vec::new();
         let mut load_error = "";
         if available && !deferred {
-            if let (_, Some(repo)) = checkout::definition(&directory) {
-                pack["location"] = json!("repo");
-                pack["state"] = json!("ejected");
-                pack["definition_root"] = json!(repo);
+            match pack::status(db, home, &group.key, &directory) {
+                Ok(state) => pack = state,
+                Err((_, message)) => event.fail(message),
             }
             match packages::read_packages(home, &directory, &node) {
                 Ok(items) => installed = items,

@@ -142,7 +142,12 @@ impl Chat<'_> {
         if let Ok(mentions) =
             serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions"))
         {
-            item["mentions"] = json!(mentions);
+            if item["from"].is_null() {
+                item["mentions"] = json!(mentions
+                    .into_iter()
+                    .filter(|m| !field(m, "id").is_empty() && !field(m, "name").is_empty())
+                    .collect::<Vec<_>>());
+            }
         }
 
         let mut key = field(&item, "queueId").to_owned();
@@ -153,6 +158,21 @@ impl Chat<'_> {
         }
         if self.fixture == "1" {
             return Err(REJECTED);
+        }
+        if self.idle()
+            && (self
+                .endpoint
+                .dir
+                .join("restart_pending")
+                .try_exists()
+                .map_err(|_| FAILED)?
+                || self.stale().unwrap_or_else(|_| {
+                    failure("worker.environment_check", 500, "");
+                    false
+                }))
+        {
+            self.connect()
+                .map_err(|_| (409, "could not restart session"))?;
         }
         self.due = None;
         self.retries = 0;
@@ -192,6 +212,15 @@ impl Chat<'_> {
         let mut blocks = Vec::new();
         let text = field(&item["text"], "text");
         if !text.is_empty() {
+            let mut text = text.to_owned();
+            if let Some(mentions) = item["mentions"].as_array() {
+                for mention in mentions {
+                    let name = field(mention, "name");
+                    let example =
+                        json!({"agent":mention["id"],"text":"Write the whole message here"});
+                    text.push_str(&format!("\n\n[agentpack: @{name} in this message is the person's Crew agent {name:?}. To pass something to it, call agentpack tell_agent {example} with the whole message, resolving words like \"that\" from this chat, which {name} cannot see. Its answer appears in its Crew thread.]"));
+                }
+            }
             blocks.push(json!({"type":"text","text":text}));
         }
         let mut total = 0;
@@ -381,6 +410,11 @@ impl Chat<'_> {
         }
         Ok(json!({"accepted":true}))
     }
+    pub(super) fn goal_wants_turn(&self) -> bool {
+        self.log.goal["state"] == "active"
+            && self.log.goal["engine"] == "gateway"
+            && !self.cancelled
+    }
     pub(super) fn drain(&mut self) -> Result<()> {
         if self.current.is_some()
             || self.steer.is_some()
@@ -397,10 +431,7 @@ impl Chat<'_> {
                 self.due = None;
                 self.deliver(json!({"text":{"text":"The connection to your model service dropped and your last turn failed. Continue where you left off."}}))?;
             }
-        } else if self.log.goal["state"] == "active"
-            && self.log.goal["engine"] == "gateway"
-            && !self.cancelled
-        {
+        } else if self.goal_wants_turn() {
             let mut text = format!(
                 "Continue working toward this goal.\n\nGoal: {}",
                 field(&self.log.goal, "objective")

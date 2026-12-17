@@ -1,0 +1,142 @@
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::libraries::{self, Handle};
+
+pub(crate) struct ModeStage<'a> {
+    pub(crate) definition: &'a Path,
+    pub(crate) workspace: &'a Path,
+    pub(crate) mode: &'a str,
+    pub(crate) state: &'a Path,
+    pub(crate) root: &'a Path,
+    pub(crate) agentpack: &'a Path,
+}
+
+pub(crate) struct StagedHarnesses {
+    pub(crate) roots: Vec<(&'static str, PathBuf)>,
+    codex: super::codex::LaunchHome,
+    grok: super::grok::Home,
+}
+
+impl StagedHarnesses {
+    pub(crate) fn publish_codex(&mut self, stage: &Path) -> Result<(), String> {
+        self.codex.publish(stage)
+    }
+
+    pub(crate) fn retain_grok(&mut self) {
+        self.grok.published = true;
+    }
+}
+
+impl ModeStage<'_> {
+    pub(crate) fn write(
+        &self,
+        pm: &mut Handle,
+        overlay: &Path,
+        mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
+    ) -> Result<StagedHarnesses, String> {
+        let home = env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .ok_or("cannot find the user home")?;
+        let component = crate::cli::definition::mode_component(self.mode);
+        let entries = fs::read_dir(overlay)
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|entry| entry.file_name()))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .map_err(|error| format!("read verified skills overlay: {error}"))?;
+        let targets = [
+            ("claude", "plugins/agentpack-bundle"),
+            ("cursor", "cursor/agentpack-bundle"),
+            ("codex", "codex-home"),
+            ("opencode", "opencode"),
+            ("grok", "grok/agentpack-bundle"),
+            ("agy", "agy/agentpack-bundle"),
+            ("omp", "omp"),
+        ];
+        let mut roots = Vec::with_capacity(targets.len());
+        let mut codex = None;
+        let mut grok = None;
+        for (target, relative) in targets {
+            let root = self.root.join(relative);
+            fs::create_dir_all(&root)
+                .map_err(|error| format!("create staging directory {}: {error}", root.display()))?;
+            if !entries.is_empty() {
+                super::copy_seed_using(pm, overlay, &root, &entries)?;
+            }
+            let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+            let inventory = match target {
+                "claude" => {
+                    let (_, companions) = super::claude::companions(&mut library)?;
+                    claude(&root, &companions)?;
+                    root
+                }
+                "cursor" => {
+                    super::cursor::stage(&mut library, pm, &root, &home, &home.join(".cursor"))?;
+                    root
+                }
+                "codex" => {
+                    let staged = super::codex::LaunchHome::stage(
+                        self.definition,
+                        self.mode,
+                        self.state,
+                        &home.join(".codex"),
+                        self.agentpack,
+                        &root,
+                        &mut library,
+                        pm,
+                    )?;
+                    let inventory = staged.root().to_owned();
+                    codex = Some(staged);
+                    inventory
+                }
+                "opencode" => {
+                    let version = match super::process::command(
+                        "OpenCode",
+                        "OPENCODE_PATH",
+                        "opencode",
+                        self.workspace,
+                    ) {
+                        Ok(command) => {
+                            super::opencode::major(command.get_program(), self.workspace)?
+                        }
+                        Err(_) => 0,
+                    };
+                    super::opencode::Profile::read(self.workspace, version)?
+                        .setup(&mut library, &root)?;
+                    root
+                }
+                "grok" => {
+                    grok = Some(super::grok::stage(
+                        &mut library,
+                        &root,
+                        &home.join(".grok"),
+                        self.state,
+                        &component,
+                    )?);
+                    root
+                }
+                "agy" => {
+                    super::agy::write_companions(&mut library, &root)?;
+                    root
+                }
+                "omp" => {
+                    super::omp::write_companions(&mut library, &root)?;
+                    root
+                }
+                _ => unreachable!("unknown staged harness"),
+            };
+            roots.push((target, inventory));
+        }
+        roots.sort_unstable_by_key(|(target, _)| *target);
+        Ok(StagedHarnesses {
+            roots,
+            codex: codex.unwrap(),
+            grok: grok.unwrap(),
+        })
+    }
+}

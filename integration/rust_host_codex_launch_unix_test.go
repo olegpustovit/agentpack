@@ -21,7 +21,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-func testRustCodexLaunchGoParity(t *testing.T) {
+func testRustCodexLaunchGoParity(t *testing.T, mode string) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, library := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CODEX")
@@ -69,6 +69,7 @@ func testRustCodexLaunchGoParity(t *testing.T) {
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
+	writeLaunchMode(t, project, mode)
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
 	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
@@ -82,14 +83,14 @@ func testRustCodexLaunchGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
-	args := []string{"--debug", "codex", "--workspace", project, "--yolo", "exec", "--", "--mode=child"}
+	args := []string{"--debug", "codex", "--workspace", project, "--mode", mode, "--yolo", "exec", "--", "--mode=child"}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
 	if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
 		t.Fatalf("Go launch status %d, %v: %s", code, err, goErr.Bytes())
 	}
-	goStage, err := paths.StagingRootForMode(project, "default")
+	goStage, err := paths.StagingRootForMode(project, mode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,7 @@ func testRustCodexLaunchGoParity(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(projectStage) })
 	wantArgs := bytes.Split(goOut.Bytes(), []byte{0})
-	goHome, releaseHome, err := codex.LeaseHome(project, "default")
+	goHome, releaseHome, err := codex.LeaseHome(project, mode)
 	if err != nil || goHome != string(wantArgs[1]) {
 		t.Fatalf("lease Go Codex home %q: %v", goHome, err)
 	}
@@ -133,7 +134,7 @@ func testRustCodexLaunchGoParity(t *testing.T) {
 	if warm := run(true); warm != rustHome {
 		t.Fatalf("warm launch used %q, want %q", warm, rustHome)
 	}
-	stageRoot, err := paths.StagingRootForMode(project, "default")
+	stageRoot, err := paths.StagingRootForMode(project, mode)
 	if err != nil {
 		t.Fatal(err)
 	}

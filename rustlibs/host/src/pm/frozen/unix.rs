@@ -1,5 +1,7 @@
+use crate::cli::definition::lock::Package;
 mod claude;
 mod generation;
+pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
@@ -8,6 +10,8 @@ mod plugin;
 pub(crate) mod provenance;
 mod publication;
 pub(super) mod records;
+pub(super) mod sync;
+pub(super) mod worker;
 
 use super::super::{digest, valid_digest, verify};
 use crate::libraries::{self, Handle};
@@ -16,7 +20,7 @@ use ap_abi::{
     OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_PINS, OP_PM_PREPARE_PROJECT_TREE,
     OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
 };
-use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags, CWD};
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags, openat, renameat_with};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -72,26 +76,12 @@ struct Config {
     disabled_plugins: Vec<String>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct Package {
-    module: String,
-    kind: String,
-    url: String,
-    owner: String,
-    repo: String,
-    path: String,
-    commit: String,
-    cache_key: String,
-    content_hash: String,
-}
-
 #[derive(Deserialize)]
 struct Manifest {
     #[serde(default)]
     dependencies: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
     #[serde(default)]
-    mcp: Option<serde::de::IgnoredAny>,
+    mcp: Option<serde_json::Value>,
     #[serde(default)]
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
@@ -133,11 +123,13 @@ fn staging_pm() -> Result<Handle, Error> {
 }
 
 pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_json::Value, Error> {
-    sync_with_pm(project, output, &mut staging_pm()?)
+    sync_with_pm(project, project, "default", output, &mut staging_pm()?)
 }
 
 fn sync_with_pm(
     project: &Path,
+    workspace: &Path,
+    mode: &str,
     output: super::Output<'_>,
     pm: &mut Handle,
 ) -> Result<serde_json::Value, Error> {
@@ -173,7 +165,13 @@ fn sync_with_pm(
         .as_deref()
         .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
-    let mode_all = staging_profile(&project, manifest.as_ref(), &lock)?;
+    let mode_all = staging_profile(
+        workspace,
+        manifest.as_ref(),
+        &lock,
+        mode,
+        matches!(output, Output::ClaudeLaunch(_, _)),
+    )?;
     let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
     if matches!(output, Output::LaunchOverlay(_, _))
         && !cursor
@@ -466,9 +464,13 @@ fn staging_profile(
     project: &Path,
     manifest: Option<&Manifest>,
     lock: &Lock,
+    mode: &str,
+    direct_mcp: bool,
 ) -> Result<bool, Error> {
     check_dot_agents(project)?;
-    if !lock.mcp_servers.is_empty() || manifest.is_some_and(|manifest| manifest.mcp.is_some()) {
+    if !lock.mcp_servers.is_empty()
+        || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
+    {
         return Err(unsupported("MCP staging"));
     }
     if lock.legacy_content_hashes != 0 {
@@ -481,16 +483,16 @@ fn staging_profile(
             "frozen staging requires content-hashed skill or plugin packages",
         ));
     }
-    let Some(mode) = manifest.and_then(|manifest| manifest.modes.get("default")) else {
-        return Ok(true);
+    let Some(definition) = manifest.and_then(|manifest| manifest.modes.get(mode)) else {
+        return if mode == "default" { Ok(true) } else { Err(rejected(format!("unknown mode: {mode}"))) };
     };
-    if !mode.enable.is_empty() || !mode.disable.is_empty() {
-        return Err(unsupported("default mode selectors"));
+    if !definition.enable.is_empty() || !definition.disable.is_empty() {
+        return Err(unsupported("mode selectors"));
     }
-    match mode.base.as_str() {
+    match definition.base.as_str() {
         "all" => Ok(true),
         "none" => Ok(false),
-        _ => Err(rejected("invalid default mode base")),
+        _ => Err(rejected("invalid mode base")),
     }
 }
 
@@ -578,24 +580,15 @@ fn plan_inputs<'a>(
                 return Err(rejected(format!(
                     "cache entry {} is not a directory",
                     cached.display()
-                )))
+                )));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
             Err(error) => return Err(io_error(&cached, error)),
         };
         let files = if restore || stage {
             let files = list_files(pm, &source)?;
-            if restore
-                && files.iter().any(|path| {
-                    path.components().any(|part| {
-                        matches!(part.as_os_str().to_str(), Some(".git" | ".gitignore"))
-                    })
-                })
-            {
-                return Err(unsupported(format!(
-                    "local Git ignore evaluation for {}",
-                    entry.module
-                )));
+            if restore {
+                check_local_files(entry, &files)?;
             }
             files
         } else {
@@ -629,6 +622,15 @@ fn plan_inputs<'a>(
         });
     }
     Ok(entries)
+}
+
+fn check_local_files(package: &Package, files: &[PathBuf]) -> Result<(), Error> {
+    if files.iter().any(|path| {
+        path.components().any(|part| matches!(part.as_os_str().to_str(), Some(".git" | ".gitignore")))
+    }) {
+        return Err(unsupported(format!("local Git ignore evaluation for {}", package.module)));
+    }
+    Ok(())
 }
 
 fn validate_cache_key(entry: &Package) -> Result<(), Error> {

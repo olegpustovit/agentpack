@@ -94,6 +94,11 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 				return
 			}
 			body, _ := io.ReadAll(r.Body)
+			// Gateways probe each published worker on startup, as a real worker answers.
+			if r.URL.Path == "/state" && r.Method == http.MethodGet {
+				fmt.Fprint(w, "{}")
+				return
+			}
 			if r.URL.Path != "/conversation/cancel" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) || string(body) != "{}" {
 				t.Error("worker got unexpected request")
 			}

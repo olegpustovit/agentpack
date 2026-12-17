@@ -11,12 +11,15 @@ DELETE /api/git-identities/{id}
 DELETE /api/git-identities/{id}/github
 DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
+DELETE /api/library/agentpacks/{id}
 DELETE /api/library/drafts/{id}
+DELETE /api/library/packages/{id}
 DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
 DELETE /api/omp/settings/{key}
+DELETE /api/projects/checkouts
 DELETE /api/recent
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
@@ -50,7 +53,9 @@ GET /api/git-identities/scan
 GET /api/git-identities/scan/key
 GET /api/git-identity
 GET /api/identity
+GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview
 GET /api/library/drafts
+GET /api/library/packages
 GET /api/library/replication/peers
 GET /api/library/replication/vault-readiness
 GET /api/local/app-runs/{run}/env
@@ -101,6 +106,7 @@ PATCH /api/crew/agents/{id}
 PATCH /api/crew/threads/{id}
 PATCH /api/crew/wakes/{id}
 PATCH /api/git-identities/{id}
+PATCH /api/library/agentpacks/{id}
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
 PATCH /api/sessions/{id}/conversation/queue/{queueId}
@@ -124,6 +130,7 @@ POST /api/git-identities/github/login
 POST /api/git-identities/import
 POST /api/git-identities/{id}/github/keys
 POST /api/git-identities/{id}/key
+POST /api/library/agentpacks
 POST /api/library/drafts
 POST /api/library/replication/peers
 POST /api/library/replication/sync
@@ -151,6 +158,7 @@ POST /api/node/stop
 POST /api/node/stop-agents
 POST /api/projects/apps/{name}/start
 POST /api/projects/apps/{name}/stop
+POST /api/sessions
 POST /api/sessions/{id}/conversation/blobs
 POST /api/sessions/{id}/conversation/cancel
 POST /api/sessions/{id}/conversation/config
@@ -164,13 +172,17 @@ POST /api/sessions/{id}/conversation/queue/{queueId}/steer
 POST /api/sessions/{id}/conversation/revert
 POST /api/sessions/{id}/conversation/show
 POST /api/sessions/{id}/detach-shell
+POST /api/sessions/{id}/fork
 POST /api/sessions/{id}/git/commit
 POST /api/sessions/{id}/git/merge
 POST /api/sessions/{id}/git/pr
+POST /api/sessions/{id}/harness
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
+POST /api/sessions/{id}/resume
 POST /api/sessions/{id}/stop
+POST /api/sessions/{id}/tools
 POST /api/settings/public
 POST /api/settings/sharing
 POST /api/sync/main/release

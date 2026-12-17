@@ -2,6 +2,10 @@ use super::{command::probe, *};
 use std::{fs, io, path::PathBuf, process::Command};
 
 pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
+    git_index(directory, args, None)
+}
+
+pub(super) fn git_index(directory: &Path, args: &[&str], index: Option<&Path>) -> Option<String> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
@@ -17,8 +21,37 @@ pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
     ] {
         command.env_remove(key);
     }
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     let output = probe(&mut command, 2).ok()?;
     String::from_utf8(output.success().ok()?.to_vec()).ok()
+}
+
+pub(super) struct Worktree<'a> {
+    pub path: &'a Path,
+    pub branch: &'a str,
+    pub available: bool,
+}
+
+pub(super) fn worktrees(output: &str) -> impl Iterator<Item = Worktree<'_>> {
+    output.split("\0\0").filter_map(|block| {
+        let mut lines = block.split('\0');
+        let path = Path::new(lines.next()?.strip_prefix("worktree ")?);
+        let mut branch = "";
+        let mut available = path.is_absolute();
+        for line in lines {
+            if let Some(name) = line.strip_prefix("branch refs/heads/") {
+                branch = name;
+            }
+            available &= line != "bare" && !line.starts_with("prunable");
+        }
+        Some(Worktree {
+            path,
+            branch,
+            available,
+        })
+    })
 }
 
 pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
