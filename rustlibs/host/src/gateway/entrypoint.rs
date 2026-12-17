@@ -18,7 +18,7 @@ pub(crate) fn open() -> Result<(), String> {
         println!("{}", crate::USAGE);
         return Ok(());
     }
-    let origin = ensure_gateway()?;
+    let origin = ensure_gateway(&lifecycle::home()?)?;
     println!("{origin}");
     print_claim(&origin)?;
     if env::var_os("AGENTPACK_SESSION").is_none_or(|value| value != "1") {
@@ -28,33 +28,88 @@ pub(crate) fn open() -> Result<(), String> {
 }
 
 pub(crate) fn start() -> Result<(), String> {
-    print_claim(&ensure_gateway()?)
+    print_claim(&ensure_gateway(&lifecycle::home()?)?)
 }
 
-fn ensure_gateway() -> Result<String, String> {
+pub(crate) fn schedule_restart() -> Result<(), String> {
     let home = lifecycle::home()?;
-    if let Some(origin) = super::service::register(&home, false)? {
+    let log_path = lifecycle::private_network(&home)?.join("gateway.log");
+    spawn(&home, &log_path, &["gateway", "restart-after-update"])
+        .map_err(|error| format!("schedule gateway restart: {error}"))?;
+    println!("Gateway restart scheduled");
+    Ok(())
+}
+
+pub(crate) fn restart() -> Result<(), String> {
+    let home = lifecycle::home()?;
+    #[cfg(target_os = "linux")]
+    if super::service::restart_deployed(&home)? {
+        return Ok(());
+    }
+    // Let a chat receive the caller's result before stopping its own gateway.
+    if env::var_os("AGENTPACK_SESSION").is_some_and(|v| !v.is_empty()) {
+        thread::sleep(Duration::from_secs(5));
+    }
+    if running_origin(&home, HEALTH).is_some() {
+        lifecycle::stop(&home)?;
+    }
+    for attempt in 0..3 {
+        if attempt != 0 {
+            thread::sleep(Duration::from_secs(2));
+        }
+        match ensure_gateway(&home) {
+            Ok(_) => return Ok(()),
+            Err(error) => eprintln!("gateway start failed: {error}"),
+        }
+    }
+    if running_origin(&home, HEALTH).is_none() {
+        ensure_detached(&home)?;
+        eprintln!("gateway service did not start; running a detached gateway instead");
+    }
+    Ok(())
+}
+
+fn ensure_gateway(home: &Path) -> Result<String, String> {
+    if let Some(origin) = super::service::register(home, false)? {
         return Ok(origin);
     }
-    check_bootstrap(&home)?;
-    if lifecycle::enabled(&home)? {
-        if let Some(origin) = running_origin(&home, HEALTH) {
+    ensure_detached(home)
+}
+
+fn ensure_detached(home: &Path) -> Result<String, String> {
+    check_bootstrap(home)?;
+    if lifecycle::enabled(home)? {
+        if let Some(origin) = running_origin(home, HEALTH) {
             return Ok(origin);
         }
     }
-    let directory = lifecycle::private_network(&home)?;
+    let directory = lifecycle::private_network(home)?;
     // One launcher clears the marker and owns the detached child's readiness check.
     let lock = lifecycle::open_lock(&directory.join("gateway-start.lock"), true)?;
     lock.lock()
         .map_err(|error| format!("lock gateway startup: {error}"))?;
-    if !lifecycle::enabled(&home)? {
-        lifecycle::set_enabled(&home, true)?;
+    if !lifecycle::enabled(home)? {
+        lifecycle::set_enabled(home, true)?;
     }
-    if let Some(origin) = running_origin(&home, HEALTH) {
+    if let Some(origin) = running_origin(home, HEALTH) {
         return Ok(origin);
     }
     let log_path = directory.join("gateway.log");
-    lifecycle::regular(&log_path).map_err(|error| error.to_string())?;
+    let mut child = spawn(
+        home,
+        &log_path,
+        &["gateway", "serve", "--listen", "127.0.0.1:0"],
+    )
+    .map_err(|error| format!("start gateway: {error}"))?;
+    let result = wait_for_gateway(home, Some((&mut child, &log_path)));
+    if result.is_err() {
+        platform::cancel_gateway(&mut child);
+    }
+    result
+}
+
+fn spawn(home: &Path, log_path: &Path, args: &[&str]) -> Result<platform::GatewayChild, String> {
+    lifecycle::regular(log_path).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]
@@ -63,21 +118,13 @@ fn ensure_gateway() -> Result<String, String> {
         options.mode(0o600);
     }
     let log = options
-        .open(&log_path)
+        .open(log_path)
         .map_err(|error| format!("open gateway log: {error}"))?;
     let binary =
         env::current_exe().map_err(|error| format!("locate Agentpack executable: {error}"))?;
     let mut child = command(binary);
-    child
-        .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
-        .env("AGENTPACK_HOME", &home);
-    let mut child =
-        platform::spawn_gateway(child, log).map_err(|error| format!("start gateway: {error}"))?;
-    let result = wait_for_gateway(&home, Some((&mut child, &log_path)));
-    if result.is_err() {
-        platform::cancel_gateway(&mut child);
-    }
-    result
+    child.args(args).env("AGENTPACK_HOME", home);
+    platform::spawn_gateway(child, log).map_err(|error| error.to_string())
 }
 
 pub(super) fn check_bootstrap(home: &Path) -> Result<(), String> {
@@ -183,7 +230,13 @@ pub(super) fn print_claim(origin: &str) -> Result<(), String> {
     if status.joining {
         println!("JOINING: waiting for mesh accounts; approve enrollment on the existing gateway.");
     } else if !status.claimed {
-        println!("UNCLAIMED: open {origin} now");
+        let public = env::var("AGENTPACK_PUBLIC_URL").unwrap_or_default();
+        let address = if public.trim().is_empty() {
+            origin
+        } else {
+            public.trim()
+        };
+        println!("UNCLAIMED: open {address} now");
     }
     Ok(())
 }

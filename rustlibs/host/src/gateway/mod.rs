@@ -449,7 +449,10 @@ fn cookie(request: &Request) -> Option<&str> {
     None
 }
 
-fn unique_header<'a>(request: &'a tiny_http::Request, name: &'static str) -> Result<Option<&'a str>, ()> {
+fn unique_header<'a>(
+    request: &'a tiny_http::Request,
+    name: &'static str,
+) -> Result<Option<&'a str>, ()> {
     let mut matching = request
         .headers()
         .iter()
@@ -490,7 +493,13 @@ fn private_headers(mut reply: Reply, api: bool) -> Reply {
     {
         reply = add(reply, "Cache-Control", "no-store");
     }
-    let reply = add(reply, "X-Content-Type-Options", "nosniff");
+    if !reply
+        .headers()
+        .iter()
+        .any(|header| header.field.equiv("X-Content-Type-Options"))
+    {
+        reply = add(reply, "X-Content-Type-Options", "nosniff");
+    }
     add(reply, "Referrer-Policy", "no-referrer")
 }
 

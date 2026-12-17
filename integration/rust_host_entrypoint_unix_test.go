@@ -80,6 +80,9 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			if _, err := os.Stat(home); !os.IsNotExist(err) {
 				t.Fatalf("bare command without a terminal touched its home: %v", err)
 			}
+			if out, err := exec.CommandContext(t.Context(), impl.executable, "gateway", "status").Output(); err == nil || string(out) != "{\"running\":false}\n" {
+				t.Fatalf("missing gateway status: %v %q", err, out)
+			}
 			version, err := run("--version")
 			if err != nil || !strings.HasPrefix(string(version), "agentpack ") || len(strings.Fields(string(version))) != 2 {
 				t.Fatalf("product version: %v %s", err, version)
@@ -146,6 +149,9 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			}
 			if _, err := os.Stat(browserLog); !os.IsNotExist(err) {
 				t.Fatalf("noninteractive gateway start opened the browser: %v", err)
+			}
+			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n"+claim {
+				t.Fatalf("unclaimed gateway status: %v %q", err, out)
 			}
 			body, err := gateway.NodeRequest(t.Context(), home, "GET", "/api/identity")
 			var identity struct{ Node struct{ Version string } }
@@ -224,6 +230,31 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			}
 			if enabled, err := gateway.GatewayEnabled(home); err != nil || !enabled {
 				t.Fatalf("start did not enable the gateway: %t %v", enabled, err)
+			}
+			t.Setenv("AGENTPACK_SESSION", "")
+			previous, err := network.LoadNode(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := run("gateway", "restart"); err != nil || string(out) != "Gateway restart scheduled\n" {
+				t.Fatalf("schedule gateway restart: %v %q", err, out)
+			}
+			deadline = time.Now().Add(4 * time.Second)
+			for {
+				next, err := network.LoadNode(home)
+				if err == nil && next.Secret != previous.Secret {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("gateway restart did not replace listener: %v", err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err := gateway.WaitForGateway(t.Context(), home); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n" {
+				t.Fatalf("claimed status after gateway restart: %v %q", err, out)
 			}
 		})
 	}
