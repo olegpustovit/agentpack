@@ -46,7 +46,15 @@ use ap_abi::{
     OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
 };
 pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
-use std::{ffi::c_void, path::Path, ptr, slice, sync::Mutex};
+use std::{
+    ffi::c_void,
+    path::Path,
+    ptr, slice,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex,
+    },
+};
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -131,6 +139,15 @@ struct Scratch {
     staged: staged_manifest::Manifest,
 }
 
+#[derive(Default)]
+struct Handle {
+    in_use: AtomicBool,
+    scratch: Mutex<Scratch>,
+}
+
+static HANDLES: LazyLock<[Handle; 8]> =
+    LazyLock::new(|| std::array::from_fn(|_| Handle::default()));
+
 /// # Safety
 /// out must be null or writable for one handle pointer.
 #[no_mangle]
@@ -138,7 +155,17 @@ pub unsafe extern "C" fn ap_pm_open(out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(Box::into_raw(Box::<Mutex<Scratch>>::default()).cast()) };
+    for handle in HANDLES.iter() {
+        if handle
+            .in_use
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            unsafe { out.write(ptr::from_ref(handle).cast_mut().cast()) };
+            return ERR_OK;
+        }
+    }
+    unsafe { out.write(Box::into_raw(Box::<Handle>::default()).cast()) };
     ERR_OK
 }
 
@@ -256,7 +283,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 unsafe { write_fixed_output(out, sha) };
             }
         } else {
-            let scratch = unsafe { &*h.cast::<Mutex<Scratch>>() };
+            let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
             let Ok(mut scratch) = scratch.lock() else {
                 return ERR_FAILED;
             };
@@ -282,7 +309,7 @@ pub unsafe extern "C" fn ap_pm_call(
         op,
         OP_PM_DECODE_PROJECT_LOCK | OP_PM_DECODE_PROJECT_MANIFEST
     ) {
-        let scratch = unsafe { &*h.cast::<Mutex<Scratch>>() };
+        let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
         let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
@@ -446,7 +473,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(disabled) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
-        let scratch = unsafe { &*h.cast::<Mutex<Scratch>>() };
+        let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
         let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
@@ -470,7 +497,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(roots) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
-        let scratch = unsafe { &*h.cast::<Mutex<Scratch>>() };
+        let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
         let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
@@ -642,6 +669,7 @@ unsafe fn write_fixed_output<const N: usize>(out: *mut ApBuf, result: [u8; N]) {
         unsafe { out.write(buf) };
     } else {
         let mut bytes = output::VARIABLE.with(ap_abi::output::Output::take);
+        bytes.reserve(N + size_of::<usize>());
         bytes.extend_from_slice(&result);
         unsafe { write_output(out, bytes) };
     }
@@ -705,8 +733,16 @@ pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
 /// h must be null or an open handle with no concurrent or future callers.
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_close(h: *mut c_void) {
-    if !h.is_null() {
-        drop(unsafe { Box::from_raw(h.cast::<Mutex<Scratch>>()) });
+    if h.is_null() {
+        return;
+    }
+    let handle = h.cast::<Handle>();
+    if let Some(slot) = HANDLES.iter().find(|slot| ptr::eq(*slot, handle)) {
+        // Callers finish all work before closing, so no operation can race with the reset.
+        *slot.scratch.lock().unwrap() = Scratch::default();
+        slot.in_use.store(false, Ordering::Release);
+    } else {
+        drop(unsafe { Box::from_raw(handle) });
     }
 }
 

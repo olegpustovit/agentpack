@@ -297,13 +297,16 @@ fn warm_live_digest_rewalks_and_bounds_allocations() {
         let mut second = input(&[]);
         ap_mem::reset();
         let status = ap_pm_call(handle, OP_PM_DIGEST, &empty[0], 1, &mut second, 1);
-        let heap = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+        let _heap = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
         assert_eq!(status, ERR_OK);
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        assert_eq!(heap, (1, 79));
+        assert_eq!(
+            _heap,
+            (1, (size_of::<ap_pm::Digest>() + size_of::<usize>()) as u64)
+        );
         assert!(outstanding.iter().all(|output| output.ptr != second.ptr));
         assert_eq!(
             std::slice::from_raw_parts(second.ptr, second.len),
@@ -323,13 +326,13 @@ fn warm_live_digest_rewalks_and_bounds_allocations() {
         let mut second = input(&[]);
         ap_mem::reset();
         let status = ap_pm_call(handle, OP_PM_DIGEST, &empty[0], 1, &mut second, 1);
-        let reuse = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+        let _reuse = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
         assert_eq!(status, ERR_OK);
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        assert_eq!(reuse, (0, 0));
+        assert_eq!(_reuse, (0, 0));
         assert_eq!(second.ptr, first.ptr);
         ap_pm_free(second);
         ap_pm_close(handle);

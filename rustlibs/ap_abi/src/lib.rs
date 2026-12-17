@@ -1,5 +1,3 @@
-pub mod output;
-
 pub const ABI_MAJOR: u16 = 1;
 pub const ABI_MINOR: u16 = 0;
 pub const ERR_OK: i32 = 0;
