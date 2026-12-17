@@ -126,11 +126,15 @@ pub(crate) struct McpCredentialRow {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct McpCredentialInfo {
     pub(crate) id: String,
-    #[serde(rename = "match", skip_serializing_if = "String::is_empty")]
+    #[serde(rename = "match", default, skip_serializing_if = "String::is_empty")]
     pub(crate) match_url: String,
+    #[serde(default)]
     pub(crate) kind: String,
+    #[serde(default)]
     pub(crate) label: String,
+    #[serde(default)]
     pub(crate) account: String,
+    #[serde(default)]
     pub(crate) status: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) names: Vec<String>,
@@ -140,7 +144,9 @@ pub(crate) struct McpCredentialInfo {
     pub(crate) issuer: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) created_node: String,
+    #[serde(default)]
     pub(crate) created_at: String,
+    #[serde(default)]
     pub(crate) plugins: Vec<String>,
 }
 
@@ -1708,7 +1714,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
     bound_rows(
         g.db,
         DB_PREPARE,
-        b"SELECT coalesce(user,'') FROM sessions WHERE id=?",
+        b"SELECT coalesce(nullif(json_extract(started_by,'$.user'),''), owner_email, '') FROM sessions WHERE id=?",
         &[&text_param(&session_id)],
         1,
         |row| {

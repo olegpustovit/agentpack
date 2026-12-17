@@ -316,9 +316,11 @@ impl LoginAttempt {
         }
         let screen = strip_ansi(&st.raw);
         let url_re = Regex::new(r#"https?://[^\s"'<>\x07\x1b]+"#).unwrap();
+        let device_code_re = Regex::new(r"\b[A-Z0-9]{4,}-[A-Z0-9]{4,}\b").unwrap();
         for line in screen.lines().rev() {
             let line = line.trim();
-            let has_code = !st.step.code.is_empty() && line.contains(&st.step.code);
+            let has_code = (!st.step.code.is_empty() && line.contains(&st.step.code))
+                || device_code_re.is_match(line);
             let has_pasted = st.pasted.iter().any(|p| line.contains(p));
             if !line.is_empty()
                 && !url_re.is_match(line)

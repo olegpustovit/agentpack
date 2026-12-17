@@ -90,26 +90,35 @@ pub(crate) struct GitIdentityRow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct GitIdentityInfo {
+    #[serde(default)]
     pub(crate) id: String,
+    #[serde(default)]
     pub(crate) label: String,
+    #[serde(default)]
     pub(crate) name: String,
+    #[serde(default)]
     pub(crate) email: String,
+    #[serde(default)]
     pub(crate) uses: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) github: Option<GitIdentityGitHubInfo>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) github_ssh_aliases: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<GitIdentityKeyInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct GitIdentityGitHubInfo {
+    #[serde(default)]
     pub(crate) login: String,
+    #[serde(default)]
     pub(crate) verified_emails: Vec<String>,
+    #[serde(default)]
     pub(crate) noreply: String,
+    #[serde(default)]
     pub(crate) connected: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) scopes: Vec<String>,
 }
 
@@ -130,6 +139,7 @@ pub(crate) struct GitIdentityBinding {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct ResolvedGitIdentity {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) identity: String,
@@ -780,7 +790,7 @@ pub(crate) fn session_git_env(
     bound_rows(
         db,
         DB_PREPARE,
-        b"SELECT directory, coalesce(git_identity,''), coalesce(user,'') FROM sessions WHERE id=?",
+        b"SELECT directory, coalesce(git_identity,''), coalesce(nullif(json_extract(started_by,'$.user'),''), owner_email, '') FROM sessions WHERE id=?",
         &[&text_param(session_id)],
         3,
         |row| {
