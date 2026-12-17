@@ -302,9 +302,19 @@ impl Chat<'_> {
         execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(state,'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
         let directory = self.endpoint.dir.clone();
         let root = field(&self.launch.session, "definition_root").to_owned();
-        if !root.is_empty() {
+        if self.fixture.is_empty() {
+            let root = if root.is_empty() {
+                self.launch
+                    .directory
+                    .ancestors()
+                    .find(|dir| dir.join("agentpack.toml").is_file())
+                    .unwrap_or(&self.launch.directory)
+                    .to_owned()
+            } else {
+                PathBuf::from(root)
+            };
             thread::spawn(move || {
-                if record_environment(&directory, Path::new(&root)).is_err() {
+                if record_environment(&directory, &root).is_err() {
                     failure("worker.record_environment", 500, "");
                 }
             });
@@ -322,7 +332,7 @@ impl Chat<'_> {
             return Ok(());
         }
         publish_private(&stamp, time.to_string().as_bytes())?;
-        self.log.append("queued_prompt",json!({"queueId":token()?,"text":{"text":"Your last turn was interrupted. Continue where you left off."}}))
+        self.log.append("queued_prompt",json!({"queueId":token()?,"text":{"text":"Your last turn was cut off because this machine went offline or restarted. Continue where you left off."}}))
     }
     fn serve(&mut self) -> Result<()> {
         while !self.endpoint.stop.load(Ordering::Acquire) {
@@ -528,6 +538,9 @@ fn record_environment(dir: &Path, root: &Path) -> Result<()> {
     for name in ["agentpack.toml", "pack.lock"] {
         let path = root.join(name);
         if path.try_exists()? {
+            if !path.symlink_metadata()?.is_file() {
+                return Err("invalid environment file".into());
+            }
             let mut f = fs::File::open(path)?;
             if !f.metadata()?.is_file() {
                 return Err("invalid environment file".into());

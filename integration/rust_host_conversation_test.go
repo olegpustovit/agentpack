@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -167,7 +168,9 @@ while IFS= read -r line; do
  case "$line" in
  *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
  *'"method":"session/new"'*) result='{"sessionId":"fake-session"}' ;;
- *'"method":"session/load"'*) result='{}' ;;
+ *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
+ *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
+ *'"method":"session/prompt"'*'hold this prompt'*) continue ;;
  *'"method":"session/prompt"'*)
  case "$line" in
  *'crash this adapter'*) exit 7 ;;
@@ -295,6 +298,9 @@ done
 			}
 			if harness == "opencode" {
 				checkLiveAgent(t, rec)
+			}
+			if harness == "cursor" {
+				checkDeadWorker(t, home, binary, root, rec)
 			}
 		})
 	}
@@ -451,9 +457,69 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord) {
 	send("POST", "config", `{"key":"model","value":"one"}`, 200)
 	send("POST", "prompt", `{"text":"crash this adapter"}`, 200)
 	wait("agent_exit")
-	wait("agent_configuration")
+	config := wait("agent_configuration")
+	if config["configOptions"].([]any)[0].(map[string]any)["currentValue"] != "one" {
+		t.Fatal("saved model was lost on reload")
+	}
 	wait("queued_prompt")
 	if wait("turn_end")["stopReason"] != "end_turn" {
 		t.Fatal("lost turn did not resume")
 	}
+}
+
+func checkDeadWorker(t *testing.T, home, binary, root string, worker network.WorkerRecord) {
+	t.Helper()
+	status, _ := conversationCall(t, worker, "POST", "/conversation/prompt", []byte(`{"text":"hold this prompt"}`))
+	if status != 200 {
+		t.Fatal(status)
+	}
+	store := openCrewThreadStore(t, home)
+	info, err := session.StoredSession(t.Context(), store.Reader, worker.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seq int64
+	if err := store.Reader.QueryRowContext(t.Context(), "SELECT last_seq FROM sessions WHERE id=?", worker.ID).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info.AgentSessionID != "fake-session" || info.ConversationState != "working" {
+		t.Fatal("missing interrupted session checkpoint")
+	}
+	proc, err := os.FindProcess(worker.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Release()
+	if err := proc.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	info.ConversationState = "starting"
+	launch := network.WorkerLaunch{Session: info, Transport: "acp", Directory: root, Program: filepath.Join(root, "fixture")}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if err := proc.Signal(syscall.Signal(0)); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	id := startParityWorker(t, home, binary, launch)
+	if id != worker.ID {
+		t.Fatal("resume broke session identity")
+	}
+	next, err := network.ReadWorkerRecord(home, id)
+	if err != nil || next.PID == worker.PID {
+		t.Fatal("worker was not replaced")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, page := conversationCall(t, next, "GET", fmt.Sprintf("/conversation?since=%d", seq), nil)
+		if bytes.Contains(page, []byte("Continue where you left off.")) && bytes.Contains(page, []byte("fixture answer")) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the interrupted turn never resumed")
 }

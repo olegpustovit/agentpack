@@ -102,17 +102,7 @@ impl Chat<'_> {
                 return fail(req, 400, "valid key and value are required");
             }
             if let Some(agent) = &mut self.agent {
-                let (method, params) = if p["key"] == "mode" {
-                    (
-                        "session/set_mode",
-                        json!({"sessionId":agent.session,"modeId":p["value"]}),
-                    )
-                } else {
-                    (
-                        "session/set_config_option",
-                        json!({"sessionId":agent.session,"configId":p["key"],"value":p["value"]}),
-                    )
-                };
+                let (method, params) = agent.config_call(field(&p, "key"), &p["value"]);
                 match agent.request(method, params) {
                     Ok(id) => {
                         self.config.insert(id, (req, p));

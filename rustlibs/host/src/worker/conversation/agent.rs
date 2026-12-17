@@ -315,8 +315,135 @@ impl Agent {
                 config[k] = v.take();
             }
         }
+        agent.restore_config(log, &mut config)?;
         log.append("agent_configuration", config)?;
         Ok(agent)
+    }
+
+    pub fn config_call(&self, key: &str, value: &Value) -> (&'static str, Value) {
+        if key == "mode" {
+            (
+                "session/set_mode",
+                json!({"sessionId":self.session,"modeId":value}),
+            )
+        } else {
+            (
+                "session/set_config_option",
+                json!({"sessionId":self.session,"configId":key,"value":value}),
+            )
+        }
+    }
+    fn apply_config(
+        &mut self,
+        log: &mut Log,
+        config: &mut Value,
+        key: &str,
+        value: &Value,
+    ) -> Result<()> {
+        fn choice(list: &Value, v: &Value) -> bool {
+            list.as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|o| o["value"] == *v || o["id"] == *v || choice(&o["options"], v))
+            })
+        }
+        if let Some(opt) = config["configOptions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|o| o["id"] == key))
+        {
+            let valid = match field(opt, "type") {
+                "boolean" => value.is_boolean(),
+                "select" => value.is_string() && choice(&opt["options"], value),
+                _ => false,
+            };
+            if !valid {
+                return Err("unknown config choice".into());
+            }
+            if opt["currentValue"] == *value {
+                return Ok(());
+            }
+        } else if key == "mode"
+            && value.is_string()
+            && choice(&config["modes"]["availableModes"], value)
+        {
+            if config["modes"]["currentModeId"] == *value {
+                return Ok(());
+            }
+        } else {
+            return Err("unavailable config".into());
+        }
+        let (method, params) = self.config_call(key, value);
+        let result = self.rpc(method, params, log)?;
+        if key == "mode" {
+            config["modes"]["currentModeId"] = value.clone();
+        }
+        if let Some(v) = result.get("configOptions") {
+            config["configOptions"] = v.clone();
+        }
+        Ok(())
+    }
+    fn restore_config(&mut self, log: &mut Log, config: &mut Value) -> Result<()> {
+        let mut wanted = BTreeMap::<String, Value>::new();
+        bound_rows(
+            log.db,
+            DB_PREPARE,
+            b"SELECT wanted_config FROM sessions WHERE id=?",
+            &[&text_param(&log.id)],
+            1,
+            |r| {
+                wanted = serde_json::from_str(&state::db_string(r)?)
+                    .map_err(|_| "invalid saved config")?;
+                Ok(())
+            },
+        )?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        fn role_key(config: &Value, role: &str) -> Option<String> {
+            config["configOptions"]
+                .as_array()?
+                .iter()
+                .find(|o| {
+                    let mut category = field(o, "category");
+                    if category.is_empty() {
+                        category = field(o, "id");
+                    }
+                    let category = category.to_ascii_lowercase().replace([' ', '_', '-'], "");
+                    o["type"] == "select"
+                        && if role == "model" {
+                            category == "model"
+                        } else {
+                            matches!(
+                                category.as_str(),
+                                "effort" | "reasoningeffort" | "thoughtlevel"
+                            )
+                        }
+                })
+                .map(|o| field(o, "id").to_owned())
+        }
+        if let Some(start) = wanted.remove("$start") {
+            let mut patch = json!({"$start":null});
+            for role in ["model", "effort"] {
+                if field(&start, role).is_empty() {
+                    continue;
+                }
+                let key = role_key(config, role).ok_or("selected chat option unavailable")?;
+                let value = wanted.remove(&key).unwrap_or_else(|| start[role].clone());
+                self.apply_config(log, config, &key, &value)?;
+                patch[key] = value;
+            }
+            execute(log.db,DB_EXEC,&[b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0",&text_param(&patch.to_string()),&text_param(&log.id)])?;
+        }
+        let model = role_key(config, "model");
+        let mut choices: Vec<_> = wanted.into_iter().collect();
+        choices.sort_by_key(|(key, _)| model.as_ref() != Some(key));
+        for (key, value) in choices {
+            if self.apply_config(log, config, &key, &value).is_err() {
+                failure("worker.apply_saved_config", 409, "");
+                log.append("notice",json!({"sessionUpdate":"notice","severity":"info","title":"A saved agent option could not be applied","description":key}))?;
+            }
+        }
+        Ok(())
     }
     pub fn refuse(&mut self, info: &Value, call: &Value) -> Result<bool> {
         if info["replace_shell"] != true || info["tools"] != true {
