@@ -4,11 +4,14 @@ use ap_abi::output::{publish, reclaim, Output};
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod staging;
+
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_ACP_COMMAND: u32 = 14;
 const OP_REFUSE_TOOL: u32 = 15;
+const OP_STAGE_COMPANION: u32 = 16;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -18,8 +21,8 @@ pub unsafe extern "C" fn libap_harness_grok_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = (1 << (OP_ACP_COMMAND - 1)) | (1 << (OP_REFUSE_TOOL - 1));
+    info.abi_minor = 3;
+    info.caps = (1 << (OP_ACP_COMMAND - 1)) | (1 << (OP_REFUSE_TOOL - 1)) | (1 << (OP_STAGE_COMPANION - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -93,6 +96,12 @@ pub unsafe extern "C" fn libap_harness_grok_call(
             } else {
                 b"allow"
             }
+        }
+        (OP_STAGE_COMPANION, [kind]) => {
+            let Some(contents) = staging::companion(unsafe { input_bytes(kind) }) else {
+                return ERR_UNSUPPORTED;
+            };
+            contents
         }
         _ => return ERR_UNSUPPORTED,
     };
@@ -249,6 +258,11 @@ fn warm_calls_do_not_allocate() {
         (10, &[input(b"session/load")]),
         (11, &[input(b"x.ai/session/update"), input(b"true")]),
         (OP_REFUSE_TOOL, &[input(b"other__tool")]),
+        (12, &[input(b"/grok"), input(b"/workspace"), input(b"true"), input(b"prompt")]),
+        (13, &[input(b"/grok")]),
+        (OP_STAGE_COMPANION, &[input(b"manifest")]),
+        (OP_STAGE_COMPANION, &[input(b"plugin")]),
+        (OP_STAGE_COMPANION, &[input(b"attribution")]),
         (OP_ACP_COMMAND, &[input(b"/grok"), input(b"/workspace"), input(b"true"), input(b"true")]),
     ] {
         let call = || {

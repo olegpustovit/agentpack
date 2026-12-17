@@ -21,6 +21,7 @@ import (
 )
 
 func TestRustStageInventoryGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_HOME", t.TempDir())

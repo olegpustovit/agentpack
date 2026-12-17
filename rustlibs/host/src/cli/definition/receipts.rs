@@ -76,7 +76,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], workspace: &Path) -> Result<(
     Ok(())
 }
 
-fn json_text(value: &impl Serialize, pretty: bool) -> Result<String, String> {
+pub(super) fn json_text(value: &impl Serialize, pretty: bool) -> Result<String, String> {
     let json = if pretty {
         serde_json::to_string_pretty(value)
     } else {
@@ -97,7 +97,7 @@ fn json_text(value: &impl Serialize, pretty: bool) -> Result<String, String> {
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
 }
-fn load(workspace: &Path, id: &str) -> Result<Value, String> {
+pub(super) fn load(workspace: &Path, id: &str) -> Result<Value, String> {
     let root = state_dir(&home()?, workspace).join("probe-receipts");
     let missing = "no successful current-format probe receipt; run probe";
     if id == "latest" {

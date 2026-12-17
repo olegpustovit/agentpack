@@ -24,7 +24,7 @@ pub(in crate::gateway) fn mime(data: &[u8]) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-fn digest(data: &[u8]) -> String {
+pub(in crate::gateway) fn digest(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -135,8 +135,17 @@ pub(in crate::gateway) fn save(
         .and_then(OsStr::to_str)
         .filter(|s| valid_id(s))
         .ok_or((400, INVALID))?;
-    execute(db,DB_EXEC,&[b"INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES (?,(SELECT node_id FROM local_node WHERE id=1),?,?) ON CONFLICT(sha,node_id) DO UPDATE SET session_id=excluded.session_id,size=excluded.size WHERE session_id<>excluded.session_id OR size<>excluded.size",&text_param(&id),&text_param(session),&integer(data.len() as i64)]).map_err(|_|(500,"could not record blob location"))?;
+    advertise(db, session, &id, data.len())?;
     Ok(json!({"sha":id,"mime":mime(data)}))
+}
+pub(in crate::gateway) fn advertise(
+    db: &mut Handle,
+    session: &str,
+    id: &str,
+    size: usize,
+) -> Result<(), (u16, &'static str)> {
+    execute(db,DB_EXEC,&[b"INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES (?,(SELECT node_id FROM local_node WHERE id=1),?,?) ON CONFLICT(sha,node_id) DO UPDATE SET session_id=excluded.session_id,size=excluded.size WHERE session_id<>excluded.session_id OR size<>excluded.size",&text_param(id),&text_param(session),&integer(size as i64)]).map_err(|_|(500,"could not record blob location"))?;
+    Ok(())
 }
 
 pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {

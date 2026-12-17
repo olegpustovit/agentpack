@@ -14,6 +14,8 @@ pub(super) struct Thread {
     turn_task: String,
     pub in_turn: bool,
     after_prompt: bool,
+    #[serde(skip)]
+    pub settle: Settle,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,6 +40,61 @@ impl State {
         }
     }
 }
+// Antigravity can stream a background wake-up with no prompt RPC to end the turn.
+#[derive(Clone, Default)]
+pub(super) struct Settle {
+    delay: Duration,
+    last: &'static str,
+    awaiting_quiet: bool,
+    deadline: Option<(Instant, &'static str)>,
+}
+
+impl Settle {
+    pub fn enable(&mut self, delay: Duration) {
+        self.delay = delay;
+        if self.awaiting_quiet {
+            self.observe("usage_update", false);
+        }
+    }
+
+    fn observe(&mut self, kind: &str, in_turn: bool) {
+        self.last = match kind {
+            "agent_message_chunk" => "message",
+            "agent_thought_chunk" => "thought",
+            "usage_update" if !in_turn && !self.last.is_empty() => {
+                self.awaiting_quiet = true;
+                if self.delay.is_zero() {
+                    return;
+                }
+                let quiet = if self.last == "thought" {
+                    (self.delay * 8).max(Duration::from_secs(15))
+                } else {
+                    self.delay
+                };
+                self.deadline = Some((Instant::now() + quiet, "end_turn"));
+                return;
+            }
+            "prompt" | "turn_end" | "agent_exit" | "tool_call" | "tool_call_update"
+            | "permission_request" | "permission_result" | "elicitation" | "elicitation_result" => {
+                ""
+            }
+            _ => return,
+        };
+        self.awaiting_quiet = false;
+        self.deadline = None;
+    }
+    pub fn cancel(&mut self) {
+        if !self.delay.is_zero() {
+            self.deadline = Some((Instant::now() + self.delay, "cancelled"));
+        }
+    }
+    pub fn due(&self, now: Instant) -> Option<&'static str> {
+        self.deadline
+            .filter(|(deadline, _)| now >= *deadline)
+            .map(|(_, reason)| reason)
+    }
+}
+
 impl Thread {
     fn working(&mut self, active: bool) {
         self.state.working = active;
@@ -52,6 +109,9 @@ impl Thread {
         self.after_prompt = kind == "prompt";
         let parent = field(p, "_subagent").is_empty();
         let active = parent && !self.state.needs_you;
+        if parent && !(kind == "prompt" && p["steered"] == true) {
+            self.settle.observe(kind, self.in_turn);
+        }
         match kind {
             "prompt" if p["steered"] != true => {
                 self.in_turn = true;
@@ -357,4 +417,30 @@ fn go_reducer_fixtures() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn unprompted_usage_waits_for_quiet_parent() {
+    let mut t = Thread::default();
+    t.settle.enable(Duration::from_secs(2));
+    let later = |seconds| Instant::now() + Duration::from_secs(seconds);
+    let event = |kind| json!({"kind":kind,"payload":{}});
+    for kind in ["prompt", "agent_message_chunk", "usage_update"] {
+        t.apply(&event(kind));
+    }
+    assert_eq!(t.settle.due(later(20)), None);
+    for kind in ["turn_end", "agent_thought_chunk", "usage_update"] {
+        t.apply(&event(kind));
+    }
+    assert_eq!(t.settle.due(later(15)), None);
+    assert_eq!(t.settle.due(later(17)), Some("end_turn"));
+    t.apply(&event("tool_call"));
+    assert_eq!(t.settle.due(later(20)), None);
+    for kind in ["agent_message_chunk", "usage_update"] {
+        t.apply(&event(kind));
+    }
+    t.apply(&json!({"kind":"tool_call","payload":{"_subagent":"child"}}));
+    assert_eq!(t.settle.due(later(3)), Some("end_turn"));
+    t.settle.cancel();
+    assert_eq!(t.settle.due(later(3)), Some("cancelled"));
 }

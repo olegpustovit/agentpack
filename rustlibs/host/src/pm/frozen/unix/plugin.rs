@@ -24,6 +24,7 @@ pub(super) fn stage(
     snapshot: &Path,
     output: &Path,
     module: &str,
+    cursor: bool,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -41,6 +42,9 @@ pub(super) fn stage(
         let first = parts.next().unwrap();
         let second = parts.next();
         match (first, second) {
+            ("rules", Some(_)) if cursor => {
+                return Err(unsupported(format!("Cursor rule projection in {module}")));
+            }
             (
                 "skills" | "commands" | "agents" | "rules" | "core" | "examples" | "utils"
                 | "matchers",

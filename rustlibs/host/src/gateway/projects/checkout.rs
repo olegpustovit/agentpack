@@ -1,0 +1,221 @@
+use super::{command::probe, *};
+use std::{fs, io, path::PathBuf, process::Command};
+
+pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
+    let mut command = Command::new("git");
+    command
+        .current_dir(directory)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(key);
+    }
+    let output = probe(&mut command, 2).ok()?;
+    String::from_utf8(output.success().ok()?.to_vec()).ok()
+}
+
+pub(super) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
+    let mut pack = None;
+    for parent in directory.ancestors() {
+        if pack.is_none()
+            && ["agentpack.toml", "pack.lock"].into_iter().any(|name| {
+                parent
+                    .join(name)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            })
+        {
+            pack = Some(parent);
+        }
+        if parent.join(".git").symlink_metadata().is_ok() {
+            return (Some(parent), pack);
+        }
+    }
+    (None, pack)
+}
+
+pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    #[cfg(windows)]
+    {
+        let value = real.to_string_lossy();
+        if let Some(path) = value.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{path}")));
+        }
+        if let Some(path) = value.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(path));
+        }
+    }
+    Ok(real)
+}
+
+fn normalize_origin(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let url = url::Url::parse(raw).ok();
+    let (host, path) = match url
+        .as_ref()
+        .and_then(|u| u.host_str().map(|host| (host, u.path())))
+    {
+        Some(value) => value,
+        None if !raw.contains("://") && !Path::new(raw).is_absolute() => {
+            let (host, path) = raw.split_once(':')?;
+            let host = host.rsplit('@').next()?;
+            if host.len() < 2 || host.contains('/') || path.starts_with(':') {
+                return None;
+            }
+            (host, path)
+        }
+        _ => return None,
+    };
+    let path = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    let path = path.trim_matches('/');
+    if path.is_empty() || host == "" || url.as_ref().is_some_and(|u| u.scheme() == "file") {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    let host = if host == "ssh.github.com" {
+        "github.com"
+    } else {
+        &host
+    };
+    let path = if host == "github.com" {
+        path.to_lowercase()
+    } else {
+        path.to_owned()
+    };
+    let path = path.strip_suffix(".git").unwrap_or(&path).to_lowercase();
+    Some(format!("{host}/{path}"))
+}
+
+pub(super) fn common_dir(directory: &Path) -> Option<PathBuf> {
+    let path = git(
+        directory,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let path = Path::new(path.trim());
+    path.is_absolute().then(|| canonical(path).ok()).flatten()
+}
+
+pub(super) fn key(directory: &Path, node: &str) -> Option<String> {
+    if let Some(origin) = git(directory, &["remote", "get-url", "origin"])
+        .as_deref()
+        .and_then(normalize_origin)
+    {
+        return Some(origin);
+    }
+    if let Some(common) = common_dir(directory) {
+        return Some(format!("local:{node}:{}", common.display()));
+    }
+    if directory
+        .join("agentpack.toml")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        return Some(format!(
+            "dir:{node}:{}",
+            canonical(directory).ok()?.display()
+        ));
+    }
+    None
+}
+
+pub(super) fn state_dir(home: &Path, directory: &Path) -> std::path::PathBuf {
+    let digest = Sha256::digest(directory.to_string_lossy().as_bytes());
+    let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    home.join("projects").join(id)
+}
+
+pub(super) fn folded_root(home: &Path, key: &str) -> PathBuf {
+    let slug: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug: String = slug.trim_matches('-').chars().take(60).collect();
+    let digest = Sha256::digest(key);
+    let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    home.join("environments").join(format!("pack-{slug}-{id}"))
+}
+
+pub(super) fn mutation_lock(home: &Path, directory: &Path) -> io::Result<fs::File> {
+    let state = state_dir(home, directory);
+    let mut directories = fs::DirBuilder::new();
+    directories.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directories.mode(0o700);
+    }
+    directories.create(&state)?;
+    #[cfg(unix)]
+    crate::state::bootstrap::ensure_private_home(&state).map_err(io::Error::other)?;
+    #[cfg(windows)]
+    crate::platform::private_directory(&state).map_err(io::Error::other)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let lock = options.open(state.join("mutation.lock"))?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::Error::other("invalid project mutation lock"));
+    }
+    lock.try_lock().map_err(io::Error::from)?;
+    // shortcut: the pack recovery owner must finish an interrupted pack write before app edits.
+    let restore = home
+        .join("registry")
+        .join("transactions")
+        .join(state.file_name().unwrap())
+        .with_extension("json");
+    for path in [restore, state.join("staging-default.publish")] {
+        if !path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return Err(io::Error::other("project mutation needs recovery"));
+        }
+    }
+    Ok(lock)
+}
+
+pub(super) fn metadata(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let info = path.symlink_metadata()?;
+    if !info.is_file() || info.len() > max {
+        return Err(io::Error::other("invalid project file"));
+    }
+    let mut open = fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("project file changed"));
+    }
+    let mut data = Vec::new();
+    file.take(max + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > max {
+        return Err(io::Error::other("project file is too large"));
+    }
+    Ok(data)
+}

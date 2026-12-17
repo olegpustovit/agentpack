@@ -13,16 +13,20 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::gateway::presence::GatewayClient;
 
-pub(super) fn wait(mut child: Child, workspace: &Path) -> Result<ExitStatus, String> {
+pub(super) fn wait(
+    mut child: Child,
+    workspace: &Path,
+    target: &'static str,
+) -> Result<ExitStatus, String> {
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
         && std::env::var_os("AGENTPACK_SESSION_WORKER").as_deref() != Some("1".as_ref())
     {
         if let Some(home) = crate::libraries::agentpack_home() {
             if let Some(gateway) = GatewayClient::existing(&home) {
-                match Presence::start(&home, gateway, workspace) {
+                match Presence::start(&home, gateway, workspace, target) {
                     Ok(presence) => return presence.wait(&mut child),
                     Err(error) => {
-                        crate::state::obs::command_failure(&["claude".into()]);
+                        crate::state::obs::command_failure(&[target.into()]);
                         eprintln!("warning: could not register native-stdio session: {error}");
                     }
                 }
@@ -48,11 +52,17 @@ struct Presence {
     gateway: GatewayClient,
     path: String,
     auth: String,
+    target: &'static str,
     _dir: tempfile::TempDir,
 }
 
 impl Presence {
-    fn start(home: &Path, gateway: GatewayClient, workspace: &Path) -> Result<Self, String> {
+    fn start(
+        home: &Path,
+        gateway: GatewayClient,
+        workspace: &Path,
+        target: &'static str,
+    ) -> Result<Self, String> {
         let sessions = home.join("network/sessions");
         DirBuilder::new()
             .mode(0o700)
@@ -83,13 +93,14 @@ impl Presence {
             .map_err(|error| error.to_string())?;
         let path = format!("/api/local/sessions/{id}/presence");
         let info =
-            json!({"directory":workspace,"definition_root":workspace,"harness":"claude","mode":""});
+            json!({"directory":workspace,"definition_root":workspace,"harness":target,"mode":""});
         gateway.request("POST", &path, &info.to_string())?;
         Ok(Self {
             server,
             gateway,
             path,
             auth: format!("Bearer {secret}"),
+            target,
             _dir: dir,
         })
     }
@@ -105,7 +116,7 @@ impl Presence {
                 Ok(Some(request)) => self.handle(request, child),
                 Ok(None) => (),
                 Err(error) => {
-                    crate::state::obs::command_failure(&["claude".into()]);
+                    crate::state::obs::command_failure(&[self.target.into()]);
                     eprintln!("warning: native-stdio presence stopped: {error}");
                     return wait_child(child);
                 }
@@ -169,7 +180,7 @@ impl Presence {
             reply.add_header(Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
         }
         if request.respond(reply).is_err() {
-            crate::state::obs::command_failure(&["claude".into()]);
+            crate::state::obs::command_failure(&[self.target.into()]);
         }
     }
 }
@@ -177,7 +188,7 @@ impl Presence {
 impl Drop for Presence {
     fn drop(&mut self) {
         if self.gateway.request("DELETE", &self.path, "").is_err() {
-            crate::state::obs::command_failure(&["claude".into()]);
+            crate::state::obs::command_failure(&[self.target.into()]);
             eprintln!("warning: session end could not be persisted");
         }
     }

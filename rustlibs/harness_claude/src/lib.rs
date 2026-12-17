@@ -1,12 +1,19 @@
 mod staging;
 
 use std::ffi::c_void;
-use std::{collections::HashSet, io::Write};
+use std::{cell::RefCell, io::Write};
+
+use ap_abi::output::{publish, reclaim, Output};
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
+
+thread_local! {
+    static PLAN: Output = const { Output::new() };
+    static PLUGIN_INDICES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 const OP_TERMINAL_SESSION: u32 = 10;
 const OP_ACP_BOOTSTRAP: u32 = 11;
@@ -178,7 +185,8 @@ unsafe fn terminal_plan(input: &[ApBuf], out: *mut ApBuf) -> i32 {
     {
         return ERR_UNSUPPORTED;
     }
-    let mut output = Vec::with_capacity(size);
+    let mut output = PLAN.with(Output::take);
+    output.reserve(size + size_of::<usize>());
     output.extend_from_slice(HEADER);
     for arg in plugins {
         output.extend_from_slice(PLUGIN);
@@ -214,27 +222,33 @@ unsafe fn plugin_plan(input: &[ApBuf], out: *mut ApBuf) -> i32 {
     {
         return ERR_UNSUPPORTED;
     }
-    let mut seen = HashSet::new();
-    let mut output = b"plan\0plugins".to_vec();
-    for (index, path) in paths.iter().enumerate() {
-        let path = unsafe { input_bytes(path) };
-        if (index >= existing || !path.is_empty()) && seen.insert(path) {
-            if write!(output, "\0{index}").is_err() || output.len() > MAX_PLAN {
-                return ERR_UNSUPPORTED;
-            }
-        }
+    let mut output = PLAN.with(Output::take);
+    output.extend_from_slice(b"plan\0plugins");
+    let write = PLUGIN_INDICES.with_borrow_mut(|indices| {
+        indices.clear();
+        indices.extend(
+            paths
+                .iter()
+                .enumerate()
+                .filter_map(|(index, path)| (index >= existing || path.len != 0).then_some(index)),
+        );
+        let path = |index: usize| unsafe { input_bytes(&paths[index]) };
+        indices.sort_unstable_by(|a, b| path(*a).cmp(path(*b)).then(a.cmp(b)));
+        indices.dedup_by(|a, b| path(*a) == path(*b));
+        indices.sort_unstable();
+        indices
+            .iter()
+            .all(|index| write!(output, "\0{index}").is_ok() && output.len() <= MAX_PLAN)
+    });
+    if !write {
+        PLAN.with(|plan| plan.recycle(output));
+        return ERR_UNSUPPORTED;
     }
     unsafe { write_plan(output, out) }
 }
 
 unsafe fn write_plan(output: Vec<u8>, out: *mut ApBuf) -> i32 {
-    let mut output = output.into_boxed_slice();
-    let buf = ApBuf {
-        ptr: output.as_mut_ptr(),
-        len: output.len(),
-    };
-    let _ = Box::into_raw(output);
-    unsafe { out.write(buf) };
+    unsafe { out.write(publish(output)) };
     ERR_OK
 }
 
@@ -246,11 +260,8 @@ pub unsafe extern "C" fn libap_harness_claude_free(buf: ApBuf) {
         && buf.len >= 5
         && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
     {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
+        let output = unsafe { reclaim(buf) };
+        PLAN.with(|plan| plan.recycle(output));
     }
 }
 
@@ -280,10 +291,21 @@ fn warm_calls_do_not_allocate() {
         (1, &[][..]),
         (2, &[input(b"console")]),
         (3, &[input(b"session/fork")]),
+        (4, &[input(b"true"), input(b"0"), input(b"--"), input(b"")]),
         (5, &[input(b"console")]),
         (6, &[input(b"true"), input(b"true")]),
         (7, &[input(b"true")]),
         (8, &[input(b"status")]),
+        (
+            9,
+            &[
+                input(b"2"),
+                input(b"a"),
+                input(b""),
+                input(b"a"),
+                input(b"b"),
+            ],
+        ),
         (OP_TERMINAL_SESSION, &[]),
         (OP_ACP_BOOTSTRAP, &[input(b"true")]),
         (OP_ACP_BOOTSTRAP, &[input(b"false")]),

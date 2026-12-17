@@ -21,6 +21,7 @@ import (
 )
 
 func TestRustHookExecGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("AGENTPACK_CODE_MODE", "1")
@@ -113,6 +114,7 @@ func TestRustHookExecGoParity(t *testing.T) {
 }
 
 func TestRustHookSessionStateGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	home := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
