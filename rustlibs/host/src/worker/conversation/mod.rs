@@ -17,7 +17,7 @@ type Api<T> = Result<T, Error>;
 const FAILED: Error = (409, "session unavailable");
 const BAD: Error = (400, "invalid request");
 
-fn valid_operation(key: &str) -> bool {
+pub(in crate::gateway) fn valid_operation(key: &str) -> bool {
     (16..=128).contains(&key.len())
         && key
             .bytes()

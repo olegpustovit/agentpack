@@ -54,6 +54,7 @@ POST /api/sessions/{id}/conversation/cancel
 POST /api/sessions/{id}/conversation/config
 POST /api/sessions/{id}/conversation/elicitation
 POST /api/sessions/{id}/conversation/goal
+POST /api/sessions/{id}/conversation/message
 POST /api/sessions/{id}/conversation/permission
 POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images

@@ -142,6 +142,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/sessions/{id}/conversation", Stream(conversation::stream), peer: Read, session: true),
     route!("GET /api/sessions/{id}/conversation/file", Serve(conversation::file), peer: Write, session: true, no_etag: true),
     route!("POST /api/sessions/{id}/conversation/blobs", Serve(conversation::upload), peer: Write, session: true, timeout: Long),
+    route!("POST /api/sessions/{id}/conversation/message", Serve(conversation::message), peer: Write, session: true, timeout: Long),
     route!("POST /api/sessions/{id}/conversation/config", Serve(conversation::config), peer: Write, session: true),
     route!("POST /api/sessions/{id}/conversation/revert", Stream(worker_conversation::control), peer: Write, session: true, worker: "/revert"),
     route!("POST /api/sessions/{id}/conversation/goal", Stream(worker_conversation::control), peer: Write, session: true, worker: "/goal"),

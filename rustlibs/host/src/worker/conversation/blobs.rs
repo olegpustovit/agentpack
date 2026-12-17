@@ -13,7 +13,7 @@ pub(in crate::gateway) fn sha(input: &str) -> Option<String> {
     (input.len() == 64 && input.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| input.to_ascii_lowercase())
 }
-pub(super) fn mime(data: &[u8]) -> &'static str {
+pub(in crate::gateway) fn mime(data: &[u8]) -> &'static str {
     match data {
         [0xff, 0xd8, 0xff, ..] => "image/jpeg",
         _ if data.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
