@@ -248,7 +248,8 @@ func runParityAccount(t *testing.T, binary, home string, args, passwords []strin
 		t.Fatal(err)
 	}
 	cmd.Stdin = slave
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	// macOS revokes a controlling PTY when its session leader exits, before the restoration check.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
