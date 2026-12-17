@@ -643,18 +643,37 @@ fn handoff(g: &mut Gateway, id: &str) -> Result<Option<std::fs::File>, Failure> 
     Ok((!lifecycle::regular(&record).map_err(|_| HISTORY_ERROR)?).then_some(file))
 }
 
-fn append_starting(db: &mut Handle, id: &str, key: &str, payload: Value) -> Result<Reply, Failure> {
+fn append_starting(
+    db: &mut Handle,
+    id: &str,
+    key: &str,
+    item: Option<Value>,
+) -> Result<Reply, Failure> {
     use serde_json::json;
     let session = text_param(id);
-    let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
     transaction(db, true, |db| {
-        let seen=integer_query(db,b"SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') ORDER BY seq DESC LIMIT 1",&[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
-        if seen.is_some() {
-            return Ok(queued);
-        }
+        let (kind, payload, reply) = if let Some(item) = item {
+            let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
+            let seen=integer_query(db,br#"SELECT 1 FROM conversation_events WHERE session_id=?
+                AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') LIMIT 1"#,
+                &[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
+            if seen.is_some() {
+                return Ok(queued);
+            }
+            ("queued_prompt", item, queued)
+        } else {
+            (
+                "dequeued_prompt",
+                json!({"queueId":key,"reason":"removed"}),
+                json_response("{\"accepted\":true}".into()),
+            )
+        };
         let now = now_ms()?;
-        let seq=integer_query(db,b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq",&[&integer(now*1_000_000),&text_param(&prompts::title(&payload)),&session]).map_err(|_|HISTORY_ERROR)?.ok_or((409,"session unavailable"))?;
-        let event = json!({"seq":seq,"ts":now,"kind":"queued_prompt","payload":payload});
+        let seq=integer_query(db,br#"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END
+            WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0
+            AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq"#,
+            &[&integer(now*1_000_000),&text_param(&prompts::title(&payload)),&session]).map_err(|_|HISTORY_ERROR)?.ok_or((409,"session unavailable"))?;
+        let event = json!({"seq":seq,"ts":now,"kind":kind,"payload":payload});
         exec(
             db,
             &[
@@ -664,7 +683,7 @@ fn append_starting(db: &mut Handle, id: &str, key: &str, payload: Value) -> Resu
                 &text_param(&event.to_string()),
             ],
         )?;
-        Ok(queued)
+        Ok(reply)
     })
 }
 
@@ -699,7 +718,7 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             raw.to_owned()
         };
         item["queueId"] = Value::String(key.clone());
-        append_starting(g.db, &id, &key, item).map(Some)
+        append_starting(g.db, &id, &key, Some(item)).map(Some)
     })();
     match result {
         Err(e) => call.finish(req, Err(e)),
@@ -1133,7 +1152,7 @@ impl Message {
         if let Some(_lock) = handoff(g, id)? {
             let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
             item["from"] = from;
-            return append_starting(g.db, id, &self.operation, item);
+            return append_starting(g.db, id, &self.operation, Some(item));
         }
         let record = WorkerRecord::load(g.archive.home, id)?;
         let mut response = lifecycle::local_client(Duration::from_secs(30))
@@ -1174,8 +1193,16 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
     msg.text = msg.text.trim().into();
     let images = msg.validate()?;
     let id = session_id(call)?;
-    let stopped = writable(g, call, &id)?;
+    let unavailable = writable(g, call, &id)?;
     let session = text_param(&id);
+    let stopped = unavailable
+        && integer_query(
+            g.db,
+            b"SELECT ended_at<>0 FROM sessions WHERE id=?",
+            &[&session],
+        )
+        .map_err(|_| ERROR)?
+            == Some(1);
     let task = text_param(&msg.task);
     let source = text_param(&msg.from_session);
     let text = text_param(&msg.text);
@@ -1236,14 +1263,32 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
             if !matches!(state.as_str(), "submitted" | "working" | "input_required") {
                 return Err((409, "task already ended"));
             }
-            let active=integer_query(g.db,br#"SELECT json_extract(body,'$.payload.from.task')=? FROM conversation_events WHERE session_id=? AND seq>? AND json_extract(body,'$.kind') IN ('prompt','turn_end') ORDER BY seq DESC LIMIT 1"#,&[&task,&session,&integer(since)]).map_err(|_|ERROR)?;
+            // An intervening prompt or turn end means this task no longer owns the turn.
+            let active=integer_query(g.db,br#"SELECT seq=(SELECT max(seq) FROM conversation_events
+                WHERE session_id=?1 AND kind IN ('prompt','turn_end')) FROM conversation_events
+                WHERE session_id=?1 AND seq>?2 AND kind='prompt' AND json_extract(body,'$.payload.from.task')=?3
+                ORDER BY seq DESC LIMIT 1"#,&[&session,&integer(since),&task]).map_err(|_|ERROR)?;
             if !stopped && sessions::valid_operation_id(&key) {
-                let response = if active == Some(1) {
-                    forward(g, &id, &Method::Post, "/cancel", b"{}")?
-                } else {
-                    forward(g, &id, &Method::Delete, &format!("/queue/{key}"), b"")?
+                let response = match active {
+                    Some(1) => Some(forward(g, &id, &Method::Post, "/cancel", b"{}")?),
+                    Some(_) => None,
+                    None => {
+                        if let Some(_lock) = handoff(g, &id)? {
+                            Some(append_starting(g.db, &id, &key, None)?)
+                        } else {
+                            Some(forward(
+                                g,
+                                &id,
+                                &Method::Delete,
+                                &format!("/queue/{key}"),
+                                b"",
+                            )?)
+                        }
+                    }
                 };
-                if !matches!(response.status_code().0, 200 | 404 | 409) {
+                if let Some(response) =
+                    response.filter(|r| !matches!(r.status_code().0, 200 | 404 | 409))
+                {
                     return Ok(response);
                 }
             }
