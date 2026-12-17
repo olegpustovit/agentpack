@@ -11,27 +11,36 @@ pub(in crate::gateway) enum Probe {
 
 const INTERVAL: Duration = Duration::from_secs(15);
 const INTERRUPTED_START_GRACE: i64 = 2 * 60 * 1_000_000_000;
-const DEAD_AGENT_QUIET: i64 = 15 * 1_000_000_000;
 
+// As Go's startup, before serving: settle what died while no gateway ran and end leftover starts.
+// Then reap on an interval (AGENTPACK_TEST_REAP_INTERVAL, "<n>ms", shortens it for parity tests).
 pub(in crate::gateway) fn spawn(
     home: std::path::PathBuf,
     sessions: Sessions,
     logs: Arc<obs::runtime::Runtime>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) {
+    let Ok(mut db) = connection() else {
+        return fail(&logs, "gateway.reaper", "open state");
+    };
+    reap(&mut db, &home, &sessions, &logs);
+    if let Err(e) = end_leftover_starts(&mut db, &home, &logs) {
+        fail(&logs, "end_leftover_starts", &e);
+    }
+    let interval = std::env::var("AGENTPACK_TEST_REAP_INTERVAL")
+        .ok()
+        .and_then(|v| v.strip_suffix("ms").and_then(|n| n.parse().ok()))
+        .map_or(INTERVAL, Duration::from_millis);
+    drop(db);
     let spawned = std::thread::Builder::new()
         .name("reaper".into())
         .spawn(move || {
+            // A database handle stays on the thread that opened it.
             let Ok(mut db) = connection() else {
                 return fail(&logs, "gateway.reaper", "open state");
             };
-            // As Go's startup: settle what died while no gateway ran, then end leftover starts.
-            reap(&mut db, &home, &sessions, &logs);
-            if let Err(e) = end_leftover_starts(&mut db, &home, &logs) {
-                fail(&logs, "end_leftover_starts", &e);
-            }
             while !stop.load(std::sync::atomic::Ordering::Acquire) {
-                std::thread::sleep(INTERVAL);
+                std::thread::sleep(interval);
                 reap(&mut db, &home, &sessions, &logs);
             }
         });
@@ -240,18 +249,32 @@ fn fail_interrupted_start(
     row: &SessionRow,
     cause: &str,
 ) -> Result<(), String> {
-    let (cause, code) = if row.directory.is_empty() {
-        (
-            "Workspace preparation was interrupted before the agent connected.",
+    if row.directory.is_empty() {
+        let cause = "Workspace preparation was interrupted before the agent connected.";
+        return fail_start(
+            db,
+            logs,
+            row,
+            cause,
             "start_preparation_failed",
-        )
-    } else {
-        (cause, "start_failed")
-    };
-    let mut event = obs::Event::new(&logs.node, "gateway", "background", "interrupted_start", "");
+            "interrupted_start",
+        );
+    }
+    fail_start(db, logs, row, cause, "start_failed", "interrupted_start")
+}
+
+// failStart: the chat shows why it could not start (with the trace to hand to ap logs trace), then ends.
+pub(in crate::gateway) fn fail_start(
+    db: &mut Handle,
+    logs: &obs::runtime::Runtime,
+    row: &SessionRow,
+    cause: &str,
+    code: &str,
+    event_name: &str,
+) -> Result<(), String> {
+    let mut event = obs::Event::new(&logs.node, "gateway", "background", event_name, "");
     event.session_id.clone_from(&row.id);
     event.fail(cause);
-    // The notice names the trace, so the person can hand it to ap logs trace.
     let notice = serde_json::json!({
         "title": format!("Could not start {}", row.harness),
         "description": obs::redact_text(cause),
@@ -276,9 +299,27 @@ pub(in crate::gateway) fn end_session(
     let mut body = serde_json::to_value(state).map_err(|e| e.to_string())?;
     body["running"] = false.into();
     body["restarting"] = false.into();
+    end(db, id, "?", &text_param(&body.to_string()))
+}
+
+// A worker ending its own row keeps the last state it stored, with its exit code.
+pub(in crate::gateway) fn end_worker_session(
+    db: &mut Handle,
+    id: &str,
+    code: i64,
+) -> Result<(), String> {
+    end(
+        db,
+        id,
+        "json_set(state,'$.running',json('false'),'$.restarting',json('false'),'$.exit_code',?)",
+        &integer(code),
+    )
+}
+
+fn end(db: &mut Handle, id: &str, state: &str, param: &[u8]) -> Result<(), String> {
     let local = "node_id=(SELECT node_id FROM local_node WHERE id=1)";
     execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
-    let result = execute(db, DB_EXEC, &[format!("UPDATE sessions SET ended_at=?,state=?,conversation_state=CASE WHEN transport='acp' THEN 'idle' ELSE conversation_state END,subagents='',waiting='' WHERE id=? AND {local} AND ended_at=0").as_bytes(), &integer(now_nanos()), &text_param(&body.to_string()), &text_param(id)])
+    let result = execute(db, DB_EXEC, &[format!("UPDATE sessions SET ended_at=?,state={state},conversation_state=CASE WHEN transport='acp' THEN 'idle' ELSE conversation_state END,subagents='',waiting='' WHERE id=? AND {local} AND ended_at=0").as_bytes(), &integer(now_nanos()), param, &text_param(id)])
         .and_then(|()| execute(db, DB_EXEC, &[format!("UPDATE sessions SET hidden=1 WHERE id=? AND transport='acp' AND hidden=0 AND {local}
  AND NOT EXISTS (SELECT 1 FROM conversation_events WHERE session_id=sessions.id AND (kind IN ('prompt','user_message_chunk') OR kind='notice' AND json_extract(body,'$.payload.severity')='error'))").as_bytes(), &text_param(id)]));
     match result {

@@ -319,9 +319,9 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) archived_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_used: Option<String>,
+    pub(super) last_used: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_event_at: Option<String>,
+    pub(super) last_event_at: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     project_origin: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -332,7 +332,7 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    title: String,
+    pub(super) title: String,
     pub(super) directory: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) definition_root: String,

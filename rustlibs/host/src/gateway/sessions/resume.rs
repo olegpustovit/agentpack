@@ -1,0 +1,326 @@
+// Bringing a stopped chat back: resume, switching its agent, its agentpack tools, and forks.
+use super::*;
+use serde::Deserialize;
+
+const NOT_RESUMABLE: Failure = (400, "This chat cannot be resumed.");
+const CONFLICT: Failure = (409, "This chat is already running or starting.");
+
+#[derive(serde::Serialize)]
+struct Resumed {
+    #[serde(flatten)]
+    session: SessionRow,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    queued: String,
+}
+
+// POST /api/sessions/{id}/resume
+pub(in crate::gateway) fn resume(g: &mut Gateway, mut request: Request, call: &Call) {
+    let result = (|| {
+        #[derive(Deserialize, Default)]
+        #[serde(deny_unknown_fields, default)]
+        struct Input {
+            text: String,
+        }
+        let input = read_input::<Option<Input>>(&mut request)?.unwrap_or_default();
+        let id = call.param("id")?;
+        transaction(g.db, false, |db| authorize_write(db, call, &id).map(drop))?;
+        let key = unique_header(&request, "Idempotency-Key")
+            .map_err(|_| (400, "invalid prompt ID"))?
+            .unwrap_or_default()
+            .to_owned();
+        if !key.is_empty() && !valid_operation_id(&key) {
+            return Err((400, "invalid prompt ID"));
+        }
+        let (row, launch) = claim(g, &id, &input.text, &key, false)?;
+        let queued = if input.text.is_empty() {
+            String::new()
+        } else {
+            key
+        };
+        Ok((
+            saved_sessions::render(&Resumed {
+                session: row,
+                queued,
+            })?,
+            launch,
+        ))
+    })();
+    finish(g, request, call, result, "Couldn't resume the chat.");
+}
+
+fn finish(
+    g: &mut Gateway,
+    request: Request,
+    call: &Call,
+    result: Result<(String, Option<start::Launch>), Failure>,
+    failed: &'static str,
+) {
+    match result {
+        Ok((body, launch)) => {
+            if let Some(launch) = launch {
+                launch.spawn(g);
+            }
+            call.finish(request, Ok(json_response(body)))
+        }
+        Err(failure) if failure == UNAVAILABLE => {
+            g.logs.hook.fail_msg(failed);
+            call.finish(request, Err((500, failed)))
+        }
+        Err(failure) => call.finish(request, Err(failure)),
+    }
+}
+
+// claimResume: restart a stopped chat under its own ID; the claim is atomic, so two resumes
+// cannot start two workers for one chat.
+pub(in crate::gateway) fn claim(
+    g: &mut Gateway,
+    id: &str,
+    prompt: &str,
+    key: &str,
+    automatic: bool,
+) -> Result<(SessionRow, Option<start::Launch>), Failure> {
+    g.sessions.drop_auto_resume(id);
+    let mut row = saved_sessions::lookup(g.db, id, false, "")?.ok_or((404, "session not found"))?;
+    if row.node_id != mesh::node_id(g.db)? || row.transport != "acp" || row.archived_at.is_some() {
+        return Err(NOT_RESUMABLE);
+    }
+    if !key.is_empty() && !prompt.is_empty() {
+        let seen = integer_query(g.db, b"SELECT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body, '$.payload.queueId')=? AND kind IN ('queued_prompt', 'prompt', 'dequeued_prompt'))", &[&text_param(id), &text_param(key)]).map_err(|_| UNAVAILABLE)?;
+        if seen == Some(1) {
+            return Ok((row, None));
+        }
+    }
+    if row.ended_at.is_none() {
+        return Err(CONFLICT);
+    }
+    // shortcut: a parked worktree is restored by the Rust clean-up work (WP07 worktrees.clean).
+    let known = known_directory(g.db, &row.directory) || known_worktree(g, &row.directory);
+    if !known {
+        return Err((400, "choose a recent folder from this node"));
+    }
+    // A chat that never got a native session resumes as the fork its start planned.
+    let mut fork = None;
+    if row.agent_session_id.is_empty() {
+        let mut claim = None;
+        bound_rows(
+            g.db,
+            DB_PREPARE,
+            b"SELECT fingerprint FROM session_start_requests WHERE session_id=?",
+            &[&text_param(id)],
+            1,
+            |cells| {
+                claim = Some(start::blob(cells)?);
+                Ok(())
+            },
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        if let Some(plan) = claim.filter(|c| c.len() > 32) {
+            let plan: Value = serde_json::from_slice(&plan[32..]).map_err(|_| UNAVAILABLE)?;
+            fork = plan["fork"]
+                .as_str()
+                .filter(|f| !f.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    let now = now_nanos();
+    let token = if prompt.is_empty() {
+        String::new()
+    } else if key.is_empty() {
+        start::random_hex(16)?
+    } else {
+        key.to_owned()
+    };
+    transaction(g.db, true, |db| {
+        let mut claimed = None;
+        bound_rows(db, DB_PREPARE, b"UPDATE sessions SET conversation_state='starting',ended_at=0,closed_at=0,last_used=? WHERE id=? AND ended_at>0 AND archived_at=0 AND (closed_at=0 OR NOT ?) AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING id", &[&integer(now), &text_param(id), &integer(automatic.into())], 1, |cells| {
+            claimed = Some(db_string(cells)?);
+            Ok(())
+        })
+        .map_err(|_| UNAVAILABLE)?;
+        claimed.ok_or(CONFLICT)?;
+        if !prompt.is_empty() {
+            start::append_starting(
+                db,
+                id,
+                &serde_json::json!({"text": {"text": prompt}, "queueId": token}),
+                now,
+            )?;
+        }
+        Ok(())
+    })?;
+    row.conversation_state = "starting".into();
+    row.ended_at = None;
+    row.closed_at = None;
+    row.reachable = true;
+    row.last_used = saved_sessions::timestamp(now);
+    Ok((row, Some(start::Launch::new(id, g.archive.home, fork))))
+}
+
+// knownWorktree: a directory inside a trusted worktree whose main folder is known here.
+fn known_worktree(g: &mut Gateway, directory: &str) -> bool {
+    let home = g.archive.home.to_owned();
+    let roots = worktrees::trusted_workspaces(g.db, &home);
+    roots
+        .iter()
+        .find(|folder| worktrees::git::inside_worktrees(folder, directory))
+        .and_then(|folder| worktrees::git::worktree_main(folder, directory).ok())
+        .is_some_and(|(main, _)| known_directory(g.db, &main))
+}
+
+// POST /api/sessions/{id}/harness hands the chat to another agent, which continues the transcript.
+pub(in crate::gateway) fn harness(g: &mut Gateway, mut request: Request, call: &Call) {
+    let result = (|| {
+        #[derive(Deserialize, Default)]
+        #[serde(deny_unknown_fields, default)]
+        struct Input {
+            harness: String,
+        }
+        let input = read_input::<Option<Input>>(&mut request)?.unwrap_or_default();
+        if !matches!(
+            input.harness.as_str(),
+            "claude" | "codex" | "opencode" | "cursor" | "agent" | "grok" | "omp" | "agy"
+        ) {
+            return Err((400, "unknown agent"));
+        }
+        let id = call.param("id")?;
+        transaction(g.db, false, |db| authorize_write(db, call, &id).map(drop))?;
+        let row =
+            saved_sessions::lookup(g.db, &id, false, "")?.ok_or((404, "session not found"))?;
+        if row.transport != "acp" || row.archived_at.is_some() {
+            return Err(NOT_RESUMABLE);
+        }
+        stop_and_wait(g, &row)?;
+        let mut switched = None;
+        bound_rows(g.db, DB_PREPARE, b"UPDATE sessions SET harness=?,agent_session_id='',agent_capabilities='' WHERE id=? AND ended_at>0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING id", &[&text_param(&input.harness), &text_param(&id)], 1, |cells| {
+            switched = Some(db_string(cells)?);
+            Ok(())
+        })
+        .map_err(|_| UNAVAILABLE)?;
+        switched.ok_or(CONFLICT)?;
+        let (row, launch) = claim(g, &id, "", "", false)?;
+        Ok((saved_sessions::render(&row)?, launch))
+    })();
+    finish(
+        g,
+        request,
+        call,
+        result,
+        "Couldn't switch the chat's agent.",
+    );
+}
+
+// stopAndWait: stop a running chat's worker and wait (up to 15 s) for it to end the row.
+fn stop_and_wait(g: &mut Gateway, row: &SessionRow) -> Result<(), Failure> {
+    if row.ended_at.is_some() {
+        return Ok(());
+    }
+    stop_worker(g.archive.home, &row.id, None).map_err(|_| UNAVAILABLE)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let ended = integer_query(
+            g.db,
+            b"SELECT ended_at>0 FROM sessions WHERE id=?",
+            &[&text_param(&row.id)],
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        if ended == Some(1) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+// POST /api/sessions/{id}/tools turns the chat's agentpack tools on or off.
+pub(in crate::gateway) fn tools(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    #[derive(Deserialize, Default)]
+    #[serde(deny_unknown_fields, default)]
+    struct Input {
+        enabled: bool,
+    }
+    let input = read_input::<Option<Input>>(request)?.unwrap_or_default();
+    let id = call.param("id")?;
+    transaction(g.db, false, |db| authorize_write(db, call, &id).map(drop))?;
+    let mut changed = None;
+    let result = bound_rows(g.db, DB_PREPARE, b"UPDATE sessions SET tools=? WHERE id=? AND transport='acp' AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING id", &[&integer(input.enabled.into()), &text_param(&id)], 1, |cells| {
+        changed = Some(db_string(cells)?);
+        Ok(())
+    });
+    if result.is_err() {
+        g.logs.hook.fail_msg("change agentpack tools");
+        return Err((500, "Couldn't change agentpack tools."));
+    }
+    changed.ok_or((404, "chat not found on this machine"))?;
+    Ok(json_response(format!("{{\"tools\":{}}}\n", input.enabled)))
+}
+
+// POST /api/sessions/{id}/fork starts a new chat from the native session of this one.
+pub(in crate::gateway) fn fork(g: &mut Gateway, mut request: Request, call: &Call) {
+    let result = (|| {
+        let id = call.param("id")?;
+        let source = saved_sessions::lookup(g.db, &id, false, "")?
+            .filter(|row| {
+                row.archived_at.is_none() && mesh::node_id(g.db).is_ok_and(|n| n == row.node_id)
+            })
+            .ok_or((404, "session unavailable"))?;
+        if source.transport != "acp" || source.agent_session_id.is_empty() {
+            return Err((
+                400,
+                "only ACP sessions with a native session ID can be forked",
+            ));
+        }
+        transaction(g.db, false, |db| authorize_write(db, call, &id).map(drop))?;
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Input {
+            id: String,
+            parent_id: String,
+            name: String,
+        }
+        // Agentpack tools can set a helper's parent and display name.
+        let mut body = Vec::new();
+        request
+            .as_reader()
+            .take((4 << 10) + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| (400, "invalid request"))?;
+        let input: Input = if body.iter().all(u8::is_ascii_whitespace) {
+            Input::default()
+        } else {
+            serde_json::Deserializer::from_slice(&body)
+                .into_iter()
+                .next()
+                .and_then(Result::ok)
+                .ok_or((400, "invalid request"))?
+        };
+        let name = normalize_name(&input.name)?;
+        let new_id = if input.id.is_empty() {
+            format!("session-{}", start::random_hex(16)?)
+        } else {
+            input.id
+        };
+        start::claim_fork(
+            g,
+            call,
+            start::Fork {
+                id: new_id,
+                directory: source.directory.clone(),
+                harness: source.harness.clone(),
+                mode: source.mode.clone(),
+                parent_id: input.parent_id,
+                name,
+                tools: source.tools,
+                session: source.agent_session_id.clone(),
+                definition_root: source.definition_root.clone(),
+                keep_native_subagents: source.keep_native_subagents,
+                code_mode: source.code_mode(),
+                replace_shell: source.replace_shell,
+            },
+        )
+    })();
+    finish(g, request, call, result, "gateway operation failed");
+}

@@ -13,6 +13,8 @@ pub(super) mod follow;
 pub(super) mod paths;
 pub(super) mod reaper;
 pub(super) mod recent;
+pub(super) mod resume;
+pub(super) mod start;
 
 const READ_ONLY: Failure = (403, "read-only actor cannot modify this session");
 const STOP_TIMEOUT: Duration = Duration::from_secs(120);

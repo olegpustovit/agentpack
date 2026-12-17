@@ -445,14 +445,19 @@ fn sqlite_bool(row: &mut &[u8]) -> Result<bool, String> {
 
 // network.ReadJSON: one JSON value of at most 1 MiB, with Go's error texts.
 fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, Failure> {
+    read_input_limit(request, BODY_LIMIT)
+}
+
+// network.ReadJSONLimit, for a route whose body may be larger than 1 MiB.
+fn read_input_limit<T: serde::de::DeserializeOwned>(request: &mut Request, limit: u64) -> Result<T, Failure> {
     let error = (400, "invalid request");
     let mut bytes = Vec::new();
     request
         .as_reader()
-        .take(BODY_LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| error)?;
-    if bytes.len() as u64 > BODY_LIMIT {
+    if bytes.len() as u64 > limit {
         return Err(error);
     }
     let mut decoder = serde_json::Deserializer::from_slice(&bytes);

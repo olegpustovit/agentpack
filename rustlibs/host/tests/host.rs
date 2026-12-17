@@ -5,9 +5,10 @@ use std::process::Command;
 
 #[test]
 fn reports_every_missing_library() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    // The probe takes a directory; the crate's own holds no libraries.
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new(env!("CARGO_BIN_EXE_ap-host"))
-        .arg(file)
+        .arg(directory)
         .output()
         .unwrap();
     assert!(!output.status.success());
