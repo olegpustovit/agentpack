@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 102 | 2 | 105 | 0 |
+| commands | 209 | 148 | 29 | 32 | 0 |
 | routes | 238 | 103 | 18 | 117 | 0 |
 | side-routes | 47 | 13 | 0 | 34 | 0 |
 | tasks | 63 | 26 | 2 | 35 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 14 | 5 | 64 | 0 |
-| packages | 45 | 6 | 20 | 15 | 4 |
+| packages | 45 | 6 | 26 | 9 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -262,56 +262,56 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
 | `ap` | done | `rustlibs/host/src/main.rs#entrypoint::open()` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
-| `ap --debug` | missing | — | — | WP03 |
-| `ap --definition-root` | missing | — | — | WP03 |
-| `ap --env` | missing | — | — | WP03 |
-| `ap --mode` | missing | — | — | WP03 |
-| `ap --no-progress` | missing | — | — | WP03 |
-| `ap --project-root` | missing | — | — | WP03 |
-| `ap --proxy` | missing | — | — | WP03 |
-| `ap --quiet` | missing | — | — | WP03 |
-| `ap --strict-external` | missing | — | — | WP03 |
+| `ap --debug` | partial | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
+| `ap --definition-root` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --env` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --mode` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --no-progress` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --project-root` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --proxy` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --quiet` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --strict-external` | partial | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
 | `ap --version` | done | `rustlibs/host/src/main.rs#"--version"` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
-| `ap --workspace` | missing | — | — | WP03 |
-| `ap --yolo` | missing | — | — | WP03 |
-| `ap add` | missing | — | — | WP03 |
-| `ap add --plugin` | missing | — | — | WP03 |
+| `ap --workspace` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap --yolo` | partial | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
+| `ap add` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap add --plugin` | partial | `rustlibs/host/src/cli/definition/github.rs#fn catalog_plugin` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap agent` | missing | — | — | WP04 |
 | `ap agy` | missing | — | — | WP04 |
-| `ap ap` | partial | `rustlibs/host/src/main.rs#command == "ap"` | — | WP03 |
+| `ap ap` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap claude` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap codex` | missing | — | — | WP04 |
-| `ap config` | missing | — | — | WP03 |
-| `ap config compare` | missing | — | — | WP03 |
-| `ap config compare --json` | missing | — | — | WP03 |
+| `ap config` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap config compare` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap config compare --json` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap cursor-agent` | missing | — | — | WP04 |
 | `ap deploy` | missing | — | — | WP15 |
 | `ap deploy --binary` | missing | — | — | WP15 |
 | `ap deploy --dry-run` | missing | — | — | WP15 |
 | `ap eject` | missing | — | — | WP03 |
 | `ap eject --remove` | missing | — | — | WP03 |
-| `ap env` | missing | — | — | WP03 |
-| `ap env bind` | missing | — | — | WP03 |
-| `ap env bind --project` | missing | — | — | WP03 |
-| `ap env export` | missing | — | — | WP03 |
-| `ap env export --from` | missing | — | — | WP03 |
-| `ap env import` | missing | — | — | WP03 |
-| `ap env import --dir` | missing | — | — | WP03 |
-| `ap env import --name` | missing | — | — | WP03 |
-| `ap env init` | missing | — | — | WP03 |
-| `ap env init --dir` | missing | — | — | WP03 |
-| `ap env init --from` | missing | — | — | WP03 |
-| `ap env init --name` | missing | — | — | WP03 |
-| `ap env list` | missing | — | — | WP03 |
+| `ap env` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env bind` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env bind --project` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env export` | done | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env export --from` | done | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env import` | done | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env import --dir` | done | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env import --name` | done | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env init` | done | `rustlibs/host/src/cli/definition/environment.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env init --dir` | done | `rustlibs/host/src/cli/definition/environment.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env init --from` | done | `rustlibs/host/src/cli/definition/environment.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env init --name` | done | `rustlibs/host/src/cli/definition/environment.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env list` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap env restore` | missing | — | — | WP03 |
-| `ap env status` | missing | — | — | WP03 |
-| `ap env unuse` | missing | — | — | WP03 |
-| `ap env use` | missing | — | — | WP03 |
-| `ap env use --project` | missing | — | — | WP03 |
-| `ap extra` | missing | — | — | WP03 |
-| `ap extra sync-claude` | missing | — | — | WP03 |
-| `ap extra sync-claude --dry-run` | missing | — | — | WP03 |
-| `ap gateway` | missing | — | — | WP03 |
+| `ap env status` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env unuse` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env use` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap env use --project` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap extra` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap extra sync-claude` | done | `rustlibs/host/src/cli/definition/extra.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap extra sync-claude --dry-run` | done | `rustlibs/host/src/cli/definition/extra.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap gateway` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap gateway desktop-enable` | done | `rustlibs/host/src/gateway/lifecycle.rs#fn desktop_enable` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
 | `ap gateway desktop-url` | done | `rustlibs/host/src/main.rs#"desktop-url"`; `rustlibs/host/src/gateway/lifecycle.rs#fn desktop_url` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
 | `ap gateway install` | done | `rustlibs/host/src/main.rs#action == "install"`; `rustlibs/host/src/gateway/service.rs`; `rustlibs/host/src/gateway/launchd.rs`; `rustlibs/host/src/gateway/scheduler.rs` | `integration/rust_host_registration_linux_test.go#TestRustGatewayRegistrationGoParity`; `integration/rust_host_registration_darwin_test.go#TestRustGatewayLaunchAgentGoParity`; `integration/rust_host_scheduler_windows_test.go#TestRustGatewayTaskSchedulerGoParity` | — |
@@ -369,15 +369,15 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap hook-exec --specs-dir` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
 | `ap hook-exec --state` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookSessionStateGoParity` | — |
 | `ap hook-exec --target` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
-| `ap init` | missing | — | — | WP03 |
-| `ap init --name` | missing | — | — | WP03 |
-| `ap init --version` | missing | — | — | WP03 |
-| `ap lib` | missing | — | — | WP03 |
+| `ap init` | done | `rustlibs/host/src/cli/definition.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap init --name` | done | `rustlibs/host/src/cli/definition.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap init --version` | done | `rustlibs/host/src/cli/definition.rs#fn init` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap lib` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap lib upgrade` | done | `rustlibs/host/src/libraries/upgrade.rs` | `integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity` | — |
-| `ap list` | missing | — | — | WP03 |
-| `ap lock` | missing | — | — | WP03 |
-| `ap lock --allow-unpinned-mcp` | missing | — | — | WP03 |
-| `ap lock --update` | missing | — | — | WP03 |
+| `ap list` | done | `rustlibs/host/src/cli/definition/package.rs#fn list` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap lock` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap lock --allow-unpinned-mcp` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap lock --update` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap logs` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
 | `ap logs --json` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
 | `ap logs bundle` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
@@ -404,38 +404,38 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap logs ui-usage` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsUsageGoParity` | — |
 | `ap logs ui-usage --all-nodes` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsUsageGoParity` | — |
 | `ap logs ui-usage --days` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsUsageGoParity` | — |
-| `ap mcp` | missing | — | — | WP03 |
-| `ap mcp add` | missing | — | — | WP03 |
-| `ap mcp add --allow-unpinned` | missing | — | — | WP03 |
-| `ap mcp add --command` | missing | — | — | WP03 |
-| `ap mcp add --env` | missing | — | — | WP03 |
-| `ap mcp add --header` | missing | — | — | WP03 |
-| `ap mcp add --type` | missing | — | — | WP03 |
-| `ap mcp add --url` | missing | — | — | WP03 |
+| `ap mcp` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mcp add` | partial | `rustlibs/host/src/cli/definition/mcp.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap mcp add --allow-unpinned` | done | `rustlibs/host/src/cli/definition/mcp.rs#fn cli_server` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mcp add --command` | done | `rustlibs/host/src/cli/definition/mcp.rs#fn cli_server` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mcp add --env` | done | `rustlibs/host/src/cli/definition/mcp.rs#fn cli_server` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mcp add --header` | done | `rustlibs/host/src/cli/definition/mcp.rs#fn cli_server` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mcp add --type` | done | `rustlibs/host/src/cli/definition/mcp.rs#fn cli_server` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mcp add --url` | done | `rustlibs/host/src/cli/definition/mcp.rs#fn cli_server` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap mcp approve` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp connections` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
-| `ap mcp list` | missing | — | — | WP03 |
+| `ap mcp list` | partial | `rustlibs/host/src/cli/definition/mcp.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap mcp login` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp login --client-id` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp login --header` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp login --label` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp login --var` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp logout` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
-| `ap mcp remove` | missing | — | — | WP03 |
+| `ap mcp remove` | partial | `rustlibs/host/src/cli/definition/mcp.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap mcp-bridge` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp_bridge` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp-bridge --header` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp_bridge` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp-bridge --sse` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp_bridge` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp-bridge --url` | done | `rustlibs/host/src/gateway/credentials/mcp_cli.rs#run_mcp_bridge` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `ap mcp-exec` | done | `rustlibs/host/src/launch/mcp.rs` | `integration/rust_host_mcp_exec_test.go#TestRustMCPExecGoParity` | — |
 | `ap mcp-exec --spec` | done | `rustlibs/host/src/launch/mcp.rs` | `integration/rust_host_mcp_exec_test.go#TestRustMCPExecGoParity` | — |
-| `ap mode` | missing | — | — | WP03 |
-| `ap mode base` | missing | — | — | WP03 |
-| `ap mode create` | missing | — | — | WP03 |
-| `ap mode delete` | missing | — | — | WP03 |
-| `ap mode disable` | missing | — | — | WP03 |
-| `ap mode enable` | missing | — | — | WP03 |
-| `ap mode list` | missing | — | — | WP03 |
-| `ap mode show` | missing | — | — | WP03 |
+| `ap mode` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode base` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode create` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode delete` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode disable` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode enable` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode list` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap mode show` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap omp` | missing | — | — | WP04 |
 | `ap opencode` | missing | — | — | WP04 |
 | `ap pack` | missing | — | — | WP03 |
@@ -453,23 +453,23 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap probe --json` | missing | — | — | WP03 |
 | `ap probe --policy` | missing | — | — | WP03 |
 | `ap probe --target` | missing | — | — | WP03 |
-| `ap remove` | missing | — | — | WP03 |
-| `ap service` | missing | — | — | WP03 |
+| `ap remove` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap service` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap service run` | done | `rustlibs/host/src/main.rs#action == "run"`; `rustlibs/host/src/gateway/mod.rs#fn serve_service` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
 | `ap session-signal` | done | `rustlibs/host/src/worker/mod.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerSignalGoParity` | — |
 | `ap session-worker` | done | `rustlibs/host/src/worker/mod.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `ap state-cutover-status` | done | `rustlibs/host/src/state.rs#fn cutover_status` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | — |
 | `ap state-selfcheck` | done | `rustlibs/host/src/state/selfcheck.rs` | `integration/rust_host_state_test.go#TestRustStateSelfcheckGoParity` | — |
-| `ap support` | missing | — | — | WP03 |
-| `ap support export` | missing | — | — | WP03 |
-| `ap support export --json` | missing | — | — | WP03 |
-| `ap support export --output` | missing | — | — | WP03 |
-| `ap sync` | missing | — | — | WP03 |
-| `ap sync --dry-run` | missing | — | — | WP03 |
+| `ap support` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
+| `ap support export` | partial | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap support export --json` | partial | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap support export --output` | partial | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap sync` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap sync --dry-run` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap sync --repair` | missing | — | — | WP03 |
 | `ap sync --update-lock` | missing | — | — | WP03 |
-| `ap sync --verify-only` | missing | — | — | WP03 |
-| `ap update` | missing | — | — | WP03 |
+| `ap sync --verify-only` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap update` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 <!-- /inventory:commands -->
 
 ## Gateway routes
@@ -1000,19 +1000,19 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/acp` | partial | `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch/stream.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP06 |
 | `internal/acp/acptest` | drop | — | — | WP06 |
 | `internal/artifacts` | missing | — | — | WP04 |
-| `internal/cache` | partial | `rustlibs/host/src/pm.rs`; `rustlibs/pm/src/tree.rs` | `integration/rust_host_test.go#TestRustPMGoParity` | WP03 |
-| `internal/cache/indexdb` | missing | — | — | WP03 |
-| `internal/cli` | partial | `rustlibs/host/src/main.rs` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | WP03 |
+| `internal/cache` | partial | `rustlibs/host/src/cli/definition/package.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/cache/indexdb` | partial | `rustlibs/host/src/cli/definition/github.rs#fn index` | — | WP03 |
+| `internal/cli` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/crew` | missing | — | — | WP13 |
 | `internal/eject` | missing | — | — | WP03 |
-| `internal/environment` | missing | — | — | WP03 |
-| `internal/environment/definitions` | missing | — | — | WP03 |
+| `internal/environment` | partial | `rustlibs/host/src/cli/definition/environment.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/environment/definitions` | partial | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `internal/gateway/crew` | partial | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | WP13 |
 | `internal/gateway/mcp` | missing | — | — | WP08 |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `internal/gateway/projectartifacts` | missing | — | — | WP12 |
-| `internal/github` | missing | — | — | WP03 |
+| `internal/github` | partial | `rustlibs/host/src/cli/definition/github.rs` | — | WP03 |
 | `internal/harness` | missing | — | — | WP04 |
 | `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
 | `internal/harness/claude` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]` | WP04 |
@@ -1023,17 +1023,17 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
 | `internal/harness/registry` | missing | — | — | WP04 |
 | `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | WP04 |
-| `internal/lockfile` | partial | `rustlibs/pm/src/lock.rs`; `rustlibs/pm/src/project_lock.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity` | WP03 |
-| `internal/manifest` | partial | `rustlibs/pm/src/project_manifest.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP03 |
-| `internal/mcp` | missing | — | — | WP03 |
-| `internal/mode` | missing | — | — | WP03 |
+| `internal/lockfile` | partial | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/manifest` | partial | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/mcp` | partial | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/mode` | partial | `rustlibs/host/src/cli/definition/mode.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/native` | done | `rustlibs/host/src/libraries.rs`; `rustlibs/host/src/libraries/upgrade.rs`; `rustlibs/host/src/gateway/credentials/secrets.rs#SecretsCodec` | `rustlibs/host/tests/host.rs#verified_product_and_local_layouts`; `integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity`; `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 | `internal/network` | done | `rustlibs/host/src/worker/` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `internal/obs` | done | `rustlibs/host/src/obs/mod.rs#struct Event` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
-| `internal/paths` | partial | `rustlibs/host/src/gateway/lifecycle.rs#fn home` | — | WP03 |
+| `internal/paths` | partial | `rustlibs/host/src/cli/definition.rs#fn selected_workspace` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/proxy` | missing | — | — | WP04 |
 | `internal/registry` | missing | — | — | WP12 |
-| `internal/resolve` | partial | `rustlibs/pm/src/resolve.rs` | `integration/rust_host_test.go#TestRustPMGoParity` | WP03 |
+| `internal/resolve` | partial | `rustlibs/host/src/cli/definition/package.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/session` | partial | `rustlibs/host/src/gateway/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `internal/sqlite` | drop | — | — | WP15 |
 | `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity` | WP04 |
