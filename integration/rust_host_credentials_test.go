@@ -653,6 +653,7 @@ func TestRustCredentialsGoParity(t *testing.T) {
 				{repoDir, "folder", repoDir},
 				{filepath.Join(nested, "leaf"), "folder", nested},
 				{sibling, "default", ""},
+				{repoDir + string(filepath.Separator) + "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + ".." + string(filepath.Separator) + "repo-sibling", "default", ""},
 			} {
 				code, body = doJSON(t, h.base, "GET", "/api/git-identity?path="+url.QueryEscape(c.path), "", h.bearer, nil)
 				var resolved struct{ Identity, Via, Target string }

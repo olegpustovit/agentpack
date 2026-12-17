@@ -743,16 +743,25 @@ pub(crate) fn crew_github_token(db: &mut Handle, home: &Path, incarnation: &str,
     Ok(token)
 }
 
+fn git_identity_folder(path: &str) -> String {
+    let mut clean = PathBuf::new();
+    for component in Path::new(path).components() {
+        if component == std::path::Component::ParentDir && clean.is_absolute() {
+            clean.pop();
+        } else {
+            clean.push(component.as_os_str());
+        }
+    }
+    fs::canonicalize(&clean).unwrap_or(clean).to_string_lossy().into_owned()
+}
+
 pub(crate) fn resolve_git_identity_for_path(
     db: &mut Handle,
     account: &str,
     path: &str,
 ) -> Result<ResolvedGitIdentity, Failure> {
     let node = super::node_id(db)?;
-    let clean_path = fs::canonicalize(path)
-        .unwrap_or_else(|_| PathBuf::from(path))
-        .to_string_lossy()
-        .into_owned();
+    let clean_path = git_identity_folder(path);
     let origin = Command::new("git")
         .args([
             "-C",
@@ -1346,10 +1355,7 @@ pub(in crate::gateway) fn serve_set_git_identity_binding(
         return Err((404, "git identity unavailable"));
     }
     let node = super::node_id(g.db)?;
-    let clean = fs::canonicalize(&input.path)
-        .unwrap_or_else(|_| PathBuf::from(&input.path))
-        .to_string_lossy()
-        .into_owned();
+    let clean = git_identity_folder(&input.path);
     let (scope, target, node_id) = match input.scope.as_str() {
         "folder" => ("folder", clean, node),
         "repo" | "owner" => {
@@ -1396,10 +1402,7 @@ pub(in crate::gateway) fn serve_delete_git_identity_bindings(
     let account = require_git_owner(g.db, call)?;
     let input: Input = super::read_json(request)?;
     let node = super::node_id(g.db)?;
-    let clean = fs::canonicalize(&input.path)
-        .unwrap_or_else(|_| PathBuf::from(&input.path))
-        .to_string_lossy()
-        .into_owned();
+    let clean = git_identity_folder(&input.path);
     gateway::transaction(g.db, true, |db| {
         execute(
             db,
@@ -1435,10 +1438,7 @@ pub(in crate::gateway) fn serve_change_git_identity_target_binding(
             if !Path::new(&input.target).is_absolute() {
                 return Err((400, "folder target must be an absolute path"));
             }
-            let clean = fs::canonicalize(&input.target)
-                .unwrap_or_else(|_| PathBuf::from(&input.target))
-                .to_string_lossy()
-                .into_owned();
+            let clean = git_identity_folder(&input.target);
             ("folder", clean, node)
         }
         "repo" | "owner" => {
