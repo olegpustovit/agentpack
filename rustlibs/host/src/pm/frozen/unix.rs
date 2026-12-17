@@ -9,6 +9,7 @@ mod plugin;
 pub(crate) mod provenance;
 mod publication;
 pub(super) mod records;
+pub(super) mod sync;
 
 use super::super::{digest, valid_digest, verify};
 use crate::libraries::{self, Handle};

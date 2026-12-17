@@ -13,21 +13,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     }
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
-    let keep_attribution = matches!(
-        env::var("AGENTPACK_KEEP_ATTRIBUTION")
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str(),
-        "1" | "true" | "yes"
-    );
-    let (status, [companions]) = library.invoke(
-        OP_FROZEN_COMPANIONS,
-        &[if keep_attribution { b"true" } else { b"false" }],
-        4096,
-    )?;
-    if status != ap_abi::ERR_OK {
-        return Err(format!("Claude staging companions failed: status {status}"));
-    }
+    let (keep_attribution, companions) = companions(&mut library)?;
     let prepared = crate::pm::frozen::prepare_claude(
         &definition,
         mode,
@@ -73,6 +59,25 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let status = super::presence::wait(child, &workspace, "claude")?;
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+pub(super) fn companions(library: &mut crate::libraries::Handle) -> Result<(bool, Vec<u8>), String> {
+    let keep_attribution = matches!(
+        env::var("AGENTPACK_KEEP_ATTRIBUTION")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+    let (status, [companions]) = library.invoke(
+        OP_FROZEN_COMPANIONS,
+        &[if keep_attribution { b"true" } else { b"false" }],
+        4096,
+    )?;
+    if status != ap_abi::ERR_OK {
+        return Err(format!("Claude staging companions failed: status {status}"));
+    }
+    Ok((keep_attribution, companions))
 }
 
 #[derive(Deserialize, Serialize)]

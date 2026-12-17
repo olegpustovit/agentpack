@@ -21,6 +21,8 @@ mod opencode;
 mod presence;
 #[cfg(unix)]
 mod process;
+#[cfg(unix)]
+pub(crate) mod staging;
 
 use std::{ffi::OsString, process::ExitCode};
 

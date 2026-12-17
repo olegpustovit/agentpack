@@ -392,27 +392,7 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
-        let mut roots = target.as_bytes().to_vec();
-        roots.push(0);
-        roots.extend(bundle.as_os_str().as_encoded_bytes());
-        roots.push(0);
-        let agents = project.join(".agents");
-        let (status, [data]) = pm.invoke(
-            OP_PM_STAGED_MANIFEST,
-            &[agents.as_os_str().as_encoded_bytes(), &roots],
-            super::MAX_WIRE,
-        )?;
-        if status != ERR_OK {
-            return Err(rejected(format!("stage inventory: PM status {status}")));
-        }
-        let path = root.join(".staged.json");
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o644)
-            .open(&path)
-            .and_then(|mut file| file.write_all(&data))
-            .map_err(|error| io_error(&path, error))?;
+        write_inventory(&mut pm, project, root, [(target, bundle.as_path())])?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
@@ -458,6 +438,37 @@ fn prepare_target<T>(
         warm: false,
         _lease: lease,
     })
+}
+
+pub(super) fn write_inventory<'a>(
+    pm: &mut crate::libraries::Handle,
+    workspace: &Path,
+    generation: &Path,
+    roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> Result<(), Error> {
+    let mut fields = Vec::new();
+    for (target, root) in roots {
+        super::nul_field(&mut fields, target)?;
+        fields.extend_from_slice(root.as_os_str().as_encoded_bytes());
+        fields.push(0);
+    }
+    let agents = workspace.join(".agents");
+    let (status, [data]) = pm.invoke(
+        OP_PM_STAGED_MANIFEST,
+        &[agents.as_os_str().as_encoded_bytes(), &fields],
+        super::MAX_WIRE,
+    )?;
+    if status != ERR_OK {
+        return Err(rejected(format!("stage inventory: PM status {status}")));
+    }
+    let path = generation.join(".staged.json");
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o644)
+        .open(&path)
+        .and_then(|mut file| file.write_all(&data))
+        .map_err(|error| io_error(&path, error))
 }
 
 fn enabled(name: &str) -> bool {

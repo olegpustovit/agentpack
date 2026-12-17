@@ -56,7 +56,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {
+pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {
     let mut files = vec![
         (".claude-plugin/plugin.json", b"manifest".as_slice(), 0o644),
         (".omp-plugin/plugin.json", b"manifest".as_slice(), 0o644),

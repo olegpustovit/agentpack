@@ -717,17 +717,27 @@ pub(super) fn sync(
         }
         return Ok(());
     }
-    for pkg in &lock.packages {
-        verify(pm, home, pkg)?;
-    }
     if inv.flag("verify-only") == "true" {
+        for pkg in &lock.packages {
+            verify(pm, home, pkg)?;
+        }
         verify_staging(pm, home, root, mode)?;
         if !quiet {
             println!("Staging checks passed");
         }
         return Ok(());
     }
-    Err("full multi-harness staging is unavailable in this Rust host".into())
+    if inv.flag("update-lock") == "true" || inv.flag("repair") == "true" {
+        return Err("sync --update-lock and --repair are unavailable in this Rust host".into());
+    }
+    let entries = if quiet { 0 } else { github::Client::new(home).entry_count()? };
+    let (skills, plugins) = crate::pm::frozen::synchronize(
+        pm, root, &roots.workspace, mode, inv.global("strict-external") == "true", false,
+    )?;
+    if !quiet {
+        println!("Sync finished — {skills} skill(s), {plugins} plugin(s), {entries} cache index entr(ies). One merged bundle: agentpack-bundle.");
+    }
+    Ok(())
 }
 
 pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
