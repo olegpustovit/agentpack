@@ -68,7 +68,7 @@ pub fn decode_project_manifest(
             }
         }
     }
-    let mut out = String::new();
+    let mut out = crate::output::string();
     root.json(&mut out);
     Ok(out.into_bytes())
 }

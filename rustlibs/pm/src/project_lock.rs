@@ -249,8 +249,12 @@ fn strings(mut rest: &str) -> Option<Vec<Cow<'_, str>>> {
 
 impl Lock<'_> {
     fn json(&self, version: u32, legacy_hashes: usize) -> String {
-        let mut out =
-            format!(r#"{{"lockfileVersion":{version},"legacyContentHashes":{legacy_hashes}"#);
+        let mut out = crate::output::string();
+        write!(
+            out,
+            r#"{{"lockfileVersion":{version},"legacyContentHashes":{legacy_hashes}"#
+        )
+        .unwrap();
         for (key, fields) in [("meta", &self.meta), ("config", &self.config)] {
             if let Some(fields) = fields {
                 write!(out, r#", "{key}":"#).unwrap();
