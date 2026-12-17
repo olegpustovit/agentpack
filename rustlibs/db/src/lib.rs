@@ -420,6 +420,7 @@ unsafe fn call(
         if !db.is_null() && sqlite3_get_autocommit(db) != 0 {
             (*handle).field_schemas.invalidate();
         }
+        result.fill(0);
         result.clear();
         if nout != 0 {
             if op >= 3 && !db.is_null() {
@@ -446,12 +447,12 @@ unsafe fn call(
                 publish(std::mem::take(&mut result))
             };
         }
-        if borrowed {
-            (*handle).result = result;
-        } else {
-            result.fill(0);
-            RESULT.with(|slot| slot.recycle(result));
-        }
+    }
+    if borrowed {
+        (*handle).result = result;
+    } else {
+        result.fill(0);
+        RESULT.with(|slot| slot.recycle(result));
     }
     status_code
 }
