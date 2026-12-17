@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	sdkacp "github.com/coder/acp-go-sdk"
@@ -24,9 +25,12 @@ import (
 // chatTools is the agentpack MCP server one chat's agent may call. The bearer names the chat and
 // lives only in the worker's private tools.token and the agent's own session configuration.
 type chatTools struct {
-	URL, token string
-	bridge     *sdkacp.McpServerStdio // for agents without HTTP MCP; nil when this binary can't be found
-	Close      func()
+	URL, token       string
+	bridge           *sdkacp.McpServerStdio // for agents without HTTP MCP; nil when this binary can't be found
+	Close            func()
+	crewCapability   func(attempt string) string
+	crewDeliveryEcho bool
+	originGate       *atomic.Bool
 }
 
 // NewChatTools mints the chat's credential and stores it before the agent starts, because an agent
@@ -51,21 +55,16 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 		listener.Close()
 		return chatTools{}
 	}
+	var originGate atomic.Bool
+	originGate.Store(originProof != nil)
 	relay := &httputil.ReverseProxy{
 		// No X-Forwarded-* headers: the gateway accepts the chat credential only from a direct loopback peer.
 		// The URL host only names the Host header, which must stay a loopback address (the MCP server refuses any
 		// other name); the dialer picks the gateway that answers now.
 		Rewrite: func(r *httputil.ProxyRequest) {
-			// Capture the delivery before the dialer waits for a new gateway address.
-			r.Out.Header.Del(crewDeliveryHeader)
-			if originProof != nil {
-				if proof := r.In.Header.Get(crewDeliveryHeader); proof != "" {
-					r.Out.Header.Set(crewDeliveryHeader, proof)
-				}
-			} else if crewProof != nil && r.In.Method == http.MethodPost && chatToolsAuthenticated(r.In, token) && len(r.Out.Header.Values("Authorization")) == 1 {
-				if proof := crewProof(token); proof != "" {
-					r.Out.Header.Set(crewDeliveryHeader, proof)
-				}
+			// Restore only the relay's own proof if Connection named it as hop-by-hop.
+			if proof := r.In.Header.Get(crewDeliveryHeader); proof != "" {
+				r.Out.Header.Set(crewDeliveryHeader, proof)
 			}
 			host := "127.0.0.1:1"
 			if node, err := LoadNode(home); err == nil {
@@ -81,7 +80,9 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 			http.NotFound(w, r)
 			return
 		}
-		if originProof != nil {
+		// Select one policy for the whole request, including across an agent restart.
+		r.Header.Del(crewDeliveryHeader)
+		if originGate.Load() {
 			proof, status, deniedID := authorizeCrewMCP(w, r, token, originProof)
 			if status != 0 {
 				_, event := obs.Start(r.Context(), "worker", "authorize_crew_tool_call")
@@ -91,8 +92,11 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 				writeCrewToolDenial(w, status, deniedID)
 				return
 			}
-			r.Header.Del(crewDeliveryHeader)
 			if proof != "" {
+				r.Header.Set(crewDeliveryHeader, proof)
+			}
+		} else if crewProof != nil && r.Method == http.MethodPost && chatToolsAuthenticated(r, token) {
+			if proof := crewProof(token); proof != "" {
 				r.Header.Set(crewDeliveryHeader, proof)
 			}
 		}
@@ -100,6 +104,9 @@ func newChatTools(home, id string, crewProof func(string) string, originProof fu
 	})}
 	obs.Go("worker.chat_tools_relay", func() { _ = server.Serve(listener) })
 	tools := chatTools{URL: "http://" + listener.Addr().String() + "/mcp", token: token, Close: func() { _ = server.Close() }}
+	if originProof != nil {
+		tools.originGate = &originGate
+	}
 	if executable, err := os.Executable(); err == nil {
 		tools.bridge = &sdkacp.McpServerStdio{Name: "agentpack", Command: executable, Args: []string{"mcp-bridge", "chat:" + id, "--url", tools.URL}, Env: []sdkacp.EnvVariable{}}
 	}
@@ -113,6 +120,13 @@ func chatToolsAuthenticated(r *http.Request, token string) bool {
 	for _, header := range []string{"Origin", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
 		if len(r.Header.Values(header)) != 0 {
 			return false
+		}
+	}
+	for _, options := range r.Header.Values("Connection") {
+		for option := range strings.SplitSeq(options, ",") {
+			if strings.EqualFold(strings.TrimSpace(option), "Authorization") {
+				return false
+			}
 		}
 	}
 	auth := r.Header.Values("Authorization")
