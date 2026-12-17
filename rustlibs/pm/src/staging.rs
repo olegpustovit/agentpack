@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OverlayPackageKind {
@@ -21,7 +21,7 @@ pub fn overlay_decisions<'a>(
     packages: &[OverlayPackage<'a>],
     disabled: impl IntoIterator<Item = &'a [u8]>,
 ) -> Vec<u8> {
-    use OverlayPackageKind::{Plugin, Skill};
+    use OverlayPackageKind::Plugin;
 
     let disabled: HashSet<_> = disabled.into_iter().collect();
     let roots: HashSet<_> = packages
@@ -35,31 +35,43 @@ pub fn overlay_decisions<'a>(
         })
         .map(|pkg| (pkg.owner, pkg.repo, pkg.commit, trim_slashes(pkg.path)))
         .collect();
-    let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
-    output.extend(packages.iter().map(|pkg| {
-        let mut decision = if disabled.contains(pkg.key) {
-            1
-        } else if pkg.key.len() > 16 && disabled.contains(&pkg.key[..16]) {
-            4
-        } else {
-            0
-        };
-        if pkg.kind == Skill && !roots.is_empty() {
-            let path = trim_slashes(pkg.path);
-            let contains = |parent| roots.contains(&(pkg.owner, pkg.repo, pkg.commit, parent));
-            if contains(b"")
-                || contains(path)
-                || path
-                    .iter()
-                    .enumerate()
-                    .any(|(i, &byte)| byte == b'/' && contains(&path[..i]))
-            {
-                decision |= 2;
-            }
+    packages
+        .iter()
+        .map(|pkg| {
+            decide_overlay(
+                pkg,
+                |key| disabled.contains(key),
+                |parent| roots.contains(&(pkg.owner, pkg.repo, pkg.commit, parent)),
+            )
+        })
+        .collect()
+}
+
+fn decide_overlay<'a>(
+    pkg: &OverlayPackage<'a>,
+    disabled: impl Fn(&'a [u8]) -> bool,
+    contains: impl Fn(&'a [u8]) -> bool,
+) -> u8 {
+    let mut decision = if disabled(pkg.key) {
+        1
+    } else if pkg.key.len() > 16 && disabled(&pkg.key[..16]) {
+        4
+    } else {
+        0
+    };
+    if pkg.kind == OverlayPackageKind::Skill {
+        let path = trim_slashes(pkg.path);
+        if contains(b"")
+            || contains(path)
+            || path
+                .iter()
+                .enumerate()
+                .any(|(i, &byte)| byte == b'/' && contains(&path[..i]))
+        {
+            decision |= 2;
         }
-        decision
-    }));
-    output
+    }
+    decision
 }
 
 fn trim_slashes(mut path: &[u8]) -> &[u8] {
@@ -69,36 +81,110 @@ fn trim_slashes(mut path: &[u8]) -> &[u8] {
     path
 }
 
-pub(crate) fn overlay_wire(packages: &[u8], disabled: &[u8]) -> Option<Vec<u8>> {
-    let mut records = Vec::new();
-    if !packages.is_empty() {
-        let mut fields = packages.strip_suffix(b"\0")?.split(|&byte| byte == 0);
-        while let Some(first) = fields.next() {
-            let (&kind, key) = first.split_first()?;
-            records.push(OverlayPackage {
-                kind: match kind {
+#[derive(Default)]
+pub(crate) struct OverlayScratch {
+    records: Vec<PackRecord>,
+    roots: Vec<usize>,
+    disabled: Vec<Range<usize>>,
+}
+
+struct PackRecord {
+    kind: OverlayPackageKind,
+    fields: [Range<usize>; 5],
+}
+
+impl PackRecord {
+    fn package<'a>(&self, wire: &'a [u8]) -> OverlayPackage<'a> {
+        let [key, owner, repo, commit, path] =
+            self.fields.each_ref().map(|range| &wire[range.clone()]);
+        OverlayPackage {
+            kind: self.kind,
+            key,
+            owner,
+            repo,
+            commit,
+            path,
+        }
+    }
+}
+
+impl OverlayScratch {
+    pub(crate) fn wire(&mut self, packages: &[u8], disabled: &[u8]) -> Option<Vec<u8>> {
+        self.records.clear();
+        self.roots.clear();
+        self.disabled.clear();
+        if !packages.is_empty() {
+            let mut fields = packages.strip_suffix(b"\0")?.split(|&byte| byte == 0);
+            while let Some(first) = fields.next() {
+                let (&kind, key) = first.split_first()?;
+                let kind = match kind {
                     b'p' => OverlayPackageKind::Plugin,
                     b's' => OverlayPackageKind::Skill,
                     b'o' => OverlayPackageKind::Other,
                     _ => return None,
-                },
-                key,
-                owner: fields.next()?,
-                repo: fields.next()?,
-                commit: fields.next()?,
-                path: fields.next()?,
-            });
+                };
+                let fields = [
+                    key,
+                    fields.next()?,
+                    fields.next()?,
+                    fields.next()?,
+                    fields.next()?,
+                ];
+                let [key, owner, repo, commit, _] = fields;
+                if kind == OverlayPackageKind::Plugin
+                    && [key, owner, repo, commit]
+                        .iter()
+                        .all(|field| !field.is_empty())
+                {
+                    self.roots.push(self.records.len());
+                }
+                self.records.push(PackRecord {
+                    kind,
+                    fields: fields.map(|slice| range(packages, slice)),
+                });
+            }
         }
+        if !disabled.is_empty() {
+            self.disabled.extend(
+                disabled
+                    .strip_suffix(b"\0")?
+                    .split(|&byte| byte == 0)
+                    .map(|key| range(disabled, key)),
+            );
+        }
+        let plugin_key = |index: usize| {
+            let pkg = self.records[index].package(packages);
+            (pkg.owner, pkg.repo, pkg.commit, trim_slashes(pkg.path))
+        };
+        self.roots.sort_unstable_by_key(|&index| plugin_key(index));
+        self.disabled
+            .sort_unstable_by_key(|key| &disabled[key.clone()]);
+        let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+        output.extend(self.records.iter().map(|record| {
+            let pkg = record.package(packages);
+            decide_overlay(
+                &pkg,
+                |key| {
+                    self.disabled
+                        .binary_search_by(|range| disabled[range.clone()].cmp(key))
+                        .is_ok()
+                },
+                |parent| {
+                    self.roots
+                        .binary_search_by(|&index| {
+                            plugin_key(index).cmp(&(pkg.owner, pkg.repo, pkg.commit, parent))
+                        })
+                        .is_ok()
+                },
+            )
+        }));
+        Some(output)
     }
-    let disabled_keys = if disabled.is_empty() {
-        None
-    } else {
-        Some(disabled.strip_suffix(b"\0")?.split(|&byte| byte == 0))
-    };
-    Some(overlay_decisions(
-        &records,
-        disabled_keys.into_iter().flatten(),
-    ))
+}
+
+fn range(buffer: &[u8], slice: &[u8]) -> Range<usize> {
+    let start = slice.as_ptr().addr() - buffer.as_ptr().addr();
+    start..start + slice.len()
 }
 
 // Each clean slash-separated virtual path maps to skip (empty), markdown (m),
@@ -146,7 +232,7 @@ fn plugin_support(path: &[u8]) -> Option<&[u8]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, overlay_wire};
+    use super::{classify, OverlayScratch};
 
     #[test]
     fn overlay_wire_keeps_raw_identity_and_legacy_disable_match() {
@@ -157,13 +243,19 @@ mod tests {
             "sdifferent\0owner\0repo\0other-pin\0tree/skill\0",
         );
         assert_eq!(
-            overlay_wire(records.as_bytes(), b"plugin\x001234567890123456\0"),
+            OverlayScratch::default().wire(records.as_bytes(), b"plugin\x001234567890123456\0"),
             Some(vec![1, 6, 0, 0])
         );
-        assert_eq!(overlay_wire(b"sk\0\xff\0r\0c\0\0", b""), Some(vec![0]));
-        assert_eq!(overlay_wire(b"skey\0owner\0", b""), None);
-        assert_eq!(overlay_wire(b"?key\0owner\0r\0c\0\0", b""), None);
-        assert_eq!(overlay_wire(b"", b"unterminated"), None);
+        assert_eq!(
+            OverlayScratch::default().wire(b"sk\0\xff\0r\0c\0\0", b""),
+            Some(vec![0])
+        );
+        assert_eq!(OverlayScratch::default().wire(b"skey\0owner\0", b""), None);
+        assert_eq!(
+            OverlayScratch::default().wire(b"?key\0owner\0r\0c\0\0", b""),
+            None
+        );
+        assert_eq!(OverlayScratch::default().wire(b"", b"unterminated"), None);
     }
 
     #[test]

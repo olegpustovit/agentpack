@@ -100,6 +100,7 @@ struct Scratch {
     manifest: project_manifest::ManifestScratch,
     output: String,
     tags: resolve::Tags,
+    overlay: staging::OverlayScratch,
 }
 
 /// # Safety
@@ -395,7 +396,11 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(disabled) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
-        let Some(decisions) = staging::overlay_wire(first, disabled) else {
+        let scratch = unsafe { &*h.cast::<Mutex<Scratch>>() };
+        let Ok(mut scratch) = scratch.lock() else {
+            return ERR_FAILED;
+        };
+        let Some(decisions) = scratch.overlay.wire(first, disabled) else {
             return ERR_FAILED;
         };
         unsafe { write_output(out, decisions) };
@@ -416,21 +421,12 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(sources) = (unsafe { bytes(&input[2]) }) else {
             return ERR_FAILED;
         };
-        let Some(sources) = sources
-            .split(|&byte| byte == 0)
-            .map(path_bytes)
-            .collect::<Option<Vec<_>>>()
-        else {
+        let sources = sources.split(|&byte| byte == 0).map(path_bytes);
+        if !sources.clone().all(|source| source.is_some()) {
             return ERR_UNSUPPORTED;
-        };
-        let materialize = materialize_marketplace;
-        #[cfg(any(unix, windows))]
-        let materialize = if op != OP_PM_MATERIALIZE_MARKETPLACE {
-            materialize_linked_marketplace
-        } else {
-            materialize
-        };
-        return match materialize(path, destination, &sources) {
+        }
+        let follow = op != OP_PM_MATERIALIZE_MARKETPLACE;
+        return match marketplace::materialize(path, destination, sources.flatten(), follow) {
             Ok(()) => ERR_OK,
             Err(MarketplaceError::Unsupported) => ERR_UNSUPPORTED,
             Err(MarketplaceError::Io(error)) => {
@@ -504,7 +500,7 @@ pub unsafe extern "C" fn ap_pm_call(
     }
     if op == OP_PM_STAGE_SNAPSHOT {
         #[cfg(target_os = "linux")]
-        if let Ok(snapshot) = tree::stage_snapshot(path) {
+        if let Ok(snapshot) = tree::with_scratch(|scratch| scratch.stage_snapshot(path)) {
             unsafe { write_output(out, snapshot) };
             return ERR_OK;
         }

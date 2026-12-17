@@ -1,5 +1,6 @@
 use crate::prepare::{copy_mode, copy_package_file, create_directory, is_link};
 use std::{
+    cell::RefCell,
     ffi::OsString,
     fs, io,
     path::{Component, Path, PathBuf},
@@ -17,6 +18,7 @@ impl From<io::Error> for MarketplaceError {
     }
 }
 
+#[derive(Default)]
 struct Entry {
     source: PathBuf,
     destination: PathBuf,
@@ -29,6 +31,27 @@ struct LinkWalk {
     parents: u8,
 }
 
+#[derive(Default)]
+struct MarketplaceScratch {
+    source: PathBuf,
+    destination: PathBuf,
+    plan: Plan,
+}
+
+#[derive(Default)]
+struct Plan {
+    entries: Vec<Entry>,
+    used: usize,
+    #[cfg(unix)]
+    ancestors: Vec<(u64, u64)>,
+    #[cfg(windows)]
+    ancestors: Vec<PathBuf>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<MarketplaceScratch> = RefCell::default();
+}
+
 /// Copies validated marketplace providers in overlay order. The caller owns an
 /// exclusive, immutable source tree and an exclusive empty destination outside
 /// it. Sources are nonempty relative directories ordered from lowest to highest
@@ -39,7 +62,7 @@ pub fn materialize_marketplace(
     destination: &Path,
     sources: &[&Path],
 ) -> Result<(), MarketplaceError> {
-    materialize(root, destination, sources, false)
+    materialize(root, destination, sources.iter().copied(), false)
 }
 
 /// Materializes validated providers, following supported contained relative links.
@@ -51,13 +74,13 @@ pub fn materialize_linked_marketplace(
     destination: &Path,
     sources: &[&Path],
 ) -> Result<(), MarketplaceError> {
-    materialize(root, destination, sources, true)
+    materialize(root, destination, sources.iter().copied(), true)
 }
 
-fn materialize(
+pub(crate) fn materialize<'a>(
     root: &Path,
     destination: &Path,
-    sources: &[&Path],
+    sources: impl Iterator<Item = &'a Path>,
     follow_links: bool,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
@@ -67,133 +90,258 @@ fn materialize(
             return Err(Unsupported);
         }
     }
-    let root = root.canonicalize()?;
-    let destination = destination.canonicalize()?;
-    if sources.is_empty()
-        || destination.starts_with(&root)
-        || fs::read_dir(&destination)?.next().is_some()
-    {
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    let (mut root_buffer, mut destination_buffer) = ([0; 4096], [0; 4096]);
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    let (root, destination) = (
+        crate::tree::unix::canonical(root, &mut root_buffer)?,
+        crate::tree::unix::canonical(destination, &mut destination_buffer)?,
+    );
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )))]
+    let (root, destination) = (&*root.canonicalize()?, &*destination.canonicalize()?);
+    let mut sources = sources.peekable();
+    if sources.peek().is_none() || destination.starts_with(root) || !directory_empty(destination)? {
         return Err(Unsupported);
     }
-
-    let mut plan = Vec::new();
-    let mut pending = Vec::new();
-    #[cfg(any(unix, windows))]
-    let mut ancestors = Vec::new();
-    for source in sources {
-        let mut path = root.clone();
-        for component in source.components() {
-            let Component::Normal(name) = component else {
-                return Err(Unsupported);
-            };
-            if cfg!(windows)
-                && (name.as_encoded_bytes().contains(&b':') || follow_links && !windows_name(name))
-            {
+    SCRATCH.with_borrow_mut(|scratch| {
+        let MarketplaceScratch {
+            source,
+            destination: target,
+            plan,
+        } = scratch;
+        plan.used = 0;
+        for provider in sources {
+            source.clear();
+            source.push(root);
+            for component in provider.components() {
+                let Component::Normal(name) = component else {
+                    return Err(Unsupported);
+                };
+                if cfg!(windows)
+                    && (name.as_encoded_bytes().contains(&b':')
+                        || follow_links && !windows_name(name))
+                {
+                    return Err(Unsupported);
+                }
+                source.push(name);
+                let meta = fs::symlink_metadata(&source)?;
+                if is_link(&meta) || !meta.is_dir() {
+                    return Err(Unsupported);
+                }
+            }
+            if source == root {
                 return Err(Unsupported);
             }
-            path.push(name);
-            let meta = fs::symlink_metadata(&path)?;
-            if is_link(&meta) || !meta.is_dir() {
-                return Err(Unsupported);
+            target.clear();
+            target.push(destination);
+            Planner {
+                root,
+                plan,
+                follow_links,
             }
+            .entry(source, target, 0, LinkWalk::default())?;
         }
-        if path == root {
+        plan.apply()
+    })
+}
+
+struct Planner<'a> {
+    root: &'a Path,
+    plan: &'a mut Plan,
+    follow_links: bool,
+}
+
+impl Planner<'_> {
+    fn entry(
+        &mut self,
+        source: &mut PathBuf,
+        destination: &mut PathBuf,
+        depth: usize,
+        mut walk: LinkWalk,
+    ) -> Result<(), MarketplaceError> {
+        use MarketplaceError::Unsupported;
+        // Bound stack use and open directory descriptors when following nested providers.
+        if depth == 64 {
             return Err(Unsupported);
         }
-        pending.push((path, destination.clone(), 0usize, LinkWalk::default()));
-        while let Some((mut source, destination, depth, mut walk)) = pending.pop() {
-            let mut meta = fs::symlink_metadata(&source)?;
-            if is_link(&meta) {
-                if !follow_links {
-                    return Err(Unsupported);
-                }
-                let Some(resolved) = resolve_link(&root, source, &mut walk)? else {
-                    continue;
-                };
-                (source, meta) = resolved;
-            }
-            if !meta.is_dir() && !meta.is_file() {
+        let meta = fs::symlink_metadata(&source)?;
+        if is_link(&meta) {
+            if !self.follow_links {
                 return Err(Unsupported);
             }
-            let file_mode = if meta.is_file() {
-                Some(copy_mode(&source, &meta)?)
-            } else {
-                #[cfg(any(unix, windows))]
-                if follow_links {
-                    #[cfg(unix)]
-                    let identity = {
-                        use std::os::unix::fs::MetadataExt;
-                        (meta.dev(), meta.ino())
-                    };
-                    #[cfg(windows)]
-                    let identity = {
-                        // Canonical Windows paths normalize directory case and short names.
-                        let canonical = source.canonicalize().map_err(|_| Unsupported)?;
-                        if !canonical.starts_with(&root) {
-                            return Err(Unsupported);
-                        }
-                        canonical
-                    };
-                    ancestors.truncate(depth);
-                    if ancestors.contains(&identity) {
-                        continue;
-                    }
-                    ancestors.push(identity);
-                }
-                let mut children = fs::read_dir(&source)?.collect::<Result<Vec<_>, _>>()?;
-                if cfg!(windows)
-                    && follow_links
-                    && children
-                        .iter()
-                        .any(|child| !windows_name(&child.file_name()))
-                {
-                    return Err(Unsupported);
-                }
-                children.sort_by_cached_key(fs::DirEntry::file_name);
-                pending.extend(children.into_iter().rev().map(|child| {
-                    (
-                        child.path(),
-                        destination.join(child.file_name()),
-                        depth + 1,
-                        walk,
-                    )
-                }));
-                None
+            let Some((mut resolved, meta)) = resolve_link(self.root, source.clone(), &mut walk)?
+            else {
+                return Ok(());
             };
-            plan.push(Entry {
-                source,
-                destination,
-                file_mode,
-            });
+            return self.resolved(&mut resolved, destination, depth, walk, meta);
         }
+        self.resolved(source, destination, depth, walk, meta)
     }
 
-    for entry in plan {
-        let result = if let Some(mode) = entry.file_mode {
-            copy_package_file(&entry.source, &entry.destination, mode, true)
-        } else {
-            match create_directory(&entry.destination) {
-                Err(error)
-                    if error.kind() == io::ErrorKind::AlreadyExists
-                        && entry.destination.is_dir() =>
-                {
-                    Ok(())
+    fn resolved(
+        &mut self,
+        source: &mut PathBuf,
+        destination: &mut PathBuf,
+        depth: usize,
+        walk: LinkWalk,
+        meta: fs::Metadata,
+    ) -> Result<(), MarketplaceError> {
+        use MarketplaceError::Unsupported;
+        if meta.is_file() {
+            self.plan
+                .add(source, destination, Some(copy_mode(source, &meta)?));
+            return Ok(());
+        }
+        if !meta.is_dir() {
+            return Err(Unsupported);
+        }
+        #[cfg(any(unix, windows))]
+        if self.follow_links {
+            #[cfg(unix)]
+            let identity = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino())
+            };
+            #[cfg(windows)]
+            let identity = {
+                // Canonical Windows paths normalize directory case and short names.
+                let canonical = source.canonicalize().map_err(|_| Unsupported)?;
+                if !canonical.starts_with(self.root) {
+                    return Err(Unsupported);
                 }
-                result => result,
+                canonical
+            };
+            self.plan.ancestors.truncate(depth);
+            if self.plan.ancestors.contains(&identity) {
+                return Ok(());
             }
-        };
-        result.map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "copy marketplace source {} to {}: {error}",
-                    entry.source.display(),
-                    entry.destination.display()
-                ),
-            )
-        })?;
+            self.plan.ancestors.push(identity);
+        }
+        self.plan.add(source, destination, None);
+        let mut directory = Directory::open(source)?;
+        while let Some(name) = directory.next_name()? {
+            if cfg!(windows) && self.follow_links && !windows_name(name) {
+                return Err(Unsupported);
+            }
+            source.push(name);
+            destination.push(name);
+            self.entry(source, destination, depth + 1, walk)?;
+            source.pop();
+            destination.pop();
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+impl Plan {
+    fn add(&mut self, source: &Path, destination: &Path, file_mode: Option<u32>) {
+        if self.used == self.entries.len() {
+            self.entries.push(Entry::default());
+        }
+        let entry = &mut self.entries[self.used];
+        self.used += 1;
+        entry.source.clear();
+        entry.source.push(source);
+        entry.destination.clear();
+        entry.destination.push(destination);
+        entry.file_mode = file_mode;
+    }
+
+    fn apply(&self) -> Result<(), MarketplaceError> {
+        for entry in &self.entries[..self.used] {
+            let result = if let Some(mode) = entry.file_mode {
+                copy_package_file(&entry.source, &entry.destination, mode, true)
+            } else {
+                match create_directory(&entry.destination) {
+                    Err(error)
+                        if error.kind() == io::ErrorKind::AlreadyExists
+                            && entry.destination.is_dir() =>
+                    {
+                        Ok(())
+                    }
+                    result => result,
+                }
+            };
+            result.map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "copy marketplace source {} to {}: {error}",
+                        entry.source.display(),
+                        entry.destination.display()
+                    ),
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn directory_empty(path: &Path) -> io::Result<bool> {
+    Ok(Directory::open(path)?.next_name()?.is_none())
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+use crate::tree::unix::Directory;
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+struct Directory {
+    entries: fs::ReadDir,
+    name: OsString,
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+impl Directory {
+    fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            entries: fs::read_dir(path)?,
+            name: OsString::new(),
+        })
+    }
+
+    fn next_name(&mut self) -> io::Result<Option<&std::ffi::OsStr>> {
+        let Some(entry) = self.entries.next().transpose()? else {
+            return Ok(None);
+        };
+        self.name = entry.file_name();
+        Ok(Some(&self.name))
+    }
 }
 
 // Resolve each component before opening it. Checking only the final canonical
