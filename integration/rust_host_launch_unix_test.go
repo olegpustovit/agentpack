@@ -4,14 +4,12 @@ package integration
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -237,35 +235,4 @@ base = "all"
 	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "[dependencies]", definition, 1)), 0644); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func appendLaunchLibrary(t *testing.T, binary, name, library string) {
-	t.Helper()
-	root := filepath.Dir(binary)
-	pinPath := filepath.Join(root, "release-manifest.json")
-	pinData, err := os.ReadFile(pinPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pin struct {
-		ABI       int              "json:\"abi_major\""
-		Libraries []map[string]any "json:\"libraries\""
-	}
-	if err := json.Unmarshal(pinData, &pin); err != nil {
-		t.Fatal(err)
-	}
-	libraryDir := filepath.Join(root, "agentpack-libs", name, "0.1.0")
-	if err := os.MkdirAll(libraryDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	data := copyParityFile(t, library, filepath.Join(libraryDir, rustParityLibraryName(name)), 0700)
-	pin.Libraries = append(pin.Libraries, map[string]any{"name": name, "version": "0.1.0", "sha256": map[string]string{runtime.GOOS + "/" + runtime.GOARCH: fmt.Sprintf("%x", sha256.Sum256(data))}})
-	pinData, err = json.Marshal(pin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pinPath, pinData, 0600); err != nil {
-		t.Fatal(err)
-	}
-
 }

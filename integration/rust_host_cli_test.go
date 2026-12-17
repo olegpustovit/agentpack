@@ -17,6 +17,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/harness/codex"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -471,6 +474,116 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatalf("Go did not detect the change in the published generation: %+v", want)
 		}
 		compare(t, args, run(t, rust, args), want)
+	})
+	t.Run("full_frozen_staging", func(t *testing.T) {
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			t.Skip("requires Unix staging")
+		}
+		targets := map[string]string{
+			"agy": "AGY", "claude": "CLAUDE", "codex": "CODEX", "cursor": "CURSOR",
+			"grok": "GROK", "omp": "OMP", "opencode": "OPENCODE",
+		}
+		for _, suffix := range targets {
+			if os.Getenv("AGENTPACK_RUST_"+suffix) == "" {
+				t.Skip("set candidate libraries for all seven harnesses")
+			}
+		}
+		for target, suffix := range targets {
+			appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
+		}
+		pinFile := filepath.Join(root, "release-manifest.json")
+		t.Cleanup(func() {
+			if err := os.WriteFile(pinFile, pinData, 0600); err != nil {
+				t.Error(err)
+			}
+		})
+		fixture := filepath.Join(root, "full-staging")
+		if err := os.Mkdir(fixture, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{
+			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n",
+			"opencode-stub":  "#!/bin/sh\nexit 1\n",
+		} {
+			if err := os.WriteFile(filepath.Join(fixture, name), []byte(data), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("OPENCODE_PATH", filepath.Join(fixture, "opencode-stub"))
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: Fixture\ndescription: Tests explicit staging\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--workspace", fixture, "--mode", "review", "--no-progress"}
+		stageSnapshots := map[string]map[string]map[string]map[string]any{}
+		wantOutput := map[string]string{}
+		for _, candidate := range []struct{ name, executable string }{{"go", goHost}, {"rust", rust}} {
+			setParityAgentpackHome(t, root, candidate.name+"-stage-home")
+			staging := filepath.Join(root, candidate.name+"-staging-root")
+			if err := os.Mkdir(staging, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+			key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:explicit-sync")
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition := lockfile.EmptyForProject(fixture)
+			definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+			lock, err := definition.SaveBytes(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths.LockPath(fixture), lock, 0644); err != nil {
+				t.Fatal(err)
+			}
+			homes, err := codex.ProjectHomes(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(homes) })
+			for _, command := range [][]string{{"sync"}, {"sync", "--verify-only"}, {"env", "restore"}} {
+				invocation := append(slices.Clone(args), command...)
+				got := run(t, candidate.executable, invocation)
+				if got.code != 0 {
+					t.Fatalf("%s %v failed: %+v", candidate.name, command, got)
+				}
+				key := strings.Join(command, " ")
+				if candidate.name == "go" {
+					wantOutput[key] = got.stdout
+				} else if got.stdout != wantOutput[key] {
+					t.Errorf("%q: Rust stdout %q, Go stdout %q", command, got.stdout, wantOutput[key])
+				}
+				if data, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(data, lock) {
+					t.Fatalf("%s %v changed lock: %q, %v", candidate.name, command, data, err)
+				}
+			}
+			stage, err := paths.StagingRootForMode(fixture, "review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = paths.ReleaseStagingSelections(filepath.Dir(filepath.Dir(stage))) })
+			data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var inventory map[string]map[string]map[string]any
+			if err := json.Unmarshal(data, &inventory); err != nil {
+				t.Fatal(err)
+			}
+			if len(inventory) != len(targets) {
+				t.Fatalf("%s published %d targets, want %d", candidate.name, len(inventory), len(targets))
+			}
+			for _, files := range inventory {
+				for _, metadata := range files {
+					delete(metadata, "mtime")
+				}
+			}
+			stageSnapshots[candidate.name] = inventory
+		}
+		if !reflect.DeepEqual(stageSnapshots["rust"], stageSnapshots["go"]) {
+			t.Errorf("Rust staged inventory %v; Go staged inventory %v", stageSnapshots["rust"], stageSnapshots["go"])
+		}
 	})
 	t.Run("external_environments", func(t *testing.T) {
 		home := filepath.Join(root, "portable-home")

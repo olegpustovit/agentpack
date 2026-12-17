@@ -288,17 +288,23 @@ pub(super) fn publish_target(
     materialized: &str,
     launch: &str,
 ) -> Result<(), Error> {
+    let materialized_name = format!("materialized-{}-{target}.json", builder.component);
+    publish_generation(builder, root, &[(&materialized_name, materialized), (record, launch)], || Ok(()))
+}
+
+pub(super) fn publish_generation(
+    builder: &Builder,
+    root: &Path,
+    records: &[(&str, &str)],
+    finish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), Error> {
     let _guard = builder.publication_guard()?;
     sync_tree(root)?;
     sync_directory(&builder.modes)?;
-    replace(
-        &mut Disk,
-        &builder.state.join(format!("materialized-{}-{target}.json", builder.component)),
-        materialized.as_bytes(),
-        None,
-    )?;
-    // Put the complete generation in the record before advancing the public pointer.
-    replace(&mut Disk, &builder.state.join(record), launch.as_bytes(), None)?;
+    finish()?;
+    for (name, data) in records {
+        replace(&mut Disk, &builder.state.join(name), data.as_bytes(), None)?;
+    }
     let next = root.file_name().unwrap().to_str().unwrap();
     replace(&mut Disk, &builder.pointer(), format!("{next}\n").as_bytes(), None)
 }

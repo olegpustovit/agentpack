@@ -251,6 +251,18 @@ impl<'a> Client<'a> {
         Ok(value)
     }
 
+    pub(super) fn entry_count(&mut self) -> Result<usize, String> {
+        if self.index.is_none() && !self.home.join("cache/index.db").exists() {
+            return Ok(0);
+        }
+        let mut count = 0;
+        scan_bound_rows(self.index()?, DB_PREPARE, b"SELECT count(*) FROM cache_entries", &[], 1, 64, |row| {
+            count = usize::try_from(crate::state::take_integer(row)?).map_err(|_| "invalid cache entry count")?;
+            Ok(false)
+        })?;
+        Ok(count)
+    }
+
     fn record(&mut self, bucket: &str, key: &str, value: &Value) -> Result<(), String> {
         let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
         bound_rows(self.index()?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))

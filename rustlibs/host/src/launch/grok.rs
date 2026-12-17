@@ -73,15 +73,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             Ok(true)
         },
         |bundle, state| {
-            super::write_companions(
-                &mut library,
-                OP_STAGE_COMPANION,
-                bundle,
-                &[("plugin.json", b"manifest", 0o644)],
-            )?;
-            let staged = Home::reserve(home_path(bundle, state, &component))?;
-            setup(&mut library, &native, &staged.root, bundle)?;
-            Ok(staged)
+            stage(&mut library, bundle, &native, state, &component)
         },
         |mut staged| {
             staged.published = true;
@@ -133,6 +125,24 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
+pub(super) fn stage(
+    library: &mut Handle,
+    bundle: &Path,
+    native: &Path,
+    state: &Path,
+    component: &str,
+) -> Result<Home, String> {
+    super::write_companions(
+        library,
+        OP_STAGE_COMPANION,
+        bundle,
+        &[("plugin.json", b"manifest", 0o644)],
+    )?;
+    let staged = Home::reserve(home_path(bundle, state, component))?;
+    setup(library, native, &staged.root, bundle)?;
+    Ok(staged)
+}
+
 fn home_path(bundle: &Path, state: &Path, component: &str) -> PathBuf {
     let generation = bundle
         .parent()
@@ -144,9 +154,9 @@ fn home_path(bundle: &Path, state: &Path, component: &str) -> PathBuf {
     state.join("grok-homes").join(component).join(generation)
 }
 
-struct Home {
-    root: PathBuf,
-    published: bool,
+pub(super) struct Home {
+    pub(super) root: PathBuf,
+    pub(super) published: bool,
 }
 
 impl Home {

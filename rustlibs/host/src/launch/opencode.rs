@@ -27,68 +27,21 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut command = super::process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
     let version = major(command.get_program(), &workspace)?;
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
-    let global = env::var_os("XDG_CONFIG_HOME")
-        .filter(|root| !root.is_empty())
-        .map_or_else(|| home.join(".config"), PathBuf::from)
-        .join("opencode");
-    let custom = env::var_os("OPENCODE_CONFIG_DIR")
-        .filter(|root| !root.is_empty())
-        .map(|root| workspace.join(root));
-    let config_file = if version == 2
-        || version == 1
-            && custom.as_ref().is_some_and(|root| {
-                root != &global
-                    && !root
-                        .canonicalize()
-                        .ok()
-                        .zip(global.canonicalize().ok())
-                        .is_some_and(|(a, b)| a == b)
-            }) {
-        PACK_CONFIG
-    } else {
-        CLASSIC_CONFIG
-    };
-    let native = if version == 2 {
-        custom.as_ref().unwrap_or(&global)
-    } else {
-        &global
-    };
-    let mut inherited = vec![native.join(CLASSIC_CONFIG), native.join("opencode.jsonc")];
-    if version != 2 {
-        inherited.extend([
-            home.join(".opencode/opencode.json"),
-            home.join(".opencode/opencode.jsonc"),
-        ]);
-        if let Some(custom) = &custom {
-            inherited.extend([custom.join(CLASSIC_CONFIG), custom.join("opencode.jsonc")]);
-        }
-    }
-    if let Some(path) = env::var_os("OPENCODE_CONFIG").filter(|path| !path.is_empty()) {
-        inherited.push(workspace.join(path));
-    }
-    if version == 0 {
-        inherited.extend(
-            ["agents", "commands", "modes", "plugins", "skills"].map(|path| native.join(path)),
-        );
-    }
+    let profile = Profile::read(&workspace, version)?;
     let mut library = libraries::load_pinned("harness_opencode")?.allocate()?;
     let prepared = crate::pm::frozen::prepare_opencode(
         &definition,
         mode,
         launch.strict_external,
-        &inherited,
+        &profile.inherited,
         |root| {
             let requires_plugin = version == 1 && root.join("skills").is_dir();
-            root.join(config_file)
+            root.join(profile.config_file)
                 .symlink_metadata()
                 .is_ok_and(|info| info.is_file())
                 && root.join(PLUGIN).is_file() == requires_plugin
         },
-        |root| setup(&mut library, root, native, config_file, version),
+        |root| profile.setup(&mut library, root),
     )?;
     if launch.debug {
         eprintln!(
@@ -103,7 +56,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         &mut command,
         &mut library,
         &root,
-        config_file,
+        profile.config_file,
         version,
         launch.yolo,
     )?;
@@ -117,7 +70,72 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
+pub(super) struct Profile {
+    native: PathBuf,
+    config_file: &'static str,
+    version: u32,
+    inherited: Vec<PathBuf>,
+}
+
+impl Profile {
+    pub(super) fn read(workspace: &Path, version: u32) -> Result<Self, String> {
+        let home = env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .ok_or("cannot find the user home")?;
+        let global = env::var_os("XDG_CONFIG_HOME")
+            .filter(|root| !root.is_empty())
+            .map_or_else(|| home.join(".config"), PathBuf::from)
+            .join("opencode");
+        let custom = env::var_os("OPENCODE_CONFIG_DIR")
+            .filter(|root| !root.is_empty())
+            .map(|root| workspace.join(root));
+        let config_file = if version == 2
+            || version == 1
+                && custom.as_ref().is_some_and(|root| {
+                    root != &global
+                        && !root
+                            .canonicalize()
+                            .ok()
+                            .zip(global.canonicalize().ok())
+                            .is_some_and(|(a, b)| a == b)
+                }) {
+            PACK_CONFIG
+        } else {
+            CLASSIC_CONFIG
+        };
+        let native = if version == 2 {
+            custom.as_ref().unwrap_or(&global)
+        } else {
+            &global
+        };
+        let mut inherited = vec![native.join(CLASSIC_CONFIG), native.join("opencode.jsonc")];
+        if version != 2 {
+            inherited.extend([
+                home.join(".opencode/opencode.json"),
+                home.join(".opencode/opencode.jsonc"),
+            ]);
+            if let Some(custom) = &custom {
+                inherited.extend([custom.join(CLASSIC_CONFIG), custom.join("opencode.jsonc")]);
+            }
+        }
+        if let Some(path) = env::var_os("OPENCODE_CONFIG").filter(|path| !path.is_empty()) {
+            inherited.push(workspace.join(path));
+        }
+        if version == 0 {
+            inherited.extend(
+                ["agents", "commands", "modes", "plugins", "skills"].map(|path| native.join(path)),
+            );
+        }
+        Ok(Self { native: native.to_owned(), config_file, version, inherited })
+    }
+
+    pub(super) fn setup(&self, library: &mut Handle, root: &Path) -> Result<(), String> {
+        setup(library, root, &self.native, self.config_file, self.version)
+    }
+}
+
+pub(super) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
     let Ok(mut child) = Command::new(executable)
         .arg("--version")
         .current_dir(workspace)

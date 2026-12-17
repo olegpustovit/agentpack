@@ -26,7 +26,7 @@ const DURABLE_DIRECTORIES: [&str; 3] = ["sessions", "archived_sessions", "thread
 const HISTORY: &str = "history.jsonl";
 const CONFIG: &str = "config.toml";
 
-struct LaunchHome {
+pub(super) struct LaunchHome {
     home: Home,
     credentials: Credentials,
 }
@@ -147,19 +147,14 @@ fn setup(
             Ok(true)
         },
         |bundle, state, pm| {
-            let home = Home::reserve(project, state, mode)?;
-            let credentials = Credentials::new(native, ap_home, state);
-            prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
+            let staged = LaunchHome::stage(project, mode, state, native, ap_home, bundle, library, pm)?;
             Ok((
-                home.root.clone(),
-                (
-                    bundle.parent().unwrap().to_owned(),
-                    LaunchHome { home, credentials },
-                ),
+                staged.root().to_owned(),
+                (bundle.parent().unwrap().to_owned(), staged),
             ))
         },
         |(stage, mut launch_home)| {
-            launch_home.home.publish(&stage)?;
+            launch_home.publish(&stage)?;
             *selected.borrow_mut() = Some(launch_home);
             Ok(())
         },
@@ -170,6 +165,32 @@ fn setup(
             .into_inner()
             .ok_or("Codex launch has no staged home")?,
     ))
+}
+
+impl LaunchHome {
+    pub(super) fn stage(
+        project: &Path,
+        mode: &str,
+        state: &Path,
+        native: &Path,
+        ap_home: &Path,
+        bundle: &Path,
+        library: &mut Handle,
+        pm: &mut Handle,
+    ) -> Result<Self, String> {
+        let home = Home::reserve(project, state, mode)?;
+        let credentials = Credentials::new(native, ap_home, state);
+        prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
+        Ok(Self { home, credentials })
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.home.root
+    }
+
+    pub(super) fn publish(&mut self, stage: &Path) -> Result<(), String> {
+        self.home.publish(stage)
+    }
 }
 
 fn prepare_home(

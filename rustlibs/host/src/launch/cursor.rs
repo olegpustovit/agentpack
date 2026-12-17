@@ -103,7 +103,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn stage(
+pub(super) fn stage(
     library: &mut Handle,
     pm: &mut Handle,
     bundle: &Path,
