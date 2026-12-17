@@ -80,7 +80,8 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			if _, err := os.Stat(home); !os.IsNotExist(err) {
 				t.Fatalf("bare command without a terminal touched its home: %v", err)
 			}
-			if out, err := exec.CommandContext(t.Context(), impl.executable, "gateway", "status").Output(); err == nil || string(out) != "{\"running\":false}\n" {
+			status := exec.CommandContext(t.Context(), impl.executable, "gateway", "status")
+			if out, err := status.Output(); err == nil || status.ProcessState == nil || status.ProcessState.ExitCode() != 1 || string(out) != "{\"running\":false}\n" {
 				t.Fatalf("missing gateway status: %v %q", err, out)
 			}
 			version, err := run("--version")
@@ -239,19 +240,15 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			if out, err := run("gateway", "restart"); err != nil || string(out) != "Gateway restart scheduled\n" {
 				t.Fatalf("schedule gateway restart: %v %q", err, out)
 			}
-			deadline = time.Now().Add(4 * time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
 			for {
-				next, err := network.LoadNode(home)
-				if err == nil && next.Secret != previous.Secret {
-					break
-				}
-				if time.Now().After(deadline) {
+				if err := gateway.WaitForGateway(ctx, home); err != nil {
 					t.Fatalf("gateway restart did not replace listener: %v", err)
 				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			if err := gateway.WaitForGateway(t.Context(), home); err != nil {
-				t.Fatal(err)
+				if next, err := network.LoadNode(home); err == nil && next.Secret != previous.Secret {
+					break
+				}
 			}
 			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n" {
 				t.Fatalf("claimed status after gateway restart: %v %q", err, out)
