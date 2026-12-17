@@ -202,11 +202,9 @@ impl Chat<'_> {
                 return Ok(json!({"restarted":true}));
             }
             ("POST", ["conversation", "prompt"]) => {
-                fields(p, &["text", "image", "resource_link", "steer"])?;
                 return self.submit(req, p, false);
             }
             ("POST", ["conversation", "prompt", "images"]) => {
-                fields(p, &["text", "images", "steer"])?;
                 return self.submit(req, p, true);
             }
             ("DELETE" | "PATCH", ["conversation", "queue", key])

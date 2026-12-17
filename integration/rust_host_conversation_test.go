@@ -520,11 +520,24 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 		}
 		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
 		req.Header.Set("Origin", origin)
+		if path == "/conversation/prompt" || path == "/conversation/prompt/images" {
+			key := "wp06-prompt-operation"
+			if strings.HasSuffix(path, "/images") {
+				key += "-images"
+			}
+			req.Header.Set("Idempotency-Key", key)
+			req.Header.Set("X-Agentpack-From", `{"session":"session-spoof","task":"t_abcdefgh12345678"}`)
+		}
 		res, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
+		if strings.Contains(path, "view=html") && res.StatusCode == 200 {
+			if res.Header.Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(res.Header.Get("Content-Security-Policy"), "sandbox allow-scripts;") || res.Header.Get("Content-Disposition") != "inline" {
+				t.Fatal("wrong HTML policy")
+			}
+		}
 		if strings.Contains(path, "stream=1") && res.StatusCode == 200 {
 			if res.Header.Get("Content-Type") != "text/event-stream" {
 				t.Fatal("wrong SSE type")
@@ -567,6 +580,13 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
 		t.Error("image contents")
 	}
+	html := "<!doctype html>\n<html><!-- comment --><head title='>'><title>demo</title>"
+	htmlSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(html)))
+	compare("owner", "POST", "/conversation/blobs", html, 200)
+	if !strings.Contains(compare("owner", "GET", "/blobs/"+htmlSHA+"?view=html", "", 200), "<head title='>'><script>") {
+		t.Fatal("missing HTML bridge")
+	}
+	compare("owner", "GET", "/blobs/"+sha+"?view=html", "", 415)
 	compare("owner", "PATCH", "/conversation/queue/unknown", `{"text":"edit"}`, 404)
 	compare("owner", "POST", "/conversation/queue/unknown/steer", "", 404)
 	compare("owner", "POST", "/conversation/config", "{}", 400)
@@ -577,6 +597,30 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "POST", "/conversation/goal", "{}", 400)
 	compare("owner", "PATCH", "/conversation/goal", `{"action":"pause"}`, 404)
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
+	const starting = "session-cancel-missing"
+	gw.ID, rw.ID = starting, starting
+	for _, home := range []string{goHome, rustHome} {
+		if _, err := openCrewThreadStore(t, home).DB.Exec("UPDATE sessions SET conversation_state='starting',ended_at=0 WHERE id=?", starting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
+		t.Fatal("missing local blob reuse")
+	}
+	compare("owner", "POST", "/conversation/config", `{"key":"model","value":"one"}`, 200)
+	for range 2 {
+		compare("owner", "POST", "/conversation/prompt", `{"text":" first   prompt "}`, 200)
+	}
+	compare("owner", "POST", "/conversation/prompt/images", fmt.Sprintf(`{"text":"look","images":[{"sha":%q,"name":"photo.png"}]}`, sha), 200)
+	compare("owner", "DELETE", "/conversation/queue/wp06-prompt-operation", "", 200)
+	for _, home := range []string{goHome, rustHome} {
+		var title, model string
+		var seq, spoof int
+		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_type(body,'$.payload.from') IS NOT NULL) FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof)
+		if err != nil || title != "first prompt" || model != "one" || seq != 3 || spoof != 0 {
+			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", filepath.Base(home), seq, spoof, title == "first prompt", model == "one", err)
+		}
+	}
 }
 
 func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) {

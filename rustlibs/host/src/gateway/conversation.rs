@@ -5,7 +5,7 @@ use serde_json::value::RawValue;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use worker::conversation::{blobs, controls};
+use worker::conversation::{blobs, controls, prompt as prompts};
 use worker_conversation::WorkerRecord;
 
 const UNAVAILABLE: Failure = (404, "conversation unavailable");
@@ -409,20 +409,208 @@ fn session_dir(home: &Path, id: &str) -> Result<PathBuf, Failure> {
     }
     Ok(path)
 }
-pub(super) fn blob(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
+pub(super) fn held(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let id = session_id(call)?;
     let viewer = account(g.db, call)?;
-    let info = readable_session(g.db, &viewer, &id)?;
+    readable_session(g.db, &viewer, &id)?;
+    let sha = blobs::sha(&call.param("sha")?).ok_or(NO_BLOB)?;
+    let held = blobs::load(&g.archive.home.join("network/sessions").join(id), &sha).is_ok();
+    Ok(json_response(format!("{{\"held\":{held}}}\n")))
+}
+
+const UNAVAILABLE_BLOB: Failure = (503, "blob unavailable");
+fn fetch_blob(
+    db: &mut Handle,
+    home: &Path,
+    id: &str,
+    sha: &str,
+    viewer: &lifecycle::LocalAccount,
+    peer: bool,
+) -> Result<Vec<u8>, Failure> {
+    let info = readable_session(db, viewer, id)?;
     if info.transport != "acp" {
         return Err(NO_BLOB);
     }
-    let sha = blobs::sha(&call.param("sha")?).ok_or(NO_BLOB)?;
-    let data = blobs::load(&g.archive.home.join("network/sessions").join(id), &sha);
-    if call.route.pattern.ends_with("/held") {
-        return Ok(json_response(format!("{{\"held\":{}}}\n", data.is_ok())));
+    let sessions = home.join("network/sessions");
+    match blobs::load(&sessions.join(id), sha) {
+        Ok(data) => {
+            if !peer {
+                blobs::advertise(db, id, sha, data.len())?;
+            }
+            return Ok(data);
+        }
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            ()
+        }
+        Err(e) if e.to_string() == "blob integrity mismatch" => {
+            return Err((409, "blob unavailable"))
+        }
+        Err(_) => return Err(UNAVAILABLE_BLOB),
     }
-    data.map(blobs::response).map_err(|_| NO_BLOB)
+    let missing = (404, "blob unavailable");
+    if peer {
+        return Err(missing);
+    }
+    let mut holders = Vec::new();
+    let local = mesh::node_id(db)?;
+    bound_rows(db,DB_PREPARE,b"SELECT node_id,session_id FROM blob_locations WHERE sha=? ORDER BY node_id=? DESC,session_id=? DESC,node_id",&[&text_param(sha),&text_param(&local),&text_param(id)],2,|row|{
+        holders.push((db_string(row)?,db_string(row)?));Ok(())
+    }).map_err(|_|UNAVAILABLE_BLOB)?;
+    if !info.node_id.is_empty()
+        && info.node_id != local
+        && !holders
+            .iter()
+            .any(|(node, session)| node == &info.node_id && session == id)
+    {
+        holders.push((info.node_id, id.into()))
+    }
+    let mut last = missing;
+    let mut resolve = None;
+    for (node, source) in holders {
+        if !worker::valid_id(&source)
+            || source != id && readable_session(db, viewer, &source).is_err()
+        {
+            continue;
+        }
+        let data = if node == local {
+            let Ok(data) = blobs::load(&sessions.join(&source), sha) else {
+                continue;
+            };
+            data
+        } else {
+            if !mesh::enrolled(db, &node)? {
+                continue;
+            }
+            let Some(addr) = resolve.get_or_insert_with(|| mesh::resolve(db))(&node) else {
+                last = UNAVAILABLE_BLOB;
+                continue;
+            };
+            let client = lifecycle::local_client(Duration::from_secs(10));
+            let mut request =
+                client.get(format!("http://{addr}/api/sessions/{source}/blobs/{sha}"));
+            if !viewer.incarnation.is_empty() {
+                request = request
+                    .header("X-Agentpack-User", &viewer.email)
+                    .header("X-Agentpack-Incarnation", &viewer.incarnation);
+            }
+            let Ok(mut response) = request.call() else {
+                last = UNAVAILABLE_BLOB;
+                continue;
+            };
+            if response.status().as_u16() != 200 {
+                continue;
+            }
+            let Ok(data) = response
+                .body_mut()
+                .with_config()
+                .limit(blobs::LIMIT as u64)
+                .read_to_vec()
+            else {
+                last = UNAVAILABLE_BLOB;
+                continue;
+            };
+            if blobs::digest(&data) != sha {
+                last = (409, "blob unavailable");
+                continue;
+            }
+            data
+        };
+        let dir = session_dir(home, id)?;
+        blobs::save(db, &dir, &data)?;
+        return Ok(data);
+    }
+    Err(last)
 }
+
+// Insert before any agent script. Quoted '>' characters do not end a start tag.
+fn html_offset(html: &str) -> usize {
+    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?is)^(?:[ \t\r\n\x0c]+|<!--.*?-->|<(!doctype|html|head)(?:[ \t\r\n\x0c/](?:[^>"']|"[^"]*"|'[^']*')*)?>)"#).unwrap()
+    });
+    let mut offset = if html.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut fallback = offset;
+    while let Some(c) = PREFIX.captures(&html[offset..]) {
+        offset += c[0].len();
+        if let Some(tag) = c.get(1) {
+            if tag.as_str().eq_ignore_ascii_case("head") {
+                return offset;
+            }
+            fallback = offset;
+        }
+    }
+    if offset == html.len() {
+        fallback
+    } else {
+        offset
+    }
+}
+fn rich_html(data: Vec<u8>) -> Result<Reply, Failure> {
+    let bad = (415, "invalid HTML blob");
+    if !(1..=512 << 10).contains(&data.len()) {
+        return Err(bad);
+    }
+    let mut html = String::from_utf8(data).map_err(|_| bad)?;
+    html.insert_str(
+        html_offset(&html),
+        concat!(
+            "<script>",
+            include_str!("../../../../internal/gateway/rich_html.js"),
+            "</script>"
+        ),
+    );
+    let reply = add(
+        Response::from_data(html.into_bytes()),
+        "Content-Type",
+        "text/html; charset=utf-8",
+    );
+    let reply = add(reply, "Content-Disposition", "inline");
+    Ok(add(reply,"Content-Security-Policy","sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"))
+}
+
+pub(super) fn blob(g: &mut Gateway, req: Request, call: &Call) {
+    use std::sync::{atomic::AtomicUsize, LazyLock};
+    static READS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
+    let prepare = (|| {
+        let id = session_id(call)?;
+        let viewer = account(g.db, call)?;
+        readable_session(g.db, &viewer, &id)?;
+        let sha = blobs::sha(&call.param("sha")?).ok_or(NO_BLOB)?;
+        let slot = worker_conversation::DispatchSlot::take(&READS, 16).ok_or(UNAVAILABLE_BLOB)?;
+        Ok((id, sha, viewer, slot))
+    })();
+    let (id, sha, viewer, slot) = match prepare {
+        Ok(v) => v,
+        Err(e) => return call.finish(req, Err(e)),
+    };
+    let html = call.caller == Caller::Browser && call.arg("view") == Some("html");
+    let peer = call.peer.is_some();
+    let home = g.archive.home.to_owned();
+    std::thread::spawn(move || {
+        let _slot = slot;
+        let result = (|| {
+            let mut db = libraries::load_pinned("db")
+                .and_then(|lib| crate::state::bootstrap::open(&home, &lib))
+                .map_err(|_| UNAVAILABLE_BLOB)?;
+            let bytes = fetch_blob(&mut db, &home, &id, &sha, &viewer, peer)?;
+            if html {
+                rich_html(bytes)
+            } else {
+                Ok(blobs::response(bytes))
+            }
+        })();
+        match result {
+            Ok(reply) => {
+                let response = http::conditional(&req, reply);
+                let _ = req.respond(private_headers(response, true));
+            }
+            Err((s, msg)) => http::respond(req, error(s, msg)),
+        }
+    });
+}
+
 pub(super) fn upload(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let id = session_id(call)?;
     writable(g, call, &id)?;
@@ -446,6 +634,114 @@ fn body(req: &mut Request) -> Result<Vec<u8>, Failure> {
     }
     Ok(data)
 }
+fn handoff(g: &mut Gateway, id: &str) -> Result<Option<std::fs::File>, Failure> {
+    let dir = session_dir(g.archive.home, id)?;
+    let record = dir.join("worker.json");
+    if lifecycle::regular(&record).map_err(|_| HISTORY_ERROR)? {
+        return Ok(None);
+    }
+    let file = lifecycle::open_lock(&dir.join("prompt.lock"), true).map_err(|_| HISTORY_ERROR)?;
+    file.lock().map_err(|_| HISTORY_ERROR)?;
+    Ok((!lifecycle::regular(&record).map_err(|_| HISTORY_ERROR)?).then_some(file))
+}
+
+fn append_starting(
+    db: &mut Handle,
+    id: &str,
+    key: &str,
+    payload: Value,
+    remove: bool,
+) -> Result<Reply, Failure> {
+    use serde_json::json;
+    let session = text_param(id);
+    let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
+    transaction(db, true, |db| {
+        let seen=integer_query(db,b"SELECT kind='queued_prompt' FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') ORDER BY seq DESC LIMIT 1",&[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
+        if !remove && seen.is_some() {
+            return Ok(queued);
+        }
+        if remove && seen != Some(1) {
+            return Err((404, "prompt is not queued"));
+        }
+        let now = now_ms()?;
+        let seq=integer_query(db,b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq",&[&integer(now*1_000_000),&text_param(&prompts::title(&payload)),&session]).map_err(|_|HISTORY_ERROR)?.ok_or((409,"session unavailable"))?;
+        let kind = if remove {
+            "dequeued_prompt"
+        } else {
+            "queued_prompt"
+        };
+        let event = json!({"seq":seq,"ts":now,"kind":kind,"payload":payload});
+        exec(
+            db,
+            &[
+                b"INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)",
+                &session,
+                &integer(seq),
+                &text_param(&event.to_string()),
+            ],
+        )?;
+        Ok(if remove {
+            json_response(format!("{}\n", json!({"accepted":true})))
+        } else {
+            queued
+        })
+    })
+}
+
+pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
+    let images = call.route.pattern.ends_with("/images");
+    let remove = req.method() == &Method::Delete;
+    let result = (|| -> Result<Option<Reply>, Failure> {
+        let id = session_id(call)?;
+        let starting = integer_query(
+            g.db,
+            b"SELECT conversation_state='starting' OR ended_at<>0 FROM sessions WHERE id=?",
+            &[&text_param(&id)],
+        )
+        .map_err(|_| HISTORY_ERROR)?;
+        if starting != Some(1) || !writable(g, call, &id)? {
+            return Ok(None);
+        }
+        let Some(_lock) = handoff(g, &id)? else {
+            return Ok(None);
+        };
+        if remove {
+            let key = call.param("queueId")?;
+            return append_starting(
+                g.db,
+                &id,
+                &key,
+                serde_json::json!({"queueId":key,"reason":"removed"}),
+                true,
+            )
+            .map(Some);
+        }
+        let input: Value =
+            serde_json::from_slice(&body(&mut req)?).map_err(|_| (400, "invalid request"))?;
+        writable(g, call, &id)?;
+        let raw = unique_header(&req, "Idempotency-Key")
+            .map_err(|_| (400, "invalid Idempotency-Key"))?
+            .unwrap_or_default();
+        let mut item = prompts::parse(&input, images, raw)?;
+        let key = if raw.is_empty() {
+            let mut id = [0; 16];
+            getrandom::fill(&mut id).map_err(|_| HISTORY_ERROR)?;
+            id.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        } else {
+            raw.to_owned()
+        };
+        item["queueId"] = Value::String(key.clone());
+        append_starting(g.db, &id, &key, item, false).map(Some)
+    })();
+    match result {
+        Err(e) => call.finish(req, Err(e)),
+        Ok(Some(reply)) => call.finish(req, Ok(reply)),
+        Ok(None) if remove => worker_conversation::control(g, req, call),
+        Ok(None) if images => worker_conversation::images(g, req, call),
+        Ok(None) => worker_conversation::prompt(g, req, call),
+    }
+}
+
 pub(super) fn config(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let id = session_id(call)?;
     let data = body(req)?;
@@ -856,7 +1152,6 @@ impl Message {
     }
     fn queue(&self, g: &mut Gateway, id: &str, images: Vec<Vec<u8>>) -> Result<Reply, Failure> {
         use serde_json::json;
-        let record = WorkerRecord::load(g.archive.home, id)?;
         let mut from = json!({"task":self.task,"kind":self.kind,"session":self.from_session});
         for (key, value) in [
             ("node", &self.from_node),
@@ -880,6 +1175,12 @@ impl Message {
             data["images"] = json!(refs);
             path = "prompt/images";
         }
+        if let Some(_lock) = handoff(g, id)? {
+            let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
+            item["from"] = from;
+            return append_starting(g.db, id, &self.operation, item, false);
+        }
+        let record = WorkerRecord::load(g.archive.home, id)?;
         let mut response = lifecycle::local_client(Duration::from_secs(30))
             .post(format!("http://{}/conversation/{path}", record.address))
             .header("Authorization", format!("Bearer {}", record.secret))

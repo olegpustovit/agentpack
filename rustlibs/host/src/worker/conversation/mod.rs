@@ -12,7 +12,7 @@ mod daemon;
 mod goal;
 mod history;
 mod options;
-mod prompt;
+pub(in crate::gateway) mod prompt;
 mod questions;
 mod rollout;
 use agent::Agent;
@@ -112,6 +112,9 @@ pub(super) fn run(
         if !resume {
             owner.register(db)?;
         }
+        let handoff =
+            crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
+        handoff.lock()?;
         let mut log = Log::open(db, &endpoint.id)?;
         let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
         let mut replay = Vec::new();
@@ -184,6 +187,7 @@ pub(super) fn run(
             chat.continue_interrupted()?;
         }
         endpoint.publish()?;
+        drop(handoff);
         ready(&endpoint.id, announced)?;
         chat.drain()?;
         chat.serve()?;

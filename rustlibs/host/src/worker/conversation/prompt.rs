@@ -57,7 +57,19 @@ fn attachment(input: &Value, key: &str) -> Api<Value> {
     }
     Ok(image)
 }
-fn parse(req: &Request, p: &Value, images: bool) -> Api<Value> {
+pub(in crate::gateway) fn parse(p: &Value, images: bool, key: &str) -> Api<Value> {
+    if images {
+        controls::fields(p, &["text", "images", "steer"])?;
+    } else {
+        controls::fields(p, &["text", "image", "resource_link", "steer"])?;
+    }
+    if p.get("text")
+        .is_some_and(|s| !s.is_string() && !s.is_null())
+        || p.get("steer")
+            .is_some_and(|v| !v.is_boolean() && !v.is_null())
+    {
+        return Err(BAD);
+    }
     let mut item = json!({});
     let text = field(p, "text").trim();
     if !text.is_empty() {
@@ -91,29 +103,48 @@ fn parse(req: &Request, p: &Value, images: bool) -> Api<Value> {
     if item == json!({}) {
         return Err(EMPTY);
     }
-    let key = header(req, "Idempotency-Key");
     if !key.is_empty() {
         if !valid_operation(key) {
             return Err((400, "invalid Idempotency-Key"));
         }
         item["queueId"] = json!(key);
     }
-    if let Ok(from) = serde_json::from_str::<Value>(header(req, "X-Agentpack-From")) {
-        if !field(&from, "task").is_empty() && !field(&from, "session").is_empty() {
-            item["from"] = from;
-        }
-    }
-    if let Ok(mentions) = serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions")) {
-        item["mentions"] = json!(mentions);
-    }
     if p["steer"] == true && !key.starts_with("crew-") {
         item["steer"] = json!(true);
     }
     Ok(item)
 }
+pub(in crate::gateway) fn title(item: &Value) -> String {
+    let mut text = field(&item["text"], "text");
+    if text.starts_with("[agentpack ") {
+        if let Some((_, body)) = text.split_once("\n---\n") {
+            text = body;
+        }
+    }
+    if let Some(goal) = text.trim().strip_prefix("/goal ") {
+        text = goal.split_once(". Done when:").map_or(goal, |(s, _)| s);
+    }
+    let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 80 {
+        title.chars().take(79).chain(['…']).collect()
+    } else {
+        title
+    }
+}
 impl Chat<'_> {
     pub(super) fn submit(&mut self, req: &Request, p: &Value, images: bool) -> Api<Value> {
-        let mut item = parse(req, p, images)?;
+        let mut item = parse(p, images, header(req, "Idempotency-Key"))?;
+        if let Ok(from) = serde_json::from_str::<Value>(header(req, "X-Agentpack-From")) {
+            if !field(&from, "task").is_empty() && !field(&from, "session").is_empty() {
+                item["from"] = from;
+            }
+        }
+        if let Ok(mentions) =
+            serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions"))
+        {
+            item["mentions"] = json!(mentions);
+        }
+
         let mut key = field(&item, "queueId").to_owned();
         if !key.is_empty() && self.log.seen(&key).map_err(|_| FAILED)? {
             return Ok(
