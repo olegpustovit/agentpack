@@ -82,7 +82,7 @@ fn ensure_gateway() -> Result<String, String> {
 
 pub(super) fn check_bootstrap(home: &Path) -> Result<(), String> {
     if !lifecycle::regular(&home.join("state.db")).map_err(|error| error.to_string())? {
-        super::super::bootstrap::require_bootstrap(&libraries::load_pinned("db")?)?;
+        crate::state::bootstrap::require_bootstrap(&libraries::load_pinned("db")?)?;
     }
     Ok(())
 }

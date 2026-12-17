@@ -1,0 +1,414 @@
+use super::*;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, CONTROLS};
+use routes::{Handler, PeerAccess, Policy, Route, Router};
+use std::borrow::Cow;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+// Capture the request's trace context in the callback. A worker can finish it
+// after the receiver has begun handling another request.
+pub(super) type Finish = Box<dyn FnOnce(u16, Duration) + Send>;
+
+pub(super) trait Diagnostics {
+    fn start(&self, request: &tiny_http::Request, method: &str, pattern: &'static str) -> Finish;
+}
+
+pub(super) struct Trace {
+    started: Instant,
+    status: u16,
+    finish: Option<Finish>,
+}
+
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if let Some(finish) = self.finish.take() {
+            finish(self.status, self.started.elapsed());
+        }
+    }
+}
+
+pub(super) struct Request {
+    raw: tiny_http::Request,
+    trace: Trace,
+}
+
+impl Request {
+    pub(super) fn start(
+        raw: tiny_http::Request,
+        pattern: &'static str,
+        diagnostics: Option<&dyn Diagnostics>,
+    ) -> Self {
+        let trace = Trace {
+            started: Instant::now(),
+            // tiny_http sends 500 when a handler drops an unanswered request.
+            status: 500,
+            finish: diagnostics.map(|d| d.start(&raw, raw.method().as_str(), pattern)),
+        };
+        Self { raw, trace }
+    }
+
+    pub(super) fn respond<R: Read>(mut self, reply: Response<R>) -> std::io::Result<()> {
+        self.trace.status = reply.status_code().0;
+        self.raw.respond(reply)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn into_stream(mut self, status: u16) -> (Trace, Box<dyn Write + Send>) {
+        self.trace.status = status;
+        (self.trace, self.raw.into_writer())
+    }
+}
+
+impl std::ops::Deref for Request {
+    type Target = tiny_http::Request;
+    fn deref(&self) -> &Self::Target {
+        &self.raw
+    }
+}
+
+impl std::ops::DerefMut for Request {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.raw
+    }
+}
+
+// Only the private entry point of a verified mesh or MCP dispatcher may supply
+// those callers. A loopback HTTP header can never assert either identity.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Caller {
+    Browser,
+    Cli,
+    Peer { forwarded: bool, account: bool },
+    Mcp,
+    ChatBearer,
+}
+
+impl Caller {
+    fn loopback(request: &Request, lifecycle: Option<&lifecycle::Lifecycle>) -> Self {
+        if unique_header(request, "Authorization")
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.starts_with("Bearer session-"))
+        {
+            return Self::ChatBearer;
+        }
+        if unique_header(request, "Origin").is_ok_and(|origin| origin.is_none_or(str::is_empty))
+            && lifecycle.is_some_and(|gateway| gateway.trusted_bearer(request))
+        {
+            return Self::Cli;
+        }
+        Self::Browser
+    }
+
+    fn access(self, row: &Route, method: &Method, node: bool) -> Result<(), Failure> {
+        if let Self::Peer { account, .. } = self {
+            if *method == Method::Head
+                || row.peer == PeerAccess::None
+                || (row.peer == PeerAccess::Write && !account)
+            {
+                return Err((403, "peer access denied"));
+            }
+        }
+        if row.mesh_only && (node || !matches!(self, Self::Peer { .. })) {
+            return Err((403, "mesh access only"));
+        }
+        match row.policy {
+            Policy::Cli if self != Self::Cli => Err((403, "local access only")),
+            Policy::Machine
+                if self != Self::Cli
+                    && (node
+                        || !matches!(
+                            self,
+                            Self::Peer {
+                                forwarded: false,
+                                ..
+                            }
+                        )) =>
+            {
+                Err((403, "machine access only"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(super) struct Call<'a> {
+    pub route: &'static Route,
+    pub params: matchit::Params<'a, 'a>,
+    pub query: Vec<(String, String)>,
+    pub caller: Caller,
+    pub hash: Option<[u8; 33]>,
+}
+
+impl Call<'_> {
+    pub(super) fn arg(&self, name: &str) -> Option<&str> {
+        self.query
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub(super) fn param(&self, name: &str) -> Result<String, Failure> {
+        let raw = self.params.get(name).ok_or((404, "not found"))?;
+        percent_encoding::percent_decode_str(raw)
+            .decode_utf8()
+            .map(|s| s.into_owned())
+            .map_err(|_| (400, "bad request"))
+    }
+
+    pub(super) fn finish(&self, request: Request, result: Result<Reply, Failure>) {
+        let mut reply = result.unwrap_or_else(|(status, msg)| error(status, msg));
+        if self.route.etag()
+            && matches!(request.method(), Method::Get | Method::Head)
+            && self.arg("stream") != Some("1")
+            && !header(&request, "Accept").contains("text/event-stream")
+            && reply.data_length().is_some_and(|n| n <= 8 << 20)
+        {
+            reply = conditional(&request, reply);
+        }
+        respond(request, reply);
+    }
+}
+
+fn header<'a>(request: &'a Request, name: &'static str) -> &'a str {
+    request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv(name))
+        .map_or("", |h| h.value.as_str())
+}
+
+fn conditional(request: &Request, reply: Reply) -> Reply {
+    let status = reply.status_code();
+    let mut headers = reply.headers().to_vec();
+    let mut body = reply.into_reader().into_inner();
+    if status.0 == 200 {
+        let tag = match headers.iter().find(|h| h.field.equiv("ETag")) {
+            Some(h) => h.value.as_str(),
+            None => {
+                let hash = Sha256::digest(&body);
+                let tag = format!(
+                    "\"{:016x}\"",
+                    u64::from_be_bytes(hash[..8].try_into().unwrap())
+                );
+                headers.push(Header::from_bytes("ETag", tag).unwrap());
+                headers.last().unwrap().value.as_str()
+            }
+        };
+        let matched = header(request, "If-None-Match")
+            .split(',')
+            .map(str::trim)
+            .any(|s| s.strip_prefix("W/").unwrap_or(s) == tag);
+        headers.retain(|h| !h.field.equiv("Cache-Control"));
+        headers.push(Header::from_bytes("Cache-Control", "no-cache, private").unwrap());
+        if matched {
+            headers
+                .retain(|h| !h.field.equiv("Content-Type") && !h.field.equiv("Content-Encoding"));
+            return Response::new(
+                StatusCode(304),
+                headers,
+                Cursor::new(Vec::new()),
+                Some(0),
+                None,
+            );
+        }
+    }
+    headers.push(Header::from_bytes("Vary", "Accept-Encoding").unwrap());
+    if body.len() >= 1024
+        && header(request, "Accept-Encoding").contains("gzip")
+        && !headers.iter().any(|h| h.field.equiv("Content-Encoding"))
+    {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        match gzip.write_all(&body).and_then(|_| gzip.finish()) {
+            Ok(encoded) => {
+                body = encoded;
+                headers.push(Header::from_bytes("Content-Encoding", "gzip").unwrap());
+            }
+            Err(_) => return error(UNAVAILABLE.0, UNAVAILABLE.1),
+        }
+    }
+    let len = body.len();
+    Response::new(status, headers, Cursor::new(body), Some(len), None)
+}
+
+// Decode literal segments too, preserving escaped slashes as part of one parameter.
+fn route_path(target: &str) -> Result<Cow<'_, str>, Failure> {
+    let path = target.split('?').next().unwrap_or_default();
+    if !path.contains('%') {
+        return Ok(Cow::Borrowed(path));
+    }
+    let mut result = String::new();
+    for (index, part) in path.split('/').enumerate() {
+        if index != 0 {
+            result.push('/');
+        }
+        let part = percent_decode_str(part)
+            .decode_utf8()
+            .map_err(|_| (400, "bad request"))?;
+        const ESCAPE: &percent_encoding::AsciiSet = &CONTROLS.add(b'/').add(b'%');
+        result.extend(utf8_percent_encode(&part, ESCAPE));
+    }
+    Ok(Cow::Owned(result))
+}
+
+fn mcp(path: &str) -> bool {
+    path == "/mcp" || path.starts_with("/oauth/") || path.starts_with("/.well-known/oauth-")
+}
+
+pub(super) fn respond(request: Request, reply: Reply) {
+    let api = route_path(request.url()).is_ok_and(|path| path.starts_with("/api/") || mcp(&path));
+    if let Err(err) = request.respond(secure_headers(reply, api)) {
+        eprintln!("ap-host: send gateway response: {err}");
+    }
+}
+
+impl Gateway<'_> {
+    pub(super) fn dispatch(&mut self, router: &Router, raw: tiny_http::Request) {
+        let path = route_path(raw.url()).map(Cow::into_owned);
+        let matched = path
+            .as_deref()
+            .ok()
+            .and_then(|path| router.lookup(raw.method().as_str(), path));
+        let pattern = matched.as_ref().map_or("", |(row, _)| row.pattern);
+        let mut request = Request::start(raw, pattern, self.diagnostics.as_deref());
+        let caller = Caller::loopback(&request, self.lifecycle);
+        if caller == Caller::ChatBearer {
+            // Chat credentials never enter the cookie or CLI path, even on non-MCP URLs.
+            let reply =
+                json_response("{\"error\":\"invalid_token\"}\n".into()).with_status_code(401);
+            let _ = request.respond(private_headers(reply, true));
+            return;
+        }
+        let (Ok(path), Some((route, params))) = (&path, matched) else {
+            return respond(request, error(400, "bad request"));
+        };
+        let call = match self.authorize(route, params, &request, path, caller) {
+            Ok(call) => call,
+            Err((status, msg)) => return respond(request, error(status, msg)),
+        };
+        match call.route.handler {
+            Handler::Serve(handler) => {
+                let result = handler(self, &mut request, &call);
+                call.finish(request, result);
+            }
+            Handler::Stream(handler) => handler(self, request, &call),
+        }
+    }
+
+    fn authorize<'a>(
+        &mut self,
+        route: &'static Route,
+        params: matchit::Params<'a, 'a>,
+        request: &Request,
+        path: &'a str,
+        caller: Caller,
+    ) -> Result<Call<'a>, Failure> {
+        if !unique_header(request, "Host").is_ok_and(|h| h == Some(self.host))
+            || lifecycle::forwarded(request)
+        {
+            return Err((403, "unrecognized gateway host"));
+        }
+        let read = matches!(request.method(), Method::Get | Method::Head);
+        let api = path.starts_with("/api/");
+        if caller == Caller::Browser {
+            let open = read && (path == "/api/status" || !api && !mcp(path))
+                || *request.method() == Method::Post && path == "/api/claim";
+            if !open && !browser_auth::claimed(self.db)? {
+                return Err((403, "unclaimed"));
+            }
+            match unique_header(request, "Origin") {
+                Ok(None | Some("")) if !read => return Err((403, "origin required")),
+                Ok(None | Some("")) => (),
+                Ok(Some(origin)) if origin == self.origin => (),
+                _ => return Err((403, "cross-origin access refused")),
+            }
+        }
+        let query = request.url().split_once('?').map_or("", |(_, query)| query);
+        let query = query
+            .split('&')
+            .filter(|pair| {
+                !pair.contains(';')
+                    && pair.split('%').skip(1).all(|escape| {
+                        escape
+                            .as_bytes()
+                            .get(..2)
+                            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                    })
+            })
+            .flat_map(|pair| url::form_urlencoded::parse(pair.as_bytes()).into_owned())
+            .collect();
+        let mut call = Call {
+            route,
+            params,
+            query,
+            caller,
+            hash: None,
+        };
+        let owner = if caller == Caller::Browser {
+            if route.policy != Policy::Public {
+                let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
+                call.hash = Some(hash);
+                browser_auth::browser_session(self.db, &hash)?
+                    .ok_or(LOGIN)?
+                    .owner
+            } else {
+                false
+            }
+        } else if caller == Caller::Cli {
+            lifecycle::local_account(self.db)?.is_none_or(|account| account.owner)
+        } else {
+            // Peer and MCP transports must supply their own verified actor.
+            return Err(LOGIN);
+        };
+        let node = call.arg("node");
+        caller.access(route, request.method(), node.is_some())?;
+        if node.is_some_and(|v| !v.is_empty())
+            && api
+            && !route.session
+            && !path.starts_with("/api/crew/")
+            && !matches!(
+                route.pattern,
+                "GET /api/sessions" | "GET /api/sessions/{id}"
+            )
+        {
+            return Err((403, "peer routing is unavailable"));
+        }
+        if route.policy == Policy::Owner && !owner {
+            return Err(OWNER);
+        }
+        Ok(call)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_follows_the_response() {
+        struct Log(std::sync::mpsc::Sender<u16>);
+        impl Diagnostics for Log {
+            fn start(&self, _: &tiny_http::Request, method: &str, pattern: &'static str) -> Finish {
+                assert_eq!((method, pattern), ("GET", "GET /api/sessions/{id}"));
+                let sender = self.0.clone();
+                Box::new(move |status, _| sender.send(status).unwrap())
+            }
+        }
+        let (sender, received) = std::sync::mpsc::channel();
+        let log = Log(sender);
+        let start = || {
+            Request::start(
+                tiny_http::TestRequest::new().into(),
+                "GET /api/sessions/{id}",
+                Some(&log),
+            )
+        };
+        let request = start();
+        std::thread::spawn(move || request.respond(Response::empty(304)))
+            .join()
+            .unwrap()
+            .unwrap();
+        drop(start());
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), [304, 500]);
+    }
+}

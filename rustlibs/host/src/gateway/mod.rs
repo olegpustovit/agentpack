@@ -1,0 +1,502 @@
+mod browser_auth;
+mod http;
+mod routes;
+use http::{Call, Caller, Request};
+#[cfg(target_os = "linux")]
+mod claude_launch;
+mod conversation;
+mod crew_threads;
+// The dispatcher must supply a live attempt before the Crew MCP route can use this guard.
+#[cfg(all(test, target_os = "linux"))]
+mod crew_tool_auth;
+pub(crate) mod entrypoint;
+pub(crate) mod lifecycle;
+mod saved_sessions;
+#[cfg(target_os = "linux")]
+pub(crate) mod service;
+#[cfg(target_os = "macos")]
+#[path = "launchd.rs"]
+pub(crate) mod service;
+#[cfg(windows)]
+#[path = "scheduler.rs"]
+pub(crate) mod service;
+mod service_process;
+mod worker_conversation;
+
+use crate::state::{
+    accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
+    text_param, DB_EXEC, DB_PREPARE,
+};
+use crate::{
+    libraries::{self, Handle},
+    ui,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+use tiny_http::{Header, Method, Response, Server, StatusCode};
+
+const SESSION_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const SESSION_SLIDE_MS: i64 = 60 * 60 * 1000;
+const BODY_LIMIT: u64 = 1 << 20;
+const FIELDS: [(&str, bool); 6] = [
+    ("agentpack_tools", true),
+    ("replace_subagents", true),
+    ("bypass_permissions", false),
+    ("auto_approve_helpers", false),
+    ("code_mode", true),
+    ("remote_commands", true),
+];
+
+type Reply = Response<Cursor<Vec<u8>>>;
+type Failure = (u16, &'static str);
+const UNAVAILABLE: Failure = (500, "gateway operation failed");
+const LOGIN: Failure = (401, "login required");
+const OWNER: Failure = (403, "only the owner can change this");
+
+pub(crate) fn serve(address: Option<&str>) -> Result<(), String> {
+    serve_loopback(address.unwrap_or("127.0.0.1:0"), Listener::Preview)
+}
+
+pub(crate) fn serve_gateway(address: Option<&str>) -> Result<(), String> {
+    serve_loopback(address.unwrap_or("127.0.0.1:7420"), Listener::Gateway)
+}
+
+pub(crate) fn serve_service() -> Result<(), String> {
+    serve_loopback("127.0.0.1:0", Listener::Service)
+}
+
+pub(crate) fn stop_gateway() -> Result<(), String> {
+    let home = lifecycle::home()?;
+    if service::stop_installed(&home)? {
+        return Ok(());
+    }
+    lifecycle::stop(&home)?;
+    print!("{}", lifecycle::STOPPING);
+    Ok(())
+}
+
+#[derive(PartialEq)]
+enum Listener {
+    Preview,
+    Gateway,
+    Service,
+}
+
+fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
+    let managed = mode != Listener::Preview;
+    let address: SocketAddr = address
+        .parse()
+        .map_err(|_| "expected a loopback IP address and port")?;
+    if managed && address.ip() != std::net::Ipv4Addr::LOCALHOST {
+        return Err("gateway requires 127.0.0.1".into());
+    }
+    if !address.ip().is_loopback() {
+        return Err("agent-defaults listener requires loopback".into());
+    }
+    let home = lifecycle::home()?;
+    if mode == Listener::Service && !lifecycle::enabled(&home)? {
+        return Ok(());
+    }
+    let library = libraries::load_pinned("db")?;
+    let mut lifecycle = managed
+        .then(|| lifecycle::Lifecycle::acquire(&home, &library))
+        .transpose()?;
+    if mode == Listener::Service && !lifecycle::enabled(&home)? {
+        return Ok(());
+    }
+    let mut db = crate::state::bootstrap::open(&home, &library)?;
+    let build = ui::Build::installed()?;
+    let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
+    let host = server.server_addr().to_string();
+    let origin = format!("http://{host}");
+    if let Some(lifecycle) = lifecycle.as_mut() {
+        lifecycle.publish(&mut db, &host, &server)?;
+    }
+    if mode != Listener::Service {
+        println!("{origin}");
+    }
+    let router = routes::Router::new();
+    let mut gateway = Gateway {
+        db: &mut db,
+        diagnostics: None,
+        host: &host,
+        origin: &origin,
+        build,
+        lifecycle: lifecycle.as_ref(),
+        archive: conversation::ArchiveSource {
+            home: &home,
+            library: &library,
+        },
+        login_limits: browser_auth::LoginLimits::default(),
+        worker_slots: worker_conversation::DispatchSlots::default(),
+        #[cfg(target_os = "linux")]
+        launches: claude_launch::Launches::default(),
+    };
+    let stopping = || {
+        lifecycle
+            .as_ref()
+            .is_some_and(lifecycle::Lifecycle::stopped)
+    };
+    while !stopping() {
+        let request = match server.recv() {
+            Ok(request) => request,
+            Err(_) if !managed || stopping() => break,
+            Err(error) => return Err(error.to_string()),
+        };
+        if stopping() {
+            break;
+        }
+        gateway.dispatch(&router, request);
+    }
+    Ok(())
+}
+
+struct Gateway<'a> {
+    db: &'a mut Handle,
+    diagnostics: Option<Box<dyn http::Diagnostics>>,
+    host: &'a str,
+    origin: &'a str,
+    build: ui::Build,
+    lifecycle: Option<&'a lifecycle::Lifecycle>,
+    archive: conversation::ArchiveSource<'a>,
+    login_limits: browser_auth::LoginLimits,
+    worker_slots: worker_conversation::DispatchSlots,
+    #[cfg(target_os = "linux")]
+    launches: claude_launch::Launches,
+}
+
+fn health(_: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    Ok(json_response("{\"ok\":true}\n".into()))
+}
+
+fn not_found(_: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    Ok(json_response("{\"error\":\"not found\"}\n".into()).with_status_code(404))
+}
+
+fn assets(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    let path = request.url().split('?').next().unwrap_or_default();
+    if matches!(path, "/api" | "/mcp")
+        || ["/mcp/", "/oauth/", "/.well-known/oauth-"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+    {
+        return Err((404, "not found"));
+    }
+    Ok(ui::respond(request, &g.build, g.host))
+}
+
+fn status(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    browser_auth::status(g.db, request, g.archive.home)
+}
+
+fn claim(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    browser_auth::claim::handle(g.db, request, g.archive.home, &mut g.login_limits)
+}
+
+fn login(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    browser_auth::login(g.db, request, &mut g.login_limits)
+}
+
+fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    browser_auth::logout(g.db, request, call.route.pattern.ends_with("-all"))
+}
+
+fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    saved_sessions::read(g.db, call.hash.as_ref(), call.params.get("id"), &call.query)
+        .map(json_response)
+}
+
+fn events(_gateway: &mut Gateway, request: Request, call: &Call) {
+    #[cfg(target_os = "linux")]
+    if _gateway.lifecycle.is_some() {
+        return _gateway
+            .launches
+            .browser_events(_gateway.db, request, _gateway.archive.home);
+    }
+    call.finish(request, Err((404, "not found")));
+}
+
+fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
+    let id = call.params.get("id").unwrap();
+    #[cfg(target_os = "linux")]
+    if g.lifecycle.is_some() {
+        if let Ok(id) = call.param("id") {
+            if g.launches.stream(g.db, &id, &request) {
+                return g.launches.follow(g.db, request, g.archive.home, id);
+            }
+        }
+    }
+    let result = conversation::read(
+        g.db,
+        call.hash.as_ref(),
+        id,
+        &call.query,
+        &request,
+        &g.archive,
+    );
+    // Go serves stored pages during session routing, before conditional encoding.
+    http::respond(
+        request,
+        result.unwrap_or_else(|(status, msg)| error(status, msg)),
+    );
+}
+
+fn agent_defaults(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    let update = request.method() == &Method::Put;
+    let changes = if update {
+        read_changes(request)?
+    } else {
+        Vec::new()
+    };
+    let body = transaction(g.db, update, |db| {
+        // Recheck identity after reading a potentially slow request body.
+        let account = account(db, call.hash.as_ref())?;
+        if update && !account.owner {
+            return Err(OWNER);
+        }
+        for (index, value) in changes {
+            let mut key = vec![3];
+            key.extend_from_slice(FIELDS[index].0.as_bytes());
+            exec(db, &[b"INSERT INTO agent_defaults(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", &key, &integer(i64::from(value))])?;
+        }
+        defaults(db)
+    })?;
+    Ok(json_response(body))
+}
+
+fn account(db: &mut Handle, hash: Option<&[u8; 33]>) -> Result<lifecycle::LocalAccount, Failure> {
+    if let Some(hash) = hash {
+        let browser = browser_auth::authenticate(db, hash, now_ms()?)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        return Ok(lifecycle::LocalAccount {
+            owner: browser.owner,
+            email: browser.email,
+            incarnation: browser.incarnation,
+        });
+    }
+    Ok(
+        lifecycle::local_account(db)?.unwrap_or(lifecycle::LocalAccount {
+            owner: true,
+            email: String::new(),
+            incarnation: String::new(),
+        }),
+    )
+}
+
+fn json_response(body: String) -> Reply {
+    add(
+        Response::from_data(body.into_bytes()),
+        "Content-Type",
+        "application/json",
+    )
+}
+
+fn integer_query(db: &mut Handle, sql: &[u8], params: &[&[u8]]) -> Result<Option<i64>, String> {
+    let mut value = None;
+    bound_rows(db, DB_PREPARE, sql, params, 1, |row| {
+        value = Some(take_integer(row)?);
+        Ok(())
+    })?;
+    Ok(value)
+}
+
+fn transaction<T>(
+    db: &mut Handle,
+    write: bool,
+    action: impl FnOnce(&mut Handle) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    exec(db, &[if write { b"BEGIN IMMEDIATE" } else { b"BEGIN" }])?;
+    let result = current_schema(db)
+        .map_err(|_| UNAVAILABLE)
+        .and_then(|_| action(db));
+    match result {
+        Ok(value) if exec(db, &[b"COMMIT"]).is_ok() => Ok(value),
+        result => {
+            let _ = exec(db, &[b"ROLLBACK"]);
+            result.and(Err(UNAVAILABLE))
+        }
+    }
+}
+
+fn defaults(db: &mut Handle) -> Result<String, Failure> {
+    let mut values = FIELDS.map(|(_, default)| default);
+    // Only the six product keys affect the response. SQLite INTEGER affinity
+    // stores the valid boolean writes as 0 or 1.
+    for ((key, _), value) in FIELDS.iter().zip(values.iter_mut()) {
+        let mut parameter = vec![3];
+        parameter.extend_from_slice(key.as_bytes());
+        let mut loaded = None;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT value FROM agent_defaults WHERE key=?",
+            &[&parameter],
+            1,
+            |row| {
+                loaded = Some(sqlite_bool(row)?);
+                Ok(())
+            },
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        if let Some(loaded) = loaded {
+            *value = loaded;
+        }
+    }
+    // Field order is part of Go's representation and ETag.
+    let fields = FIELDS
+        .iter()
+        .zip(values)
+        .map(|((key, _), value)| format!("\"{key}\":{value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!("{{{fields}}}\n"))
+}
+
+fn sqlite_bool(row: &mut &[u8]) -> Result<bool, String> {
+    if row.first() == Some(&1) {
+        return match take_integer(row)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("invalid stored boolean".into()),
+        };
+    }
+    let [kind] = take::<1>(row)?;
+    let length = u32::from_le_bytes(take(row)?) as usize;
+    let (value, rest) = row
+        .split_at_checked(length)
+        .ok_or("invalid stored boolean")?;
+    *row = rest;
+    if !matches!(kind, 3 | 4) {
+        return Err("invalid stored boolean".into());
+    }
+    match value {
+        b"1" | b"t" | b"T" | b"true" | b"TRUE" | b"True" => Ok(true),
+        b"0" | b"f" | b"F" | b"false" | b"FALSE" | b"False" => Ok(false),
+        _ => Err("invalid stored boolean".into()),
+    }
+}
+
+fn read_changes(request: &mut Request) -> Result<Vec<(usize, bool)>, Failure> {
+    let mut bytes = Vec::new();
+    request
+        .as_reader()
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| (400, "invalid request"))?;
+    if bytes.len() as u64 > BODY_LIMIT {
+        return Err((400, "invalid request"));
+    }
+    let mut stream = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
+    let value = stream
+        .next()
+        .ok_or((400, "invalid request"))?
+        .map_err(|_| (400, "invalid request"))?;
+    if !value.is_object() && !value.is_null() {
+        return Err((400, "invalid request"));
+    }
+    if stream.next().is_some() {
+        return Err((400, "expected one JSON object"));
+    }
+    let object = value.as_object().ok_or((400, "expected a JSON object"))?;
+    object
+        .iter()
+        .map(|(key, value)| {
+            let valid = (400, "expected agent defaults with boolean values");
+            let index = FIELDS
+                .iter()
+                .position(|(name, _)| name == key)
+                .ok_or(valid)?;
+            Ok((index, value.as_bool().ok_or(valid)?))
+        })
+        .collect()
+}
+
+fn cookie(request: &Request) -> Option<&str> {
+    let parts = || {
+        request
+            .headers()
+            .iter()
+            .filter(|header| header.field.equiv("Cookie"))
+            .flat_map(|header| header.value.as_str().split(';'))
+    };
+    if parts().take(3001).count() > 3000 {
+        return None;
+    }
+    for part in parts() {
+        let (name, value) = part.trim().split_once('=').unwrap_or((part.trim(), ""));
+        if name.trim() != "agentpack_session" {
+            continue;
+        }
+        let value = value
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .unwrap_or(value);
+        if !value
+            .bytes()
+            .all(|byte| (0x20..0x7f).contains(&byte) && !matches!(byte, b'"' | b';' | b'\\'))
+        {
+            continue;
+        }
+        return (!value.is_empty() && value.len() <= 256).then_some(value);
+    }
+    None
+}
+
+fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str>, ()> {
+    let mut matching = request
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv(name));
+    let value = matching.next().map(|header| header.value.as_str());
+    if matching.next().is_some() {
+        return Err(());
+    }
+    Ok(value)
+}
+
+fn now_ms() -> Result<i64, Failure> {
+    crate::state::now_ms().map_err(|_| UNAVAILABLE)
+}
+
+fn exec(db: &mut Handle, input: &[&[u8]]) -> Result<(), Failure> {
+    execute(db, DB_EXEC, input).map_err(|_| UNAVAILABLE)
+}
+
+fn error(status: u16, text: &str) -> Reply {
+    add(
+        Response::from_data(format!("{text}\n").into_bytes()).with_status_code(StatusCode(status)),
+        "Content-Type",
+        "text/plain; charset=utf-8",
+    )
+}
+
+fn add(reply: Reply, name: &str, value: &str) -> Reply {
+    reply.with_header(Header::from_bytes(name, value).expect("valid HTTP response header"))
+}
+
+fn private_headers(mut reply: Reply, api: bool) -> Reply {
+    if api
+        && !reply
+            .headers()
+            .iter()
+            .any(|header| header.field.equiv("Cache-Control"))
+    {
+        reply = add(reply, "Cache-Control", "no-store");
+    }
+    let reply = add(reply, "X-Content-Type-Options", "nosniff");
+    add(reply, "Referrer-Policy", "no-referrer")
+}
+
+fn secure_headers(reply: Reply, api: bool) -> Reply {
+    let reply = private_headers(reply, api);
+    add(
+        reply,
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
+    )
+}

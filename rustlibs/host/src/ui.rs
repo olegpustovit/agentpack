@@ -257,7 +257,8 @@ fn not_found() -> Reply {
 }
 
 fn error(status: u16, message: &str) -> Reply {
-    let response = Response::from_string(message).with_status_code(StatusCode(status));
+    let response = Response::from_data(message.as_bytes()).with_status_code(StatusCode(status));
+    let response = with_header(response, "Content-Type", "text/plain; charset=utf-8");
     with_header(response, "X-Content-Type-Options", "nosniff")
 }
 

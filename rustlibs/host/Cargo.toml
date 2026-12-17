@@ -27,6 +27,8 @@ email_address = { version = "0.2", default-features = false }
 getrandom = "0.4"
 hostname = "0.4"
 httpdate = "1"
+matchit = "0.8"
+flate2 = "1"
 rpassword = "=7.5.5"
 zeroize = "1.9"
 ctrlc = { version = "3.5.2", features = ["termination"] }

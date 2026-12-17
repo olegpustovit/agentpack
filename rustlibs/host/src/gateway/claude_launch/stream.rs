@@ -84,7 +84,7 @@ pub(super) fn respond(
         }
         let browser = id.is_none();
         let mut id = id.unwrap_or_default();
-        let hash = browser_auth::request_session(db, &request, None, false, false)?.ok_or(LOGIN)?;
+        let hash = browser_auth::cookie_hash(&request).ok_or(LOGIN)?;
         let mut node = None;
         let mut since = None;
         for (key, value) in arguments(&request) {
@@ -165,7 +165,7 @@ struct Subscription {
 
 impl Subscription {
     fn check(&self, db: &mut Handle) -> Result<(), Failure> {
-        let row = conversation::readable_session(db, &self.hash, &self.id)?;
+        let row = conversation::readable_session(db, Some(&self.hash), &self.id)?;
         if self.node.as_ref().is_some_and(|node| {
             !node.is_empty() && !(self.browser && node == "local") && *node != row.node_id
         }) {
@@ -227,7 +227,7 @@ impl Subscription {
 fn follow(mut access: Subscription, mut since: i64, request: Request, events: &Events) {
     let initialized = (|| {
         let library = libraries::load_pinned("db").map_err(|_| stream_failure())?;
-        let mut db = super::super::super::bootstrap::open(&access.home, &library)
+        let mut db = crate::state::bootstrap::open(&access.home, &library)
             .map_err(|_| stream_failure())?;
         let seen = events.snapshot();
         let page = access.page(&mut db, since)?;
@@ -249,7 +249,7 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         reply = add(reply, "X-Agentpack-Truncated", "true");
     }
     let version = request.http_version().clone();
-    let mut out = request.into_writer();
+    let (_trace, mut out) = request.into_stream(reply.status_code().0);
     // tiny_http buffers ordinary bodies. Flush the headers and each chunk so the first token reaches idle clients.
     if secure_headers(reply, true)
         .raw_print(&mut out, version, &[], true, None)

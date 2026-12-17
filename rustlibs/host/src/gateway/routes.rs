@@ -1,0 +1,221 @@
+use super::*;
+use std::collections::HashMap;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Policy {
+    Account,
+    Public,
+    Owner,
+    Cli,
+    Machine,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PeerAccess {
+    None,
+    Read,
+    Write,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Timeout {
+    Default,
+    Slow,
+    Probe,
+    Trace,
+    Minute,
+    Long,
+}
+
+impl Timeout {
+    pub(super) fn client(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Long => 120,
+            Self::Minute => 60,
+            Self::Trace => 5,
+            _ => 2,
+        })
+    }
+}
+
+pub(super) enum Handler {
+    Serve(fn(&mut Gateway, &mut Request, &Call) -> Result<Reply, Failure>),
+    // Streams and worker dispatches take ownership of the socket after authorization.
+    Stream(fn(&mut Gateway, Request, &Call)),
+}
+
+pub(super) struct Route {
+    pub pattern: &'static str,
+    pub handler: Handler,
+    pub policy: Policy,
+    pub peer: PeerAccess,
+    pub timeout: Timeout,
+    pub session: bool,
+    pub mesh_only: bool,
+    pub no_etag: bool,
+    pub worker: &'static str,
+}
+
+impl Route {
+    fn split(&self) -> (&str, &str) {
+        self.pattern.split_once(' ').unwrap_or(("", self.pattern))
+    }
+
+    pub(super) fn etag(&self) -> bool {
+        !self.no_etag && self.split().1.starts_with("/api/")
+    }
+}
+
+macro_rules! route {
+    ($pattern:literal, $handler:expr $(, $key:ident: $value:expr)*) => {
+        Route { $($key: $value,)* ..Route {
+            pattern: $pattern, handler: $handler, policy: Policy::Account,
+            peer: PeerAccess::None, timeout: Timeout::Default, session: false,
+            mesh_only: false, no_etag: false, worker: "",
+        }}
+    };
+}
+
+use Handler::{Serve, Stream};
+use PeerAccess::{Read, Write};
+use Policy::{Owner, Public};
+use Timeout::Long;
+
+#[rustfmt::skip]
+static ROUTES: &[Route] = &[
+    route!("/", Serve(assets), policy: Public),
+    route!("GET /healthz", Serve(health), policy: Public),
+    route!("/api/", Serve(not_found)),
+    route!("GET /api/config", Serve(assets), policy: Public, no_etag: true),
+    route!("GET /api/status", Serve(status), policy: Public, no_etag: true),
+    route!("POST /api/claim", Serve(claim), policy: Public),
+    route!("POST /api/login", Serve(login), policy: Public),
+    route!("POST /api/logout", Serve(logout)),
+    route!("POST /api/logout-all", Serve(logout)),
+    route!("GET /api/events", Stream(events), peer: Read, no_etag: true),
+    route!("GET /api/identity", Serve(lifecycle::identity), peer: Read),
+    route!("POST /api/node/stop", Serve(lifecycle::stop_node), policy: Owner, timeout: Long),
+    route!("GET /api/agents/defaults", Serve(agent_defaults), peer: Read),
+    route!("PUT /api/agents/defaults", Serve(agent_defaults), policy: Owner),
+    route!("GET /api/crew/threads", Serve(crew_threads::list)),
+    route!("POST /api/crew/threads", Serve(crew_threads::list), peer: Write),
+    route!("GET /api/crew/threads/{id}", Serve(crew_threads::thread_detail)),
+    route!("PATCH /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
+    route!("DELETE /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
+    route!("GET /api/crew/threads/{id}/items", Serve(crew_threads::thread_items)),
+    route!("POST /api/crew/threads/{id}/items", Serve(crew_threads::thread_items), peer: Write),
+    route!("POST /api/crew/threads/{id}/stop", Serve(crew_threads::stop), peer: Write),
+    route!("GET /api/crew/threads/{id}/turns/{turn}/receipt", Serve(crew_threads::turn_receipt)),
+    route!("GET /api/sessions", Serve(sessions), peer: Read),
+    route!("GET /api/sessions/{id}", Serve(sessions), peer: Read),
+    route!("GET /api/sessions/{id}/conversation", Stream(conversation_page), peer: Read, session: true),
+    route!("POST /api/sessions/{id}/restart", Stream(worker_conversation::restart), peer: Write, session: true, timeout: Long),
+    route!("POST /api/sessions/{id}/conversation/prompt", Stream(worker_conversation::prompt), peer: Write, session: true, timeout: Long),
+    route!("POST /api/sessions/{id}/conversation/prompt/images", Stream(worker_conversation::images), peer: Write, session: true),
+    route!("POST /api/sessions/{id}/conversation/cancel", Stream(worker_conversation::control), peer: Write, session: true, worker: "/cancel"),
+    route!("POST /api/sessions/{id}/conversation/permission", Stream(worker_conversation::control), peer: Write, session: true, worker: "/permission"),
+    route!("POST /api/sessions/{id}/conversation/elicitation", Stream(worker_conversation::control), peer: Write, session: true, worker: "/elicitation"),
+    route!("DELETE /api/sessions/{id}/conversation/queue/{queueId}", Stream(worker_conversation::control), peer: Write, session: true, worker: "/queue/{queueId}"),
+    #[cfg(target_os = "linux")]
+    route!("POST /api/sessions/{id}/conversation/launch", Serve(claude_launch::launch), session: true),
+    #[cfg(target_os = "linux")]
+    route!("POST /api/sessions/{id}/conversation/native-prompt", Stream(claude_launch::native_prompt), session: true),
+];
+
+// Like ServeMux, try the method first (HEAD also tries GET), then the methodless
+// subtree handlers. A wrong method under /api/ therefore goes to the JSON fallback.
+pub(super) struct Router(HashMap<&'static str, matchit::Router<&'static Route>>);
+
+impl Router {
+    pub(super) fn new() -> Self {
+        Self::build(ROUTES)
+    }
+
+    fn build(rows: &'static [Route]) -> Self {
+        let mut routes = Self(HashMap::new());
+        for row in rows {
+            let (method, path) = row.split();
+            let tree = routes.0.entry(method).or_default();
+            // Go's final {name...} also matches the empty subtree root.
+            if let Some((prefix, name)) = path.strip_suffix("...}").and_then(|s| s.rsplit_once('{'))
+            {
+                tree.insert(prefix, row).expect(row.pattern);
+                tree.insert(format!("{prefix}{{*{name}}}"), row)
+                    .expect(row.pattern);
+                continue;
+            }
+            tree.insert(path, row).expect(row.pattern);
+            if path.ends_with('/') {
+                tree.insert(format!("{path}{{*rest}}"), row)
+                    .expect(row.pattern);
+            }
+        }
+        routes
+    }
+
+    pub(super) fn lookup<'a>(
+        &'a self,
+        method: &str,
+        path: &'a str,
+    ) -> Option<(&'static Route, matchit::Params<'a, 'a>)> {
+        let method = if method == "HEAD" { "GET" } else { method };
+        [method, ""].into_iter().find_map(|key| {
+            let matched = self.0.get(key)?.at(path).ok()?;
+            Some((*matched.value, matched.params))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_wildcard_captures_the_remaining_path() {
+        static ROWS: &[Route] = &[route!("GET /api/debug/pprof/{name...}", Serve(not_found))];
+        let mux = Router::build(ROWS);
+        let (row, params) = mux.lookup("GET", "/api/debug/pprof/profile/a").unwrap();
+        assert_eq!(row.pattern, ROWS[0].pattern);
+        assert_eq!(params.get("name"), Some("profile/a"));
+        assert!(mux.lookup("HEAD", "/api/debug/pprof/").is_some());
+        assert!(mux.lookup("GET", "/api/debug/pprofile/").is_none());
+    }
+
+    #[test]
+    fn route_table_covers_mux() {
+        let mux = Router::new();
+        let mut patterns = Vec::new();
+        for row in ROUTES {
+            let (method, path) = row.split();
+            let sample = path
+                .split('/')
+                .map(|part| {
+                    if part.starts_with('{') {
+                        "sample"
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            assert_eq!(mux.lookup(method, &sample).unwrap().0.pattern, row.pattern);
+            if method == "GET" {
+                assert_eq!(mux.lookup("HEAD", &sample).unwrap().0.pattern, row.pattern);
+            }
+            // The Linux prepared-launch endpoints are Rust-only.
+            if !path.ends_with("/conversation/launch")
+                && !path.ends_with("/conversation/native-prompt")
+            {
+                patterns.push(row.pattern);
+            }
+        }
+        patterns.sort_unstable();
+        let inventory = patterns.join("\n") + "\n";
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/routes.txt");
+        if std::env::var_os("AGENTPACK_UPDATE_HOST_INVENTORY").as_deref() == Some("1".as_ref()) {
+            std::fs::write(&golden, &inventory).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(golden).unwrap(), inventory);
+    }
+}

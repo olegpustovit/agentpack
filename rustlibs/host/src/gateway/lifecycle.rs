@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 const STOP: &str = "/api/node/stop";
-const IDENTITY: &str = "/api/identity";
 const DISABLED_FILE: &str = "disabled";
 const GATEWAY_LOCK: &str = "gateway.lock";
 const DISABLED: &[u8] = b"Run agentpack gateway start to enable sharing.\n";
@@ -41,7 +40,7 @@ impl Lifecycle {
         library: &libraries::VerifiedLibrary,
     ) -> Result<Self, String> {
         if !regular(&home.join("state.db")).map_err(|error| error.to_string())? {
-            super::super::bootstrap::require_bootstrap(library)?;
+            crate::state::bootstrap::require_bootstrap(library)?;
         }
         let directory = private_network(home)?;
         let lock = open_lock(&directory.join(GATEWAY_LOCK), true)?;
@@ -66,7 +65,7 @@ impl Lifecycle {
         server: &Arc<Server>,
     ) -> Result<(), String> {
         let mut node_id = None;
-        super::super::statement_rows(
+        crate::state::statement_rows(
             db,
             DB_PREPARE,
             b"SELECT node_id FROM local_node WHERE id=1",
@@ -110,88 +109,11 @@ impl Lifecycle {
         self.stopped.load(Ordering::Relaxed)
     }
 
-    pub(super) fn handles(path: &str) -> bool {
-        matches!(path, STOP | IDENTITY)
-    }
-
-    pub(super) fn trusted_bearer(&self, request: &Request, same_origin: bool) -> bool {
-        !same_origin
-            && !forwarded(request)
-            && unique_header(request, "Authorization")
-                .ok()
-                .flatten()
-                .is_some_and(|auth| {
-                    bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes()))
-                })
-    }
-
-    pub(super) fn respond(
-        &self,
-        db: &mut Handle,
-        request: &Request,
-        path: &str,
-        same_origin: bool,
-    ) -> Result<Reply, Failure> {
-        if forwarded(request) {
-            return Err((403, "unrecognized gateway host"));
-        }
-        let query = request.url().split_once('?').map_or("", |(_, query)| query);
-        let query = url::form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect::<Vec<_>>();
-        if query
-            .iter()
-            .any(|(key, value)| key == "node" && !value.is_empty())
-        {
-            return Err((403, "peer routing is unavailable"));
-        }
-        let cli = self.trusted_bearer(request, same_origin);
-        let stop = path == STOP;
-        let allow = if stop { "POST" } else { "GET, HEAD" };
-        if stop && request.method() != &Method::Post
-            || !stop && !matches!(request.method(), Method::Get | Method::Head)
-        {
-            return Ok(add(error(405, "Method Not Allowed"), "Allow", allow));
-        }
-        if !cli && !browser_auth::claimed(db)? {
-            return Err((403, "unclaimed"));
-        }
-        if stop && !cli && !same_origin {
-            return Err((403, "origin required"));
-        }
-        let hash = if cli {
-            None
-        } else {
-            let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
-            browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
-            Some(hash)
-        };
-        let body = transaction(db, false, |db| {
-            let (owner, email) = if let Some(hash) = hash {
-                let browser = browser_auth::authenticate(db, &hash, now_ms()?)
-                    .map_err(|_| LOGIN)?
-                    .ok_or(LOGIN)?;
-                (browser.owner, browser.email)
-            } else {
-                (
-                    local_account(db)?.is_none_or(|account| account.owner),
-                    String::new(),
-                )
-            };
-            if stop {
-                if !owner {
-                    return Err(OWNER);
-                }
-                return Ok(STOPPING.into());
-            }
-            self.identity(db, email)
-        })?;
-        if stop {
-            publish_private(&self.directory.join(DISABLED_FILE), DISABLED)
-                .map_err(|_| UNAVAILABLE)?;
-            self.stopped.store(true, Ordering::Relaxed);
-        }
-        Ok(json_response(request, &query, body, stop))
+    pub(super) fn trusted_bearer(&self, request: &Request) -> bool {
+        unique_header(request, "Authorization")
+            .ok()
+            .flatten()
+            .is_some_and(|auth| bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes())))
     }
 
     fn identity(&self, db: &mut Handle, auth: String) -> Result<String, Failure> {
@@ -223,7 +145,7 @@ impl Lifecycle {
             .to_string_lossy()
             .into_owned();
         let identity = Identity {
-            saved_packages: false,
+            saved_packages: true,
             node: Node {
                 main,
                 id: &self.node_id,
@@ -256,7 +178,27 @@ impl Drop for Lifecycle {
     }
 }
 
-fn forwarded(request: &Request) -> bool {
+pub(super) fn identity(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    let lifecycle = g.lifecycle.ok_or((404, "not found"))?;
+    transaction(g.db, false, |db| {
+        let account = account(db, call.hash.as_ref())?;
+        let email = if call.caller == Caller::Browser {
+            account.email
+        } else {
+            String::new()
+        };
+        lifecycle.identity(db, email).map(json_response)
+    })
+}
+
+pub(super) fn stop_node(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    let lifecycle = g.lifecycle.ok_or((404, "not found"))?;
+    publish_private(&lifecycle.directory.join(DISABLED_FILE), DISABLED).map_err(|_| UNAVAILABLE)?;
+    lifecycle.stopped.store(true, Ordering::Relaxed);
+    Ok(json_response(STOPPING.into()))
+}
+
+pub(super) fn forwarded(request: &Request) -> bool {
     [
         "Forwarded",
         "X-Forwarded-For",
@@ -495,12 +437,12 @@ pub(super) fn private_network(home: &Path) -> Result<PathBuf, String> {
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700).recursive(true);
     builder.create(home).map_err(|error| error.to_string())?;
-    super::super::bootstrap::ensure_private_home(home)?;
+    crate::state::bootstrap::ensure_private_home(home)?;
     let directory = home.join("network");
     builder
         .create(&directory)
         .map_err(|error| error.to_string())?;
-    super::super::bootstrap::ensure_private_home(&directory)?;
+    crate::state::bootstrap::ensure_private_home(&directory)?;
     Ok(directory)
 }
 

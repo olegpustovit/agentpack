@@ -22,13 +22,9 @@ struct Page {
     stream: bool,
 }
 
-pub(super) fn path_id(path: &str) -> Option<&str> {
-    saved_sessions::detail_path(path.strip_suffix("/conversation")?)
-}
-
 pub(super) fn read(
     db: &mut Handle,
-    hash: &[u8],
+    hash: Option<&[u8; 33]>,
     id: &str,
     query: &[(String, String)],
     request: &Request,
@@ -85,12 +81,10 @@ pub(super) fn read(
 
 pub(super) fn readable_session(
     db: &mut Handle,
-    hash: &[u8],
+    hash: Option<&[u8; 33]>,
     id: &str,
 ) -> Result<saved_sessions::SessionRow, Failure> {
-    let viewer = browser_auth::authenticate(db, hash, now_ms()?)
-        .map_err(|_| LOGIN)?
-        .ok_or(LOGIN)?;
+    let viewer = account(db, hash)?;
     let info = saved_sessions::lookup(db, id, false, "")?.ok_or(UNAVAILABLE)?;
     if !info.readable(&viewer) {
         return Err((404, "session not found"));

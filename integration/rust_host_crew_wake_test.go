@@ -16,7 +16,7 @@ import (
 // The gated Rust worker fixture consumes the same cases and checks the same durable state.
 func TestRustCrewWakeOutcomesGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	data, err := os.ReadFile("../rustlibs/host/src/state/agent_defaults/crew_tool_auth/tests/wake_cases.json")
+	data, err := os.ReadFile("../rustlibs/host/src/gateway/crew_tool_auth/tests/wake_cases.json")
 	if err != nil {
 		t.Fatal(err)
 	}

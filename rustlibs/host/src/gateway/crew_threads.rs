@@ -1,13 +1,11 @@
 mod write;
 
 use super::*;
-use percent_encoding::percent_decode_str;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::{to_raw_value, RawValue};
 use std::collections::BTreeMap;
 
-const COLLECTION: &str = "/api/crew/threads";
 const NOT_FOUND: Failure = (404, "not_found");
 const INVALID: Failure = (400, "invalid_request");
 const FAILED: Failure = (500, "crew_failed");
@@ -19,154 +17,113 @@ const TURN: &str = "SELECT id,agent_id,trigger_seq,execution FROM crew_turns
     WHERE account=? AND thread_id=?";
 const PAGE: i64 = 200;
 
-pub(super) enum Route {
-    List,
-    Thread(String),
-    Items(String),
-    Receipt(String, String),
-    Stop(String),
+pub(super) fn list(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    if *request.method() == Method::Post {
+        return respond(write::save(g.db, request, call.hash.as_ref(), None).map(Some));
+    }
+    read(g.db, call, |db, account| {
+        #[derive(Serialize)]
+        struct List {
+            threads: Vec<Thread>,
+        }
+        let mut threads = rows(
+            db,
+            &format!("{THREAD} ORDER BY created_at DESC,id"),
+            &[&account],
+            4,
+            scan_thread,
+        )?;
+        for thread in &mut threads {
+            thread.enrich(db, account)?;
+        }
+        render(&List { threads })
+    })
 }
 
-impl Route {
-    pub(super) fn parse(path: &str) -> Option<Self> {
-        if path == COLLECTION {
-            return Some(Self::List);
+pub(super) fn thread_detail(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    let id = call.param("id")?;
+    match request.method() {
+        Method::Patch => {
+            respond(write::save(g.db, request, call.hash.as_ref(), Some(&id)).map(Some))
         }
-        let segments = path
-            .strip_prefix("/api/crew/threads/")?
-            .split('/')
-            .map(|part| percent_decode_str(part).decode_utf8())
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let mut segments = segments.iter().map(|part| part.as_ref());
-        let thread = segments.next()?.to_owned();
-        if thread.is_empty() {
-            return None;
-        }
-        match (
-            segments.next(),
-            segments.next(),
-            segments.next(),
-            segments.next(),
-        ) {
-            (None, None, None, None) => Some(Self::Thread(thread)),
-            (Some("items"), None, None, None) => Some(Self::Items(thread)),
-            (Some("stop"), None, None, None) => Some(Self::Stop(thread)),
-            (Some("turns"), Some(turn), Some("receipt"), None) if !turn.is_empty() => {
-                Some(Self::Receipt(thread, turn.to_owned()))
-            }
-            _ => None,
-        }
+        Method::Delete => respond(
+            write::stop(g.db, request, call.hash.as_ref(), g.archive.home, &id, true)
+                .map(|()| None),
+        ),
+        _ => read(g.db, call, |db, account| {
+            let mut thread = thread(db, account, &text_param(&id))?;
+            thread.enrich(db, account)?;
+            render(&thread)
+        }),
     }
+}
 
-    pub(super) fn respond(
-        self,
-        db: &mut Handle,
-        request: &mut Request,
-        lifecycle: Option<&lifecycle::Lifecycle>,
-        same_origin: bool,
-        home: &std::path::Path,
-    ) -> Reply {
-        let update = match (&self, request.method()) {
-            (Self::Stop(_), Method::Post)
-            | (Self::List, Method::Post)
-            | (Self::Items(_), Method::Post)
-            | (Self::Thread(_), Method::Patch | Method::Delete) => true,
-            (route, Method::Get | Method::Head) if !matches!(route, Self::Stop(_)) => false,
-            (route, _) => {
-                return add(
-                    error(405, "Method Not Allowed"),
-                    "Allow",
-                    match route {
-                        Self::List | Self::Items(_) => "GET, HEAD, POST",
-                        Self::Thread(_) => "GET, HEAD, PATCH, DELETE",
-                        Self::Stop(_) => "POST",
-                        _ => "GET, HEAD",
-                    },
-                )
-            }
-        };
-        let query = request.url().split_once('?').map_or("", |(_, query)| query);
-        let query = query
-            .split('&')
-            .filter(|pair| {
-                !pair.contains(';')
-                    && pair.split('%').skip(1).all(|escape| {
-                        escape
-                            .as_bytes()
-                            .get(..2)
-                            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
-                    })
-            })
-            .flat_map(|pair| url::form_urlencoded::parse(pair.as_bytes()).into_owned())
-            .collect::<Vec<_>>();
-        let result = browser_auth::request_session(db, request, lifecycle, same_origin, update)
-            .and_then(|hash| {
-                let hash = hash.as_ref();
-                match (self, request.method()) {
-                    (Self::List, Method::Post) => write::save(db, request, hash, None).map(Some),
-                    (Self::Items(id), Method::Post) => {
-                        write::post(db, request, hash, &id).map(Some)
-                    }
-                    (Self::Thread(id), Method::Patch) => {
-                        write::save(db, request, hash, Some(&id)).map(Some)
-                    }
-                    (Self::Thread(id), Method::Delete) => {
-                        write::stop(db, request, hash, home, &id, true).map(|()| None)
-                    }
-                    (Self::Stop(id), Method::Post) => {
-                        write::stop(db, request, hash, home, &id, false).map(|()| None)
-                    }
-                    (route, _) => route.read(db, hash, &query).map(Some),
-                }
-            });
-        match result {
-            Ok(Some(body)) => json_response(request, &query, body, update),
-            Ok(None) => Response::from_data(Vec::new()).with_status_code(204),
-            Err(write::OFFLINE) => add(crew_error(write::OFFLINE), "Cache-Control", "no-store"),
-            Err(failure @ (NOT_FOUND | INVALID | FAILED | write::CONFLICT)) => crew_error(failure),
-            Err((status, message)) => error(status, message),
-        }
+pub(super) fn thread_items(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    let id = call.param("id")?;
+    if *request.method() == Method::Post {
+        return respond(write::post(g.db, request, call.hash.as_ref(), &id).map(Some));
     }
+    read(g.db, call, |db, account| {
+        items(db, account, &text_param(&id), &call.query)
+    })
+}
 
-    fn read(
-        self,
-        db: &mut Handle,
-        hash: Option<&[u8; 33]>,
-        query: &[(String, String)],
-    ) -> Result<String, Failure> {
-        transaction(db, false, |db| {
-            let account = account(db, hash)?;
-            match self {
-                Self::List => {
-                    #[derive(Serialize)]
-                    struct List {
-                        threads: Vec<Thread>,
-                    }
-                    let mut threads = rows(
-                        db,
-                        &format!("{THREAD} ORDER BY created_at DESC,id"),
-                        &[&account],
-                        4,
-                        scan_thread,
-                    )?;
-                    for thread in &mut threads {
-                        thread.enrich(db, &account)?;
-                    }
-                    render(&List { threads })
-                }
-                Self::Thread(id) => {
-                    let mut thread = thread(db, &account, &text_param(&id))?;
-                    thread.enrich(db, &account)?;
-                    render(&thread)
-                }
-                Self::Items(id) => items(db, &account, &text_param(&id), query),
-                Self::Receipt(id, turn) => {
-                    receipt(db, &account, &text_param(&id), &text_param(&turn))
-                }
-                Self::Stop(_) => unreachable!("stop is a write"),
-            }
-        })
+pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    respond(
+        write::stop(
+            g.db,
+            request,
+            call.hash.as_ref(),
+            g.archive.home,
+            &call.param("id")?,
+            false,
+        )
+        .map(|()| None),
+    )
+}
+
+pub(super) fn turn_receipt(
+    g: &mut Gateway,
+    _: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    read(g.db, call, |db, account| {
+        receipt(
+            db,
+            account,
+            &text_param(&call.param("id")?),
+            &text_param(&call.param("turn")?),
+        )
+    })
+}
+
+fn read(
+    db: &mut Handle,
+    call: &Call,
+    action: impl FnOnce(&mut Handle, &[u8]) -> Result<String, Failure>,
+) -> Result<Reply, Failure> {
+    respond(transaction(db, false, |db| {
+        let owner = account(db, call.hash.as_ref())?;
+        action(db, &owner).map(Some)
+    }))
+}
+
+fn respond(result: Result<Option<String>, Failure>) -> Result<Reply, Failure> {
+    match result {
+        Ok(Some(body)) => Ok(json_response(body)),
+        Ok(None) => Ok(Response::from_data(Vec::new()).with_status_code(204)),
+        Err(failure @ (NOT_FOUND | INVALID | FAILED | write::CONFLICT | write::OFFLINE)) => {
+            Ok(crew_error(failure))
+        }
+        Err(failure) => Err(failure),
     }
 }
 

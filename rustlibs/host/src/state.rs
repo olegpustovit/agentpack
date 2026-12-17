@@ -1,5 +1,4 @@
 pub(crate) mod accounts;
-pub(crate) mod agent_defaults;
 pub(crate) mod bootstrap;
 pub(crate) mod selfcheck;
 use crate::libraries::{self, Handle};
@@ -12,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CAP_OPEN_MODES: u64 = 1;
 const CAP_TYPED_READS: u64 = 2;
 const DB_OPEN: u32 = 1;
-const DB_EXEC: u32 = 3;
-const DB_PREPARE: u32 = 4;
+pub(crate) const DB_EXEC: u32 = 3;
+pub(crate) const DB_PREPARE: u32 = 4;
 const DB_STEP: u32 = 6;
 const DB_FINALIZE: u32 = 8;
 const READ_SCHEMA: u32 = 10;
@@ -23,7 +22,7 @@ const READ_POSITIONS: u32 = 13;
 const READ_ONLY: u8 = 1;
 const MAX_FRAME: usize = 64 * 1024;
 // The candidate qualifies against the Go shipping schema in the parity test.
-const SUPPORTED_SCHEMA: i64 = 74;
+const SUPPORTED_SCHEMA: i64 = 75;
 
 pub(crate) fn inspect(home: Option<&Path>) -> Result<(), String> {
     let home = home
@@ -102,7 +101,7 @@ fn open_read_only(
     open_plain_read_only(&library, path)
 }
 
-fn open_plain_read_only(
+pub(crate) fn open_plain_read_only(
     library: &libraries::VerifiedLibrary,
     path: &Path,
 ) -> Result<Handle, String> {
@@ -121,7 +120,7 @@ fn open_plain_read_only(
     Ok(db)
 }
 
-fn current_schema(db: &mut Handle) -> Result<(), String> {
+pub(crate) fn current_schema(db: &mut Handle) -> Result<(), String> {
     let mut schema = None;
     rows(db, READ_SCHEMA, 1, |row| {
         schema = Some(take_integer(row)?);
@@ -175,7 +174,7 @@ fn snapshot(db: &mut Handle) -> Result<Value, String> {
     }))
 }
 
-fn execute(db: &mut Handle, op: u32, input: &[&[u8]]) -> Result<(), String> {
+pub(crate) fn execute(db: &mut Handle, op: u32, input: &[&[u8]]) -> Result<(), String> {
     let (status, [error]) = db.invoke(op, input, MAX_FRAME)?;
     check_status(op, status, &error)
 }
@@ -207,7 +206,7 @@ fn rows(
     statement_rows(db, op, b"", columns, row)
 }
 
-fn statement_rows(
+pub(crate) fn statement_rows(
     db: &mut Handle,
     op: u32,
     input: &[u8],
@@ -217,7 +216,7 @@ fn statement_rows(
     bound_rows(db, op, input, &[], columns, row)
 }
 
-fn bound_rows(
+pub(crate) fn bound_rows(
     db: &mut Handle,
     op: u32,
     input: &[u8],
@@ -231,7 +230,7 @@ fn bound_rows(
     })
 }
 
-fn scan_bound_rows(
+pub(crate) fn scan_bound_rows(
     db: &mut Handle,
     op: u32,
     input: &[u8],
@@ -276,7 +275,7 @@ fn scan_bound_rows(
     result.and(closed)
 }
 
-fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], String> {
+pub(crate) fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], String> {
     let (value, rest) = data
         .split_first_chunk::<N>()
         .ok_or("truncated typed database response")?;
@@ -284,14 +283,14 @@ fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], String> {
     Ok(*value)
 }
 
-fn take_cell<const N: usize>(row: &mut &[u8], kind: u8) -> Result<[u8; N], String> {
+pub(crate) fn take_cell<const N: usize>(row: &mut &[u8], kind: u8) -> Result<[u8; N], String> {
     if take::<1>(row)? != [kind] || u32::from_le_bytes(take::<4>(row)?) as usize != N {
         return Err("unexpected typed state value".into());
     }
     take(row)
 }
 
-fn take_integer(row: &mut &[u8]) -> Result<i64, String> {
+pub(crate) fn take_integer(row: &mut &[u8]) -> Result<i64, String> {
     let number = i64::from_le_bytes(take_cell(row, 1)?);
     if number < 0 {
         return Err("negative typed state counter".into());
@@ -306,7 +305,7 @@ fn take_id(row: &mut &[u8]) -> Result<String, String> {
         .collect())
 }
 
-fn db_string(row: &mut &[u8]) -> Result<String, String> {
+pub(crate) fn db_string(row: &mut &[u8]) -> Result<String, String> {
     let [kind] = take::<1>(row)?;
     let length = u32::from_le_bytes(take(row)?) as usize;
     let (value, rest) = row
@@ -319,20 +318,20 @@ fn db_string(row: &mut &[u8]) -> Result<String, String> {
     String::from_utf8(value.to_vec()).map_err(|_| "non-UTF-8 SQLite string".into())
 }
 
-fn text_param(value: &str) -> Vec<u8> {
+pub(crate) fn text_param(value: &str) -> Vec<u8> {
     let mut parameter = vec![3];
     parameter.extend_from_slice(value.as_bytes());
     parameter
 }
 
-fn now_ms() -> Result<i64, String> {
+pub(crate) fn now_ms() -> Result<i64, String> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?;
     i64::try_from(elapsed.as_millis()).map_err(|error| error.to_string())
 }
 
-fn integer(value: i64) -> [u8; 9] {
+pub(crate) fn integer(value: i64) -> [u8; 9] {
     let mut parameter = [1; 9];
     parameter[1..].copy_from_slice(&value.to_le_bytes());
     parameter

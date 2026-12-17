@@ -28,10 +28,12 @@ dependencies = [
  "chrono",
  "ctrlc",
  "email_address",
+ "flate2",
  "getrandom 0.4.4",
  "hostname",
  "httpdate",
  "ipnet",
+ "matchit",
  "percent-encoding",
  "ring",
  "rpassword",
@@ -677,6 +679,12 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "matchit"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "memchr"

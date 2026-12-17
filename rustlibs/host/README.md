@@ -262,7 +262,7 @@ path the host uses the usual Agentpack home selection.
 
 This command requires an existing regular `state.db` and an active DB pin in
 `libs.lock`. It fails if the pin, SHA-256, ABI, or required DB capabilities do
-not match. It accepts schema 74. SQLite opens the file read-only and the host
+not match. It accepts schema 75. SQLite opens the file read-only and the host
 runs no migrations. SQLite can use WAL and shared-memory sidecars for a live
 snapshot. The Windows SQLite interface requires a Unicode path.
 

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::state::agent_defaults) fn handle(
+pub(in crate::gateway) fn handle(
     db: &mut Handle,
     request: &mut Request,
     home: &Path,
@@ -9,18 +9,6 @@ pub(in crate::state::agent_defaults) fn handle(
     const CONFLICT: Failure = (409, "gateway already claimed");
     const SAVE_OWNER: Failure = (500, "could not claim gateway");
     const CLEANUP: Failure = (500, "account created; legacy file cleanup failed");
-    // Initial setup is available only to a direct loopback browser.
-    if [
-        "Forwarded",
-        "X-Forwarded-For",
-        "X-Forwarded-Host",
-        "X-Forwarded-Proto",
-    ]
-    .into_iter()
-    .any(|name| !unique_header(request, name).is_ok_and(|value| value.is_none_or(str::is_empty)))
-    {
-        return Err((403, "unrecognized gateway host"));
-    }
     let input = credentials(request, true)?;
     let email = accounts::normalize_email(&input.email).map_err(|error| (400, error))?;
     let (address, local) = client_address(request);
@@ -67,12 +55,6 @@ pub(in crate::state::agent_defaults) fn handle(
         .map_err(|_| ACCOUNT_UNAVAILABLE)?
         .ok_or(ACCOUNT_UNAVAILABLE)
     })?;
-    for name in ["root-password", "setup-token"] {
-        match std::fs::remove_file(home.join("network").join(name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(CLEANUP),
-        }
-    }
+    accounts::remove_legacy(home).map_err(|_| CLEANUP)?;
     issue_session(db, limits, &email, epoch)
 }
