@@ -9,6 +9,11 @@ use std::{
     path::PathBuf,
 };
 mod redact;
+pub(crate) use redact::credential_key;
+// obs.Redact for one string shown to a person: secrets become [redacted].
+pub(crate) fn redact_text(s: &str) -> String {
+    redact::clean(s, 4096)
+}
 use redact::clean;
 
 fn err(error: impl std::fmt::Display) -> String {
@@ -212,7 +217,7 @@ impl Event {
     }
 }
 
-mod store;
+pub(crate) mod store;
 use store::*;
 pub(crate) mod issues;
 pub(crate) mod spool;

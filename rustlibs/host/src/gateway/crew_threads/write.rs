@@ -2,7 +2,10 @@ use super::*;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::collections::HashSet;
 
+mod answer;
 mod post;
+pub(super) use answer::{answer, resume};
+use post::Posted;
 pub(super) use post::post;
 
 pub(super) const CONFLICT: Failure = (409, "conflict");
@@ -54,7 +57,7 @@ impl<'de> Deserialize<'de> for Edit {
     }
 }
 
-fn write_body(
+pub(super) fn write_body(
     db: &mut Handle,
     request: &mut Request,
     call: &Call,
@@ -72,14 +75,14 @@ fn write_body(
     Ok((caller, body))
 }
 
-fn same_account(db: &mut Handle, call: &Call, caller: &[u8]) -> Result<(), Failure> {
+pub(super) fn same_account(db: &mut Handle, call: &Call, caller: &[u8]) -> Result<(), Failure> {
     if account(db, call)? != caller {
         return Err(NOT_FOUND);
     }
     Ok(())
 }
 
-fn local_thread(db: &mut Handle, account: &[u8], id: &[u8], node: &str) -> Result<Thread, Failure> {
+pub(super) fn local_thread(db: &mut Handle, account: &[u8], id: &[u8], node: &str) -> Result<Thread, Failure> {
     let thread = thread(db, account, id)?;
     if !thread.node_id.is_empty() && thread.node_id != node {
         return Err(OFFLINE);
@@ -87,7 +90,7 @@ fn local_thread(db: &mut Handle, account: &[u8], id: &[u8], node: &str) -> Resul
     Ok(thread)
 }
 
-fn adopt(
+pub(super) fn adopt(
     db: &mut Handle,
     account: &[u8],
     id: &[u8],
@@ -466,7 +469,30 @@ fn roster(
     Ok(())
 }
 
-fn local_node(db: &mut Handle) -> Result<String, Failure> {
+pub(super) fn active_member(
+    db: &mut Handle,
+    account: &[u8],
+    thread: &[u8],
+    agent: &str,
+) -> Result<(), Failure> {
+    let found = integer_query(db, b"SELECT EXISTS(SELECT 1 FROM crew_members m JOIN crew_agents a
+        ON a.account=m.account AND a.id=m.agent_id WHERE m.account=? AND m.thread_id=? AND m.agent_id=?
+        AND json_extract(m.spec,'$.active')=1 AND coalesce(json_extract(a.spec,'$.retired_at'),0)=0)",
+        &[account, thread, &text_param(agent)]).map_err(|_| crew_failure())?;
+    if found != Some(1) {
+        return Err(NOT_FOUND);
+    }
+    Ok(())
+}
+
+// Queue a turn that starts its own chain, as Go's enqueueCrewTurn does for a new trigger.
+pub(super) fn enqueue(db: &mut Handle, account: &[u8], thread: &[u8], turn: &[u8], agent: &[u8], seq: &[u8]) -> Result<(), Failure> {
+    mutate(db, &[br#"INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution)
+        VALUES(?,?,?,?,?,?,1,'{"status":"queued","attempt":0,"session_id":"","started_at":0,"ended_at":0,"receipt":null,"usage":{"used":null,"size":null,"input":null,"output":null,"cost":null},"rev":1}')"#,
+        turn, account, thread, agent, seq, turn])
+}
+
+pub(super) fn local_node(db: &mut Handle) -> Result<String, Failure> {
     rows(
         db,
         "SELECT node_id FROM local_node WHERE id=1",
@@ -479,16 +505,16 @@ fn local_node(db: &mut Handle) -> Result<String, Failure> {
     .ok_or_else(crew_failure)
 }
 
-fn revision(rev: i64) -> Result<i64, Failure> {
+pub(super) fn revision(rev: i64) -> Result<i64, Failure> {
     rev.checked_add(1).ok_or(CONFLICT)
 }
 
-fn mutate(db: &mut Handle, input: &[&[u8]]) -> Result<(), Failure> {
+pub(super) fn mutate(db: &mut Handle, input: &[&[u8]]) -> Result<(), Failure> {
     // The pinned DB's canonical triggers write the log and clocks in this transaction.
     execute(db, DB_EXEC, input).map_err(|_| crew_failure())
 }
 
-fn json_param(value: &impl Serialize) -> Result<Vec<u8>, Failure> {
+pub(super) fn json_param(value: &impl Serialize) -> Result<Vec<u8>, Failure> {
     let body = serde_json::to_string(value).map_err(|_| crew_failure())?;
     Ok(text_param(&saved_sessions::escape_json(&body)))
 }

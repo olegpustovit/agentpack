@@ -19,7 +19,7 @@ static VALUE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-pub(super) fn credential_key(key: &str) -> bool {
+pub(crate) fn credential_key(key: &str) -> bool {
     let key = key.replace('ſ', "s").replace('K', "K");
     let key = key.as_str();
     let split = ACRONYM.replace_all(key, "${1}_$2");

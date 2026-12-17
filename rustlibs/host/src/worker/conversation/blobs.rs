@@ -24,7 +24,7 @@ pub(in crate::gateway) fn mime(data: &[u8]) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-fn digest(data: &[u8]) -> String {
+pub(in crate::gateway) fn digest(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -118,39 +118,67 @@ fn store(dir: &Path, data: &[u8]) -> Result<String> {
     Ok(id)
 }
 
-pub(in crate::gateway) fn save(
-    db: &mut Handle,
-    dir: &Path,
-    data: &[u8],
-) -> Result<Value, (u16, &'static str)> {
-    let id = store(dir, data).map_err(|e| {
+fn stored(dir: &Path, data: &[u8]) -> Result<String, (u16, &'static str)> {
+    store(dir, data).map_err(|e| {
         if e.to_string() == QUOTA {
             (507, QUOTA)
         } else {
             (400, INVALID)
         }
-    })?;
+    })
+}
+
+// Crew thread attachments are not advertised: only the thread's owner serves them.
+pub(in crate::gateway) fn keep(dir: &Path, data: &[u8]) -> Result<Value, (u16, &'static str)> {
+    let id = stored(dir, data)?;
+    Ok(json!({"sha":id,"mime":mime(data)}))
+}
+
+pub(in crate::gateway) fn save(
+    db: &mut Handle,
+    dir: &Path,
+    data: &[u8],
+) -> Result<Value, (u16, &'static str)> {
+    let id = stored(dir, data)?;
     let session = dir
         .file_name()
         .and_then(OsStr::to_str)
         .filter(|s| valid_id(s))
         .ok_or((400, INVALID))?;
-    execute(db,DB_EXEC,&[b"INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES (?,(SELECT node_id FROM local_node WHERE id=1),?,?) ON CONFLICT(sha,node_id) DO UPDATE SET session_id=excluded.session_id,size=excluded.size WHERE session_id<>excluded.session_id OR size<>excluded.size",&text_param(&id),&text_param(session),&integer(data.len() as i64)]).map_err(|_|(500,"could not record blob location"))?;
+    advertise(db, session, &id, data.len())?;
     Ok(json!({"sha":id,"mime":mime(data)}))
+}
+pub(in crate::gateway) fn advertise(
+    db: &mut Handle,
+    session: &str,
+    id: &str,
+    size: usize,
+) -> Result<(), (u16, &'static str)> {
+    execute(db,DB_EXEC,&[b"INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES (?,(SELECT node_id FROM local_node WHERE id=1),?,?) ON CONFLICT(sha,node_id) DO UPDATE SET session_id=excluded.session_id,size=excluded.size WHERE session_id<>excluded.session_id OR size<>excluded.size",&text_param(id),&text_param(session),&integer(size as i64)]).map_err(|_|(500,"could not record blob location"))?;
+    Ok(())
 }
 
 pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
+    // An empty upload has no body socket to bound; the store rejects it like Go does.
+    if req.body_length() == Some(0) {
+        return Ok(Vec::new());
+    }
     let _guard = UPLOAD.lock().unwrap();
-    let socket = req
-        .upgrade_socket()
-        .map_err(|_| (500, "could not set blob upload deadline"))?;
+    // An in-process request (an MCP tool's upload) has no socket: its body is already in memory.
+    let socket = match req.upgrade_socket() {
+        Ok(socket) => Some(socket),
+        Err(e) if e.kind() == std::io::ErrorKind::NotConnected => None,
+        Err(_) => return Err((500, "could not set blob upload deadline")),
+    };
     let (sent, done) = std::sync::mpsc::channel();
     let deadline = thread::spawn(move || {
         if matches!(
             done.recv_timeout(Duration::from_secs(30)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
-            let _ = socket.shutdown(std::net::Shutdown::Read);
+            if let Some(socket) = socket {
+                let _ = socket.shutdown(std::net::Shutdown::Read);
+            }
         }
     });
     let mut body = Vec::new();

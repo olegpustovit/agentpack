@@ -11,7 +11,7 @@ use crate::state::obs;
 pub(super) use local::{Peer, Status};
 pub(super) use machine::machine;
 pub(super) use nodes::{nodes, topology};
-pub(super) use proxy::{forward, route};
+pub(super) use proxy::{forward, route, target};
 pub(super) use public::{set_public, Public};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,7 +37,7 @@ impl Sender {
             logs.record(event);
         }
     }
-    fn post(&self, event: Event) {
+    pub(super) fn post(&self, event: Event) {
         if self.tx.send(event).is_ok() {
             if let Some(server) = self.server.upgrade() {
                 server.unblock()
@@ -47,7 +47,7 @@ impl Sender {
 }
 
 pub(super) struct Mesh {
-    sender: Sender,
+    pub(super) sender: Sender,
     pub public: Public,
     active: Arc<AtomicUsize>,
     status: Option<(Instant, Status)>,
@@ -350,24 +350,6 @@ pub(super) fn hello(db: &mut Handle, me: &Peer, method: &Method) -> Result<Reply
 fn json_reply(value: Value) -> Reply {
     json_response(format!("{value}\n"))
 }
-fn input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, Failure> {
-    let error = (400, "invalid request");
-    let mut bytes = Vec::new();
-    request
-        .as_reader()
-        .take(BODY_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| error)?;
-    if bytes.len() as u64 > BODY_LIMIT {
-        return Err(error);
-    }
-    let mut decoder = serde_json::Deserializer::from_slice(&bytes);
-    let value = T::deserialize(&mut decoder).map_err(|_| error)?;
-    decoder
-        .end()
-        .map_err(|_| (400, "expected one JSON object"))?;
-    Ok(value)
-}
 pub(super) fn settings(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let sharing = Sharing::read(g.db)?;
     let owner = account(g.db, call)?.owner;
@@ -386,7 +368,7 @@ pub(super) fn sharing(
     struct Input {
         enabled: bool,
     }
-    let body: Input = input(request)?;
+    let body: Input = read_input(request)?;
     if !account(g.db, call)?.owner {
         return Err(OWNER);
     }

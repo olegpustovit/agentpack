@@ -40,7 +40,7 @@ use std::str::FromStr;
 /// assert_eq!(response.status_code(), StatusCode(200));
 /// ```
 pub struct TestRequest {
-    body: &'static str,
+    body: std::borrow::Cow<'static, [u8]>,
     remote_addr: SocketAddr,
     // true if HTTPS, false if HTTP
     secure: bool,
@@ -48,6 +48,7 @@ pub struct TestRequest {
     path: String,
     http_version: HTTPVersion,
     headers: Vec<Header>,
+    writer: Option<Box<dyn std::io::Write + Send + 'static>>,
 }
 
 impl From<TestRequest> for Request {
@@ -71,8 +72,8 @@ impl From<TestRequest> for Request {
             mock.http_version,
             mock.headers,
             Some(mock.remote_addr),
-            mock.body.as_bytes(),
-            std::io::sink(),
+            std::io::Cursor::new(mock.body.into_owned()),
+            mock.writer.unwrap_or_else(|| Box::new(std::io::sink())),
         )
         .unwrap()
     }
@@ -81,13 +82,14 @@ impl From<TestRequest> for Request {
 impl Default for TestRequest {
     fn default() -> Self {
         TestRequest {
-            body: "",
+            body: std::borrow::Cow::Borrowed(b""),
             remote_addr: "127.0.0.1:23456".parse().unwrap(),
             secure: false,
             method: Method::Get,
             path: "/".to_string(),
             http_version: HTTPVersion::from((1, 1)),
             headers: Vec::new(),
+            writer: None,
         }
     }
 }
@@ -97,7 +99,15 @@ impl TestRequest {
         TestRequest::default()
     }
     pub fn with_body(mut self, body: &'static str) -> Self {
-        self.body = body;
+        self.body = std::borrow::Cow::Borrowed(body.as_bytes());
+        self
+    }
+    pub fn with_writer(mut self, writer: Box<dyn std::io::Write + Send + 'static>) -> Self {
+        self.writer = Some(writer);
+        self
+    }
+    pub fn with_body_bytes(mut self, body: Vec<u8>) -> Self {
+        self.body = std::borrow::Cow::Owned(body);
         self
     }
     pub fn with_remote_addr(mut self, remote_addr: SocketAddr) -> Self {

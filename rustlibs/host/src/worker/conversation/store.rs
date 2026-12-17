@@ -61,6 +61,7 @@ struct Feed {
 pub(super) struct Log<'a> {
     pub db: &'a mut Handle,
     pub id: String,
+    pub harness: String,
     pub seq: i64,
     pub fold: reduce::Thread,
     pub queue: VecDeque<Value>,
@@ -79,10 +80,11 @@ impl Drop for Log<'_> {
     }
 }
 impl<'a> Log<'a> {
-    pub fn open(db: &'a mut Handle, id: &str) -> Result<Self> {
+    pub fn open(db: &'a mut Handle, id: &str, harness: &str) -> Result<Self> {
         let mut log = Self {
             db,
             id: id.into(),
+            harness: harness.into(),
             seq: 0,
             fold: Default::default(),
             queue: VecDeque::new(),
@@ -135,6 +137,16 @@ impl<'a> Log<'a> {
         tail.derived = log.derived();
         drop(tail);
         Ok(log)
+    }
+    pub fn snapshot(&self) -> Result<Vec<Value>> {
+        self.feed
+            .tail
+            .lock()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|(_, line)| Ok(serde_json::from_str(line)?))
+            .collect()
     }
     pub fn seen(&mut self, key: &str) -> Result<bool> {
         let mut seen = false;
@@ -233,7 +245,7 @@ impl<'a> Log<'a> {
                 self.db,
                 DB_PREPARE,
                 b"UPDATE sessions SET last_seq=?1,last_event_at=?2,conversation_state=?3,
-                  waiting=?4,goal=?5,subagents=?10,title=coalesce(nullif(?6,''),title),
+                  waiting=?4,goal=?5,subagents=?10,title=coalesce(nullif(?6,''),nullif(title,''),?11),
                   conversation_truncated=max(conversation_truncated,?9)
                   WHERE id=?7 AND last_seq=?8 AND archived_at=0
                   AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING 1",
@@ -248,6 +260,7 @@ impl<'a> Log<'a> {
                     &integer(self.seq),
                     &integer(i64::from(truncated)),
                     &text_param(&subagents),
+                    &text_param(&if kind=="prompt" || kind=="queued_prompt" {prompt::title(&payload)}else{String::new()}),
                 ],
                 1,
                 |row| {

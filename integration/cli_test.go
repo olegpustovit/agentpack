@@ -23,7 +23,7 @@ import (
 var agentpackBinary string
 
 func TestMain(m *testing.M) {
-	// The lifecycle fixture re-enters this binary to start an embedded gateway.
+	// A fixture gateway reruns this binary for one test and never uses the CLI build.
 	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" {
 		os.Exit(paths.RunIsolated(m))
 	}

@@ -186,7 +186,7 @@ use std::{
     time::{Duration, Instant},
 };
 type Contacts = Arc<Mutex<HashMap<String, Value>>>;
-fn failure(logs: &Runtime, name: &str, message: &str) {
+pub(super) fn failure(logs: &Runtime, name: &str, message: &str) {
     let mut event = obs::Event::new(&logs.node, "gateway", "background", name, "");
     event.fail(message);
     logs.record(event)
@@ -407,6 +407,25 @@ fn state_peer(
         }
     }
 }
+impl Replication {
+    // nodeContact: a peer is reachable while its last state pull answered within 90 seconds.
+    pub(in crate::gateway) fn contact(&self, node: &str, local: &str) -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
+        if node == local {
+            return (true, None);
+        }
+        let view = self.contacts.lock().unwrap();
+        let Some(contact) = view.get(node) else {
+            return (false, None);
+        };
+        let time = |key: &str| contact.get(key).and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.to_utc());
+        let reachable = contact["reachable"] == true;
+        let at = time("at");
+        let last = time("last_sync").or(at.filter(|_| reachable && contact.get("error").is_none()));
+        let fresh = at.is_some_and(|at| chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).signed_duration_since(at) < chrono::Duration::seconds(90));
+        (reachable && fresh, last)
+    }
+}
+
 fn peer<'a>(db: &mut Handle, call: &'a Call) -> Result<&'a str, Failure> {
     let denied = (403, "replication requires enrollment on both machines");
     let identity = call.peer.as_ref().ok_or(denied)?;

@@ -337,6 +337,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             | "gateway stop"
             | "gateway serve"
             | "gateway status"
+            | "gateway stop-agents"
             | "gateway restart"
             | "gateway restart-after-update"
             | "gateway install"

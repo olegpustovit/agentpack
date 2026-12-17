@@ -4,17 +4,27 @@ use serde::{Deserialize, Serialize};
 
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
-pub(super) const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
+pub(in crate::gateway) const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
 const COLUMN_COUNT: u32 = 36;
-const VISIBLE: &str = "coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0
-             AND ((crew_link='' AND account_private=0) OR CASE WHEN json_valid(started_by)
-             THEN COALESCE(json_extract(started_by,'$.incarnation')=NULLIF(?1,''),0) ELSE 0 END)";
+// session.VisibleSessionSQL; VISIBLE also keeps Crew turn chats out of lists.
+macro_rules! account_visible {
+    () => {
+        "((crew_link='' AND account_private=0) OR CASE WHEN json_valid(started_by)
+             THEN COALESCE(json_extract(started_by,'$.incarnation')=NULLIF(?1,''),0) ELSE 0 END)"
+    };
+}
+pub(super) const ACCOUNT_VISIBLE: &str = account_visible!();
+const VISIBLE: &str = concat!(
+    "coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0 AND ",
+    account_visible!()
+);
 
 pub(super) fn read(
     db: &mut Handle,
     call: &Call,
     id: Option<&str>,
     query: &[(String, String)],
+    pending: &dyn Fn(&str) -> bool,
 ) -> Result<String, Failure> {
     transaction(db, false, |db| {
         let viewer = account(db, call)?;
@@ -44,9 +54,10 @@ pub(super) fn read(
                 .decode_utf8()
                 .map_err(|_| NOT_FOUND)?;
             let result = lookup(db, &id, true, &local)?;
-            let row = result
+            let mut row = result
                 .filter(|row| row.readable(&viewer))
                 .ok_or(NOT_FOUND)?;
+            row.resume_pending = pending(&row.id);
             let node = argument("node");
             if !node.is_empty() && node != row.node_id {
                 return Err((400, "session belongs to another node"));
@@ -57,7 +68,7 @@ pub(super) fn read(
             if !argument("directory").is_empty() {
                 return Err((404, "not found"));
             }
-            return recent(db, &local, &viewer.incarnation, argument("node"));
+            return recent(db, &local, &viewer.incarnation, argument("node"), pending);
         }
         let limit = match argument("limit") {
             "" => 100,
@@ -90,7 +101,8 @@ pub(super) fn read(
         sql.push_str(" ORDER BY last_used DESC,id DESC LIMIT ?");
         parameters.push(&count);
         let mut entries = Vec::new();
-        query_rows(db, &sql, &parameters, &local, |row, stamp| {
+        query_rows(db, &sql, &parameters, &local, |mut row, stamp| {
+            row.resume_pending = pending(&row.id);
             entries.push((row, stamp))
         })?;
         let next = if entries.len() > limit as usize {
@@ -114,7 +126,13 @@ pub(super) fn read(
 
 // The status list includes active sessions, the 100 most recent ended chats,
 // and their ended descendants. UNION bounds traversal even in creator cycles.
-fn recent(db: &mut Handle, local: &str, incarnation: &str, node: &str) -> Result<String, Failure> {
+fn recent(
+    db: &mut Handle,
+    local: &str,
+    incarnation: &str,
+    node: &str,
+    pending: &dyn Fn(&str) -> bool,
+) -> Result<String, Failure> {
     let viewer = text_param(incarnation);
     let node = text_param(node);
     let scope = format!("hidden=0 AND {VISIBLE} AND (?2='' OR node_id=?2)");
@@ -138,6 +156,7 @@ fn recent(db: &mut Handle, local: &str, incarnation: &str, node: &str) -> Result
         if row.node_id == local && row.transport != "acp" {
             row.state.running = false;
         }
+        row.resume_pending = pending(&row.id);
         sessions.push(row);
     })?;
     render(&sessions)
@@ -240,6 +259,8 @@ fn decode(row: &mut &[u8]) -> Result<(SessionRow, i64), String> {
             Some(db_string(row)?)
         },
         reachable: false,
+        last_sync: None,
+        resume_pending: false,
     };
     Ok((raw, last_used))
 }
@@ -256,7 +277,7 @@ fn signed(row: &mut &[u8]) -> Result<i64, String> {
     Ok(i64::from_le_bytes(take_cell(row, 1)?))
 }
 
-fn timestamp(nanos: i64) -> Option<String> {
+pub(super) fn timestamp(nanos: i64) -> Option<String> {
     (nanos != 0).then(|| {
         let date = chrono::DateTime::from_timestamp_nanos(nanos);
         let head = date.format("%Y-%m-%dT%H:%M:%S");
@@ -270,7 +291,7 @@ fn timestamp(nanos: i64) -> Option<String> {
     })
 }
 
-fn render(value: &impl Serialize) -> Result<String, Failure> {
+pub(super) fn render(value: &impl Serialize) -> Result<String, Failure> {
     let body = serde_json::to_string(value).map_err(|_| UNAVAILABLE)?;
     Ok(escape_json(&body) + "\n")
 }
@@ -299,7 +320,9 @@ pub(super) struct SessionRow {
     account_private: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) node_id: String,
-    reachable: bool,
+    pub(super) reachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) last_sync: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) ended_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -307,20 +330,20 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) archived_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_used: Option<String>,
+    pub(super) last_used: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_event_at: Option<String>,
+    pub(super) last_event_at: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     project_origin: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     project_key: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    folder_id: String,
-    id: String,
+    pub(super) folder_id: String,
+    pub(super) id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    name: String,
+    pub(super) name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    title: String,
+    pub(super) title: String,
     pub(super) directory: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) definition_root: String,
@@ -333,8 +356,8 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_capabilities: Option<Capabilities>,
     #[serde(skip_serializing_if = "String::is_empty")]
-    conversation_state: String,
-    state: Terminal,
+    pub(super) conversation_state: String,
+    pub(super) state: Terminal,
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -342,9 +365,9 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     goal: Option<Goal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    subagents: Vec<Subagent>,
+    pub(super) subagents: Vec<Subagent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    waiting: Vec<WaitItem>,
+    pub(super) waiting: Vec<WaitItem>,
     #[serde(skip_serializing_if = "String::is_empty")]
     parent_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -358,12 +381,31 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "is_false")]
     pub(super) replace_shell: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    worktree_of: String,
+    pub(super) worktree_of: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) git_identity: Option<String>,
+    // A cut-off chat waiting to resume by itself; set on reads, never stored.
+    #[serde(skip_serializing_if = "is_false")]
+    pub(super) resume_pending: bool,
 }
 
 impl SessionRow {
+    pub(super) fn started_by(&self) -> Option<&Owner> {
+        self.started_by.as_ref()
+    }
+
+    pub(super) fn crew(&self) -> bool {
+        self.crew_link.is_some()
+    }
+
+    pub(super) fn code_mode(&self) -> bool {
+        self.code_mode
+    }
+
+    pub(super) fn turn_chat(&self) -> bool {
+        self.crew_link.as_ref().is_some_and(|link| link.turn_chat)
+    }
+
     pub(super) fn readable(&self, viewer: &lifecycle::LocalAccount) -> bool {
         self.readable_by(&viewer.email, &viewer.incarnation)
     }
@@ -398,14 +440,14 @@ struct CrewLink {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Owner {
-    kind: String,
+pub(super) struct Owner {
+    pub(super) kind: String,
     #[serde(skip_serializing_if = "is_false")]
     account: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    incarnation: String,
+    pub(super) incarnation: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    user: String,
+    pub(super) user: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     node: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -458,10 +500,10 @@ struct Empty {}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Terminal {
+pub(super) struct Terminal {
     interactive: bool,
-    running: bool,
-    restarting: bool,
+    pub(super) running: bool,
+    pub(super) restarting: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     shell_command: String,
     #[serde(skip_serializing_if = "is_false")]
@@ -470,16 +512,16 @@ struct Terminal {
     responder: u64,
     rows: u16,
     columns: u16,
-    exit_code: i64,
+    pub(super) exit_code: i64,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Goal {
+pub(super) struct Goal {
     objective: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     checks: String,
-    state: String,
+    pub(super) state: String,
     engine: String,
     started_at: i64,
     active_ms: i64,
@@ -491,6 +533,19 @@ struct Goal {
     #[serde(skip_serializing_if = "Option::is_none")]
     limits: Option<GoalLimits>,
     updated_at: i64,
+}
+
+impl Goal {
+    // network.setGoalState for a stopping goal.
+    pub(super) fn pause(&mut self, reason: &str, now: i64) {
+        if self.state == "active" {
+            self.active_ms += (now - self.resumed_at).max(0);
+            self.resumed_at = 0;
+        }
+        self.state = "paused".into();
+        self.last_reason = reason.into();
+        self.updated_at = now;
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -508,7 +563,7 @@ struct GoalLimits {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Subagent {
+pub(super) struct Subagent {
     id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     title: String,
@@ -520,7 +575,7 @@ struct Subagent {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct WaitItem {
+pub(super) struct WaitItem {
     kind: String,
     #[serde(skip_serializing_if = "is_zero")]
     until: i64,
