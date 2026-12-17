@@ -2,7 +2,11 @@ pub(crate) mod hook;
 pub(crate) mod mcp;
 
 #[cfg(unix)]
+mod agy;
+#[cfg(unix)]
 mod claude;
+#[cfg(unix)]
+mod omp;
 #[cfg(unix)]
 mod presence;
 #[cfg(unix)]
@@ -12,6 +16,7 @@ use std::{ffi::OsString, process::ExitCode};
 
 #[derive(Default)]
 struct Invocation {
+    target: &'static str,
     project_root: Option<OsString>,
     definition: Option<OsString>,
     workspace: Option<OsString>,
@@ -24,6 +29,78 @@ struct Invocation {
     strict_external: bool,
 }
 
+#[cfg(unix)]
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+#[cfg(unix)]
+impl Invocation {
+    fn frozen_roots(&self) -> Result<(PathBuf, PathBuf), String> {
+        if self.mode.as_deref().is_some_and(|mode| mode != "default") {
+            return Err("frozen staging requires the default mode".into());
+        }
+        if self
+            .environment
+            .as_ref()
+            .is_some_and(|value| !value.is_empty())
+        {
+            return Err("named environments are unavailable in the Rust launcher".into());
+        }
+        let (definition, workspace) = roots(
+            self.project_root.as_deref(),
+            self.definition.as_deref(),
+            self.workspace.as_deref(),
+        )?;
+        if definition != workspace {
+            return Err(
+                "frozen staging requires the definition and workspace to share a directory".into(),
+            );
+        }
+        if self.strict_external && definition.join("contract.json").symlink_metadata().is_ok() {
+            return Err("frozen staging cannot check environment contracts".into());
+        }
+        Ok((definition, workspace))
+    }
+}
+
+#[cfg(unix)]
+fn roots(
+    project: Option<&std::ffi::OsStr>,
+    definition: Option<&std::ffi::OsStr>,
+    workspace: Option<&std::ffi::OsStr>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let workspace_hint = workspace.or(project);
+    let workspace = match workspace_hint {
+        Some(value) => fs::canonicalize(Path::new(value)),
+        None => env::current_dir(),
+    }
+    .map_err(|error| format!("resolve workspace: {error}"))?;
+    let definition = if let Some(value) = definition.or(project) {
+        fs::canonicalize(Path::new(value))
+            .map_err(|error| format!("resolve project definition: {error}"))?
+    } else {
+        let mut found = None;
+        for path in workspace.ancestors() {
+            if path.join("pack.lock").symlink_metadata().is_ok()
+                || path.join("agentpack.toml").symlink_metadata().is_ok()
+            {
+                found = Some(path);
+                break;
+            }
+            if path.join(".git").symlink_metadata().is_ok() {
+                break;
+            }
+        }
+        found.unwrap_or(workspace.as_path()).to_owned()
+    };
+    if !workspace.is_dir() || !definition.is_dir() {
+        return Err("project and workspace must be directories".into());
+    }
+    Ok((definition, workspace))
+}
+
 pub(crate) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     let launch = match parse(args)? {
         Ok(launch) => launch,
@@ -32,15 +109,21 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             return Some(ExitCode::from(2));
         }
     };
+    let target = launch.target;
     #[cfg(unix)]
-    let result = claude::run(launch);
+    let result = match target {
+        "agy" => agy::run(launch),
+        "claude" => claude::run(launch),
+        "omp" => omp::run(launch),
+        _ => unreachable!("unknown launcher"),
+    };
     #[cfg(windows)]
     let result = {
         let _ = launch;
         Err::<ExitCode, String>("frozen launcher staging is unavailable on Windows".into())
     };
     Some(result.unwrap_or_else(|error| {
-        crate::state::obs::command_failure(&["claude".into()]);
+        crate::state::obs::command_failure(&[target.into()]);
         eprintln!("{error}");
         ExitCode::FAILURE
     }))
@@ -61,7 +144,14 @@ fn parse(args: &[OsString]) -> Option<Result<Invocation, String>> {
                 break;
             }
             "--" => return None,
-            "claude" if !selected => selected = true,
+            "agy" | "claude" | "omp" if !selected => {
+                launch.target = match text {
+                    "agy" => "agy",
+                    "claude" => "claude",
+                    _ => "omp",
+                };
+                selected = true;
+            }
             "-q" | "--quiet" | "--no-progress" => (),
             "--debug" if !selected => launch.debug = true,
             "--yolo" => launch.yolo = true,
@@ -97,6 +187,65 @@ fn parse(args: &[OsString]) -> Option<Result<Invocation, String>> {
         }
     }
     selected.then_some(Ok(launch))
+}
+
+#[cfg(unix)]
+fn write_companions(
+    library: &mut crate::libraries::Handle,
+    op: u32,
+    root: &Path,
+    files: &[(&str, &[u8], u32)],
+) -> Result<(), String> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    for (name, kind, permissions) in files {
+        let file = root.join(name);
+        let (status, [bytes]) = library.invoke(op, &[kind], 4096)?;
+        if status != ap_abi::ERR_OK {
+            return Err(format!("staging companion {name} failed: status {status}"));
+        }
+        fs::create_dir_all(file.parent().unwrap())
+            .and_then(|()| {
+                fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(*permissions)
+                    .open(&file)
+            })
+            .and_then(|mut output| output.write_all(&bytes))
+            .map_err(|error| format!("stage {name}: {error}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn keep_attribution() -> bool {
+    matches!(
+        env::var("AGENTPACK_KEEP_ATTRIBUTION").as_deref(),
+        Ok("1" | "true" | "yes")
+    )
+}
+
+#[cfg(unix)]
+fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
+    let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
+    let names = entries
+        .iter()
+        .map(|entry| entry.as_encoded_bytes())
+        .collect::<Vec<_>>()
+        .join(&0);
+    let (status, [_]) = pm.invoke(
+        ap_abi::OP_PM_STAGE_SEED,
+        &[
+            source.as_os_str().as_encoded_bytes(),
+            destination.as_os_str().as_encoded_bytes(),
+            &names,
+        ],
+        1024,
+    )?;
+    if status != ap_abi::ERR_OK {
+        return Err(format!("copy staging seed: PM status {status}"));
+    }
+    Ok(())
 }
 
 fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {

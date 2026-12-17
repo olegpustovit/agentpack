@@ -23,6 +23,13 @@ import (
 )
 
 func TestRustLaunchGoParity(t *testing.T) {
+	t.Run("claude", testRustClaudeLaunchGoParity)
+	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
+	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
+}
+
+func testRustClaudeLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
 	if pm == "" || claude == "" {
