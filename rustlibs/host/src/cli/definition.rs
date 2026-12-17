@@ -45,6 +45,7 @@ pub(super) fn owns(path: &str) -> bool {
             | "sync"
             | "preflight"
             | "probe"
+            | "pack"
             | "eject"
             | "mcp add"
             | "mcp remove"
@@ -60,7 +61,12 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     if inv.command.path == "init" {
         return init(inv);
     }
-    let roots = Roots::resolve(inv)?;
+    if inv.command.path == "pack" {
+        no_args(&inv.args()?, 2)?;
+        crate::gateway::projects::pack::print_status(&home()?, &selected_workspace(inv)?, inv.global("quiet") == "true")?;
+        return Ok(());
+    }
+    let mut roots = Roots::resolve(inv)?;
     let action = inv.command.path;
     let args = inv.args()?;
     if action == "eject" {
@@ -84,7 +90,18 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     ) || super::ancestor("mode", action)
         && !matches!(action, "mode show" | "mode list");
     let home = home()?;
-    let _guard = mutates
+    let first_install = if action == "add" && args.len() == 1
+        && inv.global("definition-root").is_empty() && inv.global("env").is_empty()
+        && roots.definition == roots.workspace
+    {
+        crate::gateway::projects::pack::InitialInstall::begin(&home, &roots.workspace)?
+    } else {
+        None
+    };
+    if let Some(install) = &first_install {
+        roots.definition = install.root().to_owned();
+    }
+    let _guard = (mutates && first_install.is_none())
         .then(|| mutation(&home, &roots.definition))
         .transpose()?;
     match action {
@@ -128,7 +145,11 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
             mcp::run(inv, &args, &home, root, &mut pm, manifest, project, lock)
         }
         _ => mode::run(inv, &args, &roots, &home, manifest, project, lock.as_ref()),
+    }?;
+    if let Some(install) = first_install {
+        install.publish()?;
     }
+    Ok(())
 }
 
 // The frozen launcher holds the same project mutation lock as this CLI.

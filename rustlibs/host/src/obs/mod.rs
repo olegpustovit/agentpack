@@ -9,6 +9,7 @@ use std::{
     path::PathBuf,
 };
 mod redact;
+pub(crate) use redact::credential_key;
 // obs.Redact for one string shown to a person: secrets become [redacted].
 pub(crate) fn redact_text(s: &str) -> String {
     redact::clean(s, 4096)

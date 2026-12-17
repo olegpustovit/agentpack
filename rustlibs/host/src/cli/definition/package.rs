@@ -84,6 +84,7 @@ pub(super) fn run(
 ) -> Result<(), Failure> {
     let action = inv.command.path;
     let root = &roots.definition;
+    let path_base = crate::gateway::projects::pack::path_base(home, root, &roots.workspace);
     let quiet = inv.global("quiet") == "true";
     ensure_home(home)?;
     let mut previous = previous.unwrap_or_default();
@@ -103,7 +104,7 @@ pub(super) fn run(
         }
         let local = plugin
             .is_none()
-            .then(|| fs::canonicalize(root.join(args[0])))
+            .then(|| fs::canonicalize(path_base.join(args[0])))
             .and_then(Result::ok)
             .filter(|path| path.is_dir());
         let text = manifest
@@ -111,7 +112,7 @@ pub(super) fn run(
             .unwrap_or_else(|| stub(base(root), "0.0.1"));
         if let Some(source) = local {
             changed_key = base(&source).to_owned();
-            let relative = relative_path(root, &source)?;
+            let relative = relative_path(path_base, &source)?;
             let spec = format!("{{ path = {} }}", quoted(&relative));
             proposed = Some(document::set(
                 &text,
@@ -166,7 +167,7 @@ pub(super) fn run(
         return Err("agentpack.toml required".into());
     }
     if action == "remove" {
-        changed_key = select(root, &project, args[0])?;
+        changed_key = select(path_base, &project, args[0])?;
         let text = document::remove(
             manifest.as_deref().unwrap(),
             &["dependencies", &changed_key],
@@ -188,7 +189,7 @@ pub(super) fn run(
     let packages = resolve(
         pm,
         home,
-        root,
+        path_base,
         &project,
         &previous,
         progress,

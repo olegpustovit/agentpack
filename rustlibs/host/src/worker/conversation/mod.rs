@@ -204,7 +204,8 @@ pub(super) fn run(
         chat.log.append("agent_exit", json!({}))?;
         Ok(())
     })();
-    execute(db,DB_EXEC,&[b"UPDATE sessions SET ended_at=?,state=json_set(state,'$.running',json('false')),waiting='',subagents='' WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&integer(now()),&text_param(&endpoint.id)])?;
+    // session.EndSession: the row ends idle, with the worker's exit code, as Go's worker records it.
+    crate::gateway::sessions::reaper::end_worker_session(db, &endpoint.id, if result.is_ok() { 0 } else { 1 })?;
     result?;
     Ok(0)
 }

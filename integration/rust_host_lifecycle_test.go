@@ -29,7 +29,26 @@ const lifecycleGoFixture = "AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME"
 func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	if home := os.Getenv(lifecycleGoFixture); home != "" {
 		mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(home, "offline.sock"), true
-		if err := gateway.ServeGateway(t.Context(), gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture"}); err != nil {
+		// The Rust gateway reads the same variable, so a parity test can drive a reaper pass at once.
+		interval, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_REAP_INTERVAL"))
+		// Chats start in-process here; the Rust gateway launches its own session-worker.
+		start := func(ctx context.Context, info session.SessionInfo, fork string) (string, error) {
+			ready, exited := make(chan string, 1), make(chan error, 1)
+			launch := network.WorkerLaunch{Session: info, Program: os.Args[0], Directory: info.Directory, Transport: info.Transport, ForkSessionID: fork}
+			go func() {
+				_, err := network.RunWorker(context.Background(), home, "fixture", launch, func(id string) error { ready <- id; return nil })
+				exited <- err
+			}()
+			select {
+			case id := <-ready:
+				return id, nil
+			case err := <-exited:
+				return "", err
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		if err := gateway.ServeGateway(t.Context(), gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, Start: start}); err != nil {
 			t.Fatal(err)
 		}
 		return
