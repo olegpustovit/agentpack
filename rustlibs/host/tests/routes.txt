@@ -23,6 +23,10 @@ GET /api/machine
 GET /api/nodes
 GET /api/omp/models
 GET /api/omp/settings
+GET /api/packages
+GET /api/projects/apps
+GET /api/projects/apps/{name}/instance
+GET /api/projects/apps/{name}/logs
 GET /api/projects/files
 GET /api/sessions
 GET /api/sessions/{id}
@@ -50,6 +54,8 @@ POST /api/logs/issues/{fingerprint}/ignore
 POST /api/logs/issues/{fingerprint}/reopen
 POST /api/logs/issues/{fingerprint}/resolve
 POST /api/node/stop
+POST /api/projects/apps/{name}/start
+POST /api/projects/apps/{name}/stop
 POST /api/sessions/{id}/conversation/cancel
 POST /api/sessions/{id}/conversation/elicitation
 POST /api/sessions/{id}/conversation/permission
@@ -63,3 +69,5 @@ POST /api/settings/sharing
 POST /api/telemetry
 PUT /api/agents/defaults
 PUT /api/omp/settings/{key}
+PUT /api/projects/app-env/{name}
+PUT /api/projects/apps/{name}

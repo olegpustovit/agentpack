@@ -1,0 +1,158 @@
+use super::{checkout, *};
+use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK, OP_PM_DECODE_PROJECT_MANIFEST};
+use serde::Deserialize;
+use std::{io, path::PathBuf};
+
+const LIMIT: u64 = 8 << 20;
+const UNKNOWN: Failure = (400, "choose a recent folder from this node");
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Package {
+    module: String,
+    commit: String,
+    #[serde(alias = "contentHash")]
+    content_hash: String,
+    #[serde(alias = "cacheKey")]
+    cache_key: String,
+    kind: String,
+    name: String,
+    url: String,
+    direct: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectLock {
+    packages: Vec<Package>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Binding {
+    definition_root: String,
+    folder_id: String,
+}
+
+fn pack_exists(root: &Path) -> bool {
+    ["agentpack.toml", "pack.lock"].into_iter().any(|name| {
+        root.join(name)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    })
+}
+
+fn definition(home: &Path, directory: &Path, node: &str) -> Result<PathBuf, Failure> {
+    let (checkout_root, repo) = checkout::definition(directory);
+    if let (Some(_), Some(repo)) = (checkout_root, repo) {
+        return Ok(repo.to_owned());
+    }
+    for dir in [
+        Some(directory),
+        checkout_root.filter(|&root| root != directory),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let file = checkout::state_dir(home, dir).join("environment.toml");
+        let bytes = match checkout::metadata(&file, BODY_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(UNAVAILABLE),
+        };
+        let binding: Binding = toml_edit::de::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+        let root = binding.definition_root.trim();
+        if !root.is_empty()
+            && (binding.folder_id.is_empty()
+                || folder_identity(dir).as_deref() == Some(&binding.folder_id))
+        {
+            let root = checkout::canonical(Path::new(root)).map_err(|_| UNAVAILABLE)?;
+            return if pack_exists(&root) {
+                Ok(root)
+            } else {
+                Err(UNAVAILABLE)
+            };
+        }
+    }
+    if let Some(key) = checkout_root.and_then(|checkout| checkout::key(checkout, node)) {
+        if !key.starts_with("local:") && !key.starts_with("dir:") {
+            let root = checkout::folded_root(home, &key);
+            if root
+                .join("agentpack.toml")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+            {
+                return Ok(root);
+            }
+        }
+    }
+    Ok(repo.unwrap_or(directory).to_owned())
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    match checkout::metadata(path, LIMIT) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+fn manifest(pm: &mut Handle, dir: &Path, data: &[u8]) -> Result<(), Failure> {
+    let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    let (status, [_]) = pm
+        .invoke::<1>(
+            OP_PM_DECODE_PROJECT_MANIFEST,
+            &[data, name.as_bytes()],
+            LIMIT as usize,
+        )
+        .map_err(|_| UNAVAILABLE)?;
+    if status == ERR_OK {
+        return Ok(());
+    }
+    let raw = std::str::from_utf8(data).map_err(|_| UNAVAILABLE)?;
+    raw.parse::<toml_edit::DocumentMut>()
+        .map_err(|_| UNAVAILABLE)?;
+    Ok(())
+}
+
+pub(in crate::gateway) fn packages(
+    g: &mut Gateway,
+    _: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    let raw = call.arg("directory").unwrap_or_default();
+    let directory = Path::new(raw);
+    if !directory.is_absolute() || !recent_directory(g.db, directory)? {
+        return Err(UNKNOWN);
+    }
+    let directory = checkout::canonical(directory).map_err(|_| UNKNOWN)?;
+    let node = mesh::node_id(g.db)?;
+    let definition = definition(g.archive.home, &directory, &node)?;
+    let lock = read_optional(&definition.join("pack.lock"))?;
+    let manifest_bytes = read_optional(&definition.join("agentpack.toml"))?;
+    let packages = if lock.is_some() || manifest_bytes.is_some() {
+        let mut pm = libraries::load_pinned("pm")
+            .and_then(|lib| lib.allocate())
+            .map_err(|_| UNAVAILABLE)?;
+        let result = if let Some(data) = lock {
+            let (status, [decoded]) = pm
+                .invoke(OP_PM_DECODE_PROJECT_LOCK, &[&data], LIMIT as usize)
+                .map_err(|_| UNAVAILABLE)?;
+            if status != ERR_OK {
+                return Err(UNAVAILABLE);
+            }
+            serde_json::from_slice::<ProjectLock>(&decoded)
+                .map_err(|_| UNAVAILABLE)?
+                .packages
+        } else {
+            Vec::new()
+        };
+        if let Some(data) = manifest_bytes {
+            manifest(&mut pm, &definition, &data)?;
+        }
+        result
+    } else {
+        Vec::new()
+    };
+    super::json(packages)
+}

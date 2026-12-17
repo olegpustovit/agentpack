@@ -2,7 +2,13 @@ use super::*;
 use serde::{de::DeserializeOwned, Serialize};
 use std::path::Path;
 
+mod apps;
+mod apps_config;
+mod checkout;
+pub(super) use apps::apps;
 mod command;
+mod packages;
+pub(super) use packages::packages;
 mod files;
 mod library;
 pub(super) use library::drafts;

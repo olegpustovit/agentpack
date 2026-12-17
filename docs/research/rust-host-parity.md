@@ -57,12 +57,12 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 58 | 1 | 150 | 0 |
-| routes | 238 | 50 | 15 | 173 | 0 |
+| routes | 238 | 50 | 23 | 165 | 0 |
 | side-routes | 47 | 10 | 0 | 37 | 0 |
 | tasks | 63 | 12 | 0 | 51 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 0 | 9 | 74 | 0 |
-| packages | 45 | 4 | 20 | 17 | 4 |
+| packages | 45 | 4 | 22 | 15 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -561,11 +561,11 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/nodes` | done | `rustlibs/host/src/gateway/mesh/nodes.rs#fn nodes` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `GET /api/omp/models` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/omp/models`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/omp/settings` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/omp/settings`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
-| `GET /api/packages` | missing | — | — | WP12 |
+| `GET /api/packages` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/packages`; `rustlibs/host/src/gateway/projects/packages.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/projects` | missing | — | — | WP12 |
-| `GET /api/projects/apps` | missing | — | — | WP12 |
-| `GET /api/projects/apps/{name}/instance` | missing | — | — | WP12 |
-| `GET /api/projects/apps/{name}/logs` | missing | — | — | WP12 |
+| `GET /api/projects/apps` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `GET /api/projects/apps/{name}/instance` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/instance`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `GET /api/projects/apps/{name}/logs` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/logs`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/projects/artifacts` | missing | — | — | WP12 |
 | `GET /api/projects/files` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/files`; `rustlibs/host/src/gateway/projects/files.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/projects/mcp-command` | missing | — | — | WP12 |
@@ -662,8 +662,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/node/stop-agents` | missing | — | — | WP07 |
 | `POST /api/node/update` | missing | — | — | WP14 |
 | `POST /api/packages` | missing | — | — | WP12 |
-| `POST /api/projects/apps/{name}/start` | missing | — | — | WP12 |
-| `POST /api/projects/apps/{name}/stop` | missing | — | — | WP12 |
+| `POST /api/projects/apps/{name}/start` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/projects/apps/{name}/start`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `POST /api/projects/apps/{name}/stop` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/projects/apps/{name}/stop`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `POST /api/projects/artifacts/extract` | missing | — | — | WP12 |
 | `POST /api/projects/artifacts/put-back` | missing | — | — | WP12 |
 | `POST /api/projects/pack` | missing | — | — | WP12 |
@@ -709,9 +709,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `PUT /api/git-identity-bindings` | missing | — | — | WP11 |
 | `PUT /api/git-identity-bindings/target` | missing | — | — | WP11 |
 | `PUT /api/omp/settings/{key}` | done | `rustlibs/host/src/gateway/routes.rs#PUT /api/omp/settings/{key}`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
-| `PUT /api/projects/app-env/{name}` | missing | — | — | WP12 |
+| `PUT /api/projects/app-env/{name}` | partial | `rustlibs/host/src/gateway/routes.rs#PUT /api/projects/app-env/{name}`; `rustlibs/host/src/gateway/projects/apps_config.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `PUT /api/projects/app-env/{name}/binding` | missing | — | — | WP12 |
-| `PUT /api/projects/apps/{name}` | missing | — | — | WP12 |
+| `PUT /api/projects/apps/{name}` | partial | `rustlibs/host/src/gateway/routes.rs#PUT /api/projects/apps/{name}`; `rustlibs/host/src/gateway/projects/apps_config.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `PUT /api/projects/mcp-login` | missing | — | — | WP11 |
 | `PUT /api/projects/settings` | missing | — | — | WP12 |
 | `PUT /api/worktrees/settings` | missing | — | — | WP07 |
@@ -1011,7 +1011,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/gateway/crew` | partial | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | WP13 |
 | `internal/gateway/mcp` | missing | — | — | WP08 |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
-| `internal/gateway/projectartifacts` | missing | — | — | WP12 |
+| `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `internal/github` | missing | — | — | WP03 |
 | `internal/harness` | missing | — | — | WP04 |
 | `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
@@ -1032,7 +1032,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/obs` | done | `rustlibs/host/src/obs/mod.rs#struct Event` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
 | `internal/paths` | partial | `rustlibs/host/src/gateway/lifecycle.rs#fn home` | — | WP03 |
 | `internal/proxy` | missing | — | — | WP04 |
-| `internal/registry` | missing | — | — | WP12 |
+| `internal/registry` | partial | `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `internal/resolve` | partial | `rustlibs/pm/src/resolve.rs` | `integration/rust_host_test.go#TestRustPMGoParity` | WP03 |
 | `internal/session` | partial | `rustlibs/host/src/gateway/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `internal/sqlite` | drop | — | — | WP15 |
