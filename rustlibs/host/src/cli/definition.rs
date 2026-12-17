@@ -188,13 +188,13 @@ pub(super) fn no_args(args: &[&str], code: u8) -> Result<(), Failure> {
     }
 }
 
-struct Roots {
-    definition: PathBuf,
-    workspace: PathBuf,
+pub(super) struct Roots {
+    pub(super) definition: PathBuf,
+    pub(super) workspace: PathBuf,
 }
 
 impl Roots {
-    fn resolve(inv: &Invocation) -> Result<Self, Failure> {
+    pub(super) fn resolve(inv: &Invocation) -> Result<Self, Failure> {
         let explicit = inv.global("definition-root");
         let workspace = selected_workspace(inv)?;
         let env = if inv.command.path == "mcp add" {
@@ -246,7 +246,7 @@ impl Roots {
             && (!(matches!(
                 inv.command.path,
                 "add" | "config compare" | "support export"
-            ) || super::ancestor("env", inv.command.path))
+            ) || inv.command.raw || super::ancestor("env", inv.command.path))
                 || !explicit.is_empty()
                 || !env.is_empty())
         {
