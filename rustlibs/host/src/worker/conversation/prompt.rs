@@ -10,6 +10,13 @@ static LINE: LazyLock<Regex> = LazyLock::new(|| {
 static ERROR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(connection (error|refused|reset)|econnreset|econnrefused|enotfound|eai_again|etimedout|enetunreach|fetch failed|error sending request|stream disconnected|network is unreachable|socket hang up)\b").unwrap()
 });
+fn oversized_history(message: &str) -> bool {
+    static INPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"input\[\d+\]\.(arguments|input)\b").unwrap());
+    message.contains("1048576")
+        && (message.contains("string_above_max_length") || message.contains("string too long"))
+        && INPUT.is_match(message)
+}
 fn network_drop(reply: &str, error: &str) -> bool {
     let last = reply.trim().rsplit('\n').next().unwrap_or_default();
     last.len() < 400 && LINE.is_match(last) || ERROR.is_match(error)
@@ -50,7 +57,19 @@ fn attachment(input: &Value, key: &str) -> Api<Value> {
     }
     Ok(image)
 }
-fn parse(req: &Request, p: &Value, images: bool) -> Api<Value> {
+pub(in crate::gateway) fn parse(p: &Value, images: bool, key: &str) -> Api<Value> {
+    if images {
+        controls::fields(p, &["text", "images", "steer"])?;
+    } else {
+        controls::fields(p, &["text", "image", "resource_link", "steer"])?;
+    }
+    if p.get("text")
+        .is_some_and(|s| !s.is_string() && !s.is_null())
+        || p.get("steer")
+            .is_some_and(|v| !v.is_boolean() && !v.is_null())
+    {
+        return Err(BAD);
+    }
     let mut item = json!({});
     let text = field(p, "text").trim();
     if !text.is_empty() {
@@ -84,29 +103,48 @@ fn parse(req: &Request, p: &Value, images: bool) -> Api<Value> {
     if item == json!({}) {
         return Err(EMPTY);
     }
-    let key = header(req, "Idempotency-Key");
     if !key.is_empty() {
-        if !valid_operation(key) {
+        if !valid_operation_id(key) {
             return Err((400, "invalid Idempotency-Key"));
         }
         item["queueId"] = json!(key);
-    }
-    if let Ok(from) = serde_json::from_str::<Value>(header(req, "X-Agentpack-From")) {
-        if !field(&from, "task").is_empty() && !field(&from, "session").is_empty() {
-            item["from"] = from;
-        }
-    }
-    if let Ok(mentions) = serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions")) {
-        item["mentions"] = json!(mentions);
     }
     if p["steer"] == true && !key.starts_with("crew-") {
         item["steer"] = json!(true);
     }
     Ok(item)
 }
+pub(in crate::gateway) fn title(item: &Value) -> String {
+    let mut text = field(&item["text"], "text");
+    if text.starts_with("[agentpack ") {
+        if let Some((_, body)) = text.split_once("\n---\n") {
+            text = body;
+        }
+    }
+    if let Some(goal) = text.trim().strip_prefix("/goal ") {
+        text = goal.split_once(". Done when:").map_or(goal, |(s, _)| s);
+    }
+    let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 80 {
+        title.chars().take(79).chain(['…']).collect()
+    } else {
+        title
+    }
+}
 impl Chat<'_> {
     pub(super) fn submit(&mut self, req: &Request, p: &Value, images: bool) -> Api<Value> {
-        let mut item = parse(req, p, images)?;
+        let mut item = parse(p, images, header(req, "Idempotency-Key"))?;
+        if let Ok(from) = serde_json::from_str::<Value>(header(req, "X-Agentpack-From")) {
+            if !field(&from, "task").is_empty() && !field(&from, "session").is_empty() {
+                item["from"] = from;
+            }
+        }
+        if let Ok(mentions) =
+            serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions"))
+        {
+            item["mentions"] = json!(mentions);
+        }
+
         let mut key = field(&item, "queueId").to_owned();
         if !key.is_empty() && self.log.seen(&key).map_err(|_| FAILED)? {
             return Ok(
@@ -118,11 +156,17 @@ impl Chat<'_> {
         }
         self.due = None;
         self.retries = 0;
-        if self.log.goal["state"] == "active"
-            && item["from"].is_null()
-            && !field(&item["text"], "text").starts_with("/goal")
+        if item["from"].is_null() && !field(&item["text"], "text").starts_with("/goal") {
+            self.person_prompt().map_err(|_| FAILED)?;
+        }
+        if !item["from"].is_null()
+            && !key.starts_with("crew-")
+            && self.agent.as_ref().is_some_and(|a| a.steering)
         {
-            self.pause_goal().map_err(|_| FAILED)?;
+            item["steer"] = json!(true);
+        }
+        if !item["from"].is_null() && self.log.fold.state.needs_you {
+            item.as_object_mut().unwrap().remove("steer");
         }
         if self.current.is_none()
             && !self.log.fold.state.needs_you
@@ -234,6 +278,7 @@ impl Chat<'_> {
             .ok_or("invalid prompt")?
             .remove("steer");
         self.log.append("prompt", item)?;
+        self.sign_in_lost = false;
         self.last.clear();
         self.used_tools = false;
         self.cancelled = false;
@@ -254,7 +299,7 @@ impl Chat<'_> {
         }
         Ok(())
     }
-    fn inject(&mut self, mut item: Value) -> Result<()> {
+    pub(super) fn inject(&mut self, mut item: Value) -> Result<()> {
         if self.current.is_none() || self.steer.is_some() {
             return Ok(());
         }
@@ -286,9 +331,15 @@ impl Chat<'_> {
     pub(super) fn cancel(&mut self) -> Result<()> {
         self.due = None;
         self.cancelled = true;
-        self.pause_goal()?;
+        self.pause_goal("stopped by the user")?;
         if let Some(agent) = &self.agent {
             agent.cancel(&agent.session)?;
+            if self.current.is_none()
+                && !self.log.fold.in_turn
+                && self.log.fold.state.status() == "working"
+            {
+                self.log.fold.settle.cancel();
+            }
         }
         Ok(())
     }
@@ -376,6 +427,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
     }
     pub(super) fn finish(&mut self, f: &Value) -> Result<()> {
         self.current = None;
+        let replacing = self.restored;
         self.restored = false;
         let mut end = f["result"].clone();
         if !end.is_object() {
@@ -384,6 +436,29 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         if self.cancelled {
             end["stopReason"] = json!("cancelled");
         }
+        let error = &f["error"];
+        let message = field(error, "message");
+        let auth = agent::auth_required(error);
+        self.sign_in_lost =
+            auth && !self.cancelled && self.launch.session["crew_link"]["turn_chat"] != true;
+        if !error.is_null() {
+            failure("acp.turns", 409, "");
+            let title = "The agent could not run this prompt";
+            let notice = if auth {
+                agent::sign_in_notice(&self.log.harness, title)
+            } else {
+                let mut notice = json!({"sessionUpdate":"notice","severity":"error","title":title});
+                if self.cancelled
+                    || message.contains("context canceled")
+                    || message.contains("Request cancelled")
+                {
+                    notice["description"]=json!("The request to the agent was interrupted before it finished. Send the message again.");
+                }
+                notice
+            };
+            self.log.append("notice", notice)?;
+        }
+        let stop = field(&end, "stopReason").to_owned();
         self.log.append("turn_end", end)?;
         self.pending.retain(|key, _| {
             self.log
@@ -393,7 +468,31 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
                 .iter()
                 .any(|i| i["data"]["requestId"] == *key || i["data"]["elicitationId"] == *key)
         });
+        self.finish_goal(&stop)?;
+        let oversized = self.launch.session["harness"] == "codex"
+            && [message, self.last.as_str()]
+                .iter()
+                .any(|v| oversized_history(v));
+        if !replacing
+            && !self.cancelled
+            && (oversized
+                || error["code"] == -32002
+                || message.contains("process exited unexpectedly"))
+        {
+            self.restored = true;
+            if !oversized {
+                self.log.append("notice",json!({"sessionUpdate":"notice","severity":"warning","title":"The agent stopped unexpectedly","description":"Restarting it on the same conversation."}))?;
+            }
+            publish_private(&self.endpoint.dir.join("restart_pending"), b"")?;
+            self.connect()
+                .inspect_err(|_| failure("worker.replace_lost_agent", 500, ""))?;
+            if oversized && self.agent.as_ref().is_some_and(|a| a.repaired) {
+                self.log.append("queued_prompt",json!({"queueId":token()?,"text":{"text":"Codex reloaded after an oversized tool call blocked the last turn. Continue where you left off. Check the original tool result before retrying changes, and use smaller chunks or files."}}))?;
+            }
+            return Ok(());
+        }
         if !self.cancelled
+            && !auth
             && self.launch.session["crew_link"]["turn_chat"] != true
             && network_drop(&self.last, field(&f["error"], "message"))
         {
@@ -412,10 +511,9 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
                 )
             };
             self.log
-                .append("notice", json!({"title":title,"description":description}))?;
+                .append("notice", json!({"sessionUpdate":"notice","severity":"warning","title":title,"description":description}))?;
         } else {
             self.retries = 0;
-            self.finish_goal()?;
         }
         Ok(())
     }
