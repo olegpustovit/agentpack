@@ -116,7 +116,6 @@ pub(super) fn run(
     }
     let result = (|| -> Result<()> {
         let owner = super::terminal::Worker::new(&mut launch, &endpoint, home)?;
-        let env = owner.env()?;
         if !resume {
             owner.register(db)?;
         }
@@ -157,15 +156,15 @@ pub(super) fn run(
             }
             log.append("agent_configuration", config)?;
         }
+        let session = field(&launch.session, "agent_session_id").to_owned();
         let mut chat = Chat {
             log,
-            launch: &launch,
+            launch: &mut launch,
             home,
             endpoint: &endpoint,
-            env,
             replay,
             fixture,
-            session: field(&launch.session, "agent_session_id").into(),
+            session,
             agent: None,
             pending: BTreeMap::new(),
             current: None,
@@ -292,10 +291,9 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
 }
 struct Chat<'a> {
     log: Log<'a>,
-    launch: &'a Launch,
+    launch: &'a mut Launch,
     home: &'a Path,
     endpoint: &'a Endpoint,
-    env: BTreeMap<String, String>,
     agent: Option<Agent>,
     session: String,
     fixture: String,
@@ -333,19 +331,16 @@ impl Chat<'_> {
         }
         let mut caps = Value::Null;
         if !matches!(self.fixture.as_str(), "1" | "2") {
+            // The account-bound agent-env endpoint needs the registered row. Refresh on each reload.
+            let env = super::terminal::Worker::new(self.launch, self.endpoint, self.home)?.env()?;
             let native = if self.session.is_empty() {
                 &self.launch.fork_session_id
             } else {
                 &self.session
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
-            let mut agent = Agent::spawn(
-                self.launch,
-                self.home,
-                &self.env,
-                &self.session,
-                &mut self.log,
-            )?;
+            let mut agent =
+                Agent::spawn(self.launch, self.home, &env, &self.session, &mut self.log)?;
             native_owner(self.log.db, &self.launch.session, &agent.session, true)?;
             self.session.clone_from(&agent.session);
             caps = agent.capabilities.clone();

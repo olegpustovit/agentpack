@@ -169,6 +169,13 @@ impl Agent {
         let mut params = json!({"cwd":workspace,"mcpServers":[]});
         let staging: Option<&Path> = None;
         let mut extra = BTreeMap::<String, String>::new();
+        match options::claude_sign_in(home, env, target, binary, &mut harness) {
+            Ok(Some((key, value))) => {
+                extra.insert(key, value);
+            }
+            Ok(None) => (),
+            Err(_) => failure("acp.claude_auth", 500, ""),
+        }
         let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
         let mut codex_index = native.clone().filter(|_| target == "codex");
         if launch.stage_in_worker && matches!(target, "grok" | "codex") {
