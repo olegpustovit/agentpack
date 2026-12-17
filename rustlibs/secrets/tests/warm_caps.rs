@@ -48,6 +48,8 @@ fn warm_advertised_operations_do_not_allocate() {
     let record = seal(3, b"record", 2);
     let git = seal(3, git, 3);
     let oauth = seal(3, oauth, 4);
+    let static_mcp = br#"{"client":{},"state":{"generation":7,"status":"connected","headers":{"X-A":"1"},"env":{"K":"V"}}}"#;
+    let static_mcp = seal(3, static_mcp, 9);
     let mut covered = 0;
     let cases: &[(u32, u32, &[&[u8]])] = &[
         (0, 1, &[b"sample".as_slice(), &key, &[5; 24]]),
@@ -63,6 +65,7 @@ fn warm_advertised_operations_do_not_allocate() {
         (7, 11, &[b"Zm9v"]),
         (8, 12, &[&git, &key, aad, &generation]),
         (9, 13, &[&oauth, &key, aad, &generation]),
+        (10, 14, &[&static_mcp, &key, aad, &generation]),
     ];
     for &(bit, op, args) in cases {
         let first = call(handle, op, args);
