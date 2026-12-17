@@ -309,7 +309,7 @@ impl LoginAttempt {
         }
     }
 
-    fn failure_message(&self, code: i32) -> String {
+    pub(super) fn failure_message(&self, code: i32) -> String {
         let st = self.state.lock().unwrap();
         if self.private_output {
             return format!("the login command exited with code {code}");

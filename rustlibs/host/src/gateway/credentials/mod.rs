@@ -11,6 +11,9 @@ pub(crate) mod mcp_cli;
 pub(crate) mod secrets;
 pub(crate) mod vault_fence;
 
+#[cfg(test)]
+mod tests;
+
 use crate::gateway::{self, http::Call, lifecycle, Failure, Request};
 use crate::libraries::Handle;
 use serde::de::DeserializeOwned;

@@ -533,18 +533,18 @@ fn read_grant(db: &mut Handle, actor: &str, id: &str) -> Result<Option<Grant>, S
 pub(crate) fn vault_history_reader(snapshot: &[u8]) -> Result<SecretCapability, String> {
     #[derive(Deserialize)]
     struct Change {
-        #[serde(rename = "Table", default)]
+        #[serde(rename = "Table", alias = "table", default)]
         table: String,
-        #[serde(rename = "Column", default)]
+        #[serde(rename = "Column", alias = "column", default)]
         column: String,
-        #[serde(rename = "Value", default)]
+        #[serde(rename = "Value", alias = "value", default)]
         value: SqliteValue,
     }
     #[derive(Default, Deserialize)]
     struct SqliteValue {
-        #[serde(rename = "Type", default)]
+        #[serde(rename = "Type", alias = "type", default)]
         kind: String,
-        #[serde(rename = "Data", default)]
+        #[serde(rename = "Data", alias = "data", default)]
         data: Value,
     }
     let changes: Vec<Change> =

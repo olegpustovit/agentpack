@@ -432,7 +432,7 @@ pub(crate) fn renewal_turn(
     let _ = bound_rows(
         db,
         DB_PREPARE,
-        b"SELECT id FROM mesh_nodes ORDER BY id",
+        b"SELECT node_id FROM mesh_nodes ORDER BY node_id",
         &[],
         1,
         |row| {
