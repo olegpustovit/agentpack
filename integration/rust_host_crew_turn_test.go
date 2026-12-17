@@ -57,10 +57,10 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 10 * time.Second}
-	post := func(record network.NodeRecord, body string) {
+	requestCrew := func(record network.NodeRecord, method, path, body string) []byte {
 		t.Helper()
 		origin := "http://" + record.Address
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/api/crew/threads/turns/items", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(t.Context(), method, origin+"/api/crew/threads/turns"+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,14 +73,15 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		data, _ := io.ReadAll(response.Body)
 		response.Body.Close()
 		if response.StatusCode != http.StatusOK {
-			t.Fatalf("post: %d %s", response.StatusCode, data)
+			t.Fatalf("%s %s: %d %s", method, path, response.StatusCode, data)
 		}
+		return data
 	}
 	// Each side's turns, items, turn chats and prompts, with IDs, times and homes replaced.
-	snapshot := func(home string, turns int) string {
+	snapshot := func(record network.NodeRecord, home string, turns int) string {
 		t.Helper()
 		db := openCrewThreadStore(t, home)
-		deadline := time.Now().Add(60 * time.Second)
+		deadline := time.Now().Add(5 * time.Second)
 		var rows []state.CrewTurn
 		for {
 			var err error
@@ -112,6 +113,7 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		}
 		add(home, "HOME")
 		sessions := map[string]bool{}
+		receipts := make([]map[string]any, len(rows))
 		for i, row := range rows {
 			add(row.ID, "TURN"+string(rune('0'+i)))
 			add(row.SessionID, "CHAT")
@@ -120,6 +122,14 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 				t.Fatalf("%s: turn times: %+v", home, row)
 			}
 			rows[i].StartedAt, rows[i].EndedAt = 1, 1
+			body := requestCrew(record, http.MethodGet, "/turns/"+row.ID+"/receipt", "")
+			if err := json.Unmarshal(body, &receipts[i]); err != nil {
+				t.Fatal(err)
+			}
+			if receipts[i]["turn_id"] != row.ID || receipts[i]["session_id"] != row.SessionID {
+				t.Fatalf("%s: receipt identity differs from turn", home)
+			}
+			rows[i].Receipt = nil // The HTTP receipt above compares JSON fields regardless of key order.
 		}
 		for i, item := range items {
 			add(item.ID, "ITEM"+string(rune('0'+i)))
@@ -151,16 +161,16 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 			chats = append(chats, map[string]any{"name": name, "harness": harness, "directory": directory, "crew_link": link,
 				"started_by": startedBy, "tools": tools, "code_mode": codeMode, "replace_shell": replaceShell, "prompts": texts})
 		}
-		data, err := json.MarshalIndent(map[string]any{"turns": rows, "items": items, "chats": chats}, "", " ")
+		data, err := json.MarshalIndent(map[string]any{"turns": rows, "items": items, "chats": chats, "receipts": receipts}, "", " ")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return strings.NewReplacer(replace...).Replace(string(data))
 	}
 	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
-		post(record, `{"op_id":"first","text":"Say <hi> & stop"}`)
+		requestCrew(record, http.MethodPost, "/items", `{"op_id":"first","text":"Say <hi> & stop"}`)
 	}
-	goFirst, rustFirst := snapshot(goHome, 1), snapshot(rustHome, 1)
+	goFirst, rustFirst := snapshot(goRecord, goHome, 1), snapshot(rustRecord, rustHome, 1)
 	if goFirst != rustFirst {
 		t.Fatalf("first turn differs\nGo   %s\nRust %s", goFirst, rustFirst)
 	}
@@ -168,9 +178,9 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		t.Fatalf("turn did not post the reply: %s", goFirst)
 	}
 	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
-		post(record, `{"op_id":"second","text":"again"}`)
+		requestCrew(record, http.MethodPost, "/items", `{"op_id":"second","text":"again"}`)
 	}
-	goSecond, rustSecond := snapshot(goHome, 2), snapshot(rustHome, 2)
+	goSecond, rustSecond := snapshot(goRecord, goHome, 2), snapshot(rustRecord, rustHome, 2)
 	if goSecond != rustSecond {
 		t.Fatalf("second turn differs\nGo   %s\nRust %s", goSecond, rustSecond)
 	}

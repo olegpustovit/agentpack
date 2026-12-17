@@ -51,6 +51,14 @@ func TestRustCrewArchiveGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	// Hold the Rust dispatcher at its catch-up gate, like the Go route-only fixture.
+	paused := openCrewThreadStore(t, rustHome)
+	if _, err := paused.DB.Exec("INSERT INTO registry_peers(node_id,mesh) VALUES('offline-archive-fixture',1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := paused.Close(); err != nil {
+		t.Fatal(err)
+	}
 	binary := installBrowserParity(t, root, host, library)
 	record, _, _ := startManagedRust(t, binary, rustHome)
 	goStore, rustStore, receiver := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome), openCrewThreadStore(t, receiverHome)

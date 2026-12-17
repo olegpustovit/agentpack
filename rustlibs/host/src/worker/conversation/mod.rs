@@ -158,7 +158,11 @@ pub(super) fn run(
             }
             log.append("agent_configuration", config)?;
         }
-        let session = field(&launch.session, "agent_session_id").to_owned();
+        let session = match field(&launch.session, "agent_session_id") {
+            "" if fixture == "2" => "test-session", // Go's replay adapter's NewSession ID.
+            id => id,
+        }
+        .to_owned();
         let mut chat = Chat {
             log,
             launch: &mut launch,
