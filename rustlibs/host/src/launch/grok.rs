@@ -27,7 +27,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("--proxy requires claude".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
     let home = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -41,13 +41,15 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         home.join(".claude/settings.json"),
     ];
     let mut library = libraries::load_pinned("harness_grok")?.allocate()?;
+    let component = crate::cli::definition::mode_component(mode);
     let selected = RefCell::new(None);
     let prepared = crate::pm::frozen::prepare_grok(
         &definition,
+        mode,
         launch.strict_external,
         &inherited,
         |bundle, state| {
-            let root = home_path(bundle, state);
+            let root = home_path(bundle, state, &component);
             let linked =
                 fs::read_link(root.join("plugins").join(PLUGIN)).is_ok_and(|link| link == bundle);
             let sessions = root
@@ -77,7 +79,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
                 bundle,
                 &[("plugin.json", b"manifest", 0o644)],
             )?;
-            let staged = Home::reserve(home_path(bundle, state))?;
+            let staged = Home::reserve(home_path(bundle, state, &component))?;
             setup(&mut library, &native, &staged.root, bundle)?;
             Ok(staged)
         },
@@ -92,7 +94,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         .ok_or("Grok launch has no staged home")?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=grok mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=grok mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm,
@@ -131,7 +133,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn home_path(bundle: &Path, state: &Path) -> PathBuf {
+fn home_path(bundle: &Path, state: &Path, component: &str) -> PathBuf {
     let generation = bundle
         .parent()
         .unwrap()
@@ -139,7 +141,7 @@ fn home_path(bundle: &Path, state: &Path) -> PathBuf {
         .unwrap()
         .file_name()
         .unwrap();
-    state.join("grok-homes/default").join(generation)
+    state.join("grok-homes").join(component).join(generation)
 }
 
 struct Home {

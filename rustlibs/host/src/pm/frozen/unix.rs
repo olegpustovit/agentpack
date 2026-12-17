@@ -1,5 +1,6 @@
 mod claude;
 mod generation;
+pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
@@ -133,11 +134,12 @@ fn staging_pm() -> Result<Handle, Error> {
 }
 
 pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_json::Value, Error> {
-    sync_with_pm(project, output, &mut staging_pm()?)
+    sync_with_pm(project, "default", output, &mut staging_pm()?)
 }
 
 fn sync_with_pm(
     project: &Path,
+    mode: &str,
     output: super::Output<'_>,
     pm: &mut Handle,
 ) -> Result<serde_json::Value, Error> {
@@ -177,6 +179,7 @@ fn sync_with_pm(
         &project,
         manifest.as_ref(),
         &lock,
+        mode,
         matches!(output, Output::ClaudeLaunch(_, _)),
     )?;
     let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
@@ -471,6 +474,7 @@ fn staging_profile(
     project: &Path,
     manifest: Option<&Manifest>,
     lock: &Lock,
+    mode: &str,
     direct_mcp: bool,
 ) -> Result<bool, Error> {
     check_dot_agents(project)?;
@@ -489,16 +493,16 @@ fn staging_profile(
             "frozen staging requires content-hashed skill or plugin packages",
         ));
     }
-    let Some(mode) = manifest.and_then(|manifest| manifest.modes.get("default")) else {
-        return Ok(true);
+    let Some(definition) = manifest.and_then(|manifest| manifest.modes.get(mode)) else {
+        return if mode == "default" { Ok(true) } else { Err(rejected(format!("unknown mode: {mode}"))) };
     };
-    if !mode.enable.is_empty() || !mode.disable.is_empty() {
-        return Err(unsupported("default mode selectors"));
+    if !definition.enable.is_empty() || !definition.disable.is_empty() {
+        return Err(unsupported("mode selectors"));
     }
-    match mode.base.as_str() {
+    match definition.base.as_str() {
         "all" => Ok(true),
         "none" => Ok(false),
-        _ => Err(rejected("invalid default mode base")),
+        _ => Err(rejected("invalid mode base")),
     }
 }
 

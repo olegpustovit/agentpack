@@ -31,7 +31,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.strict_external {
         return Err("cursor requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
     let home = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -42,6 +42,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let mut library = libraries::load_pinned("harness_cursor")?.allocate()?;
     let prepared = crate::pm::frozen::prepare_cursor(
         &definition,
+        mode,
         &seeds,
         |bundle, state| verify(bundle, state, &workspace),
         |bundle, state, pm| {
@@ -52,7 +53,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     )?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=cursor mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=cursor mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -417,7 +418,16 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Skip("requires the Unix PM staged manifest operation")
 		}
 		setParityAgentpackHome(t, root, "verify-home")
-		project := sha256.Sum256([]byte(workspace))
+		projectRoot := filepath.Join(root, "staged-project")
+		if err := os.Mkdir(projectRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"agentpack.toml": "name = \"drift\"\n", "pack.lock": "lockfile_version = 2\n"} {
+			if err := os.WriteFile(filepath.Join(projectRoot, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		project := sha256.Sum256([]byte(projectRoot))
 		hash := fmt.Sprintf("%x", project[:8])
 		state := filepath.Join(os.Getenv("AGENTPACK_HOME"), "projects", hash)
 		stage := filepath.Join(os.Getenv("AGENTPACK_STAGING_ROOT"), "projects", hash, "modes", "default", "grok", "agentpack-bundle")
@@ -435,10 +445,30 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		args := []string{"sync", "--verify-only"}
+		args := []string{"--workspace", projectRoot, "sync", "--verify-only"}
 		want := run(t, goHost, args)
 		if want.code == 0 || !strings.Contains(want.stderr, "modified  "+path) {
 			t.Fatalf("Go did not detect the staged change: %+v", want)
+		}
+		compare(t, args, run(t, rust, args), want)
+		generation, err := paths.BeginStagingGeneration(projectRoot, "default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(generation.Abort)
+		t.Cleanup(func() { _ = paths.ReleaseStagingSelections(filepath.Dir(filepath.Dir(generation.Root()))) })
+		if err := os.Rename(filepath.Dir(stage), filepath.Join(generation.Root(), "grok")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(generation.Root(), ".staged.json"), []byte(record), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := generation.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		want = run(t, goHost, args)
+		if want.code == 0 || !strings.Contains(want.stderr, "modified  "+filepath.Join(generation.Root(), "grok", "agentpack-bundle", "skills", "fixture", "SKILL.md")) {
+			t.Fatalf("Go did not detect the change in the published generation: %+v", want)
 		}
 		compare(t, args, run(t, rust, args), want)
 	})

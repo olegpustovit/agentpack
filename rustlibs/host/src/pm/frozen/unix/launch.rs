@@ -20,30 +20,32 @@ const BUNDLE: &str = "plugins/agentpack-bundle";
 
 pub(in crate::pm::frozen) fn prepare(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     companions: &[u8],
     render_mcp: impl FnOnce(&Path, &serde_json::Value) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         strict_external,
         "claude",
         BUNDLE,
-        launch_state::RECORD,
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
         |_, _| Ok(true),
         |bundle, _, pm, manifest| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
             if let Some(manifest) = manifest {
                 if manifest
                     .modes
-                    .get("default")
-                    .is_none_or(|mode| mode.base == "all")
+                    .get(mode)
+                    .is_none_or(|definition| definition.base == "all")
                 {
                     if let Some(mcp) = &manifest.mcp {
                         render_mcp(bundle, mcp)?;
@@ -58,22 +60,24 @@ pub(in crate::pm::frozen) fn prepare(
 
 pub(in crate::pm::frozen) fn prepare_omp(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
     render: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         strict_external,
         "omp",
         "omp",
-        "launch-sync-default.omp-e1b771ff.state",
         inherited,
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
         |root, _, pm, _| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
@@ -86,6 +90,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
 
 pub(in crate::pm::frozen) fn prepare_agy<T>(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
@@ -94,16 +99,17 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         strict_external,
         "agy",
         "agy/agentpack-bundle",
-        "launch-sync-default.agy-61eb2214.state",
         inherited,
         &["plugin.json"],
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
@@ -115,6 +121,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
@@ -123,16 +130,17 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         strict_external,
         "codex",
         "codex-home",
-        "launch-sync-default.codex-57de4cf4.state",
         inherited,
         &[],
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
@@ -144,6 +152,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 
 pub(in crate::pm::frozen) fn prepare_grok<T>(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
@@ -152,16 +161,17 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         strict_external,
         "grok",
         "grok/agentpack-bundle",
-        "launch-sync-default.grok-add92b9c.state",
         inherited,
         &["plugin.json"],
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
@@ -173,6 +183,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
 
 pub(in crate::pm::frozen) fn prepare_cursor<T>(
     project: &Path,
+    mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
     render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
@@ -180,16 +191,17 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         false,
         "cursor",
         "cursor/agentpack-bundle",
-        "launch-sync-default.cursor-46a4eebd.state",
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
@@ -201,6 +213,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 
 pub(in crate::pm::frozen) fn prepare_opencode(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path) -> bool,
@@ -208,16 +221,17 @@ pub(in crate::pm::frozen) fn prepare_opencode(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        mode,
         strict_external,
         "opencode",
         "opencode",
-        "launch-sync-default.opencode-62f8e1ec.state",
         inherited,
         &[],
         |root, _| Ok(verify(root)),
         |root, _, pm, _| {
             super::sync_with_pm(
                 project,
+                mode,
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
@@ -230,10 +244,10 @@ pub(in crate::pm::frozen) fn prepare_opencode(
 
 fn prepare_target<T>(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     target: &str,
     bundle: &str,
-    record: &str,
     inherited: &[PathBuf],
     required: &[&str],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
@@ -245,7 +259,10 @@ fn prepare_target<T>(
     ) -> Result<(PathBuf, T), Error>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
-    let builder = Builder::open_launch(project)?;
+    let component = crate::cli::definition::mode_component(mode);
+    let builder = Builder::open_launch(project, &component)?;
+    let target_component = crate::cli::definition::mode_component(target);
+    let record = &format!("launch-sync-{component}.{target_component}.state");
     let cursor = builder.state.join("cursor-overlay.manifest");
     let active_cursor = match cursor.symlink_metadata() {
         Ok(info) if !info.is_file() => return Err(rejected("invalid Cursor overlay manifest")),
@@ -268,7 +285,7 @@ fn prepare_target<T>(
             project,
             project,
             root,
-            "default",
+            mode,
             target,
             inherited,
         )
@@ -280,7 +297,7 @@ fn prepare_target<T>(
     };
     let saved = publication::private_record(&builder.state.join(record), builder.owner)?;
     if let Some((saved, root)) = saved.as_deref().and_then(|saved| {
-        publication::recorded_root(saved, &builder.modes).map(|root| (saved, root))
+        publication::recorded_root(saved, &builder.modes, &component).map(|root| (saved, root))
     }) {
         // A matching launch record binds these exact input bytes to a previously checked lock.
         // Decode only the metadata needed to check the cache, before loading the PM library.
@@ -299,7 +316,7 @@ fn prepare_target<T>(
                     project,
                     project,
                     &root,
-                    "default",
+                    mode,
                     target,
                     inherited,
                 )
@@ -320,8 +337,8 @@ fn prepare_target<T>(
                             .is_ok_and(|info| info.is_file())
                     })
                     && (!(matches!(target, "agy" | "cursor") || active_cursor)
-                        || (super::exists(&builder.modes.join("default.current"))?
-                            && super::generation::read_pointer(&builder.modes, builder.owner)?
+                        || (super::exists(&builder.pointer())?
+                            && super::generation::read_pointer_file(&builder.pointer(), builder.owner, &component)?
                                 == root.file_name().unwrap().to_string_lossy()))
                     && verify(&root.join(bundle), &builder.state)?
                 {
@@ -351,7 +368,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    super::staging_profile(project, manifest.as_ref(), &lock, target == "claude")?;
+    super::staging_profile(project, manifest.as_ref(), &lock, mode, target == "claude")?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -365,7 +382,7 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(project, manifest.as_ref(), &lock, target == "claude")?;
+        super::staging_profile(project, manifest.as_ref(), &lock, mode, target == "claude")?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
@@ -409,7 +426,7 @@ fn prepare_target<T>(
             finish(staged)?;
             publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
         } else {
-            if target == "claude" {
+            if target == "claude" && mode == "default" {
                 publication::publish_launch(&builder, root, materialized, launch)?;
             } else {
                 publication::publish_target(

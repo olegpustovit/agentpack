@@ -20,7 +20,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string) {
+func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey string) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, harness := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv(envKey)
@@ -64,6 +64,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
+	writeLaunchMode(t, project, mode)
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
 	kind := lockfile.PackageSkill
@@ -90,7 +91,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	if target == "cursor" {
 		launcher = "cursor-agent"
 	}
-	args := []string{"--debug", launcher, "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	args := []string{"--debug", launcher, "--workspace", project, "--mode", mode, "--yolo", "fixture", "--", "--mode=child"}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
@@ -154,7 +155,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 			gotArgs[1] = wantArgs[1]
 		} else {
 			root := filepath.Dir(filepath.Dir(bundle))
-			pointer, err := os.ReadFile(filepath.Join(filepath.Dir(root), "default.current"))
+			pointer, err := os.ReadFile(filepath.Join(filepath.Dir(root), paths.ModePathComponent(mode)+".current"))
 			if err != nil || strings.TrimSpace(string(pointer)) != filepath.Base(root) {
 				t.Fatalf("Antigravity overlay points outside the current generation: %q, %v", pointer, err)
 			}
@@ -219,7 +220,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	if target == "cursor" {
 		stage := filepath.Dir(filepath.Dir(rustBundle))
 		fake := filepath.Join(stage, "cursor-home", ".cursor")
-		pointer, err := os.ReadFile(filepath.Join(filepath.Dir(stage), "default.current"))
+		pointer, err := os.ReadFile(filepath.Join(filepath.Dir(stage), paths.ModePathComponent(mode)+".current"))
 		if err != nil || strings.TrimSpace(string(pointer)) != filepath.Base(stage) {
 			t.Fatalf("Cursor overlay points outside the current generation: %q, %v", pointer, err)
 		}
@@ -239,7 +240,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 				t.Fatal(err)
 			}
 			t.Setenv("CLAUDE_CODE_PATH", stub)
-			command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project)
+			command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project, "--mode", mode)
 			if out, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("switch to Claude: %v: %s", err, out)
 			}

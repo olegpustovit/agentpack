@@ -46,10 +46,11 @@ use std::{
 
 #[cfg(unix)]
 impl Invocation {
-    fn frozen_roots(&self) -> Result<(PathBuf, PathBuf), String> {
-        if self.mode.as_deref().is_some_and(|mode| mode != "default") {
-            return Err("frozen staging requires the default mode".into());
-        }
+    fn frozen_roots(&self) -> Result<(PathBuf, PathBuf, &str), String> {
+        let mode = match self.mode.as_deref() {
+            Some(mode) if !mode.is_empty() => mode.to_str().ok_or("mode must be UTF-8")?,
+            _ => "default",
+        };
         if self
             .environment
             .as_ref()
@@ -70,7 +71,7 @@ impl Invocation {
         if self.strict_external && definition.join("contract.json").symlink_metadata().is_ok() {
             return Err("frozen staging cannot check environment contracts".into());
         }
-        Ok((definition, workspace))
+        Ok((definition, workspace, mode))
     }
 }
 
