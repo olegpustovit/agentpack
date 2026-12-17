@@ -216,8 +216,20 @@ impl Chat<'_> {
         Ok(blocks)
     }
     fn deliver(&mut self, mut item: Value) -> Result<()> {
-        let blocks = self.blocks(&mut item)?;
         let key = field(&item, "queueId").to_owned();
+        let blocks = match self.blocks(&mut item) {
+            Ok(blocks) => blocks,
+            Err(_) if !key.is_empty() => {
+                failure("acp.deliver", 400, "");
+                self.log
+                    .append("dequeued_prompt", json!({"queueId":key,"reason":"removed"}))?;
+                return self.log.append(
+                    "notice",
+                    json!({"severity":"error","title":"A queued attachment is unavailable"}),
+                );
+            }
+            Err(e) => return Err(e),
+        };
         item.as_object_mut()
             .ok_or("invalid prompt")?
             .remove("steer");

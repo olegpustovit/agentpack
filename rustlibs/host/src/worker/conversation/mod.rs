@@ -262,7 +262,7 @@ struct Chat<'a> {
     pending: BTreeMap<String, (Value, Value)>,
     current: Option<(u64, String)>,
     steer: Option<(u64, Value)>,
-    config: BTreeMap<u64, (Request, Value)>,
+    config: BTreeMap<u64, (Request, Value, Instant)>,
     last: String,
     cancelled: bool,
     retries: usize,
@@ -278,7 +278,7 @@ impl Chat<'_> {
         self.agent = None;
         self.pending.clear();
         self.steer = None;
-        for (_, (req, _)) in std::mem::take(&mut self.config) {
+        for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
         }
         let mut caps = Value::Null;
@@ -370,6 +370,14 @@ impl Chat<'_> {
                     }
                 }
             }
+            while self
+                .config
+                .first_key_value()
+                .is_some_and(|(_, (_, _, deadline))| Instant::now() >= *deadline)
+            {
+                let (_, (req, _, _)) = self.config.pop_first().unwrap();
+                fail(req, 409, "could not set config");
+            }
             self.drain()?;
             let timeout = if self.current.is_some() {
                 Duration::from_millis(12)
@@ -407,7 +415,7 @@ impl Chat<'_> {
                     item["steered"] = json!(true);
                     self.log.append("prompt", item)?;
                 }
-            } else if let Some((req, change)) = self.config.remove(&number) {
+            } else if let Some((req, change, _)) = self.config.remove(&number) {
                 if f["error"].is_null() && self.save_config(&change).is_ok() {
                     if !f["result"]["configOptions"].is_null() {
                         self.log
@@ -422,57 +430,17 @@ impl Chat<'_> {
         }
         let agent = self.agent.as_mut().unwrap();
         if method == "session/update" {
-            let mut u = p["update"].clone();
-            let kind = field(&u, "sessionUpdate").to_owned();
-            if kind.is_empty()
-                || matches!(
-                    kind.as_str(),
-                    "prompt"
-                        | "queued_prompt"
-                        | "dequeued_prompt"
-                        | "agent_exit"
-                        | "permission_request"
-                        | "permission_result"
-                )
-            {
+            let Some((kind, u)) = agent.update(p, &mut self.log) else {
                 return Ok(());
-            }
-            if matches!(
-                kind.as_str(),
-                "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
-            ) {
-                let block = &u["content"];
-                u = match field(block, "type") {
-                    "image" => {
-                        use base64::{engine::general_purpose::STANDARD, Engine};
-                        let saved = STANDARD
-                            .decode(field(block, "data"))
-                            .ok()
-                            .and_then(|b| blobs::save(self.log.db, &self.endpoint.dir, &b).ok());
-                        if let Some(image) = saved {
-                            json!({"image":{"blob":format!("sha256:{}",field(&image,"sha")),"mime":image["mime"]}})
-                        } else {
-                            failure("acp.image", 400, "");
-                            json!({"text":{"text":"[image unavailable]"}})
-                        }
-                    }
-                    "resource_link" => {
-                        json!({"resource_link":{"uri":field(block,"uri"),"name":field(block,"name"),"mime":field(block,"mimeType")}})
-                    }
-                    _ => json!({"text":{"text":field(block,"text")}}),
-                };
-            }
-            let child = field(p, "sessionId");
-            if !child.is_empty() && child != self.session {
-                u["_subagent"] = json!(child);
-            } else if kind == "agent_message_chunk" {
+            };
+            if u.get("_subagent").is_none() && kind == "agent_message_chunk" {
                 let text = field(&u["text"], "text");
                 self.last.push_str(text);
                 if self.last.len() > 8192 {
                     let cut = self.last.ceil_char_boundary(self.last.len() - 4096);
                     self.last.drain(..cut);
                 }
-            } else if kind == "tool_call" {
+            } else if u.get("_subagent").is_none() && kind == "tool_call" {
                 self.used_tools = true;
             }
             self.log.append(&kind, u)?;

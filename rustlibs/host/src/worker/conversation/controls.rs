@@ -105,7 +105,8 @@ impl Chat<'_> {
                 let (method, params) = agent.config_call(field(&p, "key"), &p["value"]);
                 match agent.request(method, params) {
                     Ok(id) => {
-                        self.config.insert(id, (req, p));
+                        self.config
+                            .insert(id, (req, p, Instant::now() + Duration::from_secs(30)));
                     }
                     Err(_) => fail(req, 409, "could not set config"),
                 }

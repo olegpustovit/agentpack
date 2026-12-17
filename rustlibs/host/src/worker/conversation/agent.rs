@@ -10,9 +10,13 @@ const MAX_FRAME: u64 = 4 << 20;
 enum Frame {
     Data(Value),
     Oversize,
-    Drained,
 }
-fn read_frames(reader: impl Read, tx: SyncSender<Frame>) -> Result<()> {
+fn read_frames(
+    reader: impl Read,
+    tx: SyncSender<Frame>,
+    group: std::sync::Weak<terminal::Group>,
+    deadline: Duration,
+) -> Result<()> {
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     loop {
@@ -27,9 +31,25 @@ fn read_frames(reader: impl Read, tx: SyncSender<Frame>) -> Result<()> {
         if size as u64 > MAX_FRAME {
             tx.send(Frame::Oversize)?;
             if !line.ends_with(b"\n") {
+                // The worker can be serving a slow HTTP upload while the reader is stuck.
+                let (done, timer) = mpsc::channel::<()>();
+                let target = group.clone();
+                thread::spawn(move || {
+                    if matches!(
+                        timer.recv_timeout(deadline),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        if let Some(group) = target.upgrade() {
+                            failure("acp.frame_timeout", 408, "");
+                            if group.kill().is_err() {
+                                failure("acp.frame_kill", 500, "");
+                            }
+                        }
+                    }
+                });
                 reader.skip_until(b'\n')?;
+                drop(done);
             }
-            tx.send(Frame::Drained)?;
         } else if !line.iter().all(u8::is_ascii_whitespace) {
             tx.send(Frame::Data(serde_json::from_slice(&line)?))?;
         }
@@ -43,11 +63,11 @@ pub(super) struct Agent {
     codex_index: Option<PathBuf>,
     retry: Option<history::Retry>,
     pub prompt_steers: bool,
-    group: terminal::Group,
+    group: Arc<terminal::Group>,
+    dir: PathBuf,
     _lease: Option<fs::File>,
     tx: SyncSender<Value>,
     rx: Receiver<Frame>,
-    drain: Option<Instant>,
     next: u64,
     pub session: String,
     pub capabilities: Value,
@@ -231,12 +251,14 @@ impl Agent {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let (group, mut child) = terminal::Group::spawn(&mut cmd)?;
+        let group = Arc::new(group);
+        let watched = Arc::downgrade(&group);
         let mut input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (frames, rx) = mpsc::sync_channel(8);
         let (tx, writes) = mpsc::sync_channel::<Value>(4);
         thread::spawn(move || {
-            if read_frames(output, frames).is_err() {
+            if read_frames(output, frames, watched, Duration::from_secs(10)).is_err() {
                 failure("acp.adapt_later", 500, "");
             }
         });
@@ -261,7 +283,7 @@ impl Agent {
             _lease: lease,
             tx,
             rx,
-            drain: None,
+            dir: home.join("network/sessions").join(&log.id),
             next: 0,
             session: String::new(),
             capabilities: Value::Null,
@@ -584,14 +606,70 @@ impl Agent {
         }
         Ok(true)
     }
+    pub(super) fn update(&self, p: &Value, log: &mut Log) -> Option<(String, Value)> {
+        let mut u = p["update"].clone();
+        let kind = field(&u, "sessionUpdate").to_owned();
+        if kind.is_empty()
+            || matches!(
+                kind.as_str(),
+                "prompt"
+                    | "queued_prompt"
+                    | "dequeued_prompt"
+                    | "agent_exit"
+                    | "turn_end"
+                    | "turn_start"
+                    | "goal_update"
+                    | "agent_configuration"
+                    | "elicitation"
+                    | "elicitation_result"
+                    | "show"
+                    | "revert"
+                    | "permission_request"
+                    | "permission_result"
+            )
+        {
+            return None;
+        }
+        if matches!(
+            kind.as_str(),
+            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
+        ) {
+            let block = &u["content"];
+            u = match field(block, "type") {
+                "image" => {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    let saved = STANDARD
+                        .decode(field(block, "data"))
+                        .ok()
+                        .and_then(|b| blobs::save(log.db, &self.dir, &b).ok());
+                    if let Some(image) = saved {
+                        json!({"image":{"blob":format!("sha256:{}",field(&image,"sha")),"mime":image["mime"]}})
+                    } else {
+                        failure("acp.image", 400, "");
+                        json!({"text":{"text":"[image unavailable]"}})
+                    }
+                }
+                "resource_link" => {
+                    json!({"resource_link":{"uri":field(block,"uri"),"name":field(block,"name"),"mime":field(block,"mimeType")}})
+                }
+                _ => json!({"text":{"text":field(block,"text")}}),
+            };
+        }
+        let child = field(p, "sessionId");
+        if !child.is_empty() && child != self.session {
+            u["_subagent"] = json!(child);
+        }
+        Some((kind, u))
+    }
     fn rpc(&mut self, method: &str, params: Value, log: &mut store::Log) -> Result<Value> {
+        let replay = method != "session/load" || log.seq == 0;
         let id = self.request(method, params)?;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
+            if Instant::now() > deadline {
+                return Err("ACP handshake timeout".into());
+            }
             let Some(frame) = self.frame(log)? else {
-                if Instant::now() > deadline {
-                    return Err("ACP handshake timeout".into());
-                }
                 thread::sleep(Duration::from_millis(5));
                 continue;
             };
@@ -609,11 +687,10 @@ impl Agent {
             }
             if !frame["id"].is_null() {
                 self.reject(&frame["id"])?;
-            } else if frame["method"] == "session/update"
-                && (method != "session/load" || log.seq == 0)
-            {
-                let update = &frame["params"]["update"];
-                log.append(field(update, "sessionUpdate"), update.clone())?;
+            } else if replay && frame["method"] == "session/update" {
+                if let Some((kind, update)) = self.update(&frame["params"], log) {
+                    log.append(&kind, update)?;
+                }
             }
         }
     }
@@ -649,18 +726,9 @@ impl Agent {
         }
         match self.rx.try_recv() {
             Ok(Frame::Data(v)) => return Ok(Some(v)),
-            Ok(Frame::Oversize) => {
-                log.loss()?;
-                self.drain = Some(Instant::now() + Duration::from_secs(10));
-            }
-            Ok(Frame::Drained) => self.drain = None,
+            Ok(Frame::Oversize) => log.loss()?,
             Err(TryRecvError::Disconnected) => return Err("agent disconnected".into()),
-            Err(TryRecvError::Empty) => {
-                if self.drain.is_some_and(|d| Instant::now() >= d) {
-                    self.group.kill()?;
-                    return Err("oversize ACP frame timeout".into());
-                }
-            }
+            Err(TryRecvError::Empty) => {}
         }
         Ok(None)
     }
@@ -670,9 +738,29 @@ fn oversized_frame_recovers_at_newline() -> Result<()> {
     let (sender, rx) = mpsc::sync_channel(4);
     let mut data = vec![b'x'; MAX_FRAME as usize + 1];
     data.extend(b"\n{}\n");
-    read_frames(data.as_slice(), sender)?;
+    read_frames(
+        data.as_slice(),
+        sender,
+        std::sync::Weak::new(),
+        Duration::from_secs(10),
+    )?;
     assert!(matches!(rx.recv()?, Frame::Oversize));
-    assert!(matches!(rx.recv()?, Frame::Drained));
     assert!(matches!(rx.recv()?, Frame::Data(_)));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unterminated_frame_stops_blocked_reader() -> Result<()> {
+    let (group, mut child) =
+        terminal::Group::spawn(Command::new("sleep").arg("2").stdout(Stdio::piped()))?;
+    let group = Arc::new(group);
+    let (tx, rx) = mpsc::sync_channel(2);
+    let input = io::repeat(b'x')
+        .take(MAX_FRAME + 1)
+        .chain(child.stdout.take().unwrap());
+    read_frames(input, tx, Arc::downgrade(&group), Duration::from_millis(20))?;
+    assert!(matches!(rx.recv()?, Frame::Oversize));
+    assert!(!child.wait()?.success());
     Ok(())
 }
