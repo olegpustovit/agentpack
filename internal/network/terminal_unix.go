@@ -15,8 +15,16 @@ import (
 
 type terminal struct{ *os.File }
 
-func startTerminal(command *exec.Cmd, rows, columns uint16) (*terminal, error) {
-	file, err := pty.StartWithSize(command, &pty.Winsize{Rows: rows, Cols: columns})
+func startTerminal(command *exec.Cmd, rows, columns uint16, controlling bool) (*terminal, error) {
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	if controlling {
+		command.SysProcAttr.Setsid, command.SysProcAttr.Setctty = true, true
+	} else {
+		command.SysProcAttr.Setpgid = true
+	}
+	file, err := pty.StartWithAttrs(command, &pty.Winsize{Rows: rows, Cols: columns}, command.SysProcAttr)
 	if err != nil {
 		return nil, err
 	}

@@ -11,10 +11,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/olegpustovit/agentpack/internal/crew"
 )
+
+// crewBuildStartDeadline is how long a start with an unknown outcome may hold a Build slot without a session.
+const crewBuildStartDeadline = 10 * time.Minute
 
 type CrewBuildBrief struct {
 	ProjectKey string `json:"project_key"`
@@ -162,7 +166,7 @@ func reserveCrewBuild(ctx context.Context, tx *sql.Tx, account string, agent Cre
 		return build, err
 	}
 	if active >= agent.BuildsMax {
-		return build, fmt.Errorf("%w: concurrent build limit reached", ErrCrewBusy)
+		return build, ErrCrewBuildLimit
 	}
 	var token [16]byte
 	rand.Read(token[:])
@@ -305,12 +309,17 @@ func (s *Store) CrewBuildsToReconcile(ctx context.Context, repair bool) ([]CrewB
   AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=json_extract(i.body,'$.session_id') AND
    (json_extract(i.body,'$.state')<>s.conversation_state OR s.ended_at<>0))
   UNION ALL
+  SELECT account,thread_id,seq FROM crew_items i
+  WHERE kind='build' AND author_kind='agent' AND json_extract(body,'$.state')='unknown' AND at<?`+crewAccount+`
+  AND thread_id IN (SELECT id FROM crew_threads WHERE node_id=`+LocalNodeSQL+`)
+  AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=json_extract(i.body,'$.session_id'))
+  UNION ALL
   SELECT b.account,b.thread_id,b.seq FROM crew_items r
   JOIN crew_items b ON b.thread_id=r.thread_id AND b.seq=r.reply_to AND b.account=r.account
   WHERE ? AND r.kind='build' AND r.author_kind='system' AND json_extract(r.body,'$.state')='needs_you'
     AND b.kind='build' AND b.author_kind='agent' AND json_extract(b.body,'$.state') IN ('finished','failed')
     AND b.thread_id IN (SELECT id FROM crew_threads WHERE node_id=`+LocalNodeSQL+`)
-    AND r.op_id='result:'||b.id AND b.account IN (SELECT incarnation FROM users WHERE disabled=0)`, repair)
+    AND r.op_id='result:'||b.id AND b.account IN (SELECT incarnation FROM users WHERE disabled=0)`, time.Now().Add(-crewBuildStartDeadline).UnixMilli(), repair)
 	if err != nil {
 		return nil, err
 	}
@@ -378,10 +387,15 @@ func (s *Store) ReconcileCrewBuild(ctx context.Context, ref CrewBuildRef) error 
    WHERE id=? AND json_extract(started_by,'$.incarnation')=?
     AND json_extract(crew_link,'$.thread_id')=? AND json_extract(crew_link,'$.agent_id')=?`,
 			build.SessionID, ref.Account, ref.Thread, build.AgentID).Scan(&status, &ended)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// A start whose outcome was unknown and left no session never ran; free the agent's Build slot.
+			// shortcut: a target that did start it but stayed unreachable past the deadline is reported failed; match late sessions if that happens.
+			if build.State != "unknown" || item.At >= time.Now().Add(-crewBuildStartDeadline).UnixMilli() {
+				return nil
+			}
+			status = "failed"
+		case err != nil:
 			return err
 		}
 		var prompt, end int64

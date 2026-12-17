@@ -182,6 +182,11 @@ func (g *Service) serveProjectApps(w http.ResponseWriter, r *http.Request) {
 			appFailure(w, r, 400, "Invalid app definition")
 			return
 		}
+		if spec != nil {
+			if _, ok := g.appGitIdentity(w, r, actor.User, spec.GitIdentity); !ok {
+				return
+			}
+		}
 		if err := g.editAppProject(ctx, project, func(c *manifest.AppConfig) {
 			if spec == nil {
 				delete(c.Apps, name)
@@ -424,7 +429,22 @@ func (g *Service) bindAppEnv(w http.ResponseWriter, r *http.Request, p appProjec
 	network.WriteJSON(w, appEnvView{Name: name, Secret: true, Bound: credential != nil})
 }
 
-func (g *Service) appSecrets(ctx context.Context, p appProject, account, accountID string) (native.MCPEnvironment, []string, error) {
+var ErrAppGitIdentity = errors.New("Choose a connected GitHub identity from this account using list_secrets or Settings → Vault")
+
+func (g *Service) appGitIdentity(w http.ResponseWriter, r *http.Request, account, id string) (state.GitIdentityDelivery, bool) {
+	if id == "" {
+		return state.GitIdentityDelivery{}, true
+	}
+	identity, err := g.host.AppGitIdentity(r.Context(), account, id)
+	if errors.Is(err, ErrAppGitIdentity) {
+		appFailure(w, r, 409, ErrAppGitIdentity.Error())
+	} else if err != nil {
+		appFailure(w, r, 500, "Cannot resolve app Vault bindings")
+	}
+	return identity, err == nil
+}
+
+func (g *Service) appSecrets(ctx context.Context, p appProject, account, accountID string, hasGitIdentity bool) (native.MCPEnvironment, []string, error) {
 	values := native.NewMCPEnvironment(make(map[string]string))
 	bindings, err := g.store.ProjectAppBindings(ctx, p.key, accountID)
 	if err != nil {
@@ -432,7 +452,7 @@ func (g *Service) appSecrets(ctx context.Context, p appProject, account, account
 	}
 	var missing []string
 	for name, entry := range p.config.Env {
-		if !entry.Secret {
+		if !entry.Secret || hasGitIdentity && (name == "GH_TOKEN" || name == "GITHUB_TOKEN") {
 			continue
 		}
 		if value, ok := g.host.AppSecret(ctx, account, bindings[name], name); ok {
@@ -468,10 +488,27 @@ func (g *Service) serveAppEnvironment(w http.ResponseWriter, r *http.Request) {
 		appFailure(w, r, 409, "App project changed")
 		return
 	}
-	values, missing, err := g.appSecrets(ctx, project, account, a.AccountID)
+	gitID := project.config.Apps[a.Name].GitIdentity
+	if gitID != r.URL.Query().Get("git_identity") {
+		appFailure(w, r, 409, "App Git identity changed. Start the app again")
+		return
+	}
+	identity, ok := g.appGitIdentity(w, r, account, gitID)
+	if !ok {
+		return
+	}
+	values, missing, err := g.appSecrets(ctx, project, account, a.AccountID, gitID != "")
 	if err != nil || len(missing) != 0 {
 		appFailure(w, r, 409, "App Vault environment unavailable")
 		return
+	}
+	if gitID != "" {
+		gitEnv, err := identity.Material.PrepareAppEnvironment(g.home, identity.ID, identity.Name, identity.Email)
+		if err != nil {
+			appFailure(w, r, 500, "Cannot prepare the app Git identity")
+			return
+		}
+		values.Add(gitEnv, nil, true)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	network.WriteJSON(w, values)
@@ -522,7 +559,10 @@ func (g *Service) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 		appFailure(w, r, 404, "App definition not found")
 		return
 	}
-	_, missing, err := g.appSecrets(ctx, p, actor.User, actor.Incarnation)
+	if _, ok := g.appGitIdentity(w, r, actor.User, spec.GitIdentity); !ok {
+		return
+	}
+	_, missing, err := g.appSecrets(ctx, p, actor.User, actor.Incarnation, spec.GitIdentity != "")
 	if err != nil {
 		appFailure(w, r, 500, "Cannot resolve app Vault bindings")
 		return
@@ -535,20 +575,20 @@ func (g *Service) startProjectApp(w http.ResponseWriter, r *http.Request, p appP
 	if linkedAppCheckout(ctx, p.checkout) {
 		worktree = filepath.Base(p.checkout)
 	}
-	launch := network.AppLaunch{RunID: network.NewSessionID(), Checkout: p.checkout, FolderID: p.folderID, Spec: spec, Worktree: worktree, SkipPrepare: in.Restart, Plain: make(map[string]string)}
+	launch := network.AppLaunch{RunID: network.NewSessionID(), Checkout: p.checkout, FolderID: p.folderID, Spec: spec, Worktree: worktree, SkipPrepare: in.Restart, Plain: make(map[string]string), Secrets: make(map[string]bool)}
 	if _, err := launch.CheckFolders(); err != nil {
 		appFailure(w, r, 400, err.Error())
 		return
 	}
 	for key, entry := range p.config.Env {
 		if entry.Secret {
-			if launch.Secrets == nil {
-				launch.Secrets = make(map[string]bool)
-			}
 			launch.Secrets[key] = entry.Optional
 		} else {
 			launch.Plain[key] = *entry.Value
 		}
+	}
+	if spec.GitIdentity != "" {
+		launch.Secrets["GH_TOKEN"], launch.Secrets["GITHUB_TOKEN"] = false, false
 	}
 	if a.Active() {
 		if err := g.stopProjectApp(ctx, a); err != nil {
@@ -655,7 +695,7 @@ func (g *Service) stopProjectApp(ctx context.Context, a state.AppInstance) error
 	if err := g.store.SetAppPhase(ctx, a.RunID, "stopping", "", nil); err != nil {
 		return err
 	}
-	result, err := network.LocalRequest(ctx, record, http.MethodPost, "/stop", "", 8*time.Second)
+	result, err := network.LocalRequest(ctx, record, http.MethodPost, "/stop", "", 15*time.Second)
 	if err != nil {
 		return err
 	}
@@ -831,7 +871,7 @@ func (g *Service) AgentEnvironment(ctx context.Context, info session.SessionInfo
 	if err != nil {
 		return native.MCPEnvironment{}, nil
 	}
-	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation)
+	values, _, err := g.appSecrets(ctx, project, info.StartedBy.User, info.StartedBy.Incarnation, false)
 	return values, err
 }
 

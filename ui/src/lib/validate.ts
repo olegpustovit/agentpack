@@ -54,7 +54,7 @@ export type ParsedAppInstance = {
   own?: boolean
 }
 
-export type ParsedProjectApp = { name: string; run?: string; prepare?: string[]; cwd?: string; url_path?: string; port?: number; env?: Record<string, string>; instance?: ParsedAppInstance; instances?: ParsedAppInstance[] }
+export type ParsedProjectApp = { name: string; run?: string; prepare?: string[]; cwd?: string; url_path?: string; port?: number; git_identity?: string; env?: Record<string, string>; instance?: ParsedAppInstance; instances?: ParsedAppInstance[] }
 export type ParsedProjectEnv = { name: string; secret?: boolean; optional?: boolean; bound?: boolean; value?: string }
 export type ParsedProjectApps = { source?: 'folded' | 'repo' | 'snapshot'; apps: ParsedProjectApp[]; env: ParsedProjectEnv[] }
 
@@ -93,6 +93,7 @@ function readAppSpec(row: Fields, path: string): ParsedProjectApp {
     url_path: optional(row.url_path, `${path}.url_path`, string),
     port: optional(row.port, `${path}.port`, number),
     env,
+    git_identity: optional(row.git_identity, `${path}.git_identity`, string),
     instance: optional(row.instance, `${path}.instance`, (raw, p) => readAppInstance(raw, p)),
     instances: optional(row.instances, `${path}.instances`, (raw, p) => array(raw, p).map((item, i) => readAppInstance(item, `${p}[${i}]`))),
   }

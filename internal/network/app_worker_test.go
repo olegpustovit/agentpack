@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,8 +47,14 @@ func appWorkerFixture(t *testing.T, spec manifest.AppSpec) (*state.Store, string
 }
 
 func TestAppWorkerStopsDuringPrepare(t *testing.T) {
-	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{"printf 'preparing-child\n'; exec sleep 60"}, Run: "touch ran"})
-	// A hang guard below the prepare sleep, so only /stop can end the prepare in time.
+	shortAppStopGrace(t, 600*time.Millisecond)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "APP_TEST_CHILD=cleanup '" + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppFixtureChild$ & wait"
+	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{script}, Run: "touch ran"})
+	// The prepare child waits for /stop to signal the group.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	ready, done := make(chan string, 1), make(chan error, 1)
@@ -81,13 +89,14 @@ func TestAppWorkerStopsDuringPrepare(t *testing.T) {
 	if !preparing {
 		t.Fatalf("app stream missed child output: %v", scanner.Err())
 	}
-	response, err := LocalRequest(ctx, record, http.MethodPost, "/stop", "", time.Second)
+	response, err := LocalRequest(ctx, record, http.MethodPost, "/stop", "", 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 204 {
-		t.Fatalf("stop status=%d", response.StatusCode)
+		tail, _ := ReadAppLog(home, launch.RunID, 0)
+		t.Fatalf("stop status=%d tail=%q", response.StatusCode, tail.Text)
 	}
 	for scanner.Scan() {
 	}
@@ -104,6 +113,9 @@ func TestAppWorkerStopsDuringPrepare(t *testing.T) {
 	tail, err := ReadAppLog(home, launch.RunID, 0)
 	if err != nil || !strings.Contains(tail.Text, "preparing-child") {
 		t.Fatalf("tail=%+v err=%v", tail, err)
+	}
+	if _, err := os.Stat(filepath.Join(launch.Checkout, "cleaned")); err != nil {
+		t.Fatalf("stop skipped descendant SIGTERM cleanup: %v (tail %q)", err, tail.Text)
 	}
 }
 
@@ -130,69 +142,116 @@ func TestAppPortBlockRejectsBusyFixedPort(t *testing.T) {
 }
 
 func TestAppWorkerReadyAfterRestartWithoutPrepare(t *testing.T) {
+	shortAppStopGrace(t, 600*time.Millisecond)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{"touch prepared"}, Run: "exec '" + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppFixtureChild$", ReadyPath: "/ready"})
-	launch.SkipPrepare = true
-	launch.Plain = map[string]string{"APP_TEST_CHILD": "1"}
-	// A hang guard: the app is this race-instrumented test binary, slow to start on a busy host.
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	ready, done := make(chan string, 1), make(chan error, 1)
-	go func() {
-		_, err := runAppWorker(ctx, home, "test", launch, func(id string) error { ready <- id; return nil })
-		done <- err
-	}()
-	select {
-	case <-ready:
-	case err := <-done:
-		t.Fatalf("worker exited early: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	record, err := ReadAppWorker(home, launch.RunID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream, err := LocalRequest(ctx, record, http.MethodGet, "/logs?follow=1", "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Body.Close()
-	scanner := bufio.NewScanner(stream.Body)
-	var running bool
-	for scanner.Scan() {
-		if strings.Contains(scanner.Text(), "Ready on port") {
-			running = true
-			break
+	script := "'" + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestProjectAppFixtureChild$ & wait"
+	db, home, launch := appWorkerFixture(t, manifest.AppSpec{Prepare: []string{"echo prepared >> prepared"}, Run: script, ReadyPath: "/ready"})
+	launch.Plain = map[string]string{"APP_TEST_CHILD": "serve"}
+	var port int
+	for _, restart := range []bool{false, true} {
+		if restart {
+			old, err := db.LocalAppRun(t.Context(), launch.RunID)
+			if err != nil || old.State != "stopped" {
+				t.Fatalf("old run state=%s, err=%v", old.State, err)
+			}
+			launch.RunID, launch.SkipPrepare, launch.Spec.Port = NewSessionID(), true, uint16(port)
+			old.RunID, old.State, old.Port = launch.RunID, "starting", 0
+			if ok, err := db.ClaimApp(t.Context(), old, "restart", true); err != nil || !ok {
+				t.Fatalf("restart claim=%v err=%v", ok, err)
+			}
 		}
+		// Race-instrumented worker startup can be slow on a busy host.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		ready, done := make(chan string, 1), make(chan error, 1)
+		go func(launch AppLaunch) {
+			_, err := runAppWorker(ctx, home, "test", launch, func(id string) error { ready <- id; return nil })
+			done <- err
+		}(launch)
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatalf("worker exited early: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		record, err := ReadAppWorker(home, launch.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := LocalRequest(ctx, record, http.MethodGet, "/logs?follow=1", "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanner := bufio.NewScanner(stream.Body)
+		var running bool
+		for scanner.Scan() {
+			if strings.Contains(scanner.Text(), "Ready on port") {
+				running = true
+				break
+			}
+		}
+		stream.Body.Close()
+		if !running {
+			tail, _ := ReadAppLog(home, launch.RunID, 0)
+			t.Fatalf("readiness was not published: %v (tail %q)", scanner.Err(), tail.Text)
+		}
+		a, err := db.LocalAppRun(ctx, launch.RunID)
+		if err != nil || a.State != "running" || a.Port == 0 || restart && a.Port != port {
+			t.Fatalf("state=%v port=%d, previous port=%d, err=%v", a.State, a.Port, port, err)
+		}
+		port = a.Port
+		stop, err := LocalRequest(ctx, record, http.MethodPost, "/stop", "", 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop.Body.Close()
+		if stop.StatusCode != http.StatusNoContent {
+			t.Fatalf("stop status=%d", stop.StatusCode)
+		}
+		if _, err := os.Stat(filepath.Join(launch.Checkout, "cleaned")); err != nil {
+			t.Fatalf("stop acknowledged before the old run finished cleanup: %v", err)
+		}
+		if err := os.Remove(filepath.Join(launch.Checkout, "cleaned")); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		cancel()
 	}
-	if !running {
-		t.Fatalf("readiness was not published: %v", scanner.Err())
-	}
-	a, err := db.LocalAppRun(ctx, launch.RunID)
-	if err != nil || a.State != "running" || a.Port == 0 {
-		t.Fatalf("state=%v port=%d err=%v", a.State, a.Port, err)
-	}
-	if _, err := os.Stat(filepath.Join(launch.Checkout, "prepared")); !os.IsNotExist(err) {
-		t.Fatalf("restart ran prepare: %v", err)
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if data, err := os.ReadFile(filepath.Join(launch.Checkout, "prepared")); err != nil || string(data) != "prepared\n" {
+		t.Fatalf("prepare should run once: %q, err=%v", data, err)
 	}
 }
 
 func TestProjectAppFixtureChild(t *testing.T) {
-	if os.Getenv("APP_TEST_CHILD") != "1" {
+	mode := os.Getenv("APP_TEST_CHILD")
+	if mode == "" {
 		return
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	if err := http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), mux); err != nil {
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	if mode == "cleanup" {
+		_, _ = os.Stdout.WriteString("preparing-child\n")
+	} else {
+		listener, err := net.Listen("tcp4", "127.0.0.1:"+os.Getenv("PORT"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_ = http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+		}()
+	}
+	<-term
+	time.Sleep(150 * time.Millisecond)
+	if err := os.WriteFile("cleaned", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	os.Exit(0)
 }

@@ -13,7 +13,11 @@ import (
 )
 
 func (g *Gateway) crewWakeScheduler() *crew.WakeScheduler {
-	return &crew.WakeScheduler{Store: g.store, Clock: g.wallNow, HTTPClient: gitHubHTTPClient, GitHubURL: g.gitHubBaseURL(), GitHubToken: g.crewWakeGitHubToken, CaughtUp: g.CrewCaughtUp}
+	wakes := &crew.WakeScheduler{Store: g.store, Clock: g.wallNow, HTTPClient: gitHubHTTPClient, GitHubURL: g.gitHubBaseURL(), GitHubToken: g.crewWakeGitHubToken, CaughtUp: g.CrewCaughtUp}
+	if g.mcp != nil {
+		wakes.OnClaim = g.mcp.WakeTellPosts
+	}
+	return wakes
 }
 
 func (g *Gateway) crewWakeGitHubToken(ctx context.Context, incarnation string, spec state.CrewWakeSchedule) (native.GitHubToken, error) {

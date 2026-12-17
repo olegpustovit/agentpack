@@ -54,6 +54,12 @@ func (g *Gateway) registerCrew(mux routeMux) {
 func (g *Gateway) CrewCaughtUp() bool { return g.stateCaughtUp(false) }
 
 func (g *Gateway) ForwardCrew(w http.ResponseWriter, r *http.Request, node string) {
+	// A request a peer already forwarded is never forwarded again. A chat a peer started
+	// still reaches the thread owner from its own tools: only the transport decides.
+	if callerOf(r.Context()) == callerPeer {
+		(&crewForwardResponse{ResponseWriter: w}).WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	g.tailnet.Proxy(&crewForwardResponse{ResponseWriter: w}, r, g.store, g, node)
 }
 

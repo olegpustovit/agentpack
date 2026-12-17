@@ -159,11 +159,6 @@ func (s *Service) threadRoute(handler http.Handler, wakeRun bool) http.Handler {
 			handler.ServeHTTP(w, r)
 			return
 		}
-		actor, _ := session.ActorFrom(ctx)
-		if actor.Kind == "peer" {
-			writeError(w, r, state.ErrCrewThreadOffline)
-			return
-		}
 		s.host.ForwardCrew(w, r, thread.NodeID)
 	})
 }
@@ -201,6 +196,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, state.ErrCrewThreadOffline):
 		status, code = http.StatusServiceUnavailable, "thread_offline"
+	case errors.Is(err, state.ErrCrewBuildLimit):
+		status, code = http.StatusConflict, "build_limit"
 	case errors.Is(err, state.ErrCrewConflict), errors.Is(err, state.ErrCrewBusy):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, state.ErrCrewInvalid):

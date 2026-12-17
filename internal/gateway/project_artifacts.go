@@ -13,6 +13,7 @@ func (g *Gateway) projectsService() *projectartifacts.Service {
 		StartableDirectory: g.startableDirectory,
 		AppLifecycle:       &g.appLifecycle,
 		AppSecret:          g.appSecret,
+		AppGitIdentity:     g.appGitIdentity,
 		AppConfigChanged:   func() { g.emitEvent(eventMessage{Topic: "state", Tables: []string{"project_app_configs"}}) },
 		IsMCP:              func(ctx context.Context) bool { return callerOf(ctx) == callerMCP },
 		KnownWorktree:      g.knownWorktree,

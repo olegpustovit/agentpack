@@ -15,7 +15,7 @@ func TestAppConfigEditPreservesOtherManifestExpressions(t *testing.T) {
 		t.Fatal("wrong Vault declaration")
 	}
 	delete(original.AppConfig.Apps, "web")
-	original.AppConfig.Apps["api"] = AppSpec{Run: "echo api", URLPath: "/api/"}
+	original.AppConfig.Apps["api"] = AppSpec{Run: "echo api", URLPath: "/api/", GitIdentity: "giti-demo"}
 	edited, err := EditAppConfig(authored, original.AppConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +29,8 @@ func TestAppConfigEditPreservesOtherManifestExpressions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(modified.AppConfig.Apps) != 1 || modified.AppConfig.Apps["api"].URLPath != "/api/" || !modified.AppConfig.Env["TOKEN"].Secret {
+	api := modified.AppConfig.Apps["api"]
+	if len(modified.AppConfig.Apps) != 1 || api.URLPath != "/api/" || api.GitIdentity != "giti-demo" || !modified.AppConfig.Env["TOKEN"].Secret {
 		t.Fatal("wrong app configuration after edit")
 	}
 }

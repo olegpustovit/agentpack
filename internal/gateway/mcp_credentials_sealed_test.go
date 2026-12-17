@@ -449,13 +449,21 @@ func staticHeader(headers native.MCPBridgeHeaders, name string) string {
 	return target.Get(name)
 }
 
-func TestMCPSealedStaticDelivery(t *testing.T) {
-	setup := func(g *Gateway) {
+func sealedStaticSetup(t *testing.T) func(*Gateway) {
+	return func(g *Gateway) {
 		provisionVaultFixture(t, g.options.Home, [32]byte{37, 91})
 		g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error { return write() }
 	}
+}
+
+func TestMCPSealedStaticDelivery(t *testing.T) {
+	setup := sealedStaticSetup(t)
 	t.Run("bridge", func(t *testing.T) { checkStaticMCPBridge(t, setup) })
 	t.Run("project", func(t *testing.T) { checkOwnersOnlyVaultMatch(t, setup) })
+}
+
+func TestSealedProjectAppsOwnerAndVaultBoundary(t *testing.T) {
+	checkProjectAppsOwnerAndVaultBoundary(t, sealedStaticSetup(t))
 }
 
 func TestMCPSealedStaticRemovalNeedsNoKey(t *testing.T) {

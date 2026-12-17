@@ -21,6 +21,7 @@ var (
 	ErrCrewThreadOffline = errors.New("crew thread owner unavailable")
 	ErrCrewInvalid       = errors.New("invalid crew record")
 	ErrCrewBusy          = errors.New("crew thread already has a live turn")
+	ErrCrewBuildLimit    = fmt.Errorf("%w: concurrent build limit reached", ErrCrewBusy)
 )
 
 type crewQueryer interface {

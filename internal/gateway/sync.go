@@ -415,6 +415,9 @@ func (g *Gateway) replicationApplied(ctx context.Context, tables map[string]bool
 		default:
 		}
 	}
+	if tables["crew_wake_runs"] && g.mcp != nil {
+		g.mcp.WakeTellPosts()
+	}
 	g.wakeArchive()
 }
 

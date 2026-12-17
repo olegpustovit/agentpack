@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -155,20 +155,19 @@ type crewStartBuild struct {
 // tellAgentTool lets an ordinary chat pass a message to a Crew agent its person named with @Name.
 // Crew turn chats have ask_agent and handoff instead, so they never get it.
 func (m *Server) tellAgentTool(server *mcp.Server, cat *catalog) {
-	addTool(m, server, cat, "tell_agent", "Post a message to a Crew agent the person named with @Name in this chat, in that agent's Crew thread, as the person. Write the whole message: the agent cannot see this chat (a link to it is added). Returns the thread; the agent answers there.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
-		Agent string `json:"agent" jsonschema:"The Crew agent's ID or name, as the @mention guidance gives it."`
-		Text  string `json:"text" jsonschema:"The whole message for the agent."`
-	}) (*mcp.CallToolResult, toldAgent, error) {
+	addTool(m, server, cat, "tell_agent", "Post a message to a Crew agent the person named with @Name in this chat, in that agent's Crew thread, as the person. Write the whole message: the agent cannot see this chat (a link to it is added). Returns the thread and whether the post was sent or queued for delivery.", mutating, func(ctx context.Context, _ *mcp.CallToolRequest, in crew.TellAgentInput) (*mcp.CallToolResult, toldAgent, error) {
 		out, err := m.tellAgent(ctx, in.Agent, in.Text)
 		return nil, out, err
 	})
 }
 
 type toldAgent struct {
-	Agent  string `json:"agent"`
-	Thread string `json:"thread_id"`
-	Link   string `json:"link"`
-	Seq    int64  `json:"seq"`
+	Agent   string `json:"agent"`
+	Thread  string `json:"thread_id"`
+	Link    string `json:"link"`
+	Status  string `json:"status"`
+	Seq     int64  `json:"seq,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // threadRow is what tell_agent reads of GET /api/crew/threads to pick the agent's thread.
@@ -192,7 +191,7 @@ type threadBuild struct {
 	SessionID string `json:"session_id"`
 }
 
-var errTellAgentOwner = errors.New("Crew agents belong to the gateway owner's account; this account has none")
+var errTellAgentOwner = errors.New("ask the gateway owner to send the Crew message from their own chat")
 
 func (m *Server) tellAgent(ctx context.Context, name, text string) (toldAgent, error) {
 	ctx, event := obs.Start(ctx, "mcp", "tell_agent")
@@ -243,20 +242,33 @@ func (m *Server) tellAgent(ctx context.Context, name, text string) (toldAgent, e
 	case len(matches) > 1:
 		return toldAgent{}, fmt.Errorf("more than one Crew agent is called %q; pass its ID from the @mention guidance", wanted)
 	case len(matches) == 0:
-		return toldAgent{}, fmt.Errorf("no active Crew agent %q; agents: %s", wanted, strings.Join(names, ", "))
+		return toldAgent{}, fmt.Errorf("no active Crew agent %q; use the ID from the @mention guidance for an active agent (%s)", wanted, strings.Join(names, ", "))
 	}
 	agent := listed.Agents[matches[0]]
 	// Only the person's own @mention in this chat permits it, so text the agent read cannot post as them.
-	var named bool
-	err := m.store.Reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events, json_each(conversation_events.body, '$.payload.mentions') mention
+	var mention string
+	err := m.store.Reader.QueryRowContext(ctx, `SELECT coalesce('queue:'||nullif(json_extract(body, '$.payload.queueId'), ''), 'seq:'||seq)
+		FROM conversation_events, json_each(conversation_events.body, '$.payload.mentions') mention
 		WHERE session_id=? AND kind IN ('prompt','queued_prompt') AND json_extract(conversation_events.body, '$.payload.from') IS NULL
-		AND json_extract(mention.value, '$.id')=?)`, actor.Chat, agent.ID).Scan(&named)
+		AND json_extract(mention.value, '$.id')=? ORDER BY seq DESC LIMIT 1`, actor.Chat, agent.ID).Scan(&mention)
+	if errors.Is(err, sql.ErrNoRows) {
+		return toldAgent{}, fmt.Errorf("ask the person to name @%s in their own message in this chat before using tell_agent", agent.Name)
+	}
 	if err != nil {
 		event.Fail(err)
 		return toldAgent{}, err
 	}
-	if !named {
-		return toldAgent{}, fmt.Errorf("tell_agent reaches only an agent the person named with @%s in their own message in this chat", agent.Name)
+	// The queue ID stays the same when a queued mention is actually prompted.
+	key, _ := json.Marshal([...]string{actor.Incarnation, actor.Chat, agent.ID, mention, text})
+	sum := sha256.Sum256(key)
+	op := "tell-" + hex.EncodeToString(sum[:16])
+	post, err := m.tellPost(ctx, op)
+	if !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
+			event.Fail(err)
+			return toldAgent{}, err
+		}
+		return m.sendTellPost(ctx, event, agent.Name, post)
 	}
 	var threads struct {
 		Threads []threadRow `json:"threads"`
@@ -292,6 +304,16 @@ func (m *Server) tellAgent(ctx context.Context, name, text string) (toldAgent, e
 		return toldAgent{}, err
 	}
 	label := strings.Join(strings.Fields(strings.NewReplacer("[", " ", "]", " ", "@", " ").Replace(cmp.Or(info.Title, info.Name))), " ")
+	node, err := m.store.NodeID(ctx)
+	if err != nil {
+		event.Fail(err)
+		return toldAgent{}, err
+	}
+	text += fmt.Sprintf("\n\nFrom [%s](/sessions/%s/%s)", cmp.Or(label, actor.Chat), node, actor.Chat)
+	itemBody, _ := json.Marshal(map[string]string{"text": text})
+	if len(itemBody) > state.MaxCrewItemBodyBytes {
+		return toldAgent{}, errors.New("the Crew post exceeds 64 KiB after encoding; shorten the message and try again")
+	}
 	if thread == "" {
 		var created struct {
 			ID string `json:"id"`
@@ -302,22 +324,10 @@ func (m *Server) tellAgent(ctx context.Context, name, text string) (toldAgent, e
 		}
 		thread = created.ID
 	}
-	node, err := m.store.NodeID(ctx)
+	post, err = m.reserveTellPost(ctx, actor, op, thread, agent.ID, text)
 	if err != nil {
 		event.Fail(err)
 		return toldAgent{}, err
 	}
-	text += fmt.Sprintf("\n\nFrom [%s](/sessions/%s/%s)", cmp.Or(label, actor.Chat), node, actor.Chat)
-	// The same message from the same chat posts once, however often the call is retried.
-	sum := sha256.Sum256([]byte(actor.Chat + "\x00" + agent.ID + "\x00" + text))
-	var posted struct {
-		Item struct {
-			Seq int64 `json:"seq"`
-		} `json:"item"`
-	}
-	if err := crewCall(http.MethodPost, "/api/crew/threads/"+url.PathEscape(thread)+"/items", map[string]any{"op_id": "tell-" + hex.EncodeToString(sum[:16]), "text": text, "to": []string{agent.ID}}, &posted); err != nil {
-		event.Fail(err)
-		return toldAgent{}, err
-	}
-	return toldAgent{Agent: agent.Name, Thread: thread, Link: "/agents/t/" + thread, Seq: posted.Item.Seq}, nil
+	return m.sendTellPost(ctx, event, agent.Name, post)
 }

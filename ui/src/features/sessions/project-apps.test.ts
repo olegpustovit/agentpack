@@ -54,6 +54,7 @@ describe("project apps", () => {
 
 
 it("reads gateway apps payloads", () => {
-  const data = readProjectApps({ source: "folded", apps: [{ name: "web", run: "bun run dev", instance: { state: "running", url: "http://localhost:1/" } }], env: [{ name: "A", value: "1" }] })
+  const data = readProjectApps({ source: "folded", apps: [{ name: "web", run: "bun run dev", git_identity: "giti-demo", instance: { state: "running", url: "http://localhost:1/" } }], env: [{ name: "A", value: "1" }] })
   expect(data.apps[0]?.instance?.url).toBe("http://localhost:1/")
+  expect(data.apps[0]?.git_identity).toBe("giti-demo")
 })

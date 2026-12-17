@@ -9,7 +9,9 @@ import (
 
 type terminal struct{ *os.File }
 
-func startTerminal(*exec.Cmd, uint16, uint16) (*terminal, error) { return nil, ErrUnsupportedTerminal }
+func startTerminal(*exec.Cmd, uint16, uint16, bool) (*terminal, error) {
+	return nil, ErrUnsupportedTerminal
+}
 func resizeTerminal(*terminal, uint16, uint16) error             { return ErrUnsupportedTerminal }
 func terminalEOF(error) bool                                     { return false }
 func (*terminal) wait(command *exec.Cmd) error                   { return command.Wait() }

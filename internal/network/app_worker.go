@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,13 @@ import (
 )
 
 const AppEnvironmentPath = "/api/local/app-runs/{run}/env"
+
+var appStopGrace = 5 * time.Second
+
+type appProcess struct {
+	PID   int
+	Birth string
+}
 
 type AppLaunch struct {
 	RunID       string
@@ -153,6 +161,10 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 		stop()
 		select {
 		case <-finished:
+			if code == "process_cleanup" {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 		case <-r.Context().Done():
 		}
@@ -213,7 +225,7 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 	if err := ready(a.RunID); err != nil {
 		return 1, err
 	}
-	secrets, err := appEnvironment(started, home, record, a.Secrets)
+	secrets, err := appEnvironment(started, home, record, a.Secrets, a.Spec.GitIdentity)
 	if err != nil {
 		phase, code = appOutcome(lifetime, "secret_unavailable")
 		logs.append("App Vault environment unavailable\n")
@@ -259,6 +271,9 @@ func runAppWorker(ctx context.Context, home, version string, a AppLaunch, ready 
 }
 
 func appOutcome(lifetime context.Context, code string) (string, string) {
+	if code == "process_cleanup" {
+		return "stopping", code
+	}
 	if lifetime.Err() != nil {
 		return "stopped", ""
 	}
@@ -318,7 +333,7 @@ func appPort(ctx context.Context, store *state.Store, run string, fixed int, wor
 	return 0, nil, errors.New("app port block unavailable")
 }
 
-func appEnvironment(ctx context.Context, home string, record WorkerRecord, expected map[string]bool) (map[string]string, error) {
+func appEnvironment(ctx context.Context, home string, record WorkerRecord, expected map[string]bool, gitIdentity string) (map[string]string, error) {
 	if len(expected) == 0 {
 		return nil, nil
 	}
@@ -327,6 +342,9 @@ func appEnvironment(ctx context.Context, home string, record WorkerRecord, expec
 		return nil, err
 	}
 	path := strings.Replace(AppEnvironmentPath, "{run}", record.ID, 1)
+	if gitIdentity != "" {
+		path += "?" + (url.Values{"git_identity": {gitIdentity}}).Encode()
+	}
 	res, err := LocalRequest(ctx, WorkerRecord{Address: node.Address, Secret: node.Secret}, http.MethodGet, path, record.Secret, 5*time.Second)
 	if err != nil {
 		return nil, err
@@ -340,7 +358,7 @@ func appEnvironment(ctx context.Context, home string, record WorkerRecord, expec
 		return nil, err
 	}
 	for name := range values {
-		if _, ok := expected[name]; !ok {
+		if _, ok := expected[name]; !ok && !(gitIdentity != "" && (name == "GIT_SSH_COMMAND" || strings.HasPrefix(name, "GIT_CONFIG_"))) {
 			delete(values, name)
 		}
 	}
@@ -373,7 +391,7 @@ func appProcessEnvironment(a AppLaunch, port int, secrets map[string]string) []s
 	return append(env, "PORT="+strconv.Itoa(port), "AGENTPACK_WORKTREE="+a.Worktree)
 }
 
-func runAppCommand(started, lifetime context.Context, childFile string, a AppLaunch, script string, env []string, secrets map[string]string, logs *appLog, probe func(context.Context) bool) (string, *int) {
+func runAppCommand(started, lifetime context.Context, childFile string, a AppLaunch, script string, env []string, secrets map[string]string, logs *appLog, probe func(context.Context) bool) (code string, exitCode *int) {
 	if started.Err() != nil {
 		return "timeout", nil
 	}
@@ -386,15 +404,18 @@ func runAppCommand(started, lifetime context.Context, childFile string, a AppLau
 		command = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	}
 	command.Dir, command.Env = cwd, env
-	term, err := startTerminal(command, 24, 80)
+	// Give apps a group of their own without a controlling PTY that can hang up its descendants.
+	term, err := startTerminal(command, 24, 80, false)
 	if err != nil {
 		return "spawn_failed", nil
 	}
-	identityErr := rememberAppProcess(childFile, command.Process)
-	if identityErr != nil {
+	process, identityErr := rememberAppProcess(childFile, command.Process)
+	if identityErr != nil && process.Birth == "" {
+		// Roll back the launch while the unreaped child still pins the unverified group ID.
 		_ = term.terminate(command.Process, true, false)
 	}
 	readDone, done := make(chan struct{}), make(chan struct{})
+	defer term.finish(readDone)
 	obs.Go("app.read_output", func() {
 		defer close(readDone)
 		redactor := newAppRedactor(secrets)
@@ -408,15 +429,21 @@ func runAppCommand(started, lifetime context.Context, childFile string, a AppLau
 		}
 	})
 	obs.Go("app.reap_child", func() {
-		waitAppProcess(term, command)
-		term.finish(readDone)
-		if err := RecoverAppProcess(childFile); err == nil {
-			_ = os.Remove(childFile)
-		}
+		_ = term.wait(command)
 		close(done)
 	})
+	defer func() {
+		if err := stopAppProcess(term, command.Process, done, process); err != nil {
+			obs.From(lifetime).Fail(err)
+			code, exitCode = "process_cleanup", nil
+			return
+		}
+		if err := os.Remove(childFile); err != nil && !os.IsNotExist(err) {
+			obs.From(lifetime).Fail(err)
+		}
+	}()
 	if identityErr != nil {
-		<-done
+		obs.From(lifetime).Fail(identityErr)
 		return "process_identity", nil
 	}
 	var tick <-chan time.Time
@@ -435,13 +462,11 @@ func runAppCommand(started, lifetime context.Context, childFile string, a AppLau
 			}
 			return "exit", &exit
 		case <-lifetime.Done():
-			stopAppProcess(term, command.Process, done)
 			return "stopped", nil
 		case <-deadline:
 			if probe != nil {
 				logs.recordListeningPorts(lifetime, command.Process.Pid)
 			}
-			stopAppProcess(term, command.Process, done)
 			return "timeout", nil
 		case <-tick:
 			probeCtx, cancel := context.WithTimeout(started, time.Second)
@@ -452,19 +477,6 @@ func runAppCommand(started, lifetime context.Context, childFile string, a AppLau
 			}
 		}
 	}
-}
-
-func stopAppProcess(term *terminal, process *os.Process, done <-chan struct{}) {
-	_ = term.terminate(process, false, false)
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return
-	case <-timer.C:
-	}
-	_ = term.terminate(process, true, false)
-	<-done
 }
 
 var appProbeClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

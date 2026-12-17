@@ -18,6 +18,7 @@ type Host struct {
 	StartableDirectory func(context.Context, session.Actor, string) bool
 	AppLifecycle       *sync.Mutex
 	AppSecret          func(context.Context, string, string, string) (native.MCPEnvironment, bool)
+	AppGitIdentity     func(context.Context, string, string) (state.GitIdentityDelivery, error)
 	AppConfigChanged   func()
 
 	IsMCP         func(context.Context) bool

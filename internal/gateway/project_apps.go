@@ -2,11 +2,22 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
+	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
+
+func (g *Gateway) appGitIdentity(ctx context.Context, account, id string) (state.GitIdentityDelivery, error) {
+	identity, err := g.gitHubIdentityFor(ctx, account, id)
+	if errors.Is(err, errGitHubIdentityMissing) || errors.Is(err, errGitHubInput) {
+		return state.GitIdentityDelivery{}, projectartifacts.ErrAppGitIdentity
+	}
+	return identity, err
+}
 
 func (g *Gateway) appSecret(ctx context.Context, account, id, name string) (native.MCPEnvironment, bool) {
 	if id == "" {
