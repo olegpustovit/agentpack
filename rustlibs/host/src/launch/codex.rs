@@ -132,10 +132,10 @@ fn setup(
             *selected.borrow_mut() = Some(LaunchHome { home, credentials });
             Ok(true)
         },
-        |bundle, state| {
+        |bundle, state, pm| {
             let home = Home::reserve(project, state)?;
             let credentials = Credentials::new(native, ap_home, state);
-            prepare_home(&home.root, native, bundle, library, &credentials)?;
+            prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
             Ok((
                 home.root.clone(),
                 (
@@ -163,14 +163,21 @@ fn prepare_home(
     native: &Path,
     bundle: &Path,
     library: &mut Handle,
+    pm: &mut Handle,
     credentials: &Credentials,
 ) -> Result<(), String> {
     fs::create_dir_all(native).map_err(|error| format!("create native Codex home: {error}"))?;
     let entries = [CONFIG, "hooks.json", "skills", "themes"].map(OsString::from);
-    super::copy_seed(native, root, &entries)?;
-    for entry in fs::read_dir(bundle).map_err(|error| error.to_string())? {
-        let name = entry.map_err(|error| error.to_string())?.file_name();
-        super::copy_seed(bundle, root, &[name])?;
+    super::copy_seed_using(pm, native, root, &entries)?;
+    let entries = fs::read_dir(bundle)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .map_err(|error| error.to_string())?;
+    if !entries.is_empty() {
+        super::copy_seed_using(pm, bundle, root, &entries)?;
     }
     fs::remove_dir_all(bundle).map_err(|error| format!("remove Codex staging input: {error}"))?;
     for name in DURABLE_DIRECTORIES {

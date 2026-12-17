@@ -1,6 +1,6 @@
 use super::{
     check_pins, decode_manifest, document, generation::Builder, io_error, launch_state, libraries,
-    provenance, publication, rejected, unsupported, Error,
+    provenance, publication, rejected, Error,
 };
 use ap_abi::{ERR_OK, OP_PM_STAGED_MANIFEST};
 use std::{
@@ -27,10 +27,11 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
         |_, _| Ok(true),
-        |bundle, _| {
-            super::sync(
+        |bundle, _, pm| {
+            super::sync_with_pm(
                 project,
                 super::super::Output::ClaudeLaunch(bundle, companions),
+                pm,
             )?;
             Ok((bundle.to_owned(), ()))
         },
@@ -51,8 +52,8 @@ pub(in crate::pm::frozen) fn prepare_omp(
         inherited,
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
-        |root, _| {
-            super::sync(project, super::super::Output::LaunchOverlay(root))?;
+        |root, _, pm| {
+            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
             render(root)?;
             Ok((root.to_owned(), ()))
         },
@@ -75,8 +76,8 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state| {
-            super::sync(project, super::super::Output::LaunchOverlay(root))?;
+        |root, state, pm| {
+            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
             Ok((root.to_owned(), render(root, state)?))
         },
         finish,
@@ -87,7 +88,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
     project: &Path,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<(PathBuf, T), String>,
+    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<(PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -98,9 +99,9 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         inherited,
         &[],
         verify,
-        |root, state| {
-            super::sync(project, super::super::Output::LaunchOverlay(root))?;
-            Ok(render(root, state)?)
+        |root, state, pm| {
+            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            Ok(render(root, state, pm)?)
         },
         finish,
     )
@@ -121,11 +122,57 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state| {
-            super::sync(project, super::super::Output::LaunchOverlay(root))?;
+        |root, state, pm| {
+            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
             Ok((root.to_owned(), render(root, state)?))
         },
         finish,
+    )
+}
+
+pub(in crate::pm::frozen) fn prepare_cursor<T>(
+    project: &Path,
+    inherited: &[PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "cursor",
+        "cursor/agentpack-bundle",
+        "launch-sync-default.cursor-46a4eebd.state",
+        inherited,
+        &[".cursor-plugin/plugin.json"],
+        verify,
+        |root, state, pm| {
+            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            Ok((root.to_owned(), render(root, state, pm)?))
+        },
+        finish,
+    )
+}
+
+pub(in crate::pm::frozen) fn prepare_opencode(
+    project: &Path,
+    inherited: &[PathBuf],
+    verify: impl FnOnce(&Path) -> bool,
+    render: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "opencode",
+        "opencode",
+        "launch-sync-default.opencode-62f8e1ec.state",
+        inherited,
+        &[],
+        |root, _| Ok(verify(root)),
+        |root, _, pm| {
+            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            render(root)?;
+            Ok((root.to_owned(), ()))
+        },
+        |()| Ok(()),
     )
 }
 
@@ -137,35 +184,26 @@ fn prepare_target<T>(
     inherited: &[PathBuf],
     required: &[&str],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    stage: impl FnOnce(&Path, &Path) -> Result<(PathBuf, T), Error>,
+    stage: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<(PathBuf, T), Error>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     let builder = Builder::open_launch(project)?;
     let cursor = builder.state.join("cursor-overlay.manifest");
-    match cursor.symlink_metadata() {
+    let active_cursor = match cursor.symlink_metadata() {
         Ok(info) if !info.is_file() => return Err(rejected("invalid Cursor overlay manifest")),
-        Ok(info) if info.len() != 0 => return Err(unsupported("active Cursor workspace overlay")),
+        Ok(info) => info.len() != 0,
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(io_error(&cursor, error))
         }
-        _ => {}
-    }
+        _ => false,
+    };
     let executable = std::env::current_exe().map_err(|error| rejected(error.to_string()))?;
-    let raw_lock = document(&project.join("pack.lock"))?;
+    let mut raw_lock = document(&project.join("pack.lock"))?;
     let raw_manifest = document(&project.join("agentpack.toml"))?;
-    let mut pm = libraries::load_pinned("pm")?.allocate()?;
-    let lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
-    check_pins(&mut pm, &lock.packages)?;
-    let manifest = raw_manifest
-        .as_deref()
-        .map(|bytes| decode_manifest(&mut pm, bytes, project))
-        .transpose()?;
-    super::require_frozen_launch(manifest.as_ref())?;
-    super::staging_profile(project, manifest.as_ref(), &lock)?;
+    super::check_dot_agents(project)?;
     let cache = builder.home.join("cache");
-    let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let executable = launch_state::executable_stamp(&executable)?;
-    let records_for = |root: &Path| {
+    let records_for = |root: &Path, stamp: &str| {
         let (staged, digest) = provenance::fingerprints_for(
             &builder.home,
             &builder.state,
@@ -177,7 +215,7 @@ fn prepare_target<T>(
             inherited,
         )
         .map_err(rejected)?;
-        let launch = launch_state::encode(&staged, &stamp, &executable, root)?;
+        let launch = launch_state::encode(&staged, stamp, &executable, root)?;
         let materialized = serde_json::to_string(&provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;
         Ok::<_, Error>((materialized, launch))
@@ -186,45 +224,98 @@ fn prepare_target<T>(
     if let Some((saved, root)) = saved.as_deref().and_then(|saved| {
         publication::recorded_root(saved, &builder.modes).map(|root| (saved, root))
     }) {
-        if let Some(lease) = builder.lease(&root)? {
-            let expected = records_for(&root)?;
-            if saved == expected.1
-                && root
-                    .join(".staged.json")
-                    .symlink_metadata()
-                    .is_ok_and(|info| info.is_file())
-                && required.iter().all(|path| {
-                    root.join(bundle)
-                        .join(path)
+        // A matching launch record binds these exact input bytes to a previously checked lock.
+        // Decode only the metadata needed to check the cache, before loading the PM library.
+        let packages = match raw_lock.as_deref() {
+            Some(lock) => std::str::from_utf8(lock)
+                .ok()
+                .and_then(|text| crate::cli::definition::document::decode_lock(text).ok())
+                .and_then(|value| serde_json::from_value::<super::Lock>(value).ok()),
+            None => Some(super::Lock::default()),
+        };
+        if let (Some(packages), Some(lease)) = (packages, builder.lease(&root)?) {
+            if let Ok(stamp) = launch_state::cache_stamp(&cache, &packages.packages) {
+                let staged = provenance::staged_for(
+                    &builder.home,
+                    &builder.state,
+                    project,
+                    project,
+                    &root,
+                    "default",
+                    target,
+                    inherited,
+                )
+                .map_err(rejected)?;
+                let expected = launch_state::encode(&staged, &stamp, &executable, &root)?;
+                if saved == expected
+                    && document(&project.join("pack.lock"))? == raw_lock
+                    && document(&project.join("agentpack.toml"))? == raw_manifest
+                    && root
+                        .join(".staged.json")
                         .symlink_metadata()
                         .is_ok_and(|info| info.is_file())
-                })
-                && (target != "agy"
-                    || (super::exists(&builder.modes.join("default.current"))?
-                        && super::generation::read_pointer(&builder.modes, builder.owner)?
-                            == root.file_name().unwrap().to_string_lossy()))
-                && verify(&root.join(bundle), &builder.state)?
-            {
-                if enabled("AGENTPACK_FULL_VERIFY") {
-                    for entry in &lock.packages {
-                        super::verify(&mut pm, &cache.join(&entry.cache_key), &entry.content_hash)?;
+                    && required.iter().all(|path| {
+                        root.join(bundle)
+                            .join(path)
+                            .symlink_metadata()
+                            .is_ok_and(|info| info.is_file())
+                    })
+                    && (!(matches!(target, "agy" | "cursor") || active_cursor)
+                        || (super::exists(&builder.modes.join("default.current"))?
+                            && super::generation::read_pointer(&builder.modes, builder.owner)?
+                                == root.file_name().unwrap().to_string_lossy()))
+                    && verify(&root.join(bundle), &builder.state)?
+                {
+                    if enabled("AGENTPACK_FULL_VERIFY") {
+                        let mut pm = libraries::load_pinned("pm")?.allocate()?;
+                        for entry in &packages.packages {
+                            super::verify(
+                                &mut pm,
+                                &cache.join(&entry.cache_key),
+                                &entry.content_hash,
+                            )?;
+                        }
                     }
+                    return Ok(Prepared {
+                        root,
+                        warm: true,
+                        _lease: lease,
+                    });
                 }
-                return Ok(Prepared {
-                    root,
-                    warm: true,
-                    _lease: lease,
-                });
             }
         }
     }
+    let mut pm = super::staging_pm()?;
+    let mut lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
+    check_pins(&mut pm, &lock.packages)?;
+    let manifest = raw_manifest
+        .as_deref()
+        .map(|bytes| decode_manifest(&mut pm, bytes, project))
+        .transpose()?;
+    super::staging_profile(project, manifest.as_ref(), &lock)?;
+    if manifest
+        .as_ref()
+        .is_some_and(|definition| !definition.dependencies.is_empty())
+    {
+        crate::cli::definition::resolve_launch_dependencies(
+            &mut pm,
+            &builder.home,
+            project,
+            raw_manifest.as_deref().unwrap(),
+        )?;
+        raw_lock = document(&project.join("pack.lock"))?;
+        lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
+        check_pins(&mut pm, &lock.packages)?;
+        super::staging_profile(project, manifest.as_ref(), &lock)?;
+    }
+    let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let (bundle, staged) = stage(&bundle, &builder.state)?;
+        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
         let mut roots = target.as_bytes().to_vec();
         roots.push(0);
         roots.extend(bundle.as_os_str().as_encoded_bytes());
@@ -254,7 +345,7 @@ fn prepare_target<T>(
                 "project definition or cache changed during staging",
             ));
         }
-        let (materialized, launch) = records_for(root)?;
+        let (materialized, launch) = records_for(root, &stamp)?;
         if target == "codex" {
             finish(staged)?;
             return publication::publish_target(

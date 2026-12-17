@@ -114,7 +114,11 @@ pub(crate) fn prepare_codex<T>(
     project: &Path,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<(std::path::PathBuf, T), String>,
+    render: impl FnOnce(
+        &Path,
+        &Path,
+        &mut crate::libraries::Handle,
+    ) -> Result<(std::path::PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_codex(project, inherited, verify, render, finish).map_err(launch_error)
@@ -129,6 +133,27 @@ pub(crate) fn prepare_grok<T>(
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, String> {
     unix::launch::prepare_grok(project, inherited, verify, render, finish).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_cursor<T>(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare_cursor(project, inherited, verify, render, finish).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_opencode(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path) -> bool,
+    render: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Prepared, String> {
+    unix::launch::prepare_opencode(project, inherited, verify, render).map_err(launch_error)
 }
 
 #[cfg(unix)]

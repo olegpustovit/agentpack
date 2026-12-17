@@ -346,7 +346,7 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
     })
 }
 
-fn resolve(
+pub(super) fn resolve(
     pm: &mut Handle,
     home: &Path,
     root: &Path,

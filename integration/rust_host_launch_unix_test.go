@@ -25,6 +25,12 @@ import (
 func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("claude", testRustClaudeLaunchGoParity)
 	t.Run("codex", testRustCodexLaunchGoParity)
+	t.Run("cursor", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
+	})
+	t.Run("opencode", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH")
+	})
 	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
 	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
 	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
@@ -168,9 +174,21 @@ func testRustClaudeLaunchGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(manifestPath, string(data)+"\"github.com/fixture/changed\" = {}\n", 0644)
-	if out, err := exec.CommandContext(t.Context(), binary, args...).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("manifest dependencies require resolution")) {
-		t.Fatalf("launch accepted a definition edit it cannot resolve: %s (%v)", out, err)
+	newSkill := filepath.Join(project, "replacement")
+	if err := os.Mkdir(newSkill, 0755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(newSkill, "SKILL.md"), "---\nname: Replacement\ndescription: Tests a changed manifest\n---\nBody\n", 0644)
+	write(manifestPath, string(data)+"replacement = { path = 'replacement' }\n", 0644)
+	replacement := run(false)
+	if replacement == rustBundle {
+		t.Fatal("manifest edit reused the previous generation")
+	}
+	if _, err := os.Stat(filepath.Join(replacement, "skills", "replacement", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if warm := run(true); warm != replacement {
+		t.Fatal("resolved manifest did not reuse the new generation")
 	}
 }
 

@@ -49,7 +49,11 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	fake := filepath.Join(t.TempDir(), target)
-	if target == "grok" {
+	if target == "cursor" {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n", 0700)
+	} else if target == "opencode" {
+		write(fake, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n", 0700)
+	} else if target == "grok" {
 		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n", 0700)
 	} else {
 		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
@@ -74,7 +78,11 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
 
-	args := []string{"--debug", target, "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	launcher := target
+	if target == "cursor" {
+		launcher = "cursor-agent"
+	}
+	args := []string{"--debug", launcher, "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
@@ -93,6 +101,12 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		t.Helper()
 		if target == "omp" {
 			return string(args[2])
+		}
+		if target == "opencode" {
+			return string(args[1])
+		}
+		if target == "cursor" {
+			return filepath.Join(filepath.Dir(string(args[1])), "cursor", "agentpack-bundle")
 		}
 		if target == "grok" {
 			path, err := os.Readlink(filepath.Join(string(args[1]), "plugins", "agentpack-bundle"))
@@ -128,7 +142,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		bundle := getBundle(gotArgs)
 		if target == "omp" {
 			gotArgs[2] = wantArgs[2]
-		} else if target == "grok" {
+		} else if target == "grok" || target == "opencode" || target == "cursor" {
 			gotArgs[1] = wantArgs[1]
 		} else {
 			root := filepath.Dir(filepath.Dir(bundle))
@@ -166,7 +180,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	inventory := func(bundle string) map[string]map[string]map[string]any {
 		t.Helper()
 		stage := filepath.Dir(bundle)
-		if target == "agy" || target == "grok" {
+		if target == "agy" || target == "grok" || target == "cursor" {
 			stage = filepath.Dir(stage)
 		}
 		data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
@@ -194,7 +208,17 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		}
 		return
 	}
-	if target == "grok" {
+	if target == "cursor" {
+		stage := filepath.Dir(filepath.Dir(rustBundle))
+		fake := filepath.Join(stage, "cursor-home", ".cursor")
+		if link, err := os.Readlink(filepath.Join(fake, "skills")); err != nil || link != filepath.Join(rustBundle, "skills") {
+			t.Fatalf("Cursor fake home skills link %q: %v", link, err)
+		}
+		if link, err := os.Readlink(filepath.Join(fake, "agent-cli-state.json")); err != nil || link != filepath.Join(os.Getenv("HOME"), ".cursor", "agent-cli-state.json") {
+			t.Fatalf("Cursor fake home state link %q: %v", link, err)
+		}
+	}
+	if target != "agy" {
 		return
 	}
 	wantSkill, err := os.ReadFile(filepath.Join(rustBundle, "skills", "fixture", "SKILL.md"))

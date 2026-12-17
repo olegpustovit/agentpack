@@ -8,11 +8,15 @@ mod claude;
 #[cfg(unix)]
 mod codex;
 #[cfg(unix)]
+mod cursor;
+#[cfg(unix)]
 mod files;
 #[cfg(unix)]
 mod grok;
 #[cfg(unix)]
 mod omp;
+#[cfg(unix)]
+mod opencode;
 #[cfg(unix)]
 mod presence;
 #[cfg(unix)]
@@ -20,19 +24,18 @@ mod process;
 
 use std::{ffi::OsString, process::ExitCode};
 
-#[derive(Default)]
-struct Invocation {
-    target: &'static str,
-    project_root: Option<OsString>,
-    definition: Option<OsString>,
-    workspace: Option<OsString>,
-    environment: Option<OsString>,
-    mode: Option<OsString>,
-    arguments: Vec<OsString>,
-    yolo: bool,
-    debug: bool,
-    proxy: bool,
-    strict_external: bool,
+pub(crate) struct Invocation {
+    pub(crate) target: &'static str,
+    pub(crate) project_root: Option<OsString>,
+    pub(crate) definition: Option<OsString>,
+    pub(crate) workspace: Option<OsString>,
+    pub(crate) environment: Option<OsString>,
+    pub(crate) mode: Option<OsString>,
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) yolo: bool,
+    pub(crate) debug: bool,
+    pub(crate) proxy: bool,
+    pub(crate) strict_external: bool,
 }
 
 #[cfg(unix)]
@@ -107,22 +110,23 @@ fn roots(
     Ok((definition, workspace))
 }
 
-pub(crate) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
-    let launch = match parse(args)? {
-        Ok(launch) => launch,
-        Err(error) => {
-            eprintln!("{error}");
-            return Some(ExitCode::from(2));
-        }
-    };
+pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
     let target = launch.target;
+    if !matches!(
+        target,
+        "agent" | "agy" | "claude" | "codex" | "grok" | "omp" | "opencode"
+    ) {
+        return None;
+    }
     #[cfg(unix)]
     let result = match target {
+        "agent" => cursor::run(launch),
         "agy" => agy::run(launch),
         "claude" => claude::run(launch),
         "codex" => codex::run(launch),
         "grok" => grok::run(launch),
         "omp" => omp::run(launch),
+        "opencode" => opencode::run(launch),
         _ => unreachable!("unknown launcher"),
     };
     #[cfg(windows)]
@@ -137,68 +141,6 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     }))
 }
 
-fn parse(args: &[OsString]) -> Option<Result<Invocation, String>> {
-    let mut launch = Invocation::default();
-    let mut args = args.iter().peekable();
-    let mut selected = false;
-    while let Some(arg) = args.next() {
-        let text = arg.to_str().unwrap_or_default();
-        match text {
-            "--" if selected => {
-                if !launch.arguments.is_empty() {
-                    launch.arguments.push(arg.clone());
-                }
-                launch.arguments.extend(args.cloned());
-                break;
-            }
-            "--" => return None,
-            "agy" | "claude" | "codex" | "grok" | "omp" if !selected => {
-                launch.target = match text {
-                    "agy" => "agy",
-                    "claude" => "claude",
-                    "codex" => "codex",
-                    "grok" => "grok",
-                    _ => "omp",
-                };
-                selected = true;
-            }
-            "-q" | "--quiet" | "--no-progress" => (),
-            "--debug" if !selected => launch.debug = true,
-            "--yolo" => launch.yolo = true,
-            "--proxy" => launch.proxy = true,
-            "--strict-external" => launch.strict_external = true,
-            _ => {
-                let (key, inline) = text
-                    .split_once('=')
-                    .map_or((text, None), |(key, value)| (key, Some(value)));
-                let path = match key {
-                    "--project-root" => &mut launch.project_root,
-                    "--definition-root" => &mut launch.definition,
-                    "--workspace" => &mut launch.workspace,
-                    "--mode" => &mut launch.mode,
-                    "--env"
-                        if inline
-                            .or_else(|| args.peek().and_then(|next| next.to_str()))
-                            .is_some_and(|value| !value.contains('=')) =>
-                    {
-                        &mut launch.environment
-                    }
-                    _ if selected => {
-                        launch.arguments.push(arg.clone());
-                        continue;
-                    }
-                    _ => return None,
-                };
-                *path = inline.map(OsString::from).or_else(|| args.next().cloned());
-                if path.is_none() {
-                    return selected.then(|| Err(format!("{key} requires a value")));
-                }
-            }
-        }
-    }
-    selected.then_some(Ok(launch))
-}
-
 #[cfg(unix)]
 fn write_companions(
     library: &mut crate::libraries::Handle,
@@ -209,7 +151,7 @@ fn write_companions(
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     for (name, kind, permissions) in files {
         let file = root.join(name);
-        let (status, [bytes]) = library.invoke(op, &[kind], 4096)?;
+        let (status, [bytes]) = library.invoke(op, &[kind], 16384)?;
         if status != ap_abi::ERR_OK {
             return Err(format!("staging companion {name} failed: status {status}"));
         }
@@ -238,6 +180,16 @@ fn keep_attribution() -> bool {
 #[cfg(unix)]
 fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
     let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
+    copy_seed_using(&mut pm, source, destination, entries)
+}
+
+#[cfg(unix)]
+fn copy_seed_using(
+    pm: &mut crate::libraries::Handle,
+    source: &Path,
+    destination: &Path,
+    entries: &[OsString],
+) -> Result<(), String> {
     let names = entries
         .iter()
         .map(|entry| entry.as_encoded_bytes())
