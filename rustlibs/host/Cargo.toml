@@ -32,6 +32,7 @@ flate2 = "1"
 rpassword = "=7.5.5"
 zeroize = "1.9"
 tungstenite = "0.28"
+vte = { version = "0.15", default-features = false }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
 

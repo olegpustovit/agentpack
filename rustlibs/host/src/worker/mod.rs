@@ -21,6 +21,8 @@ use std::{
 use subtle::ConstantTimeEq;
 use tiny_http::{Request, Response, Server};
 
+mod app;
+mod logs;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
@@ -34,6 +36,7 @@ type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Resu
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Launch {
+    app: Option<app::App>,
     session: Value,
     transport: String,
     program: PathBuf,
@@ -182,6 +185,9 @@ fn start(mut launch: Launch, announced: &mut bool) -> Result<i32> {
     let home = libraries::agentpack_home().ok_or("missing home")?;
     let library = libraries::load_pinned("db")?;
     let mut db = state::bootstrap::open(&home, &library)?;
+    if let Some(app) = launch.app {
+        return app.run(&home, &mut db, announced);
+    }
     if !launch.program.is_absolute()
         || !launch.directory.is_absolute()
         || !terminal::valid_size(launch.rows, launch.columns)

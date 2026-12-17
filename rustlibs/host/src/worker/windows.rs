@@ -97,6 +97,7 @@ impl Pty {
         cmd: Command,
         rows: u16,
         columns: u16,
+        _: bool,
     ) -> Result<(Self, Child, Box<dyn Read + Send>)> {
         let mut command = CommandBuilder::new(cmd.get_program());
         command.args(cmd.get_args());

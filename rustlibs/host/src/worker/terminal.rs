@@ -292,7 +292,7 @@ impl<'a> Worker<'a> {
             }
         }
         remove(&self.endpoint.dir.join("environment"))?;
-        let (pty, child, mut reader) = os::Pty::start(cmd, rows, columns)?;
+        let (pty, child, mut reader) = os::Pty::start(cmd, rows, columns, true)?;
         let session = Arc::new(Session {
             pty,
             shell: l.transport == "shell",

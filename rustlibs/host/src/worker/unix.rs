@@ -47,7 +47,12 @@ fn size(rows: u16, columns: u16) -> Winsize {
 }
 
 impl Pty {
-    pub fn start(mut cmd: Command, rows: u16, columns: u16) -> Result<(Self, Child, File)> {
+    pub fn start(
+        mut cmd: Command,
+        rows: u16,
+        columns: u16,
+        controlling: bool,
+    ) -> Result<(Self, Child, File)> {
         let pair = openpty(Some(&size(rows, columns)), None)?;
         for fd in [&pair.master, &pair.slave] {
             fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
@@ -58,14 +63,18 @@ impl Pty {
             .stdout(pair.slave.try_clone()?)
             .stderr(pair.slave);
         // Child stdio already points to the slave. Only async-signal-safe syscalls here.
-        unsafe {
-            cmd.pre_exec(|| {
-                setsid()?;
-                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        if !controlling {
+            cmd.process_group(0);
+        } else {
+            unsafe {
+                cmd.pre_exec(|| {
+                    setsid()?;
+                    if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
         let child = cmd.spawn()?;
         Ok((
@@ -76,6 +85,42 @@ impl Pty {
             Child(child),
             reader.into(),
         ))
+    }
+    pub fn record_app(&self, dir: &Path) -> Result<()> {
+        let pid = self.pid.as_raw();
+        #[cfg(target_os = "linux")]
+        let birth = {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+            let start = stat
+                .rsplit_once(')')
+                .and_then(|(_, s)| s.split_whitespace().nth(19))
+                .ok_or("app birth unavailable")?;
+            format!(
+                "{}:{start}",
+                fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim()
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let birth = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of_val(&info) as i32;
+            if libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            ) != size
+            {
+                return Err("app birth unavailable".into());
+            }
+            (info.pbi_start_tvsec * 1_000_000_000 + info.pbi_start_tvusec * 1000).to_string()
+        };
+        publish_private(
+            &dir.join("child.json"),
+            json!({"PID":pid,"Birth":birth}).to_string().as_bytes(),
+        )?;
+        Ok(())
     }
     pub fn resize(&self, rows: u16, columns: u16) -> io::Result<()> {
         if unsafe {
