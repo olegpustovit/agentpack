@@ -1,5 +1,5 @@
-use super::{Error, io_error, libraries, publication, rejected, unsupported};
-use rustix::fs::{CWD, Mode, OFlags, openat};
+use super::{io_error, libraries, publication, rejected, unsupported, Error};
+use rustix::fs::{openat, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File},
@@ -36,6 +36,14 @@ pub(super) struct Reservation<'a> {
 
 impl Builder {
     pub(super) fn open(project: &Path) -> Result<Self, Error> {
+        Self::open_with(project, false)
+    }
+
+    pub(super) fn open_launch(project: &Path) -> Result<Self, Error> {
+        Self::open_with(project, true)
+    }
+
+    fn open_with(project: &Path, create: bool) -> Result<Self, Error> {
         let owner = rustix::process::geteuid().as_raw();
         let hash: String = Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]
             .iter()
@@ -45,12 +53,30 @@ impl Builder {
             .ok_or_else(|| rejected("cannot find the Agentpack home"))?;
         let projects = home.join("projects");
         let state = projects.join(&hash);
+        let directory = |path: &Path| {
+            if create {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(path)
+                    .map_err(|error| io_error(path, error))?;
+            }
+            private_dir(path, owner)
+        };
+        let lock = |path: &Path| {
+            if !create {
+                return exclusive(path, owner);
+            }
+            let file = open_lock_with(path, owner, OFlags::CREATE)?;
+            file.lock().map_err(|error| io_error(path, error))?;
+            Ok(file)
+        };
         for path in [&projects, &state] {
-            private_dir(path, owner)?;
+            directory(path)?;
         }
-        let definition = exclusive(&state.join("mutation.lock"), owner)?;
+        let definition = lock(&state.join("mutation.lock"))?;
         check_definition_journal(&home, &hash)?;
-        let publisher = exclusive(&state.join("staging-default.lock"), owner)?;
+        let publisher = lock(&state.join("staging-default.lock"))?;
         publication::recover(&state, owner)?;
         let root = match std::env::var_os("AGENTPACK_STAGING_ROOT") {
             Some(path) if Path::new(&path).is_absolute() => {
@@ -59,9 +85,12 @@ impl Builder {
             Some(_) => return Err(unsupported("staging root must be absolute")),
             None => std::env::temp_dir().join(format!("agentpack-{hash}")),
         };
-        private_dir(&root, owner)?;
+        directory(&root)?;
         let modes = root.join("modes");
-        private_dir(&modes, owner)?;
+        directory(&modes)?;
+        if create {
+            open_lock_with(&modes.join("default.current.lock"), owner, OFlags::CREATE)?;
+        }
         Ok(Self {
             modes,
             home,
@@ -70,6 +99,57 @@ impl Builder {
             _publisher: publisher,
             owner,
         })
+    }
+
+    pub(super) fn lease(&self, root: &Path) -> Result<Option<File>, Error> {
+        if root.parent() != Some(self.modes.as_path())
+            || !root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(generation_name)
+            || !super::exists(root)?
+        {
+            return Ok(None);
+        }
+        let guard_path = self.modes.join("default.current.lock");
+        let guard = open_lock(&guard_path, self.owner, false)?;
+        guard
+            .lock_shared()
+            .map_err(|error| io_error(&guard_path, error))?;
+        if !super::exists(root)? {
+            return Ok(None);
+        }
+        private_dir(root, self.owner)?;
+        let path = root.with_extension("lease");
+        let file = open_lock(&path, self.owner, false)?;
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(error) => Err(io_error(&path, error.into())),
+        }
+    }
+
+    pub(super) fn reclaim_alongside_launch(&self) {
+        let modes = self.modes.clone();
+        let state = self.state.clone();
+        let owner = self.owner;
+        let result = std::thread::Builder::new()
+            .name("launch-staging-cleanup".into())
+            .spawn(move || {
+                if reclaim_claude(&modes, &state, owner).is_err() {
+                    crate::state::obs::command_failure(&["claude".into()]);
+                }
+            });
+        if result.is_err() {
+            crate::state::obs::command_failure(&["claude".into()]);
+        }
+    }
+
+    pub(super) fn publication_guard(&self) -> Result<File, Error> {
+        let path = self.modes.join("default.current.lock");
+        let guard = open_lock(&path, self.owner, false)?;
+        guard.lock().map_err(|error| io_error(&path, error))?;
+        Ok(guard)
     }
 
     pub(super) fn lease_pair(
@@ -157,6 +237,7 @@ impl Builder {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn lock_publication_reader(
     home: &Path,
     hash: &str,
@@ -190,6 +271,83 @@ pub(crate) fn lock_publication_reader(
     })
 }
 
+fn reclaim_claude(modes: &Path, state: &Path, owner: u32) -> Result<(), Error> {
+    let guard_path = modes.join("default.current.lock");
+    for entry in fs::read_dir(modes).map_err(|error| io_error(modes, error))? {
+        let entry = entry.map_err(|error| io_error(modes, error))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| generation_name(name)) else {
+            continue;
+        };
+        let root = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let guard = open_lock(&guard_path, owner, false)?;
+        if guard.try_lock().is_err() {
+            continue;
+        }
+        if super::exists(&state.join(PUBLICATION_JOURNAL))? || read_pointer(modes, owner)? == name {
+            continue;
+        }
+        let lease_path = root.with_extension("lease");
+        let Ok(lease) = open_lock(&lease_path, owner, false) else {
+            continue;
+        };
+        if lease.try_lock().is_err() {
+            continue;
+        }
+        drop(guard);
+        if !claude_only(&root) || named_by_record(state, &root)? {
+            continue;
+        }
+        fs::remove_dir_all(&root).map_err(|error| io_error(&root, error))?;
+        let guard = open_lock(&guard_path, owner, false)?;
+        guard.lock().map_err(|error| io_error(&guard_path, error))?;
+        fs::remove_file(&lease_path).map_err(|error| io_error(&lease_path, error))?;
+    }
+    Ok(())
+}
+
+fn claude_only(root: &Path) -> bool {
+    // Other harnesses can have homes outside the generation with their own retirement rules.
+    let path = root.join(".staged.json");
+    let Ok(data) = super::document(&path) else {
+        return false;
+    };
+    let Some(data) = data else { return false };
+    let Ok(roots) =
+        serde_json::from_slice::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(&data)
+    else {
+        return false;
+    };
+    roots.len() == 1 && roots.contains_key("claude")
+}
+
+fn named_by_record(state: &Path, root: &Path) -> Result<bool, Error> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        root: PathBuf,
+    }
+    for entry in fs::read_dir(state).map_err(|error| io_error(state, error))? {
+        let entry = entry.map_err(|error| io_error(state, error))?;
+        let filename = entry.file_name();
+        let filename = filename.to_string_lossy();
+        if filename != "synced-default.json"
+            && !(filename.starts_with("launch-sync-default.") && filename.ends_with(".state"))
+        {
+            continue;
+        }
+        if super::document(&entry.path())?
+            .and_then(|data| serde_json::from_slice::<Record>(&data).ok())
+            .is_some_and(|record| record.root == root)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn check_definition_journal(home: &Path, hash: &str) -> Result<(), Error> {
     let journal = home
         .join("registry/transactions")
@@ -220,6 +378,10 @@ pub(super) fn read_pointer(modes: &Path, owner: u32) -> Result<String, Error> {
 }
 
 impl Reservation<'_> {
+    pub(super) fn into_lease(self) -> (PathBuf, File) {
+        (self.root, self._lease)
+    }
+
     pub(super) fn discard(self) -> Result<(), Error> {
         fs::remove_dir_all(&self.root).map_err(|error| io_error(&self.root, error))?;
         let guard_path = self.builder.modes.join("default.current.lock");
@@ -254,10 +416,16 @@ pub(super) fn exclusive(path: &Path, owner: u32) -> Result<File, Error> {
 }
 
 fn open_lock(path: &Path, owner: u32, create: bool) -> Result<File, Error> {
-    let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    if create {
-        flags |= OFlags::CREATE | OFlags::EXCL;
-    }
+    let flags = if create {
+        OFlags::CREATE | OFlags::EXCL
+    } else {
+        OFlags::empty()
+    };
+    open_lock_with(path, owner, flags)
+}
+
+fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<File, Error> {
+    let flags = flags | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let fd = openat(CWD, path, flags, Mode::RUSR | Mode::WUSR)
         .map_err(|error| io_error(path, error.into()))?;
     let file = File::from(fd);
@@ -266,4 +434,44 @@ fn open_lock(path: &Path, owner: u32, create: bool) -> Result<File, Error> {
         return Err(rejected(format!("unsafe staging lock {}", path.display())));
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reclaimer_keeps_current_recorded_and_leased_generations() {
+        let scratch = tempfile::tempdir().unwrap();
+        let owner = rustix::process::geteuid().as_raw();
+        let modes = scratch.path().join("modes");
+        let state = scratch.path().join("state");
+        fs::create_dir(&modes).unwrap();
+        fs::create_dir(&state).unwrap();
+        open_lock(&modes.join("default.current.lock"), owner, true).unwrap();
+        let create = |id| {
+            let root = modes.join(format!("default-g-{id}"));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join(".staged.json"), br#"{"claude":{}}"#).unwrap();
+            let lease = open_lock(&root.with_extension("lease"), owner, true).unwrap();
+            (root, lease)
+        };
+        let (current, _) = create(1);
+        let (recorded, _) = create(2);
+        let (live, lease) = create(3);
+        let (unused, _) = create(4);
+        fs::write(modes.join("default.current"), b"default-g-1\n").unwrap();
+        fs::write(
+            state.join("launch-sync-default.claude.state"),
+            serde_json::json!({"root":recorded}).to_string(),
+        )
+        .unwrap();
+        lease.lock_shared().unwrap();
+        reclaim_claude(&modes, &state, owner).unwrap();
+        assert!(current.is_dir() && recorded.is_dir() && live.is_dir());
+        assert!(!unused.exists() && !unused.with_extension("lease").exists());
+        drop(lease);
+        reclaim_claude(&modes, &state, owner).unwrap();
+        assert!(!live.exists());
+    }
 }

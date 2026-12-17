@@ -798,7 +798,7 @@ fn unpack(
     destination: &Path,
 ) -> Result<(), String> {
     let mut archive = tar::Archive::new(GzDecoder::new(archive));
-    let mut links = BTreeSet::new();
+    let mut links = BTreeSet::<std::path::PathBuf>::new();
     let mut total = 0u64;
     for entry in archive.entries().map_err(|error| io_detail(&error))? {
         let mut entry =
@@ -862,6 +862,21 @@ fn unpack(
             let target =
                 std::str::from_utf8(&target).map_err(|_| "invalid GitHub archive link encoding")?;
             if std::os::unix::fs::symlink(target, &output).is_ok() {
+                links.insert(relative.to_owned());
+                continue;
+            }
+        }
+        #[cfg(windows)]
+        if action == 3 {
+            let target =
+                std::str::from_utf8(&target).map_err(|_| "invalid GitHub archive link encoding")?;
+            let is_dir = output.parent().unwrap().join(target).is_dir();
+            let link = if is_dir {
+                std::os::windows::fs::symlink_dir(target, &output)
+            } else {
+                std::os::windows::fs::symlink_file(target, &output)
+            };
+            if link.is_ok() {
                 links.insert(relative.to_owned());
                 continue;
             }

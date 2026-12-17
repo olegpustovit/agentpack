@@ -19,13 +19,13 @@ struct Posted {
 pub(in super::super) fn post(
     db: &mut Handle,
     request: &mut Request,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     thread_id: &str,
 ) -> Result<String, Failure> {
-    let (account, raw) = write_body(db, request, hash)?;
+    let (account, raw) = write_body(db, request, call)?;
     let id = text_param(thread_id);
     transaction(db, true, |db| {
-        same_account(db, hash, &account)?;
+        same_account(db, call, &account)?;
         let node = local_node(db)?;
         let thread = local_thread(db, &account, &id, &node)?;
         let input: Input = serde_json::from_slice::<Option<Input>>(&raw)

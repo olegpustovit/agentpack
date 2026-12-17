@@ -1,3 +1,5 @@
+mod staging;
+
 use std::ffi::c_void;
 use std::{collections::HashSet, io::Write};
 
@@ -8,6 +10,7 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_TERMINAL_SESSION: u32 = 10;
 const OP_ACP_BOOTSTRAP: u32 = 11;
+const OP_FROZEN_COMPANIONS: u32 = 12;
 
 const ACP_BOOTSTRAP: &str = concat!(
     "@agentclientprotocol/claude-agent-acp@0.100.0\0",
@@ -24,8 +27,10 @@ pub unsafe extern "C" fn libap_harness_claude_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 3;
-    info.caps = (1 << (OP_TERMINAL_SESSION - 1)) | (1 << (OP_ACP_BOOTSTRAP - 1));
+    info.abi_minor = 4;
+    info.caps = (1 << (OP_TERMINAL_SESSION - 1))
+        | (1 << (OP_ACP_BOOTSTRAP - 1))
+        | (1 << (OP_FROZEN_COMPANIONS - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -114,6 +119,10 @@ pub unsafe extern "C" fn libap_harness_claude_call(
             "Stop\0\0idle",
         )
         .as_bytes(),
+        (OP_FROZEN_COMPANIONS, [keep]) => match staging::empty_companions(unsafe { input_bytes(keep) }) {
+            Some(companions) => companions,
+            None => return ERR_UNSUPPORTED,
+        },
         (OP_ACP_BOOTSTRAP, [replace]) => match unsafe { input_bytes(replace) } {
             b"true" => ACP_BOOTSTRAP.as_bytes(),
             b"false" => ACP_BOOTSTRAP.rsplit_once('\0').unwrap().0.as_bytes(),
@@ -278,6 +287,8 @@ fn warm_calls_do_not_allocate() {
         (OP_TERMINAL_SESSION, &[]),
         (OP_ACP_BOOTSTRAP, &[input(b"true")]),
         (OP_ACP_BOOTSTRAP, &[input(b"false")]),
+        (OP_FROZEN_COMPANIONS, &[input(b"true")]),
+        (OP_FROZEN_COMPANIONS, &[input(b"false")]),
     ] {
         let call = || {
             let mut out = input(b"");
@@ -297,7 +308,11 @@ fn warm_calls_do_not_allocate() {
         assert_eq!(after, before, "op {op} allocated");
         covered |= 1 << (op - 1);
     }
-    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    assert_eq!(
+        abi.caps & !covered,
+        0,
+        "missing fixtures for capability bits"
+    );
     let mut out = input(b"");
     for (op, args, expected) in [
         (

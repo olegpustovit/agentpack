@@ -1,6 +1,8 @@
 mod browser_auth;
 mod diagnostics;
 mod http;
+pub(crate) mod presence;
+pub(crate) mod mesh;
 mod routes;
 use http::{Call, Caller, Request};
 #[cfg(target_os = "linux")]
@@ -22,6 +24,8 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
+#[path = "../worker/mod.rs"]
+pub(crate) mod worker;
 mod worker_conversation;
 
 use crate::state::{
@@ -110,11 +114,15 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         return Ok(());
     }
     let mut db = crate::state::bootstrap::open(&home, &library)?;
+    if managed {
+        mesh::bind_initial(&mut db)?;
+    }
     let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
+    let (mesh, events) = mesh::Mesh::new(&mut db, &server, managed, &logs)?;
     if let Some(lifecycle) = lifecycle.as_mut() {
         lifecycle.publish(&mut db, &host, &server)?;
     }
@@ -124,6 +132,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     let router = routes::Router::new();
     let mut gateway = Gateway {
         db: &mut db,
+        mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),
         logs,
         host: &host,
@@ -147,18 +156,26 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     while !stopping() {
         let request = match server.recv() {
             Ok(request) => request,
-            Err(_) if !managed || stopping() => break,
+            Err(_) if stopping() => break,
+            Err(err) if err.kind() == std::io::ErrorKind::Other => {
+                if let Ok(event) = events.try_recv() {
+                    event(&mut gateway, &router);
+                    continue;
+                }
+                return Err(err.to_string());
+            }
             Err(error) => return Err(error.to_string()),
         };
         if stopping() {
             break;
         }
-        gateway.dispatch(&router, request);
+        gateway.dispatch(&router, request, None);
     }
     Ok(())
 }
 
 struct Gateway<'a> {
+    mesh: mesh::Mesh,
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
     logs: diagnostics::Logs,
@@ -210,8 +227,7 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
 }
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    saved_sessions::read(g.db, call.hash.as_ref(), call.params.get("id"), &call.query)
-        .map(json_response)
+    saved_sessions::read(g.db, call, call.params.get("id"), &call.query).map(json_response)
 }
 
 fn events(_gateway: &mut Gateway, request: Request, call: &Call) {
@@ -234,14 +250,7 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
             }
         }
     }
-    let result = conversation::read(
-        g.db,
-        call.hash.as_ref(),
-        id,
-        &call.query,
-        &request,
-        &g.archive,
-    );
+    let result = conversation::read(g.db, call, id, &call.query, &request, &g.archive);
     // Go serves stored pages during session routing, before conditional encoding.
     http::respond(
         request,
@@ -258,7 +267,7 @@ fn agent_defaults(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
     };
     let body = transaction(g.db, update, |db| {
         // Recheck identity after reading a potentially slow request body.
-        let account = account(db, call.hash.as_ref())?;
+        let account = account(db, call)?;
         if update && !account.owner {
             return Err(OWNER);
         }
@@ -272,8 +281,11 @@ fn agent_defaults(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
     Ok(json_response(body))
 }
 
-fn account(db: &mut Handle, hash: Option<&[u8; 33]>) -> Result<lifecycle::LocalAccount, Failure> {
-    if let Some(hash) = hash {
+fn account(db: &mut Handle, call: &Call) -> Result<lifecycle::LocalAccount, Failure> {
+    if let Some(peer) = &call.peer {
+        return peer.account(db);
+    }
+    if let Some(hash) = call.hash.as_ref() {
         let browser = browser_auth::authenticate(db, hash, now_ms()?)
             .map_err(|_| LOGIN)?
             .ok_or(LOGIN)?;
@@ -433,7 +445,13 @@ fn cookie(request: &Request) -> Option<&str> {
     }
     for part in parts() {
         let (name, value) = part.trim().split_once('=').unwrap_or((part.trim(), ""));
-        if name.trim() != "agentpack_session" {
+        if name.trim()
+            != (if request.secure {
+                "__Host-agentpack_session"
+            } else {
+                "agentpack_session"
+            })
+        {
             continue;
         }
         let value = value

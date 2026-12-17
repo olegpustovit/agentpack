@@ -1,5 +1,11 @@
 # Agentpack patch
 
+Terminal WebSockets use Request::upgrade_split to send PTY output while a
+reader waits for input. Request::upgrade_socket gives the caller TCP timeout
+setters and shutdown for both halves. Only upgrade requests duplicate the
+socket. The buffered reader retains any frame bytes read with the headers.
+Run the duplex regression with `cargo t -p ap-host split_upgrade` in rustlibs.
+
 Source from the crates.io release of tiny_http 0.12.0
 (archive SHA-256 `389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82`).
 The MIT and Apache 2.0 licenses are included. Upstream examples, benchmarks,

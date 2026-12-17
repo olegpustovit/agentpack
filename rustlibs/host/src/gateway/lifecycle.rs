@@ -18,19 +18,18 @@ const LOCAL_ACCOUNT: Failure = (
     "local gateway account is unavailable; use gateway whoami to bind an enabled account",
 );
 // This number is the mesh wire version, independent of the SQLite schema.
-const REPLICATION_VERSION: u32 = 1355446320;
+pub(super) const REPLICATION_VERSION: u32 = 1355446320;
 
 #[derive(Deserialize, Serialize)]
-struct NodeRecord {
+pub(super) struct NodeRecord {
     address: String,
-    secret: String,
+    pub(super) secret: String,
 }
 
 pub(super) struct Lifecycle {
     directory: PathBuf,
     lock: File,
     authorization: String,
-    node_id: String,
     stopped: Arc<AtomicBool>,
 }
 
@@ -53,7 +52,6 @@ impl Lifecycle {
             directory,
             lock,
             authorization: String::new(),
-            node_id: String::new(),
             stopped: Arc::default(),
         })
     }
@@ -64,18 +62,7 @@ impl Lifecycle {
         address: &str,
         server: &Arc<Server>,
     ) -> Result<(), String> {
-        let mut node_id = None;
-        crate::state::statement_rows(
-            db,
-            DB_PREPARE,
-            b"SELECT node_id FROM local_node WHERE id=1",
-            1,
-            |row| {
-                node_id = Some(db_string(row)?);
-                Ok(())
-            },
-        )?;
-        self.node_id = node_id
+        Some(mesh::node_id(db).map_err(|e| e.1)?)
             .filter(|id| {
                 !id.is_empty()
                     && id != "local"
@@ -116,13 +103,18 @@ impl Lifecycle {
             .is_some_and(|auth| bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes())))
     }
 
-    fn identity(&self, db: &mut Handle, auth: String) -> Result<String, Failure> {
+    fn identity(
+        &self,
+        db: &mut Handle,
+        auth: String,
+        mesh: &mut mesh::Mesh,
+    ) -> Result<String, Failure> {
         #[derive(Serialize)]
         struct Identity<'a> {
             saved_packages: bool,
             node: Node<'a>,
             auth: String,
-            tailscale_user: &'static str,
+            tailscale_user: String,
         }
         #[derive(Serialize)]
         struct Node<'a> {
@@ -133,10 +125,11 @@ impl Lifecycle {
             version: &'static str,
             schema_version: u32,
         }
+        let id = mesh::node_id(db)?;
         let main = integer_query(
             db,
             b"SELECT EXISTS(SELECT 1 FROM mesh_settings WHERE key='main_node' AND value=?)",
-            &[&text_param(&self.node_id)],
+            &[&text_param(&id)],
         )
         .map_err(|_| UNAVAILABLE)?
             == Some(1);
@@ -144,11 +137,29 @@ impl Lifecycle {
             .map_err(|_| UNAVAILABLE)?
             .to_string_lossy()
             .into_owned();
+        let (name, user) = mesh
+            .snapshot()
+            .ok()
+            .filter(|s| s.me.id == id)
+            .map(|s| {
+                (
+                    if s.me.host_name.is_empty() {
+                        name.clone()
+                    } else {
+                        s.me.host_name.clone()
+                    },
+                    s.user[s.me.user.to_string()]["LoginName"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .unwrap_or((name, String::new()));
         let identity = Identity {
             saved_packages: true,
             node: Node {
                 main,
-                id: &self.node_id,
+                id: &id,
                 name,
                 os: if cfg!(target_os = "macos") {
                     "darwin"
@@ -159,7 +170,7 @@ impl Lifecycle {
                 schema_version: REPLICATION_VERSION,
             },
             auth,
-            tailscale_user: "",
+            tailscale_user: user,
         };
         serde_json::to_string(&identity)
             .map(|body| body + "\n")
@@ -181,13 +192,15 @@ impl Drop for Lifecycle {
 pub(super) fn identity(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let lifecycle = g.lifecycle.ok_or((404, "not found"))?;
     transaction(g.db, false, |db| {
-        let account = account(db, call.hash.as_ref())?;
+        let account = account(db, call)?;
         let email = if call.caller == Caller::Browser {
             account.email
         } else {
             String::new()
         };
-        lifecycle.identity(db, email).map(json_response)
+        lifecycle
+            .identity(db, email, &mut g.mesh)
+            .map(json_response)
     })
 }
 
@@ -306,7 +319,7 @@ pub(super) fn healthy_origin(home: &Path, timeout: Duration) -> Result<String, S
     Ok(origin)
 }
 
-fn load_node(directory: &Path) -> Result<(NodeRecord, SocketAddr), String> {
+pub(super) fn load_node(directory: &Path) -> Result<(NodeRecord, SocketAddr), String> {
     let path = directory.join("node.json");
     if !regular(&path).map_err(|error| error.to_string())? {
         return Err("gateway is stopped".into());

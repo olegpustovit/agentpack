@@ -1,6 +1,7 @@
 /
 /api/
 DELETE /api/crew/threads/{id}
+DELETE /api/local/sessions/{id}/presence
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents/defaults
 GET /api/config
@@ -16,10 +17,17 @@ GET /api/logs/issues
 GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
 GET /api/logs/traces/{trace}
+GET /api/machine
+GET /api/nodes
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/conversation
+GET /api/sessions/{id}/output
+GET /api/sessions/{id}/shells
+GET /api/sessions/{id}/terminal
+GET /api/settings
 GET /api/status
+GET /api/topology
 GET /api/ui-usage
 GET /healthz
 PATCH /api/crew/threads/{id}
@@ -28,6 +36,7 @@ POST /api/crew/threads
 POST /api/crew/threads/{id}/items
 POST /api/crew/threads/{id}/stop
 POST /api/debug/timings
+POST /api/local/sessions/{id}/presence
 POST /api/login
 POST /api/logout
 POST /api/logout-all
@@ -41,6 +50,10 @@ POST /api/sessions/{id}/conversation/elicitation
 POST /api/sessions/{id}/conversation/permission
 POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
+POST /api/sessions/{id}/detach-shell
+POST /api/sessions/{id}/input
 POST /api/sessions/{id}/restart
+POST /api/settings/public
+POST /api/settings/sharing
 POST /api/telemetry
 PUT /api/agents/defaults

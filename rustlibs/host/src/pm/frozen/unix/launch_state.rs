@@ -1,10 +1,13 @@
 use super::{io_error, provenance, rejected, unsupported, validate_cache_key, Error, Package};
+#[cfg(target_os = "linux")]
 use rustix::fs::{linkat, openat, unlinkat, AtFlags, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::{
     fs::{self, File, Metadata},
     io::{self, Write},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -74,13 +77,10 @@ fn modified(info: &Metadata) -> i64 {
 }
 
 pub(super) fn executable_stamp(path: &Path) -> Result<String, Error> {
-    let executable = path.canonicalize().map_err(|error| io_error(path, error))?;
-    let path = executable
+    let info = path.metadata().map_err(|error| io_error(path, error))?;
+    let path = path
         .to_str()
         .ok_or_else(|| unsupported("non-UTF-8 launch executable"))?;
-    let info = executable
-        .symlink_metadata()
-        .map_err(|error| io_error(&executable, error))?;
     if !info.is_file() || info.mode() & 0o111 == 0 {
         return Err(rejected(
             "launch executable must be a regular executable file",
@@ -111,6 +111,7 @@ pub(super) fn encode(
     Ok(crate::pm::go_json_escapes(&json))
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
     let directory = File::open(root).map_err(|error| io_error(root, error))?;
     let path = root.join(RECORD);
@@ -137,6 +138,7 @@ pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn prepare(directory: &File, path: &Path, bytes: &[u8]) -> Result<File, Error> {
     let fail = |error: rustix::io::Errno| io_error(path, error.into());
     // An interruption before linkat leaves no name for a partial record.
@@ -156,7 +158,30 @@ fn prepare(directory: &File, path: &Path, bytes: &[u8]) -> Result<File, Error> {
     Ok(file)
 }
 
-#[cfg(test)]
+#[cfg(target_os = "macos")]
+pub(super) fn write(root: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let path = root.join(RECORD);
+    // An interruption before publication must not expose a partial record inside the generation.
+    let parent = root
+        .parent()
+        .ok_or_else(|| rejected("staging generation has no parent"))?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| io_error(parent, error))?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|error| io_error(&path, error))?;
+    file.persist_noclobber(&path)
+        .map_err(|error| io_error(&path, error.error))?;
+    if let Err(error) = File::open(root).and_then(|directory| directory.sync_all()) {
+        fs::remove_file(&path).map_err(|rollback| {
+            rejected(format!("sync launch record: {error}; rollback: {rollback}"))
+        })?;
+        return Err(io_error(root, error));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

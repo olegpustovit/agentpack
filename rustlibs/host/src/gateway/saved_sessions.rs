@@ -4,20 +4,20 @@ use serde::{Deserialize, Serialize};
 
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
-const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
+pub(super) const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
 const COLUMN_COUNT: u32 = 36;
 const VISIBLE: &str = "coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0
              AND ((crew_link='' AND account_private=0) OR CASE WHEN json_valid(started_by)
-             THEN COALESCE(json_extract(started_by,'$.incarnation')=NULLIF(?,''),0) ELSE 0 END)";
+             THEN COALESCE(json_extract(started_by,'$.incarnation')=NULLIF(?1,''),0) ELSE 0 END)";
 
 pub(super) fn read(
     db: &mut Handle,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     id: Option<&str>,
     query: &[(String, String)],
 ) -> Result<String, Failure> {
     transaction(db, false, |db| {
-        let viewer = account(db, hash)?;
+        let viewer = account(db, call)?;
         let mut local = None;
         bound_rows(
             db,
@@ -57,7 +57,7 @@ pub(super) fn read(
             if !argument("directory").is_empty() {
                 return Err((404, "not found"));
             }
-            return recent(db, &local, &viewer.incarnation);
+            return recent(db, &local, &viewer.incarnation, argument("node"));
         }
         let limit = match argument("limit") {
             "" => 100,
@@ -114,9 +114,10 @@ pub(super) fn read(
 
 // The status list includes active sessions, the 100 most recent ended chats,
 // and their ended descendants. UNION bounds traversal even in creator cycles.
-fn recent(db: &mut Handle, local: &str, incarnation: &str) -> Result<String, Failure> {
+fn recent(db: &mut Handle, local: &str, incarnation: &str, node: &str) -> Result<String, Failure> {
     let viewer = text_param(incarnation);
-    let scope = format!("hidden=0 AND {VISIBLE}");
+    let node = text_param(node);
+    let scope = format!("hidden=0 AND {VISIBLE} AND (?2='' OR node_id=?2)");
     let ended = format!("{scope} AND ended_at>0 AND transport='acp'");
     let sql = format!("WITH RECURSIVE recent(id) AS (
         SELECT id FROM sessions WHERE {scope} AND (transport<>'shell' OR parent_id='') AND ended_at=0
@@ -132,7 +133,7 @@ fn recent(db: &mut Handle, local: &str, incarnation: &str) -> Result<String, Fai
         WHERE parent_id='' AND origin_id<>'' AND {ended}
     ) SELECT {COLUMNS} FROM sessions WHERE id IN (SELECT session_id FROM listed) ORDER BY last_used DESC,id DESC");
     let mut sessions = Vec::new();
-    query_rows(db, &sql, &[viewer.as_slice(); 4], local, |mut row, _| {
+    query_rows(db, &sql, &[&viewer, &node], local, |mut row, _| {
         // A saved terminal alone is no proof that its worker is still running.
         if row.node_id == local && row.transport != "acp" {
             row.state.running = false;
@@ -159,7 +160,7 @@ pub(super) fn lookup(
     Ok(result)
 }
 
-fn query_rows(
+pub(super) fn query_rows(
     db: &mut Handle,
     sql: &str,
     parameters: &[&[u8]],

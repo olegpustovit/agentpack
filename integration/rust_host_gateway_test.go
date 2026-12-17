@@ -24,12 +24,7 @@ func TestRustGatewayHeadersGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	root := t.TempDir()
-	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	seedLifecycleState(t, goHome, "headers-node")
-	if err := os.Mkdir(rustHome, 0700); err != nil {
-		t.Fatal(err)
-	}
-	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	goHome, rustHome := gatewayParityHomes(t, root, "headers-node")
 	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
@@ -110,11 +105,11 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 	root := t.TempDir()
 	binary := installBrowserParity(t, root, host, library)
 	const epoch = 9000000000000
+	goHome, rustHome := gatewayParityHomes(t, root, "accounts-node")
 	var reference string
-	for _, impl := range []string{"go", "rust"} {
-		home := filepath.Join(root, impl)
+	for _, home := range []string{goHome, rustHome} {
+		impl := filepath.Base(home)
 		t.Setenv("AGENTPACK_HOME", home)
-		seedLifecycleState(t, home, "accounts-node")
 		store, err := state.Open(home)
 		if err != nil {
 			t.Fatal(err)
@@ -143,7 +138,7 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 			var out, diagnostic bytes.Buffer
 			args = append([]string{"gateway"}, args...)
 			var got int
-			if impl == "go" {
+			if home == goHome {
 				runner := cli.Runner{Stdin: strings.NewReader(input), Stdout: &out, Stderr: &diagnostic}
 				got, _ = runner.Execute(t.Context(), args)
 			} else {
@@ -165,7 +160,7 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 			return out.String()
 		}
 		help := strings.Join(strings.Fields(run(0, "", "user")), " ")
-		if impl == "go" {
+		if home == goHome {
 			reference = help
 		} else if help != reference {
 			t.Fatalf("user help differs:\nGo %q\nRust %q", reference, help)

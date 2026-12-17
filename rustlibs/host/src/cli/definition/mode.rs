@@ -273,9 +273,7 @@ fn selector(
             }
             if project["mcp"]["servers"].get(target).is_none()
                 && !lock.is_some_and(|lock| {
-                    lock.mcp_servers
-                        .iter()
-                        .any(|server| server["name"] == target)
+                    super::mcp::entries(home, workspace, lock, project).contains_key(target)
                 })
             {
                 return Err(format!("mode: unknown MCP selector target: {target}"));
@@ -288,9 +286,11 @@ fn selector(
             }
             return Ok(format!("{kind}:{rel}"));
         }
-        _ => return Err(format!(
+        _ => {
+            return Err(format!(
             "mode: invalid selector {value:?}: expected package:, package-path:, mcp:, or .agents:"
-        )),
+        ))
+        }
     }
     Ok(format!("{kind}:{target}"))
 }

@@ -1,5 +1,21 @@
 # Home-workspace startup performance
 
+## WP04 Go baseline check (2026-12-17)
+
+Five runs of 40 iterations on the same Linux ARM64 Colima VM used the Go
+setup benchmarks, matching release PM and Codex libraries, and a tmpfs
+working directory. Use the build and run commands in the next section.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| MaterializationHome | 532332, 497292, 494807, 501311, 490225 | 0.497 | 1 |
+| CodexSetup/cold | 5263639, 5272168, 5881236, 5946415, 6397338 | 5.881 | 20 |
+| CodexSetup/warm | 281165, 358272, 267170, 256258, 248479 | 0.267 | 1 |
+
+These runs exercise the Go launch path. The Rust host's frozen Claude launcher
+has separate integration coverage. The Rust Codex launcher still needs its
+startup measurements.
+
 ## PM decoder and staging operations (2026-12-17)
 
 Five alternating pairs compare `d072212a` and `12dfcad2` on the Apple M1

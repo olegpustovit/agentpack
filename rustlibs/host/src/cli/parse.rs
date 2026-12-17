@@ -63,10 +63,20 @@ impl Invocation {
         for (flag, value) in self.values.iter().filter(|(flag, _)| !is_global(flag)) {
             args.push(format!("--{}={value}", flag.name).into());
         }
-        if self.command.path.starts_with("logs ") && !self.positionals.is_empty() {
+        let dash = if self.command.path.starts_with("logs ") && !self.positionals.is_empty() {
+            Some(0)
+        } else if matches!(self.command.path, "hook-exec" | "mcp-exec") {
+            self.dash
+        } else {
+            None
+        };
+        if let Some(dash) = dash {
+            args.extend_from_slice(&self.positionals[..dash]);
             args.push("--".into());
+            args.extend_from_slice(&self.positionals[dash..]);
+        } else {
+            args.extend_from_slice(&self.positionals);
         }
-        args.extend_from_slice(&self.positionals);
         args
     }
 }

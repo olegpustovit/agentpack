@@ -160,7 +160,7 @@ fn prepare(
     // Recheck account authority after reading the body. Release the database
     // snapshot before opening the private endpoint or waiting for the worker.
     transaction(db, false, |db| {
-        authorize(db, &id, call.arg("node"), call.hash.as_ref(), restart)
+        authorize(db, &id, call.arg("node"), call, restart)
     })?;
     if body.len() as u64 > limit {
         // Go's worker proxy reports oversized answers as failed forwards.
@@ -220,10 +220,10 @@ fn restart_operation(body: &[u8]) -> Result<String, Failure> {
         .ok_or((400, "restart requires a valid operation_id"))
 }
 
-struct DispatchSlot(Arc<AtomicUsize>);
+pub(super) struct DispatchSlot(Arc<AtomicUsize>);
 
 impl DispatchSlot {
-    fn take(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+    pub(super) fn take(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
         active
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 (count < limit).then_some(count + 1)
@@ -243,18 +243,14 @@ fn authorize(
     db: &mut Handle,
     id: &str,
     node: Option<&str>,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     restart: bool,
 ) -> Result<(), Failure> {
-    let (email, incarnation) = if let Some(hash) = hash {
-        let actor = browser_auth::authenticate(db, hash, now_ms()?)
-            .map_err(|_| LOGIN)?
-            .ok_or(LOGIN)?;
-        (actor.email, actor.incarnation)
-    } else {
-        let actor = lifecycle::local_account(db)?.ok_or(READ_ONLY)?;
-        (actor.email, actor.incarnation)
-    };
+    let actor = account(db, call)?;
+    if actor.email.is_empty() {
+        return Err(READ_ONLY);
+    }
+    let (email, incarnation) = (actor.email, actor.incarnation);
     if !id.starts_with("session-")
         || !id
             .bytes()
@@ -286,7 +282,7 @@ fn authorize(
     {
         return Err(MISSING);
     }
-    if !session.writable_by_account(&email, &incarnation, hash.is_none()) {
+    if !session.writable_by_account(&email, &incarnation, call.caller == Caller::Cli) {
         return Err(READ_ONLY);
     }
     if restart
@@ -302,8 +298,8 @@ fn authorize(
 #[derive(Deserialize)]
 pub(super) struct WorkerRecord {
     id: String,
-    address: SocketAddr,
-    secret: String,
+    pub(super) address: SocketAddr,
+    pub(super) secret: String,
 }
 
 impl WorkerRecord {

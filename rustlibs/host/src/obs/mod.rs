@@ -215,7 +215,7 @@ impl Event {
 mod store;
 use store::*;
 pub(crate) mod issues;
-mod spool;
+pub(crate) mod spool;
 pub(crate) mod trace;
 use trace::Position;
 

@@ -7,6 +7,8 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+httparse = "1"
+chunked_transfer = "1"
 base64 = "0.23.1"
 regex-lite = "0.1"
 ap_abi = { path = "../ap_abi" }
@@ -14,6 +16,9 @@ serde = { version = "1", features = ["derive"] }
 serde_core = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 percent-encoding = "2"
+regex = "1"
+ring = "0.17"
+tar = { version = "0.4.46", default-features = false }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 tiny_http = { path = "vendor/tiny_http", version = "0.12" }
@@ -33,18 +38,20 @@ matchit = "0.8"
 flate2 = "1"
 rpassword = "=7.5.5"
 zeroize = "1.9"
+tungstenite = "0.28"
+vte = { version = "0.15", default-features = false }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 ignore = "0.4"
-tar = { version = "0.4", default-features = false }
 gix-packetline = { version = "0.24", features = ["blocking-io"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+libc = "0.2"
+nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-ring = "0.17"
+[target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }

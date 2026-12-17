@@ -240,6 +240,11 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
                 Failure::command(2, "--proxy is only supported with \x60agentpack claude\x60"),
             ));
         }
+        if command.path == "claude" {
+            if let Some(code) = crate::launch::dispatch(args) {
+                return Ok(code);
+            }
+        }
         return Err((command.path, unsupported()));
     }
     if command.path.starts_with("completion ") {
@@ -310,6 +315,12 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
     let legacy = matches!(
         command.path,
         "gateway start"
+            | "gateway join"
+            | "gateway sharing on"
+            | "gateway sharing off"
+            | "gateway sharing status"
+            | "gateway sharing allow"
+            | "gateway sharing revoke"
             | "gateway stop"
             | "gateway serve"
             | "gateway status"
@@ -326,6 +337,10 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             | "gateway user disable"
             | "gateway passwd"
             | "service run"
+            | "session-worker"
+            | "session-signal"
+            | "hook-exec"
+            | "mcp-exec"
             | "lib upgrade"
             | "state-selfcheck"
             | "state-cutover-status"
