@@ -882,6 +882,18 @@ func TestConcurrentCodeCellsKeepGuestAndToolsSeparate(t *testing.T) {
 	}
 }
 
+const codeTouchNearCap = `
+	const bytes = new Uint8Array(62 * 1024 * 1024);
+	for (let i = 0; i < bytes.length; i += 4096) bytes[i] = 1;
+	return bytes.byteLength;
+`
+
+const codeExceedCap = `
+	const a = new Uint8Array(33 * 1024 * 1024);
+	const b = new Uint8Array(33 * 1024 * 1024);
+	return a.byteLength + b.byteLength;
+`
+
 func TestCodeCellHardMemoryLimit(t *testing.T) {
 	m, _ := testCodeServer(t)
 	ctx := withChatActor(t, m, "chat-memory")
@@ -891,19 +903,11 @@ func TestCodeCellHardMemoryLimit(t *testing.T) {
 	if err != nil || out.Error != "" || out.Result != float64(60<<20) {
 		t.Fatalf("allocation below cap: %+v, %v", out, err)
 	}
-	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
-		const bytes = new Uint8Array(62 * 1024 * 1024);
-		for (let i = 0; i < bytes.length; i += 4096) bytes[i] = 1;
-		return bytes.byteLength;
-	`})
+	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: codeTouchNearCap})
 	if err != nil || out.Error != "" || out.Result != float64(62<<20) {
 		t.Fatalf("touched allocation below cap: %+v, %v", out, err)
 	}
-	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
-		const a = new Uint8Array(33 * 1024 * 1024);
-		const b = new Uint8Array(33 * 1024 * 1024);
-		return a.byteLength + b.byteLength;
-	`})
+	_, out, err = m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: codeExceedCap})
 	if err != nil || !strings.Contains(out.Error, "memory") || out.Result != nil {
 		t.Fatalf("memory cap: %+v, %v", out, err)
 	}

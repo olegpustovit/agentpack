@@ -23,6 +23,8 @@ const (
 //go:embed code_runtime.js
 var codePrelude string
 
+var qualifyCodeGuest func(qjs.Option) (*qjs.Guest, error)
+
 var configureCodeVM = sync.OnceFunc(func() { qjs.SetMaxMemoryPages(codeMemoryLimit / (64 << 10)) })
 
 type codeReply struct {
@@ -43,6 +45,7 @@ func (e *codeEngine) runtimeOptions(ctx context.Context) qjs.Option {
 		Context: ctx, CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
 		CacheDir: filepath.Join(e.m.home, "cache", "qjs"), MemoryLimit: codeMemoryLimit,
 		QuickJSNG: e.quickJSNG, CacheExportedFunctions: true,
+		InstantiateGuest: qualifyCodeGuest,
 	}
 }
 
