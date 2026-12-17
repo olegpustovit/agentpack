@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 var parityHomeDirs = []string{
@@ -262,6 +264,66 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatalf("probe executed native CLI without staging: %v", err)
 		}
 	})
+
+	t.Run("eject_remove", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "eject-home")
+		const definitionText = "name = \"fixture\"\n"
+		const lockText = "lockfile_version = 2\n"
+		files := map[string]string{
+			"agentpack.toml":                 definitionText,
+			"pack.lock":                      lockText,
+			".agentpack/eject/stage/fixture": "copied staging\n",
+			".agentpack/eject/manifest.json": `{"version":1,"files":[".claude/skills/demo/SKILL.md"],"json_entries":[{"file":".claude/settings.json","path":["enabledMcpjsonServers"],"value":"demo"}],"json_keys":[{"file":".mcp.json","path":["mcpServers","demo"]}],"toml_keys":[{"file":".codex/config.toml","path":["mcp_servers","demo"]}],"blocks":["AGENTS.md"],"created":[".mcp.json"]}`,
+			".claude/skills/demo/SKILL.md":   "ejected skill\n",
+			".claude/settings.json":          "{\n  // personal\n  \"model\": \"fixture\",\n  \"enabledMcpjsonServers\": [\"personal\", \"demo\"],\n}\n",
+			".mcp.json":                      `{"mcpServers":{"demo":{"command":"cat"}}}`,
+			".codex/config.toml":             "# personal\nmodel = \"fixture\"\n\n[mcp_servers.demo]\ncommand = \"cat\"\n",
+			"AGENTS.md":                      "# Mine\n\n<!-- agentpack:eject:begin -->\nbundle\n<!-- agentpack:eject:end -->\n",
+		}
+		results := map[string]result{}
+		for engine, executable := range map[string]string{"go": goHost, "rust": rust} {
+			dir := filepath.Join(root, "eject-"+engine)
+			for name, text := range files {
+				file := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"--workspace", dir, "eject", "--remove"}
+			results[engine] = run(t, executable, args)
+			if results[engine].code != 0 {
+				t.Fatalf("%s eject --remove: %+v", engine, results[engine])
+			}
+			for _, name := range []string{".claude/skills/demo", ".mcp.json", ".agentpack/eject"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s left %s: %v", engine, name, err)
+				}
+			}
+			for name, want := range map[string]string{"agentpack.toml": definitionText, "pack.lock": lockText, "AGENTS.md": "# Mine\n"} {
+				if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+					t.Errorf("%s changed %s: %q, %v", engine, name, got, err)
+				}
+			}
+			settings, err := os.ReadFile(filepath.Join(dir, ".claude/settings.json"))
+			if err != nil || !bytes.Contains(settings, []byte("// personal")) || !bytes.Contains(settings, []byte(`"personal"`)) || bytes.Contains(settings, []byte(`"demo"`)) {
+				t.Errorf("%s changed personal settings: %q, %v", engine, settings, err)
+			}
+			config, err := os.ReadFile(filepath.Join(dir, ".codex/config.toml"))
+			var decoded map[string]any
+			parseErr := toml.Unmarshal(config, &decoded)
+			if err != nil || parseErr != nil || !reflect.DeepEqual(decoded, map[string]any{"model": "fixture"}) {
+				t.Errorf("%s retained an ejected TOML key: %q, read %v, parse %v", engine, config, err, parseErr)
+			}
+			if engine == "rust" && !bytes.Contains(config, []byte("# personal")) {
+				t.Error("Rust removed a personal TOML comment")
+			}
+		}
+		compare(t, []string{"eject", "--remove"}, results["rust"], results["go"])
+	})
+
 	t.Run("marketplace_add_all", func(t *testing.T) {
 		assertHomes(t)
 		testRustMarketplaceAddAll(t, root, func(t *testing.T, args []string) (int, string, string) {

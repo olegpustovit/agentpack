@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 148 | 43 | 18 | 0 |
+| commands | 209 | 149 | 44 | 16 | 0 |
 | routes | 238 | 125 | 28 | 85 | 0 |
 | side-routes | 47 | 24 | 7 | 16 | 0 |
 | tasks | 63 | 26 | 14 | 23 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 14 | 18 | 51 | 0 |
-| packages | 45 | 6 | 28 | 7 | 4 |
+| packages | 45 | 6 | 29 | 6 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -294,8 +294,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap deploy` | missing | — | — | WP15 |
 | `ap deploy --binary` | missing | — | — | WP15 |
 | `ap deploy --dry-run` | missing | — | — | WP15 |
-| `ap eject` | missing | — | — | WP03 |
-| `ap eject --remove` | missing | — | — | WP03 |
+| `ap eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap eject --remove` | done | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap env` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap env bind` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap env bind --project` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
@@ -1010,7 +1010,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/cache/indexdb` | partial | `rustlibs/host/src/cli/definition/github.rs#fn index` | — | WP03 |
 | `internal/cli` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/crew` | missing | — | — | WP13 |
-| `internal/eject` | missing | — | — | WP03 |
+| `internal/eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment` | partial | `rustlibs/host/src/cli/definition/environment.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment/definitions` | partial | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
