@@ -46,6 +46,14 @@ impl Hook {
     fn fail(&self, message: &str) {
         self.current.borrow().lock().unwrap().fail(message)
     }
+
+    pub(super) fn fail_msg(&self, message: &str) {
+        self.fail(message);
+    }
+
+    pub(super) fn logs(&self) -> Arc<Runtime> {
+        self.logs.clone()
+    }
 }
 impl http::Diagnostics for Rc<Hook> {
     fn start(

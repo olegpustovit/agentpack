@@ -144,3 +144,29 @@ func TestTreeMetadataSeesARewriteThatRestoresSizeAndTime(t *testing.T) {
 		t.Fatalf("rewrite with restored size and time went unseen: %v", err)
 	}
 }
+
+// Real gateways keep their sign-in sharing: the default home and any home outside the temporary
+// directory own the user's agent sign-ins; a test or fixture home in it does not.
+func TestOwnsAgentCredentialsRefusesOnlyTemporaryHomes(t *testing.T) {
+	user := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(key, user)
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+	t.Setenv("AGENTPACK_HOME", "")
+	def, err := UserAgentpackHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for home, want := range map[string]bool{
+		def: true,
+		string(filepath.Separator) + "srv-agentpack": true,
+		t.TempDir(): false,
+		filepath.Join(os.TempDir(), "agentpack-fixture"): false,
+	} {
+		if got := OwnsAgentCredentials(home); got != want {
+			t.Errorf("OwnsAgentCredentials(%q) = %t, want %t", home, got, want)
+		}
+	}
+}

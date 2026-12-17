@@ -16,9 +16,12 @@ import (
 
 var codeAOTLibrary = flag.String("code-test-aot-library", "", "pin a trusted Code Mode qualification library")
 
-func TestMain(m *testing.M) {
-	flag.Parse()
-	if path := *codeAOTLibrary; path != "" {
+func init() {
+	setup = func() func() {
+		path := *codeAOTLibrary
+		if path == "" {
+			return func() {}
+		}
 		if !filepath.IsAbs(path) {
 			panic("-code-test-aot-library requires an absolute path")
 		}
@@ -26,12 +29,11 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			panic(err)
 		}
-		defer os.RemoveAll(home)
 		if err := pinGuest(home, path); err != nil {
 			panic(err)
 		}
+		return func() { _ = os.RemoveAll(home) }
 	}
-	m.Run()
 }
 
 func pinGuest(home, path string) error {

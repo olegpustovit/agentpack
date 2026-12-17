@@ -13,12 +13,12 @@ import (
 
 // TestMain points Tailscale at a missing socket: gateways discover and pair peers in the
 // background, and a test must never probe the developer's real tailnet. Tests run from an agent
-// chat must not inherit its git identity, signing config or secrets either.
+// chat must not inherit its git identity, signing config or secrets either, nor reach the
+// developer's real agent sign-ins.
 func TestMain(m *testing.M) {
 	mesh.Tailscale = noTailscale()
 	network.DropSharedEnv()
-	paths.ClearGitLocalEnv()
-	os.Exit(m.Run())
+	os.Exit(paths.RunIsolated(m))
 }
 
 func noTailscale() local.Client {
