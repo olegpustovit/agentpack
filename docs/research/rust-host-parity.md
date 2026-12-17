@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 36 | 11 | 16 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
-| harness | 83 | 23 | 31 | 29 | 0 |
+| harness | 83 | 23 | 32 | 28 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
 
@@ -982,7 +982,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `omp/limits.go` | missing | — | — | WP14 |
 | `omp/login.go` | done | `rustlibs/harness_omp/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/lsp.go` | missing | — | — | WP04 |
-| `omp/mcp.go` | missing | — | — | WP04 |
+| `omp/mcp.go` | partial | `rustlibs/harness_omp/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `omp/network_settings.go` | done | `rustlibs/host/src/gateway/projects/omp.rs#pub(in crate::gateway) fn settings` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `omp/settings.go` | done | `rustlibs/host/src/gateway/projects/omp.rs#fn native_settings` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `opencode/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |

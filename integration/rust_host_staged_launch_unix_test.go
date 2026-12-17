@@ -236,14 +236,20 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			}
 			return data
 		}
-		if got, want := read(filepath.Join(overlayRoot, "mcp_config.json")), read(filepath.Join(goBundle, "mcp_config.json")); !bytes.Equal(got, want) {
-			t.Fatal("Antigravity workspace MCP config differs from Go")
+		config, nativeRoot := ".mcp.json", rustBundle
+		generation := filepath.Dir
+		if target == "agy" {
+			config, nativeRoot = "mcp_config.json", overlayRoot
+			generation = func(bundle string) string { return filepath.Dir(filepath.Dir(bundle)) }
+		}
+		if got, want := read(filepath.Join(nativeRoot, config)), read(filepath.Join(goBundle, config)); !bytes.Equal(got, want) {
+			t.Fatalf("%s native MCP config differs from Go\nRust: %s\nGo: %s", target, got, want)
 		}
 		codeServers := func(bundle string) []byte {
-			return read(filepath.Join(filepath.Dir(filepath.Dir(bundle)), "plugins", "agentpack-bundle", "mcp-code-servers.json"))
+			return read(filepath.Join(generation(bundle), "plugins", "agentpack-bundle", "mcp-code-servers.json"))
 		}
 		if got, want := codeServers(rustBundle), codeServers(goBundle); !bytes.Equal(got, want) {
-			t.Fatal("Antigravity code-mode MCP config differs from Go")
+			t.Fatalf("%s code-mode MCP config differs from Go", target)
 		}
 	}
 	if target == "omp" {
