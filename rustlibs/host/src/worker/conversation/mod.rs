@@ -24,12 +24,7 @@ type Api<T> = Result<T, Error>;
 const FAILED: Error = (409, "session unavailable");
 const BAD: Error = (400, "invalid request");
 
-pub(in crate::gateway) fn valid_operation(key: &str) -> bool {
-    (16..=128).contains(&key.len())
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
+use crate::gateway::sessions::valid_operation_id;
 
 // A probe failure keeps the generation. Only a confirmed idle daemon can be stopped.
 pub(crate) fn can_retire_codex(home: &Path) -> bool {

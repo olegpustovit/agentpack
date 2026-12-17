@@ -591,9 +591,7 @@ pub(super) fn blob(g: &mut Gateway, req: Request, call: &Call) {
     std::thread::spawn(move || {
         let _slot = slot;
         let result = (|| {
-            let mut db = libraries::load_pinned("db")
-                .and_then(|lib| crate::state::bootstrap::open(&home, &lib))
-                .map_err(|_| UNAVAILABLE_BLOB)?;
+            let mut db = sessions::connection().map_err(|_| UNAVAILABLE_BLOB)?;
             let bytes = fetch_blob(&mut db, &home, &id, &sha, &viewer, peer)?;
             if html {
                 rich_html(bytes)
@@ -645,12 +643,7 @@ fn handoff(g: &mut Gateway, id: &str) -> Result<Option<std::fs::File>, Failure> 
     Ok((!lifecycle::regular(&record).map_err(|_| HISTORY_ERROR)?).then_some(file))
 }
 
-fn append_starting(
-    db: &mut Handle,
-    id: &str,
-    key: &str,
-    payload: Value,
-) -> Result<Reply, Failure> {
+fn append_starting(db: &mut Handle, id: &str, key: &str, payload: Value) -> Result<Reply, Failure> {
     use serde_json::json;
     let session = text_param(id);
     let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
@@ -945,7 +938,6 @@ pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
     let Ok((id, worker)) = prepare else {
         return conversation_page(g, req, call);
     };
-    let home = g.archive.home.to_owned();
     std::thread::spawn(move || {
         let client = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -968,9 +960,7 @@ pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
         if response.status().as_u16() != 200 {
             return http::respond(req, error(FORWARD.0, FORWARD.1));
         }
-        let Ok(mut db) =
-            libraries::load_pinned("db").and_then(|lib| crate::state::bootstrap::open(&home, &lib))
-        else {
+        let Ok(mut db) = sessions::connection() else {
             return http::respond(req, error(HISTORY_ERROR.0, HISTORY_ERROR.1));
         };
         let _ = relay(req, response.body_mut().as_reader(), || {
@@ -1073,20 +1063,20 @@ impl Message {
         format!("{head}\n---\n{}", self.text)
     }
     fn validate(&self) -> Result<Vec<Vec<u8>>, Failure> {
+        use super::sessions::valid_operation_id;
         use base64::{engine::general_purpose::STANDARD, Engine};
-        use worker::conversation::valid_operation;
         let valid_ref =
             |s: &str| s.len() <= 128 && !s.chars().any(|c| c.is_control() || c.is_whitespace());
         let text = matches!(self.kind.as_str(), "ask" | "reply");
         if !self.task.starts_with("t_")
             || self.task.len() > 64
-            || !valid_operation(&self.task)
+            || !valid_operation_id(&self.task)
             || !worker::valid_id(&self.from_session)
             || !valid_ref(&self.context)
             || !valid_ref(&self.from_node)
             || self.text.len() > 65536
             || text
-                && (!valid_operation(&self.operation)
+                && (!valid_operation_id(&self.operation)
                     || self.text.is_empty() && self.images.is_empty())
             || !text && !matches!(self.kind.as_str(), "cancel" | "status")
             || self.kind == "reply"
@@ -1256,7 +1246,7 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
                 return Err((409, "task already ended"));
             }
             let active=integer_query(g.db,br#"SELECT json_extract(body,'$.payload.from.task')=? FROM conversation_events WHERE session_id=? AND seq>? AND json_extract(body,'$.kind') IN ('prompt','turn_end') ORDER BY seq DESC LIMIT 1"#,&[&task,&session,&integer(since)]).map_err(|_|ERROR)?;
-            if !stopped && worker::conversation::valid_operation(&key) {
+            if !stopped && sessions::valid_operation_id(&key) {
                 let response = if active == Some(1) {
                     forward(g, &id, &Method::Post, "/cancel", b"{}")?
                 } else {

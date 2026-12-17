@@ -181,7 +181,7 @@ impl Chat<'_> {
             }
             ("POST", ["restart"]) => {
                 let key = header(req, "Idempotency-Key");
-                if !valid_operation(key) {
+                if !valid_operation_id(key) {
                     return Err((400, "restart requires a valid Idempotency-Key"));
                 }
                 if !self.restarts.iter().any(|s| s == key) {

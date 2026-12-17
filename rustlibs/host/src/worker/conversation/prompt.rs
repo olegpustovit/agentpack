@@ -104,7 +104,7 @@ pub(in crate::gateway) fn parse(p: &Value, images: bool, key: &str) -> Api<Value
         return Err(EMPTY);
     }
     if !key.is_empty() {
-        if !valid_operation(key) {
+        if !valid_operation_id(key) {
             return Err((400, "invalid Idempotency-Key"));
         }
         item["queueId"] = json!(key);
