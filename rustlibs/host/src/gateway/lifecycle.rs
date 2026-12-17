@@ -360,23 +360,39 @@ pub(super) fn local_client(timeout: Duration) -> ureq::Agent {
 
 pub(crate) fn status() -> Result<bool, String> {
     let home = home()?;
-    let directory = home.join("network");
-    if !regular(&directory.join("node.json")).map_err(|error| error.to_string())? {
+    if !regular(&home.join("network").join("node.json")).map_err(|error| error.to_string())? {
         println!("{{\"running\":false}}");
         return Ok(false);
     }
+    let origin = node_request("GET", "/api/sessions")?;
+    entrypoint::print_claim(&origin)?;
+    Ok(true)
+}
+
+// gateway stop-agents
+pub(crate) fn stop_agents() -> Result<(), String> {
+    node_request("POST", "/api/node/stop-agents").map(drop)
+}
+
+// Calls the running local gateway as the CLI and prints its JSON reply; returns its origin.
+fn node_request(method: &str, path: &str) -> Result<String, String> {
+    let home = home()?;
+    let directory = home.join("network");
     let (node, address) = load_node(&directory)?;
     if !lock_is_held(&home) {
         return Err("gateway is stopped".into());
     }
     let origin = format!("http://{address}");
-    let path = "/api/sessions";
     let router = routes::Router::new();
-    let (route, _) = router.lookup("GET", path).expect("sessions route");
-    let mut response = local_client(route.timeout.client())
-        .get(format!("{origin}{path}"))
+    let (route, _) = router.lookup(method, path).expect("local gateway route");
+    let request = ureq::http::Request::builder()
+        .method(method)
+        .uri(format!("{origin}{path}"))
         .header("Authorization", format!("Bearer {}", node.secret))
-        .call()
+        .body(())
+        .map_err(|error| error.to_string())?;
+    let mut response = local_client(route.timeout.client())
+        .run(request)
         .map_err(|_| "could not reach the local gateway")?;
     let mut data = Vec::new();
     response
@@ -392,8 +408,7 @@ pub(crate) fn status() -> Result<bool, String> {
     io::stdout()
         .write_all(&data)
         .map_err(|error| error.to_string())?;
-    entrypoint::print_claim(&origin)?;
-    Ok(true)
+    Ok(origin)
 }
 
 pub(super) fn stop(home: &Path) -> Result<(), String> {

@@ -23,6 +23,10 @@ import (
 var agentpackBinary string
 
 func TestMain(m *testing.M) {
+	// A fixture gateway reruns this binary for one test and never uses the CLI build.
+	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" {
+		os.Exit(paths.RunIsolated(m))
+	}
 	_, source, _, _ := runtime.Caller(0)
 	repositoryRoot := filepath.Dir(filepath.Dir(source))
 	buildRoot, err := os.MkdirTemp("", "agentpack-integration-")
