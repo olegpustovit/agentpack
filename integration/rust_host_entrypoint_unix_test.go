@@ -80,6 +80,10 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			if _, err := os.Stat(home); !os.IsNotExist(err) {
 				t.Fatalf("bare command without a terminal touched its home: %v", err)
 			}
+			status := exec.CommandContext(t.Context(), impl.executable, "gateway", "status")
+			if out, err := status.Output(); err == nil || status.ProcessState == nil || status.ProcessState.ExitCode() != 1 || string(out) != "{\"running\":false}\n" {
+				t.Fatalf("missing gateway status: %v %q", err, out)
+			}
 			version, err := run("--version")
 			if err != nil || !strings.HasPrefix(string(version), "agentpack ") || len(strings.Fields(string(version))) != 2 {
 				t.Fatalf("product version: %v %s", err, version)
@@ -146,6 +150,9 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			}
 			if _, err := os.Stat(browserLog); !os.IsNotExist(err) {
 				t.Fatalf("noninteractive gateway start opened the browser: %v", err)
+			}
+			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n"+claim {
+				t.Fatalf("unclaimed gateway status: %v %q", err, out)
 			}
 			body, err := gateway.NodeRequest(t.Context(), home, "GET", "/api/identity")
 			var identity struct{ Node struct{ Version string } }
@@ -224,6 +231,27 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			}
 			if enabled, err := gateway.GatewayEnabled(home); err != nil || !enabled {
 				t.Fatalf("start did not enable the gateway: %t %v", enabled, err)
+			}
+			t.Setenv("AGENTPACK_SESSION", "")
+			previous, err := network.LoadNode(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := run("gateway", "restart"); err != nil || string(out) != "Gateway restart scheduled\n" {
+				t.Fatalf("schedule gateway restart: %v %q", err, out)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			for {
+				if err := gateway.WaitForGateway(ctx, home); err != nil {
+					t.Fatalf("gateway restart did not replace listener: %v", err)
+				}
+				if next, err := network.LoadNode(home); err == nil && next.Secret != previous.Secret {
+					break
+				}
+			}
+			if out, err := run("gateway", "status"); err != nil || string(out) != "[]\n\n" {
+				t.Fatalf("claimed status after gateway restart: %v %q", err, out)
 			}
 		})
 	}

@@ -39,7 +39,7 @@ pub(crate) fn command(action: &std::ffi::OsStr, arguments: &[OsString]) -> Resul
         ["status"]=>{println!("{}",serde_json::to_string(&config).map_err(|e|e.to_string())?);return Ok(())},
         ["on"|"off"]=>{
             config.toggle(&mut db,args[0]=="on").map_err(|e|e.1)?;
-            if config.enabled{lifecycle::set_enabled(&home,true)?;entrypoint::ensure_gateway()?;}
+            if config.enabled{lifecycle::set_enabled(&home,true)?;entrypoint::ensure_gateway(&home)?;}
         },
         ["allow"|"revoke",value]=>{
             if args[0]=="revoke"{config.allow.retain(|v|v!=value)}else if !config.allow.iter().any(|v|v==value){config.allow.push(value.to_string())}

@@ -34,6 +34,13 @@ fn main() -> ExitCode {
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
         [command, action] if command == "gateway" && action == "stop" => gateway::stop_gateway(),
+        [command, action] if command == "gateway" && action == "status" => match gateway::lifecycle::status() {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        [command, action] if command == "gateway" && action == "restart" => gateway::entrypoint::schedule_restart(),
+        [command, action] if command == "gateway" && action == "restart-after-update" => gateway::entrypoint::restart(),
         [command, action] if command == "gateway" && action == "install" => gateway::service::install(),
         [command, action] if command == "gateway" && action == "uninstall" => gateway::service::uninstall(),
         [command, action] if command == "gateway" && action == "desktop-enable" => gateway::lifecycle::desktop_enable(),
@@ -49,6 +56,15 @@ fn main() -> ExitCode {
         }
         [command, action, email] if command == "gateway" && action == "whoami" => account_email(email, state::accounts::Command::Bind),
         [command, action] if command == "gateway" && action == "reset-owner" => state::accounts::run(state::accounts::Command::ResetOwner),
+        [command, action, ..] if command == "gateway" && (action == "whoami" || action == "reset-owner") => {
+            eprintln!("unexpected arguments for gateway {}", action.to_string_lossy());
+            return ExitCode::from(2);
+        }
+        [command, action, extra @ ..] if command == "gateway" && matches!(action.to_str(), Some("status" | "restart" | "desktop-enable")) => {
+            let extra = extra.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
+            eprintln!("unexpected arguments: {}", extra.join(" "));
+            return ExitCode::from(2);
+        }
         [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
@@ -57,6 +73,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
+        [command, args @ ..] if command == "logs" => state::obs::cli::run(args),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
         [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
@@ -97,6 +114,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            state::obs::command_failure(&args);
             eprintln!("ap-host: {error}");
             if args
                 .first()

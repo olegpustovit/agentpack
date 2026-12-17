@@ -1,4 +1,5 @@
 mod browser_auth;
+mod diagnostics;
 mod http;
 pub(crate) mod mesh;
 mod routes;
@@ -110,6 +111,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         return Ok(());
     }
     let mut db = crate::state::bootstrap::open(&home, &library)?;
+    let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
@@ -124,8 +126,9 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     let router = routes::Router::new();
     let mut gateway = Gateway {
         db: &mut db,
-        diagnostics: None,
         mesh,
+        diagnostics: Some(Box::new(logs.hook.clone())),
+        logs,
         host: &host,
         origin: &origin,
         build,
@@ -169,6 +172,7 @@ struct Gateway<'a> {
     mesh: mesh::Mesh,
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
+    logs: diagnostics::Logs,
     host: &'a str,
     origin: &'a str,
     build: ui::Build,
@@ -459,7 +463,10 @@ fn cookie(request: &Request) -> Option<&str> {
     None
 }
 
-fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str>, ()> {
+fn unique_header<'a>(
+    request: &'a tiny_http::Request,
+    name: &'static str,
+) -> Result<Option<&'a str>, ()> {
     let mut matching = request
         .headers()
         .iter()
@@ -500,7 +507,13 @@ fn private_headers(mut reply: Reply, api: bool) -> Reply {
     {
         reply = add(reply, "Cache-Control", "no-store");
     }
-    let reply = add(reply, "X-Content-Type-Options", "nosniff");
+    if !reply
+        .headers()
+        .iter()
+        .any(|header| header.field.equiv("X-Content-Type-Options"))
+    {
+        reply = add(reply, "X-Content-Type-Options", "nosniff");
+    }
     add(reply, "Referrer-Policy", "no-referrer")
 }
 

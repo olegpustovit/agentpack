@@ -1,5 +1,39 @@
 # Package manager release parity
 
+## Phase 1 follow-up
+
+PM ABI 1.28 reuses handle-owned scratch for writer-shaped project locks and
+manifests. Unescaped strings borrow the input, and escaped strings and parsed
+records use reusable storage. Replies remain independently owned through
+free, including after the handle closes. Direct ABI tests measure zero Rust
+allocations on repeat calls for both decoders. The Go facade retains one
+concurrent handle for libraries advertising capability bit 34.
+
+The host owns GitHub REST and smart HTTP requests, credential discovery,
+request retries, freshness and SQLite access in `index.db`, gzip and tar
+streaming, confined extraction, and cache promotion. Credential discovery
+tries `GITHUB_TOKEN`, `GH_TOKEN`, and a time-bounded `gh auth token` in that
+order. Ref precedence and peeled tag selection from decoded Git listings,
+semver candidate selection, decoded archive header and link validation, and
+GitHub package cache-key derivation belong to PM. Go still validates semver
+constraints, coordinates REST, Git and stale-cache fallbacks, and supplies
+platform-specific archive validation and diagnostics.
+
+On Linux amd64/arm64 and macOS, PM copies ordinary user configuration seeds
+into scratch and produces the canonical `.staged.json` bytes. The seed
+operation preserves executable bits and enables owner writes. Both operations
+can defer before writes. The Cursor harness produces the bundle marketplace
+manifest, plugin manifest and README. The Codex harness renders custom-agent
+TOML from parsed artifacts. The Go facade still owns generation transactions,
+credential and history links, project overlays, hooks, and MCP configuration.
+Full native staging and Rust-host launch parity for Cursor and Codex remain
+open under the launch work in the Rust host inventory.
+
+The strict warm fixture checks every advertised PM op on macOS ARM64 and in
+the Linux ARM64 Colima VM. Both passed, including an actual linked provider.
+The Windows x86-64 target passed `cargo check`. Windows runtime and its warm
+filesystem cases remain unqualified.
+
 ## Phase 1 ownership after Claude publication recovery
 
 PM ABI 1.23 adds standalone vendor normalization and peer archive entry

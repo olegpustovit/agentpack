@@ -2,12 +2,14 @@ use std::ffi::c_void;
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod agents;
 mod limits;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_ACP_BOOTSTRAP: u32 = 12;
+const OP_RENDER_AGENT: u32 = 13;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -17,8 +19,8 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 5;
-    info.caps = 1 << (OP_ACP_BOOTSTRAP - 1);
+    info.abi_minor = 6;
+    info.caps = (1 << (OP_ACP_BOOTSTRAP - 1)) | (1 << (OP_RENDER_AGENT - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -63,6 +65,9 @@ pub unsafe extern "C" fn libap_harness_codex_call(
     };
     if op == 4 {
         return unsafe { terminal_plan(input, out) };
+    }
+    if let (OP_RENDER_AGENT, [name, description, instructions]) = (op, input) {
+        return unsafe { agents::render(input_bytes(name), input_bytes(description), input_bytes(instructions), out) };
     }
     let output: &[u8] = match (op, input) {
         (1, argv) => match unsafe { approval_index(argv) } {
@@ -312,6 +317,10 @@ unsafe fn write_plan(bytes: Vec<u8>, out: *mut ApBuf) -> i32 {
 /// buf must be an unmodified output from this library. Only tagged plans are owned.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_codex_free(buf: ApBuf) {
+    if !buf.ptr.is_null() && unsafe { input_bytes(&buf) }.starts_with(agents::TAG) {
+        unsafe { agents::free(buf) };
+        return;
+    }
     if !buf.ptr.is_null()
         && buf.len >= 5
         && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
@@ -366,6 +375,7 @@ fn warm_calls_do_not_allocate() {
         (10, &[input(b"custom_tool_call"), input(b"1048576")]),
         (11, &[]),
         (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
+        (OP_RENDER_AGENT, &[input(b"check"), input(b"Check work"), input(b"Check it.\n")]),
     ] {
         let call = || {
             let mut out = input(b"");

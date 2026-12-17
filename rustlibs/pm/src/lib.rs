@@ -6,46 +6,67 @@ mod output;
 mod prepare;
 mod project_lock;
 mod project_manifest;
+mod project_text;
 mod resolve;
 mod sha256;
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+mod staged_manifest;
 mod staging;
 mod tree;
 
-pub use lock::{LockPin, LockPinError, ProjectHash, check_lock_pin, project_hash};
+pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
 #[cfg(any(unix, windows))]
 pub use marketplace::materialize_linked_marketplace;
-pub use marketplace::{MarketplaceError, materialize_marketplace};
+pub use marketplace::{materialize_marketplace, MarketplaceError};
 pub use prepare::{
-    PrepareTreeError, PreparedKind, PreparedTree, ProjectMetadata, prepare_tree,
-    prepare_tree_with_project,
+    prepare_tree, prepare_tree_with_project, PrepareTreeError, PreparedKind, PreparedTree,
+    ProjectMetadata,
 };
-pub use project_lock::{ProjectLockDecodeError, decode_project_lock};
-pub use project_manifest::{ProjectManifestDecodeError, decode_project_manifest};
-pub use tree::{Digest, TreeFile, tree_files_digest};
+pub use project_lock::{decode_project_lock, ProjectLockDecodeError};
+pub use project_manifest::{decode_project_manifest, ProjectManifestDecodeError};
+pub use tree::{tree_files_digest, Digest, TreeFile};
 
+use ap_abi::output::{publish, reclaim};
+use ap_abi::OP_PM_STAGE_SEED;
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
-    OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS,
-    OP_PM_MANIFEST_STUBS, OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
+    OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_GITHUB_CACHE_KEY, OP_PM_GIT_REF,
+    OP_PM_GIT_TAGS, OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS, OP_PM_MANIFEST_STUBS,
+    OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
     OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_NORMALIZE_TREE, OP_PM_PEER_ARCHIVE_ENTRY,
     OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE, OP_PM_PROJECT_MANIFEST_STUBS,
-    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY,
-    OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGED_MANIFEST,
+    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
 };
-pub use staging::{OverlayPackage, OverlayPackageKind, overlay_decisions};
-use std::{ffi::c_void, path::Path, ptr, slice};
+pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
+use std::{
+    ffi::c_void,
+    path::Path,
+    ptr, slice,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex,
+    },
+};
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_PEER_ARCHIVE_ENTRY - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SEED - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
+const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_PEER_ARCHIVE_ENTRY) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_STAGE_SEED) - 1)
     & !(if cfg!(windows) {
         0
     } else {
@@ -60,7 +81,19 @@ const PM_CAPS: u64 = (((1 << OP_PM_PEER_ARCHIVE_ENTRY) - 1)
         0
     } else {
         1 << (OP_PM_STAGE_SNAPSHOT - 1)
+    })
+    & !(if cfg!(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )) {
+        0
+    } else {
+        (1 << (OP_PM_STAGED_MANIFEST - 1)) | (1 << (OP_PM_STAGE_SEED - 1))
     }))
+    | PM_CONCURRENT_HANDLE
     | if cfg!(windows) {
         PM_WINDOWS_EXECUTABLE_STREAM | PM_WINDOWS_STAGE_FILES
     } else {
@@ -89,8 +122,31 @@ pub unsafe extern "C" fn ap_pm_abi(out: *mut AbiInfo) -> i32 {
     ERR_OK
 }
 
-// PM calls keep scratch in the thread and return independently owned buffers.
-static HANDLE: u8 = 0;
+#[derive(Default)]
+struct Scratch {
+    lock: project_lock::LockScratch,
+    manifest: project_manifest::ManifestScratch,
+    output: String,
+    tags: resolve::Tags,
+    overlay: staging::OverlayScratch,
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    staged: staged_manifest::Manifest,
+}
+
+#[derive(Default)]
+struct Handle {
+    in_use: AtomicBool,
+    scratch: Mutex<Scratch>,
+}
+
+static HANDLES: LazyLock<[Handle; 8]> =
+    LazyLock::new(|| std::array::from_fn(|_| Handle::default()));
 
 /// # Safety
 /// out must be null or writable for one handle pointer.
@@ -99,7 +155,17 @@ pub unsafe extern "C" fn ap_pm_open(out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(ptr::from_ref(&HANDLE).cast_mut().cast()) };
+    for handle in HANDLES.iter() {
+        if handle
+            .in_use
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            unsafe { out.write(ptr::from_ref(handle).cast_mut().cast()) };
+            return ERR_OK;
+        }
+    }
+    unsafe { out.write(Box::into_raw(Box::<Handle>::default()).cast()) };
     ERR_OK
 }
 
@@ -123,7 +189,30 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_MANIFEST_STUBS
         | OP_PM_LOCK_PINS
         | OP_PM_DECODE_PROJECT_LOCK
-        | OP_PM_RESOLVE_CANDIDATE => (1, 1),
+        | OP_PM_RESOLVE_CANDIDATE
+        | OP_PM_GIT_TAGS => (1, 1),
+        OP_PM_STAGED_MANIFEST
+            if cfg!(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )) =>
+        {
+            (2, 1)
+        }
+        OP_PM_STAGE_SEED
+            if cfg!(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )) =>
+        {
+            (3, 1)
+        }
         OP_PM_LOCK_CHECK => (1, 0),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS | OP_PM_MATERIALIZE_MARKETPLACE => {
@@ -134,8 +223,10 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
         OP_PM_NORMALIZE_TREE if nin == 1 => (1, 1),
         OP_PM_NORMALIZE_TREE if nin == 4 => (4, 1),
+        OP_PM_GITHUB_CACHE_KEY => (4, 1),
         OP_PM_DECODE_PROJECT_MANIFEST
         | OP_PM_RESOLVE_EDGE
+        | OP_PM_GIT_REF
         | OP_PM_ARCHIVE_ENTRY
         | OP_PM_PEER_ARCHIVE_ENTRY
         | OP_PM_STAGE_CLASSIFY
@@ -145,7 +236,7 @@ pub unsafe extern "C" fn ap_pm_call(
         | OP_PM_ARCHIVE_PACKAGE_ROOT => (2, 1),
         _ => return ERR_UNSUPPORTED,
     };
-    if !ptr::eq(h.cast_const(), ptr::from_ref(&HANDLE).cast())
+    if h.is_null()
         || nin != need_in
         || nout != need_out
         || inn.is_null()
@@ -165,6 +256,48 @@ pub unsafe extern "C" fn ap_pm_call(
     let Some(first) = (unsafe { bytes(&input[0]) }) else {
         return ERR_FAILED;
     };
+    if op == OP_PM_GITHUB_CACHE_KEY {
+        let (Some(repo), Some(path), Some(commit)) =
+            (unsafe { (bytes(&input[1]), bytes(&input[2]), bytes(&input[3])) })
+        else {
+            return ERR_FAILED;
+        };
+        let Ok(key) = lock::github_cache_key(first, repo, path, commit, false) else {
+            return ERR_UNSUPPORTED;
+        };
+        unsafe { write_fixed_output(out, key) };
+        return ERR_OK;
+    }
+    if matches!(op, OP_PM_GIT_REF | OP_PM_GIT_TAGS) {
+        let Ok(listing) = std::str::from_utf8(first) else {
+            return ERR_UNSUPPORTED;
+        };
+        if op == OP_PM_GIT_REF {
+            let Some(name) = (unsafe { bytes(&input[1]) }) else {
+                return ERR_FAILED;
+            };
+            let Ok(name) = std::str::from_utf8(name) else {
+                return ERR_UNSUPPORTED;
+            };
+            if let Some(sha) = resolve::git_ref(listing, name) {
+                unsafe { write_fixed_output(out, sha) };
+            }
+        } else {
+            let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
+            let Ok(mut scratch) = scratch.lock() else {
+                return ERR_FAILED;
+            };
+            let Scratch { tags, output, .. } = &mut *scratch;
+            if !tags.write(listing, output) {
+                return ERR_UNSUPPORTED;
+            }
+            if !output.is_empty() {
+                unsafe { write_variable_output(out, output.as_bytes()) };
+            }
+            output.clear();
+        }
+        return ERR_OK;
+    }
     if op == OP_PM_LOCK_CHECK {
         return if lock::check_lock(first).is_some() {
             ERR_OK
@@ -172,34 +305,59 @@ pub unsafe extern "C" fn ap_pm_call(
             ERR_FAILED
         };
     }
-    if op == OP_PM_DECODE_PROJECT_MANIFEST {
-        let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
+    if matches!(
+        op,
+        OP_PM_DECODE_PROJECT_LOCK | OP_PM_DECODE_PROJECT_MANIFEST
+    ) {
+        let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
+        let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
-        let Ok(directory_name) = std::str::from_utf8(directory_name) else {
-            return ERR_UNSUPPORTED;
+        let Scratch {
+            lock,
+            manifest,
+            output,
+            ..
+        } = &mut *scratch;
+        let status = if op == OP_PM_DECODE_PROJECT_MANIFEST {
+            let Some(directory_name) = (unsafe { bytes(&input[1]) }) else {
+                return ERR_FAILED;
+            };
+            let Ok(directory_name) = std::str::from_utf8(directory_name) else {
+                return ERR_UNSUPPORTED;
+            };
+            let status = match manifest.decode(first, directory_name, output) {
+                Ok(()) => ERR_OK,
+                Err(ProjectManifestDecodeError::Unsupported) => ERR_UNSUPPORTED,
+                Err(error) => {
+                    error.json(output);
+                    ERR_FAILED
+                }
+            };
+            manifest.clear();
+            status
+        } else {
+            let status = match lock.decode(first, output) {
+                Ok(()) => ERR_OK,
+                Err(ProjectLockDecodeError::UnsupportedSyntax) => ERR_UNSUPPORTED,
+                Err(error) => {
+                    error.json(output);
+                    ERR_FAILED
+                }
+            };
+            lock.clear();
+            status
         };
-        let (status, data) = match decode_project_manifest(first, directory_name) {
-            Ok(manifest) => (ERR_OK, manifest),
-            Err(ProjectManifestDecodeError::Unsupported) => return ERR_UNSUPPORTED,
-            Err(error) => (ERR_FAILED, error.json().into_bytes()),
-        };
-        unsafe { write_output(out, data.into_boxed_slice()) };
-        return status;
-    }
-    if op == OP_PM_DECODE_PROJECT_LOCK {
-        let (status, data) = match decode_project_lock(first) {
-            Ok(lock) => (ERR_OK, lock),
-            Err(ProjectLockDecodeError::UnsupportedSyntax) => return ERR_UNSUPPORTED,
-            Err(error) => (ERR_FAILED, error.json().into_bytes()),
-        };
-        unsafe { write_output(out, data.into_boxed_slice()) };
+        if status != ERR_UNSUPPORTED {
+            unsafe { write_variable_output(out, output.as_bytes()) };
+        }
+        project_text::erase(output);
         return status;
     }
     if op == OP_PM_LOCK_PINS {
         return match lock::pins_wire(first) {
             Ok(Some(result)) => {
-                unsafe { write_output(out, result.into_boxed_slice()) };
+                unsafe { write_output(out, result) };
                 ERR_OK
             }
             Ok(None) => ERR_UNSUPPORTED,
@@ -220,7 +378,7 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(stubs) = stubs else {
             return ERR_UNSUPPORTED;
         };
-        unsafe { write_output(out, stubs.into_boxed_slice()) };
+        unsafe { write_output(out, stubs) };
         return ERR_OK;
     }
     if op == OP_PM_ARCHIVE_LINK {
@@ -295,21 +453,10 @@ pub unsafe extern "C" fn ap_pm_call(
         return ERR_OK;
     }
     if op == OP_PM_RESOLVE_WAVE {
-        let Some(pending) = first.strip_suffix(b"\0") else {
+        let Some(wave) = resolve::wave(first) else {
             return ERR_FAILED;
         };
-        let mut seen = std::collections::HashSet::new();
-        let mut wave = Vec::new();
-        for module in pending.split(|&byte| byte == 0) {
-            if module.is_empty() {
-                return ERR_FAILED;
-            }
-            if seen.insert(module) {
-                wave.extend_from_slice(module);
-                wave.push(0);
-            }
-        }
-        unsafe { write_output(out, wave.into_boxed_slice()) };
+        unsafe { write_output(out, wave) };
         return ERR_OK;
     }
     if op == OP_PM_STAGE_CLASSIFY {
@@ -319,27 +466,59 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(classes) = staging::classify(first, bare_skill) else {
             return ERR_FAILED;
         };
-        unsafe { write_output(out, classes.into_boxed_slice()) };
+        unsafe { write_output(out, classes) };
         return ERR_OK;
     }
     if op == OP_PM_STAGE_OVERLAY {
         let Some(disabled) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
-        let Some(decisions) = staging::overlay_wire(first, disabled) else {
+        let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
+        let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
-        unsafe { write_output(out, decisions.into_boxed_slice()) };
+        let Some(decisions) = scratch.overlay.wire(first, disabled) else {
+            return ERR_FAILED;
+        };
+        unsafe { write_output(out, decisions) };
         return ERR_OK;
     }
     let Some(path) = path_bytes(first) else {
         return ERR_FAILED;
     };
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    if op == OP_PM_STAGED_MANIFEST {
+        let Some(roots) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
+        let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
+        let Ok(mut scratch) = scratch.lock() else {
+            return ERR_FAILED;
+        };
+        let Scratch { staged, output, .. } = &mut *scratch;
+        let result = staged.write(path, roots, output);
+        if result.is_ok() {
+            unsafe { write_variable_output(out, output.as_bytes()) };
+        }
+        project_text::erase(output);
+        return if result.is_ok() {
+            ERR_OK
+        } else {
+            ERR_UNSUPPORTED
+        };
+    }
     if matches!(
         op,
         OP_PM_MATERIALIZE_MARKETPLACE
             | OP_PM_MATERIALIZE_LINKED_MARKETPLACE
             | OP_PM_MATERIALIZE_WINDOWS_LINKS
+            | OP_PM_STAGE_SEED
     ) {
         let Some(destination) = (unsafe { bytes(&input[1]) }).and_then(path_bytes) else {
             return ERR_FAILED;
@@ -347,25 +526,38 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(sources) = (unsafe { bytes(&input[2]) }) else {
             return ERR_FAILED;
         };
-        let Some(sources) = sources
-            .split(|&byte| byte == 0)
-            .map(path_bytes)
-            .collect::<Option<Vec<_>>>()
-        else {
+        let sources = sources.split(|&byte| byte == 0).map(path_bytes);
+        if !sources.clone().all(|source| source.is_some()) {
             return ERR_UNSUPPORTED;
-        };
-        let materialize = materialize_marketplace;
-        #[cfg(any(unix, windows))]
-        let materialize = if op != OP_PM_MATERIALIZE_MARKETPLACE {
-            materialize_linked_marketplace
+        }
+        let result = if op == OP_PM_STAGE_SEED {
+            #[cfg(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ))]
+            {
+                marketplace::seed(path, destination, sources.flatten())
+            }
+            #[cfg(not(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )))]
+            return ERR_UNSUPPORTED;
         } else {
-            materialize
+            let follow = op != OP_PM_MATERIALIZE_MARKETPLACE;
+            marketplace::materialize(path, destination, sources.flatten(), follow)
         };
-        return match materialize(path, destination, &sources) {
+        return match result {
             Ok(()) => ERR_OK,
             Err(MarketplaceError::Unsupported) => ERR_UNSUPPORTED,
             Err(MarketplaceError::Io(error)) => {
-                unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                unsafe { write_output(out, error.to_string().into_bytes()) };
                 ERR_FAILED
             }
         };
@@ -402,7 +594,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 Err(PrepareTreeError::NeedsProjectManifest) => ERR_NEEDS_PROJECT_MANIFEST,
                 Err(PrepareTreeError::Unsupported) => ERR_UNSUPPORTED,
                 Err(PrepareTreeError::Io(error)) => {
-                    unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                    unsafe { write_output(out, error.to_string().into_bytes()) };
                     ERR_FAILED
                 }
                 Err(PrepareTreeError::Mismatch(_)) => ERR_FAILED,
@@ -423,7 +615,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
             Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
             Err(PrepareTreeError::Io(error)) => {
-                unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                unsafe { write_output(out, error.to_string().into_bytes()) };
                 return ERR_FAILED;
             }
         };
@@ -435,8 +627,8 @@ pub unsafe extern "C" fn ap_pm_call(
     }
     if op == OP_PM_STAGE_SNAPSHOT {
         #[cfg(target_os = "linux")]
-        if let Ok(snapshot) = tree::stage_snapshot(path) {
-            unsafe { write_output(out, snapshot.into_boxed_slice()) };
+        if let Ok(snapshot) = tree::with_scratch(|scratch| scratch.stage_snapshot(path)) {
+            unsafe { write_output(out, snapshot) };
             return ERR_OK;
         }
         return ERR_UNSUPPORTED;
@@ -452,7 +644,7 @@ pub unsafe extern "C" fn ap_pm_call(
     if op == OP_PM_STAGE_FILES {
         return match tree::with_scratch(|scratch| scratch.stage_files(path)) {
             Ok(files) => {
-                unsafe { write_output(out, files.into_boxed_slice()) };
+                unsafe { write_output(out, files) };
                 ERR_OK
             }
             Err(_) => ERR_UNSUPPORTED,
@@ -476,14 +668,31 @@ unsafe fn write_fixed_output<const N: usize>(out: *mut ApBuf, result: [u8; N]) {
     if let Some(buf) = output::take(&result) {
         unsafe { out.write(buf) };
     } else {
-        unsafe { write_output(out, Box::new(result)) };
+        let mut bytes = output::VARIABLE.with(ap_abi::output::Output::take);
+        bytes.reserve(N + size_of::<usize>());
+        bytes.extend_from_slice(&result);
+        unsafe { write_output(out, bytes) };
     }
 }
 
-unsafe fn write_output(out: *mut ApBuf, bytes: Box<[u8]>) {
-    let len = bytes.len();
-    let ptr = Box::into_raw(bytes).cast();
-    unsafe { out.write(ApBuf { ptr, len }) };
+unsafe fn write_variable_output(out: *mut ApBuf, data: &[u8]) {
+    let mut bytes = output::VARIABLE.with(ap_abi::output::Output::take);
+    bytes.extend_from_slice(data);
+    unsafe { write_output(out, bytes) };
+}
+
+unsafe fn write_output(out: *mut ApBuf, bytes: Vec<u8>) {
+    let buffer = if bytes.is_empty() {
+        output::VARIABLE.with(|slot| slot.recycle(bytes));
+        // The Go host distinguishes an empty successful result from an absent result.
+        ApBuf {
+            ptr: ptr::dangling_mut(),
+            len: 0,
+        }
+    } else {
+        publish(bytes)
+    };
+    unsafe { out.write(buffer) };
 }
 
 fn path_bytes(bytes: &[u8]) -> Option<&Path> {
@@ -513,15 +722,29 @@ unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
 /// buf must be an outstanding output from ap_pm_call, or an empty buffer.
 #[no_mangle]
 pub unsafe extern "C" fn ap_pm_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && !unsafe { output::release(&buf) } {
-        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) });
+    if buf.len != 0 && !buf.ptr.is_null() && !unsafe { output::release(&buf) } {
+        let mut bytes = unsafe { reclaim(buf) };
+        bytes.fill(0);
+        let _ = output::VARIABLE.try_with(|slot| slot.recycle(bytes));
     }
 }
 
 /// # Safety
 /// h must be null or an open handle with no concurrent or future callers.
 #[no_mangle]
-pub unsafe extern "C" fn ap_pm_close(_h: *mut c_void) {}
+pub unsafe extern "C" fn ap_pm_close(h: *mut c_void) {
+    if h.is_null() {
+        return;
+    }
+    let handle = h.cast::<Handle>();
+    if let Some(slot) = HANDLES.iter().find(|slot| ptr::eq(*slot, handle)) {
+        // Callers finish all work before closing, so no operation can race with the reset.
+        *slot.scratch.lock().unwrap() = Scratch::default();
+        slot.in_use.store(false, Ordering::Release);
+    } else {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
 
 #[no_mangle]
 pub extern "C" fn ap_pm_alloc_count() -> u64 {

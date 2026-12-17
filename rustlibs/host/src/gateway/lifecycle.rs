@@ -354,6 +354,44 @@ pub(super) fn local_client(timeout: Duration) -> ureq::Agent {
     )
 }
 
+pub(crate) fn status() -> Result<bool, String> {
+    let home = home()?;
+    let directory = home.join("network");
+    if !regular(&directory.join("node.json")).map_err(|error| error.to_string())? {
+        println!("{{\"running\":false}}");
+        return Ok(false);
+    }
+    let (node, address) = load_node(&directory)?;
+    if !lock_is_held(&home) {
+        return Err("gateway is stopped".into());
+    }
+    let origin = format!("http://{address}");
+    let path = "/api/sessions";
+    let router = routes::Router::new();
+    let (route, _) = router.lookup("GET", path).expect("sessions route");
+    let mut response = local_client(route.timeout.client())
+        .get(format!("{origin}{path}"))
+        .header("Authorization", format!("Bearer {}", node.secret))
+        .call()
+        .map_err(|_| "could not reach the local gateway")?;
+    let mut data = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(BODY_LIMIT)
+        .read_to_end(&mut data)
+        .map_err(|_| "invalid local gateway response")?;
+    if response.status().as_u16() != 200 {
+        return Err(format!("node: {}", String::from_utf8_lossy(&data).trim()));
+    }
+    data.push(b'\n');
+    io::stdout()
+        .write_all(&data)
+        .map_err(|error| error.to_string())?;
+    entrypoint::print_claim(&origin)?;
+    Ok(true)
+}
+
 pub(super) fn stop(home: &Path) -> Result<(), String> {
     let directory = private_network(home)?;
     let (node, address) = load_node(&directory)?;

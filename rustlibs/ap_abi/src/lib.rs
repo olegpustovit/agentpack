@@ -30,6 +30,11 @@ pub const OP_PM_DECODE_PROJECT_LOCK: u32 = 23;
 pub const OP_PM_DECODE_PROJECT_MANIFEST: u32 = 24;
 pub const OP_PM_NORMALIZE_TREE: u32 = 25;
 pub const OP_PM_PEER_ARCHIVE_ENTRY: u32 = 26;
+pub const OP_PM_GIT_REF: u32 = 27;
+pub const OP_PM_GITHUB_CACHE_KEY: u32 = 28;
+pub const OP_PM_GIT_TAGS: u32 = 29;
+pub const OP_PM_STAGED_MANIFEST: u32 = 30;
+pub const OP_PM_STAGE_SEED: u32 = 31;
 
 #[repr(C)]
 pub struct ApBuf {

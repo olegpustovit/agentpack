@@ -7,12 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
-#[path = "tree_linux.rs"]
-mod linux;
+#[path = "tree_unix.rs"]
+pub(crate) mod unix;
 
 pub(crate) const PREFIX: &[u8; 15] = b"sha256-tree-v2:";
 pub type Digest = [u8; PREFIX.len() + 64];
@@ -73,14 +76,22 @@ pub(crate) struct TreeScratch {
     active: usize,
     paths: Vec<u8>,
     read: Vec<u8>,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(target_os = "linux")]
+    snapshot_fields: String,
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
     ))]
-    walker: linux::WalkScratch,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    walker: unix::WalkScratch,
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
     ))]
     open_path: PathBuf,
 }
@@ -91,6 +102,17 @@ struct Record {
     path: PathBuf,
     kind: u8,
     len: u64,
+    #[cfg(target_os = "linux")]
+    snapshot: SnapshotMetadata,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct SnapshotMetadata {
+    mode: u32,
+    mtime: i64,
+    ino: u64,
+    ctime: i64,
 }
 
 impl TreeScratch {
@@ -108,7 +130,7 @@ impl TreeScratch {
         path: &Path,
         name: Option<&std::ffi::OsStr>,
         kind: u8,
-        len: u64,
+        meta: &fs::Metadata,
     ) {
         if self.active == self.records.len() {
             self.records.push(Record::default());
@@ -125,7 +147,20 @@ impl TreeScratch {
         }
         record.relative = start..self.paths.len();
         record.kind = kind;
-        record.len = len;
+        record.len = meta.len();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::linux::fs::MetadataExt;
+            let nanos = |seconds: i64, subseconds: i64| {
+                seconds.wrapping_mul(1_000_000_000).wrapping_add(subseconds)
+            };
+            record.snapshot = SnapshotMetadata {
+                mode: meta.st_mode(),
+                mtime: nanos(meta.st_mtime(), meta.st_mtime_nsec()),
+                ctime: nanos(meta.st_ctime(), meta.st_ctime_nsec()),
+                ino: meta.st_ino(),
+            };
+        }
     }
 
     fn sort_records(&mut self) {
@@ -144,24 +179,31 @@ impl TreeScratch {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         walk(root, staging, &mut |dir, entry, meta, kind| {
-            self.record(root, dir, Some(&entry.file_name()), kind, meta.len());
+            self.record(root, dir, Some(&entry.file_name()), kind, &meta);
             Ok(())
         })?;
         self.sort_records();
         Ok(())
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
     ))]
-    fn list_digest(&mut self, root: &Path) -> io::Result<()> {
+    fn list_fast(&mut self, root: &Path, staging: bool) -> io::Result<()> {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut walker = std::mem::take(&mut self.walker);
         let outcome = walker.walk(root, |path, meta| {
-            self.record(root, path, None, metadata_kind(&meta)?, meta.len());
+            let kind = metadata_kind(&meta)?;
+            if staging && kind == b'l' {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            self.record(root, path, None, kind, &meta);
             Ok(())
         });
         self.walker = walker;
@@ -172,15 +214,30 @@ impl TreeScratch {
             }
             Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                 self.reset_listing();
-                self.list(root, false)
+                self.list(root, staging)
             }
             Err(err) => Err(err),
         }
     }
 
     pub fn stage_files(&mut self, root: &Path) -> io::Result<Vec<u8>> {
+        #[cfg(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        ))]
+        self.list_fast(root, true)?;
+        #[cfg(not(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
         self.list(root, true)?;
-        let mut files = Vec::new();
+        let mut files = crate::output::VARIABLE.with(ap_abi::output::Output::take);
         for record in &self.records[..self.active] {
             files.extend_from_slice(&self.paths[record.relative.clone()]);
             files.push(0);
@@ -189,23 +246,32 @@ impl TreeScratch {
     }
 
     pub fn digest(&mut self, root: &Path) -> io::Result<Digest> {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
         ))]
-        self.list_digest(root)?;
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        self.list_fast(root, false)?;
+        #[cfg(not(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
         )))]
         self.list(root, false)?;
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
         for record in &self.records[..self.active] {
             let relative = &self.paths[record.relative.clone()];
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
+            #[cfg(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
             ))]
             let path = if record.path.as_os_str().is_empty() {
                 use std::os::unix::ffi::OsStrExt;
@@ -217,33 +283,48 @@ impl TreeScratch {
                 &record.path
             };
             if record.kind == b'l' {
-                #[cfg(all(
-                    target_os = "linux",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
+                #[cfg(any(
+                    target_os = "macos",
+                    all(
+                        target_os = "linux",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    )
                 ))]
-                let target = linux::link_target(path, &mut self.read)?;
-                #[cfg(not(all(
-                    target_os = "linux",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
+                let target = unix::link_target(path, &mut self.read)?;
+                #[cfg(not(any(
+                    target_os = "macos",
+                    all(
+                        target_os = "linux",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    )
                 )))]
                 let target = fs::read_link(&record.path)?;
-                #[cfg(not(all(
-                    target_os = "linux",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
+                #[cfg(not(any(
+                    target_os = "macos",
+                    all(
+                        target_os = "linux",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    )
                 )))]
                 let target = target.as_os_str().as_encoded_bytes();
                 header(&mut hash, b'l', relative, target.len() as u64);
                 hash.update(target);
                 continue;
             }
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
+            #[cfg(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
             ))]
-            let mut file = linux::open_regular(path)?;
-            #[cfg(not(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
+            let mut file = unix::open_regular(path)?;
+            #[cfg(not(any(
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
             )))]
             let mut file = fs::File::open(&record.path)?;
             header(&mut hash, record.kind, relative, record.len);
@@ -367,71 +448,57 @@ fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
 // Mirrors paths.TreeMetadata on Linux. Symlinks and special files use the
 // existing Go walk so package link discovery and diagnostics stay together.
 #[cfg(target_os = "linux")]
-pub(crate) fn stage_snapshot(root: &Path) -> io::Result<Vec<u8>> {
-    use std::{fmt::Write, os::linux::fs::MetadataExt};
+impl TreeScratch {
+    pub(crate) fn stage_snapshot(&mut self, root: &Path) -> io::Result<Vec<u8>> {
+        use std::fmt::Write;
 
-    if !fs::symlink_metadata(root)?.is_dir() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut records = Vec::new();
-    walk(root, false, &mut |_, entry, meta, _| {
-        if !meta.is_file() {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let mut relative = Vec::new();
-        append_relative(&mut relative, root, &entry.path());
-        records.push((relative, meta));
-        Ok(())
-    })?;
-    // WalkDir orders siblings by component, then visits each directory's subtree.
-    records.sort_unstable_by(|a, b| {
-        a.0.split(|&byte| byte == b'/')
-            .cmp(b.0.split(|&byte| byte == b'/'))
-    });
-    let nanos = |seconds: i64, subseconds: i64| {
-        seconds.wrapping_mul(1_000_000_000).wrapping_add(subseconds)
-    };
-    let mut hash = Sha256::new();
-    let mut fields = String::new();
-    for (relative, meta) in &records {
-        hash.update(relative);
-        hash.update(b"\0");
-        fields.clear();
-        let mode = meta.st_mode();
-        for (mask, letter) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
-            if mode & mask != 0 {
-                fields.push(letter);
+        self.list_fast(root, true)?;
+        // WalkDir orders siblings by component, then visits each directory's subtree.
+        self.records[..self.active].sort_unstable_by(|a, b| {
+            self.paths[a.relative.clone()]
+                .split(|&byte| byte == b'/')
+                .cmp(self.paths[b.relative.clone()].split(|&byte| byte == b'/'))
+        });
+        let mut hash = Sha256::new();
+        let fields = &mut self.snapshot_fields;
+        for record in &self.records[..self.active] {
+            hash.update(&self.paths[record.relative.clone()]);
+            hash.update(b"\0");
+            fields.clear();
+            let SnapshotMetadata {
+                mode,
+                mtime,
+                ino,
+                ctime,
+            } = record.snapshot;
+            for (mask, letter) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
+                if mode & mask != 0 {
+                    fields.push(letter);
+                }
             }
+            if fields.is_empty() {
+                fields.push('-');
+            }
+            for (index, letter) in "rwxrwxrwx".chars().enumerate() {
+                fields.push(if mode & (0o400 >> index) != 0 {
+                    letter
+                } else {
+                    '-'
+                });
+            }
+            write!(fields, "\0{}\0{mtime}\0{ino}\0{ctime}\0", record.len).unwrap();
+            hash.update(fields.as_bytes());
         }
-        if fields.is_empty() {
-            fields.push('-');
-        }
-        for (index, letter) in "rwxrwxrwx".chars().enumerate() {
-            fields.push(if mode & (0o400 >> index) != 0 {
-                letter
-            } else {
-                '-'
-            });
-        }
-        write!(
-            fields,
-            "\0{}\0{}\0{}\0{}\0",
-            meta.st_size(),
-            nanos(meta.st_mtime(), meta.st_mtime_nsec()),
-            meta.st_ino(),
-            nanos(meta.st_ctime(), meta.st_ctime_nsec())
-        )
-        .unwrap();
-        hash.update(fields.as_bytes());
-    }
-    let mut output = hash.hex().to_vec();
-    output.push(0);
-    records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    for (relative, _) in records {
-        output.extend_from_slice(&relative);
+        let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+        output.extend_from_slice(&hash.hex());
         output.push(0);
+        self.sort_records();
+        for record in &self.records[..self.active] {
+            output.extend_from_slice(&self.paths[record.relative.clone()]);
+            output.push(0);
+        }
+        Ok(output)
     }
-    Ok(output)
 }
 
 fn file_kind(executable: bool) -> u8 {

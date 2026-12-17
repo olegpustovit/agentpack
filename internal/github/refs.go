@@ -14,6 +14,7 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/storage/memory"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"net/url"
 	"regexp"
 	"slices"
@@ -261,6 +262,12 @@ func gitLSRemote(ctx context.Context, owner, repo, _ string) (string, error) {
 }
 
 func resolveSHAFromLSRemote(output, gitRef string) (string, error) {
+	if sha, handled := native.GitRemoteRef(output, gitRef); handled {
+		if sha != "" {
+			return sha, nil
+		}
+		return "", fmt.Errorf("git protocol fallback could not resolve ref %s", gitRef)
+	}
 	refs := parseLSRemote(output)
 	wanted := []string{gitRef, "refs/heads/" + gitRef, "refs/tags/" + gitRef + "^{}", "refs/tags/" + gitRef}
 	if gitRef == "HEAD" {
@@ -275,6 +282,13 @@ func resolveSHAFromLSRemote(output, gitRef string) (string, error) {
 }
 
 func tagPairsFromLSRemote(output string) []Tag {
+	if fields, handled := native.GitRemoteTags(output); handled {
+		tags := make([]Tag, 0, len(fields)/2)
+		for i := 0; i < len(fields); i += 2 {
+			tags = append(tags, Tag{Name: fields[i], SHA: fields[i+1]})
+		}
+		return tags
+	}
 	refs := parseLSRemote(output)
 	byName := make(map[string]string)
 	for ref, sha := range refs {

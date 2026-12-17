@@ -1,13 +1,14 @@
 use crate::{
-    lock::{quoted, toml_control},
+    lock::toml_control,
     normalize::JsonString,
+    project_text::{space, Document, Text, TextScratch},
 };
-use std::{borrow::Cow, collections::BTreeMap, fmt::Write};
+use std::{fmt::Write, ops::Range};
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum ProjectManifestDecodeError {
+pub enum ProjectManifestDecodeError<L = String> {
     Unsupported,
-    InvalidModeBase { mode: String, value: String },
+    InvalidModeBase { mode: L, value: L },
 }
 
 /// Validates the PM manifest writer forms and returns the decoded JSON record.
@@ -17,78 +18,54 @@ pub fn decode_project_manifest(
     data: &[u8],
     directory_name: &str,
 ) -> Result<Vec<u8>, ProjectManifestDecodeError> {
-    use ProjectManifestDecodeError::Unsupported;
-    let mut root = document(data).ok_or(Unsupported)?;
-    if root.fields.keys().any(|key| {
-        !matches!(
-            key.as_ref(),
-            "name" | "version" | "description" | "dependencies" | "modes" | "mcp"
-        )
-    }) {
-        return Err(Unsupported);
-    }
-    let name_declared = root.fields.contains_key("name");
-    for (key, fallback) in [
-        ("name", directory_name),
-        ("version", "0.0.1"),
-        ("description", ""),
-    ] {
-        let field = root
-            .fields
-            .entry(Cow::Borrowed(key))
-            .or_insert_with(|| Value::from(""));
-        let Value::String(value) = field else {
-            return Err(Unsupported);
-        };
-        if value.is_empty() {
-            *value = Cow::Borrowed(fallback);
-        }
-        if key == "name" && matches!(value.as_ref(), "" | ".") {
-            *value = Cow::Borrowed("project");
-        }
-    }
-    root.fields
-        .insert(Cow::Borrowed("nameDeclared"), Value::Bool(name_declared));
-    if let Some(value) = root.fields.get_mut("mcp") {
-        validate_mcp(value).ok_or(Unsupported)?;
-    }
-    for key in ["dependencies", "modes"] {
-        let value = root
-            .fields
-            .entry(Cow::Borrowed(key))
-            .or_insert_with(|| Value::Table(Table::default()));
-        let Value::Table(table) = value else {
-            return Err(Unsupported);
-        };
-        for (name, value) in &mut table.fields {
-            if key == "dependencies" {
-                dependency(name, value).ok_or(Unsupported)?;
-            } else {
-                validate_mode(name, value)?;
-            }
-        }
-    }
+    let mut scratch = ManifestScratch::default();
     let mut out = String::new();
-    root.json(&mut out);
+    let result = scratch
+        .decode(data, directory_name, &mut out)
+        .map_err(|error| error.map(str::to_owned));
+    scratch.clear();
+    result?;
     Ok(out.into_bytes())
 }
 
-impl ProjectManifestDecodeError {
-    pub(crate) fn json(&self) -> String {
+impl<L> ProjectManifestDecodeError<L> {
+    fn map<T>(self, convert: impl Fn(L) -> T) -> ProjectManifestDecodeError<T> {
+        use ProjectManifestDecodeError::*;
         match self {
-            Self::Unsupported => String::new(),
-            Self::InvalidModeBase { mode, value } => format!(
+            Unsupported => Unsupported,
+            InvalidModeBase { mode, value } => InvalidModeBase {
+                mode: convert(mode),
+                value: convert(value),
+            },
+        }
+    }
+}
+
+impl ProjectManifestDecodeError<&str> {
+    pub(crate) fn json(&self, out: &mut String) {
+        match self {
+            Self::Unsupported => return,
+            Self::InvalidModeBase { mode, value } => write!(
+                out,
                 r#"{{"error":"invalidModeBase","mode":{},"value":{}}}"#,
                 JsonString(mode),
                 JsonString(value)
-            ),
+            )
+            .unwrap(),
         }
     }
 }
 
 #[derive(Default)]
-struct Table<'a> {
-    fields: BTreeMap<Cow<'a, str>, Value<'a>>,
+pub(crate) struct ManifestScratch {
+    text: TextScratch,
+    tables: Vec<Table>,
+    used: usize,
+}
+
+#[derive(Default)]
+struct Table {
+    fields: Vec<(Text, Value)>,
     kind: TableKind,
 }
 
@@ -100,325 +77,445 @@ enum TableKind {
     Inline,
 }
 
-enum Value<'a> {
-    Table(Table<'a>),
-    String(Cow<'a, str>),
-    Strings(Vec<Cow<'a, str>>),
+#[derive(Clone)]
+enum Value {
+    Table(usize),
+    String(Text),
+    Strings(Range<usize>),
     Bool(bool),
     Integer(i64),
+    ShortDependency(Text),
+    TableDependency(usize),
 }
 
-impl<'a> From<&'a str> for Value<'a> {
-    fn from(value: &'a str) -> Self {
-        Self::String(Cow::Borrowed(value))
-    }
-}
-
-impl<'a> Value<'a> {
-    fn table(&mut self) -> Option<&mut Table<'a>> {
+impl Value {
+    fn table(&self) -> Option<usize> {
         match self {
-            Self::Table(table) => Some(table),
+            Self::Table(table) => Some(*table),
             _ => None,
         }
     }
-
-    fn json(&self, out: &mut String) {
-        match self {
-            Self::Table(table) => table.json(out),
-            Self::String(value) => write!(out, "{}", JsonString(value)).unwrap(),
-            Self::Strings(values) => {
-                out.push('[');
-                for (index, value) in values.iter().enumerate() {
-                    if index != 0 {
-                        out.push(',');
-                    }
-                    write!(out, "{}", JsonString(value)).unwrap();
-                }
-                out.push(']');
-            }
-            Self::Bool(value) => write!(out, "{value}").unwrap(),
-            Self::Integer(value) => write!(out, "{value}").unwrap(),
-        }
-    }
 }
 
-impl Table<'_> {
-    fn json(&self, out: &mut String) {
+impl ManifestScratch {
+    pub(crate) fn clear(&mut self) {
+        self.text.clear();
+        self.used = 0;
+    }
+
+    pub(crate) fn decode<'a>(
+        &'a mut self,
+        data: &'a [u8],
+        directory: &'a str,
+        out: &mut String,
+    ) -> Result<(), ProjectManifestDecodeError<&'a str>> {
+        use ProjectManifestDecodeError::Unsupported;
+        let doc = Document {
+            input: std::str::from_utf8(data).map_err(|_| Unsupported)?,
+            directory,
+        };
+        self.read(&doc).ok_or(Unsupported)?;
+        self.validate(&doc)
+            .map_err(|error| error.map(|text| doc.get(&self.text, text)))?;
+        self.write_table(&doc, 0, out);
+        Ok(())
+    }
+
+    fn new_table(&mut self, kind: TableKind) -> usize {
+        let index = self.used;
+        self.used += 1;
+        if let Some(table) = self.tables.get_mut(index) {
+            table.fields.clear();
+            table.kind = kind;
+        } else {
+            self.tables.push(Table {
+                kind,
+                ..Table::default()
+            });
+        }
+        index
+    }
+
+    fn search(&self, doc: &Document<'_>, table: usize, key: &str) -> Result<usize, usize> {
+        self.tables[table]
+            .fields
+            .binary_search_by(|(name, _)| doc.get(&self.text, *name).cmp(key))
+    }
+
+    fn field(&mut self, doc: &Document<'_>, table: usize, key: Text, default: Value) -> &mut Value {
+        let position = self.search(doc, table, doc.get(&self.text, key));
+        let fields = &mut self.tables[table].fields;
+        let index = position.unwrap_or_else(|index| {
+            fields.insert(index, (key, default));
+            index
+        });
+        &mut fields[index].1
+    }
+
+    fn validate(&mut self, doc: &Document<'_>) -> Result<(), ProjectManifestDecodeError<Text>> {
+        use ProjectManifestDecodeError::Unsupported;
+        if self.tables[0].fields.iter().any(|(key, _)| {
+            !matches!(
+                doc.get(&self.text, *key),
+                "name" | "version" | "description" | "dependencies" | "modes" | "mcp"
+            )
+        }) {
+            return Err(Unsupported);
+        }
+        let name_declared = self.search(doc, 0, "name").is_ok();
+        for (key, fallback) in [
+            ("name", Text::Directory),
+            ("version", Text::Literal("0.0.1")),
+            ("description", Text::Literal("")),
+        ] {
+            let Value::String(value) =
+                *self.field(doc, 0, Text::Literal(key), Value::String(Text::Literal("")))
+            else {
+                return Err(Unsupported);
+            };
+            let value = if doc.get(&self.text, value).is_empty() {
+                fallback
+            } else {
+                value
+            };
+            let value = if key == "name" && matches!(doc.get(&self.text, value), "" | ".") {
+                Text::Literal("project")
+            } else {
+                value
+            };
+            *self.field(doc, 0, Text::Literal(key), Value::String(value)) = Value::String(value);
+        }
+        self.field(
+            doc,
+            0,
+            Text::Literal("nameDeclared"),
+            Value::Bool(name_declared),
+        );
+        if let Ok(index) = self.search(doc, 0, "mcp") {
+            let table = self.tables[0].fields[index].1.table().ok_or(Unsupported)?;
+            self.validate_mcp(doc, table).ok_or(Unsupported)?;
+        }
+        for key in ["dependencies", "modes"] {
+            let table = if let Ok(index) = self.search(doc, 0, key) {
+                self.tables[0].fields[index].1.table().ok_or(Unsupported)?
+            } else {
+                let empty = self.new_table(TableKind::Implicit);
+                self.field(doc, 0, Text::Literal(key), Value::Table(empty));
+                empty
+            };
+            for index in 0..self.tables[table].fields.len() {
+                let (name, value) = self.tables[table].fields[index].clone();
+                if key == "dependencies" {
+                    self.tables[table].fields[index].1 = match value {
+                        Value::String(short) => Value::ShortDependency(short),
+                        Value::Table(entry) => {
+                            let known = |key| {
+                                matches!(key, "path" | "commit" | "tag" | "branch" | "version")
+                            };
+                            let library = doc.get(&self.text, name).starts_with("library/");
+                            let fields = &mut self.tables[entry].fields;
+                            if fields.iter().any(|(key, value)| {
+                                !matches!(value, Value::String(_))
+                                    || library && !known(doc.get(&self.text, *key))
+                            }) {
+                                return Err(Unsupported);
+                            }
+                            fields.retain(|(key, _)| known(doc.get(&self.text, *key)));
+                            Value::TableDependency(entry)
+                        }
+                        _ => return Err(Unsupported),
+                    };
+                } else {
+                    self.validate_mode(doc, name, value.table().ok_or(Unsupported)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_mode(
+        &mut self,
+        doc: &Document<'_>,
+        name: Text,
+        mode: usize,
+    ) -> Result<(), ProjectManifestDecodeError<Text>> {
+        use ProjectManifestDecodeError::*;
+        if self.tables[mode].fields.iter().any(|(key, value)| {
+            !matches!(
+                (doc.get(&self.text, *key), value),
+                ("base", Value::String(_)) | ("enable" | "disable", Value::Strings(_))
+            )
+        }) {
+            return Err(Unsupported);
+        }
+        let default = Value::String(Text::Literal("all"));
+        let Value::String(base) = *self.field(doc, mode, Text::Literal("base"), default.clone())
+        else {
+            return Err(Unsupported);
+        };
+        match doc.get(&self.text, base) {
+            "" => *self.field(doc, mode, Text::Literal("base"), default.clone()) = default.clone(),
+            "all" | "none" => {}
+            _ => {
+                return Err(InvalidModeBase {
+                    mode: name,
+                    value: base,
+                })
+            }
+        }
+        Ok(())
+    }
+
+    fn drop_empty_maps(&mut self, doc: &Document<'_>, table: usize, keys: [&str; 2]) {
+        for key in keys {
+            if let Ok(index) = self.search(doc, table, key) {
+                if let Some(value) = self.tables[table].fields[index].1.table() {
+                    let value = &self.tables[value];
+                    // Go leaves an empty declared map nil and allocates an explicit inline map.
+                    if value.kind == TableKind::Declared && value.fields.is_empty() {
+                        self.tables[table].fields.remove(index);
+                    }
+                }
+            }
+        }
+    }
+
+    fn validate_mcp(&mut self, doc: &Document<'_>, mcp: usize) -> Option<()> {
+        self.drop_empty_maps(doc, mcp, ["servers", "enabled"]);
+        for index in 0..self.tables[mcp].fields.len() {
+            let (key, value) = &self.tables[mcp].fields[index];
+            let table = value.table()?;
+            match doc.get(&self.text, *key) {
+                "enabled"
+                    if self.tables[table]
+                        .fields
+                        .iter()
+                        .all(|(_, value)| matches!(value, Value::Bool(_))) => {}
+                "servers" => {
+                    for i in 0..self.tables[table].fields.len() {
+                        let server = self.tables[table].fields[i].1.table()?;
+                        self.validate_server(doc, server)?;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn validate_server(&mut self, doc: &Document<'_>, server: usize) -> Option<()> {
+        self.drop_empty_maps(doc, server, ["env", "headers"]);
+        for index in 0..self.tables[server].fields.len() {
+            let (key, value) = &self.tables[server].fields[index];
+            match (doc.get(&self.text, *key), value) {
+                ("type" | "command" | "url" | "cwd" | "credential", Value::String(_))
+                | ("disabled", Value::Bool(_))
+                | ("args", Value::Strings(_)) => {}
+                ("env" | "headers", Value::Table(table))
+                    if self.tables[*table]
+                        .fields
+                        .iter()
+                        .all(|(_, value)| matches!(value, Value::String(_))) => {}
+                ("oauth", Value::Table(table)) => self.validate_oauth(doc, *table)?,
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn validate_oauth(&mut self, doc: &Document<'_>, table: usize) -> Option<()> {
+        let fields = &mut self.tables[table].fields;
+        for (key, value) in fields.iter_mut() {
+            *key = match (doc.get(&self.text, *key), value) {
+                ("client_id", Value::String(_)) => Text::Literal("clientId"),
+                ("client_secret", Value::String(_)) => Text::Literal("clientSecret"),
+                ("metadata_url", Value::String(_)) => Text::Literal("metadataUrl"),
+                ("callback_port", Value::Integer(_)) => Text::Literal("callbackPort"),
+                ("scopes", Value::Strings(_)) => *key,
+                _ => return None,
+            };
+        }
+        fields.sort_unstable_by(|(a, _), (b, _)| {
+            doc.get(&self.text, *a).cmp(doc.get(&self.text, *b))
+        });
+        Some(())
+    }
+
+    fn write_table(&self, doc: &Document<'_>, table: usize, out: &mut String) {
         out.push('{');
-        for (index, (key, value)) in self.fields.iter().enumerate() {
+        for (index, (key, value)) in self.tables[table].fields.iter().enumerate() {
             if index != 0 {
                 out.push(',');
             }
-            write!(out, "{}:", JsonString(key)).unwrap();
-            value.json(out);
+            write!(out, "{}:", JsonString(doc.get(&self.text, *key))).unwrap();
+            match value {
+                Value::Table(table) => self.write_table(doc, *table, out),
+                Value::String(value) => {
+                    write!(out, "{}", JsonString(doc.get(&self.text, *value))).unwrap()
+                }
+                Value::Strings(values) => {
+                    out.push('[');
+                    for (index, value) in doc.strings(&self.text, values.clone()).enumerate() {
+                        if index != 0 {
+                            out.push(',');
+                        }
+                        write!(out, "{}", JsonString(value)).unwrap();
+                    }
+                    out.push(']');
+                }
+                Value::Bool(value) => write!(out, "{value}").unwrap(),
+                Value::Integer(value) => write!(out, "{value}").unwrap(),
+                Value::ShortDependency(value) => write!(
+                    out,
+                    r#"{{"short":{}}}"#,
+                    JsonString(doc.get(&self.text, *value))
+                )
+                .unwrap(),
+                Value::TableDependency(table) => {
+                    out.push_str(r#"{"table":"#);
+                    self.write_table(doc, *table, out);
+                    out.push('}');
+                }
+            }
         }
         out.push('}');
     }
-}
 
-fn dependency(name: &str, value: &mut Value<'_>) -> Option<()> {
-    let mut entry = Table::default();
-    match value {
-        Value::String(short) => {
-            entry
-                .fields
-                .insert(Cow::Borrowed("short"), Value::String(std::mem::take(short)));
-        }
-        Value::Table(table) => {
-            let known = |key: &str| matches!(key, "path" | "commit" | "tag" | "branch" | "version");
-            if table.fields.iter().any(|(key, value)| {
-                !matches!(value, Value::String(_)) || name.starts_with("library/") && !known(key)
-            }) {
+    // shortcut: read writer-style one-line scalars, arrays and inline tables, defer other TOML forms until the full parser lands.
+    fn read(&mut self, doc: &Document<'_>) -> Option<()> {
+        let root = self.new_table(TableKind::Implicit);
+        let mut table = root;
+        for line in doc.input.lines() {
+            if line.bytes().any(toml_control) {
                 return None;
             }
-            table.fields.retain(|key, _| known(key));
-            entry
-                .fields
-                .insert(Cow::Borrowed("table"), Value::Table(std::mem::take(table)));
-        }
-        _ => return None,
-    }
-    *value = Value::Table(entry);
-    Some(())
-}
-
-fn validate_mode(name: &str, value: &mut Value<'_>) -> Result<(), ProjectManifestDecodeError> {
-    use ProjectManifestDecodeError::*;
-    let table = value.table().ok_or(Unsupported)?;
-    if table.fields.iter().any(|(key, value)| {
-        !matches!(
-            (key.as_ref(), value),
-            ("base", Value::String(_)) | ("enable" | "disable", Value::Strings(_))
-        )
-    }) {
-        return Err(Unsupported);
-    }
-    let base = table
-        .fields
-        .entry(Cow::Borrowed("base"))
-        .or_insert_with(|| Value::from(""));
-    let Value::String(base) = base else {
-        return Err(Unsupported);
-    };
-    match base.as_ref() {
-        "" => *base = Cow::Borrowed("all"),
-        "all" | "none" => {}
-        _ => {
-            return Err(InvalidModeBase {
-                mode: name.to_owned(),
-                value: base.to_string(),
-            })
-        }
-    }
-    Ok(())
-}
-
-fn validate_mcp(value: &mut Value<'_>) -> Option<()> {
-    let mcp = value.table()?;
-    mcp.fields.retain(|key, value| {
-        !matches!(key.as_ref(), "servers" | "enabled") || !empty_declared_map(value)
-    });
-    for (key, value) in &mut mcp.fields {
-        let table = value.table()?;
-        match key.as_ref() {
-            "enabled"
-                if table
-                    .fields
-                    .values()
-                    .all(|value| matches!(value, Value::Bool(_))) => {}
-            "servers" => {
-                for server in table.fields.values_mut() {
-                    let server = server.table()?;
-                    server.fields.retain(|key, value| {
-                        !matches!(key.as_ref(), "env" | "headers") || !empty_declared_map(value)
-                    });
-                    for (field, value) in &mut server.fields {
-                        match (field.as_ref(), value) {
-                            (
-                                "type" | "command" | "url" | "cwd" | "credential",
-                                Value::String(_),
-                            )
-                            | ("disabled", Value::Bool(_))
-                            | ("args", Value::Strings(_)) => {}
-                            ("env" | "headers", Value::Table(map))
-                                if map.fields.values().all(|v| matches!(v, Value::String(_))) => {}
-                            ("oauth", Value::Table(oauth)) => validate_oauth(oauth)?,
-                            _ => return None,
-                        }
-                    }
-                }
+            let mut rest = space(line);
+            if end(rest) {
+                continue;
             }
-            _ => return None,
-        }
-    }
-    Some(())
-}
-
-// Go leaves an empty declared map nil and allocates an explicit inline map.
-fn empty_declared_map(value: &Value<'_>) -> bool {
-    matches!(value, Value::Table(table) if table.kind == TableKind::Declared && table.fields.is_empty())
-}
-
-fn validate_oauth(table: &mut Table<'_>) -> Option<()> {
-    if table.fields.iter().any(|(key, value)| {
-        !matches!(
-            (key.as_ref(), value),
-            (
-                "client_id" | "client_secret" | "metadata_url",
-                Value::String(_)
-            ) | ("callback_port", Value::Integer(_))
-                | ("scopes", Value::Strings(_))
-        )
-    }) {
-        return None;
-    }
-    for (toml, json) in [
-        ("client_id", "clientId"),
-        ("client_secret", "clientSecret"),
-        ("metadata_url", "metadataUrl"),
-        ("callback_port", "callbackPort"),
-    ] {
-        if let Some(value) = table.fields.remove(toml) {
-            table.fields.insert(Cow::Borrowed(json), value);
-        }
-    }
-    Some(())
-}
-
-// shortcut: read writer-style one-line scalars, arrays and inline tables, defer other TOML forms until the full parser lands.
-fn document(data: &[u8]) -> Option<Table<'_>> {
-    let mut root = Table::default();
-    let mut table = &mut root;
-    for line in std::str::from_utf8(data).ok()?.lines() {
-        if line.bytes().any(toml_control) {
-            return None;
-        }
-        let mut rest = space(line);
-        if end(rest) {
-            continue;
-        }
-        if let Some(header) = rest.strip_prefix('[') {
-            rest = space(header);
-            table = &mut root;
-            for depth in 0..8 {
-                let key = take_key(&mut rest)?;
-                table = table
-                    .fields
-                    .entry(key)
-                    .or_insert_with(|| Value::Table(Table::default()))
-                    .table()?;
-                if table.kind == TableKind::Inline {
-                    return None;
-                }
-                if let Some(tail) = rest.strip_prefix(']') {
-                    if table.kind == TableKind::Declared || !end(tail) {
+            if let Some(header) = rest.strip_prefix('[') {
+                rest = space(header);
+                table = root;
+                for depth in 0..8 {
+                    let key = self.take_key(doc, &mut rest)?;
+                    table = match self.search(doc, table, doc.get(&self.text, key)) {
+                        Ok(index) => self.tables[table].fields[index].1.table()?,
+                        Err(index) => {
+                            let subtable = self.new_table(TableKind::Implicit);
+                            self.tables[table]
+                                .fields
+                                .insert(index, (key, Value::Table(subtable)));
+                            subtable
+                        }
+                    };
+                    let kind = &mut self.tables[table].kind;
+                    if *kind == TableKind::Inline {
                         return None;
                     }
-                    table.kind = TableKind::Declared;
-                    break;
+                    if let Some(tail) = rest.strip_prefix(']') {
+                        if *kind == TableKind::Declared || !end(tail) {
+                            return None;
+                        }
+                        *kind = TableKind::Declared;
+                        break;
+                    }
+                    if depth == 7 {
+                        return None;
+                    }
+                    rest = space(rest.strip_prefix('.')?);
                 }
-                if depth == 7 {
+            } else {
+                self.assignment(doc, table, &mut rest, 0)?;
+                if !end(rest) {
                     return None;
                 }
-                rest = space(rest.strip_prefix('.')?);
-            }
-        } else {
-            assignment(table, &mut rest, 0)?;
-            if !end(rest) {
-                return None;
             }
         }
+        Some(())
     }
-    Some(root)
-}
 
-fn assignment<'a>(table: &mut Table<'a>, rest: &mut &'a str, depth: usize) -> Option<()> {
-    let key = take_key(rest)?;
-    *rest = space(rest.strip_prefix('=')?);
-    let value = take_value(rest, depth)?;
-    table.fields.insert(key, value).is_none().then_some(())
-}
+    fn assignment<'a>(
+        &mut self,
+        doc: &Document<'a>,
+        table: usize,
+        rest: &mut &'a str,
+        depth: usize,
+    ) -> Option<()> {
+        let key = self.take_key(doc, rest)?;
+        *rest = space(rest.strip_prefix('=')?);
+        let index = self.search(doc, table, doc.get(&self.text, key)).err()?;
+        let value = self.take_value(doc, rest, depth)?;
+        self.tables[table].fields.insert(index, (key, value));
+        Some(())
+    }
 
-fn take_key<'a>(rest: &mut &'a str) -> Option<Cow<'a, str>> {
-    if rest.starts_with(['"', '\'']) {
-        let (key, tail) = quoted(rest)?;
-        *rest = space(tail);
-        return Some(key);
-    }
-    let end = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        .count();
-    if end == 0 {
-        return None;
-    }
-    let (key, tail) = rest.split_at(end);
-    *rest = space(tail);
-    Some(Cow::Borrowed(key))
-}
-
-fn take_value<'a>(rest: &mut &'a str, depth: usize) -> Option<Value<'a>> {
-    if rest.starts_with(['"', '\'']) {
-        let (value, tail) = quoted(rest)?;
-        *rest = space(tail);
-        return Some(Value::String(value));
-    }
-    if let Some(tail) = rest.strip_prefix('[') {
-        *rest = space(tail);
-        let mut values = Vec::new();
-        while !rest.starts_with(']') {
-            let (value, tail) = quoted(rest)?;
-            values.push(value);
+    fn take_key<'a>(&mut self, doc: &Document<'a>, rest: &mut &'a str) -> Option<Text> {
+        if rest.starts_with(['"', '\'']) {
+            let (key, tail) = doc.quoted(&mut self.text, rest)?;
             *rest = space(tail);
-            if rest.starts_with(']') {
-                break;
-            }
-            *rest = space(rest.strip_prefix(',')?);
+            return Some(key);
         }
-        *rest = space(rest.strip_prefix(']')?);
-        return Some(Value::Strings(values));
-    }
-    if let Some(tail) = rest.strip_prefix('{') {
-        if depth == 8 {
+        let end = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .count();
+        if end == 0 {
             return None;
         }
+        let (key, tail) = rest.split_at(end);
         *rest = space(tail);
-        let mut table = Table {
-            kind: TableKind::Inline,
-            ..Default::default()
-        };
-        if !rest.starts_with('}') {
-            loop {
-                assignment(&mut table, rest, depth + 1)?;
-                if rest.starts_with('}') {
-                    break;
-                }
-                *rest = space(rest.strip_prefix(',')?);
-            }
-        }
-        *rest = space(rest.strip_prefix('}')?);
-        return Some(Value::Table(table));
+        Some(doc.borrow(key))
     }
-    let stop = rest.find([' ', '\t', ',', '}', '#']).unwrap_or(rest.len());
-    let (token, tail) = rest.split_at(stop);
-    *rest = space(tail);
-    match token {
-        "true" => Some(Value::Bool(true)),
-        "false" => Some(Value::Bool(false)),
-        _ => {
-            let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
-            if digits.starts_with('0') && digits.len() > 1
-                || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
+
+    fn take_value<'a>(
+        &mut self,
+        doc: &Document<'a>,
+        rest: &mut &'a str,
+        depth: usize,
+    ) -> Option<Value> {
+        if rest.starts_with(['"', '\'']) {
+            let (value, tail) = doc.quoted(&mut self.text, rest)?;
+            *rest = space(tail);
+            return Some(Value::String(value));
+        }
+        if rest.starts_with('[') {
+            return Some(Value::Strings(doc.array(&mut self.text, rest)?));
+        }
+        if let Some(tail) = rest.strip_prefix('{') {
+            if depth == 8 {
                 return None;
             }
-            Some(Value::Integer(token.parse().ok()?))
+            *rest = space(tail);
+            let table = self.new_table(TableKind::Inline);
+            if !rest.starts_with('}') {
+                loop {
+                    self.assignment(doc, table, rest, depth + 1)?;
+                    if rest.starts_with('}') {
+                        break;
+                    }
+                    *rest = space(rest.strip_prefix(',')?);
+                }
+            }
+            *rest = space(rest.strip_prefix('}')?);
+            return Some(Value::Table(table));
+        }
+        let stop = rest.find([' ', '\t', ',', '}', '#']).unwrap_or(rest.len());
+        let (token, tail) = rest.split_at(stop);
+        *rest = space(tail);
+        match token {
+            "true" => Some(Value::Bool(true)),
+            "false" => Some(Value::Bool(false)),
+            _ => {
+                let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
+                if digits.starts_with('0') && digits.len() > 1
+                    || !digits.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                Some(Value::Integer(token.parse().ok()?))
+            }
         }
     }
-}
-
-fn space(value: &str) -> &str {
-    value.trim_start_matches([' ', '\t'])
 }
 
 fn end(value: &str) -> bool {

@@ -9,10 +9,12 @@ rust-version.workspace = true
 [dependencies]
 httparse = "1"
 chunked_transfer = "1"
+base64 = "0.23.1"
+regex-lite = "0.1"
 ap_abi = { path = "../ap_abi" }
 serde = { version = "1", features = ["derive"] }
 serde_core = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 percent-encoding = "2"
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
@@ -41,9 +43,6 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-base64 = "0.23.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemInformation"] }

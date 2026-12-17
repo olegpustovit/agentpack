@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestResolveRefUsesFullSHAAndFreshCache(t *testing.T) {
@@ -97,6 +99,51 @@ func TestLSRemoteParsingPrefersPeeledTags(t *testing.T) {
 	tags := tagPairsFromLSRemote(output)
 	if len(tags) != 1 || tags[0] != (Tag{Name: "v1.0.0", SHA: peeled}) {
 		t.Fatalf("tagPairsFromLSRemote() = %#v", tags)
+	}
+}
+
+func TestNativeGitRefsAndCacheKeyParity(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	peeled := strings.Repeat("B", 40)
+	listing := fmt.Sprintf("%s HEAD\n%s refs/heads/v1\n%s refs/tags/v2\n%s refs/tags/v1\n%s refs/tags/v1^{}\n%s refs/tags/v2\n%s refs/tags/v2:{}\ninvalid refs/heads/v1\n",
+		sha, sha, sha, sha, peeled, strings.Repeat("c", 40), sha)
+	_, handled := native.GitRemoteRef(listing, "HEAD")
+	if !handled && os.Getenv("AGENTPACK_TEST_PM_GIT") != "native" {
+		t.Skip("requires PM ABI 1.26")
+	}
+	if !handled {
+		t.Fatal("native PM did not resolve a supported Git ref")
+	}
+	wantModes := []string{"HEAD", "v1", "v2", "refs/tags/v1", "absent"}
+	refs := make(map[string]string)
+	for _, ref := range wantModes {
+		value, handled := native.GitRemoteRef(listing, ref)
+		if !handled {
+			t.Fatalf("native PM deferred ref %q", ref)
+		}
+		refs[ref] = value
+	}
+	tags, handled := native.GitRemoteTags(listing)
+	if !handled {
+		t.Fatal("native PM deferred tag selection")
+	}
+	key, handled := native.GitHubPackageCacheKey("OWNER", "rEPO", "p", " ABC ")
+	if !handled || key != "82a6d0b1b40407ae688a45a47030b37fb79ce149e391362b0c83f7e02a2ceb95" {
+		t.Fatalf("native GitHub key = %q, handled %v", key, handled)
+	}
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	for _, ref := range wantModes {
+		want, _ := resolveSHAFromLSRemote(listing, ref)
+		if refs[ref] != want {
+			t.Errorf("ref %q: native %q, Go %q", ref, refs[ref], want)
+		}
+	}
+	var wantTags []string
+	for _, tag := range tagPairsFromLSRemote(listing) {
+		wantTags = append(wantTags, tag.Name, tag.SHA)
+	}
+	if !slices.Equal(tags, wantTags) {
+		t.Fatalf("tags: native %q, Go %q", tags, wantTags)
 	}
 }
 

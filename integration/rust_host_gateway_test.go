@@ -2,18 +2,17 @@ package integration
 
 import (
 	"bytes"
-	"os/exec"
-	"strings"
-
-	"github.com/olegpustovit/agentpack/internal/cli"
-	"github.com/olegpustovit/agentpack/internal/state"
-
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustGatewayHeadersGoParity(t *testing.T) {
@@ -90,7 +89,7 @@ func TestRustGatewayHeadersGoParity(t *testing.T) {
 	for _, path := range []string{"/healthz", "/api/config", "/api/status", "/api/agents/defaults?stream=1"} {
 		compare("GET", path, "owner", "*", 200)
 	}
-	for _, path := range []string{"/api/agents/defaults", "/api/sessions?history=1", "/api/crew/threads"} {
+	for _, path := range []string{"/api/agents/defaults", "/api/sessions", "/api/sessions?history=1", "/api/crew/threads"} {
 		result := compare("GET", path, "owner", "", 200)
 		if result.etag == "" {
 			t.Fatalf("missing ETag for %s", path)
@@ -160,7 +159,7 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 			if got != code {
 				t.Fatalf("%s %v exit %d, want %d: %s", impl, args, got, code, diagnostic.String())
 			}
-			if args[1] == "reset-owner" && !strings.Contains(diagnostic.String(), "Type reset to remove every gateway account and revoke all logins:") {
+			if args[1] == "reset-owner" && len(args) == 2 && !strings.Contains(diagnostic.String(), "Type reset to remove every gateway account and revoke all logins:") {
 				t.Fatalf("%s missing reset confirmation", impl)
 			}
 			return out.String()
@@ -172,6 +171,10 @@ func TestRustGatewayAccountsGoParity(t *testing.T) {
 			t.Fatalf("user help differs:\nGo %q\nRust %q", reference, help)
 		}
 		run(2, "", "user", "unknown")
+		run(2, "", "whoami")
+		for _, name := range []string{"reset-owner", "status", "restart", "desktop-enable"} {
+			run(2, "", name, "unexpected")
+		}
 		if got := run(0, "", "whoami", "Member@Example.com"); got != "Local gateway actions now use Member@Example.com\n" {
 			t.Fatal(got)
 		}

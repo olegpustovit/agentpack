@@ -1,4 +1,38 @@
-use std::cmp::Ordering;
+use std::{cell::RefCell, cmp::Ordering, ops::Range};
+
+thread_local! {
+    static MODULES: RefCell<Vec<Range<usize>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn wave(wire: &[u8]) -> Option<Vec<u8>> {
+    let pending = wire.strip_suffix(b"\0")?;
+    MODULES.with(|modules| {
+        let mut modules = modules.borrow_mut();
+        modules.clear();
+        let mut start = 0;
+        for module in pending.split(|&byte| byte == 0) {
+            if module.is_empty() {
+                return None;
+            }
+            let end = start + module.len();
+            modules.push(start..end);
+            start = end + 1;
+        }
+        modules.sort_unstable_by(|a, b| {
+            pending[a.clone()]
+                .cmp(&pending[b.clone()])
+                .then(a.start.cmp(&b.start))
+        });
+        modules.dedup_by(|a, b| pending[a.clone()] == pending[b.clone()]);
+        modules.sort_unstable_by_key(|range| range.start);
+        let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+        output.reserve(wire.len());
+        for range in modules.iter() {
+            output.extend_from_slice(&wire[range.start..=range.end]);
+        }
+        Some(output)
+    })
+}
 
 // A tie at the maximum returns control to the host's existing tag sort.
 pub(crate) fn candidate(mut wire: &[u8]) -> Result<Option<u64>, ()> {
@@ -78,7 +112,14 @@ pub(crate) fn edge(flags: u8, exact: &[u8], current: &[u8]) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate, edge};
+    use super::{candidate, edge, wave};
+
+    #[test]
+    fn wave_preserves_the_order_of_first_occurrences() {
+        assert_eq!(wave(b"z\0a\0z\0b\0a\0"), Some(b"z\0a\0b\0".to_vec()));
+        assert_eq!(wave(b"valid\0\0"), None);
+        assert_eq!(wave(b"no-terminator"), None);
+    }
 
     #[test]
     fn candidate_excludes_lower_ties_and_rejects_truncation() {
@@ -103,5 +144,95 @@ mod tests {
         assert_eq!(edge(2 | 4, b"old", b"old"), 0);
         assert_eq!(edge(1 | 2, b"new", b"old"), 2);
         assert_eq!(edge(1 | 2 | 4, b"new", b"old"), 3);
+    }
+}
+
+fn git_refs(listing: &str) -> impl Iterator<Item = (&str, &str)> {
+    listing.split('\n').filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (sha, name) = (fields.next()?, fields.next()?);
+        fields.next().is_none().then_some((name, sha))
+    })
+}
+
+pub(crate) fn git_ref(listing: &str, wanted: &str) -> Option<[u8; 40]> {
+    // As in the Go parser, the last entry for a ref is authoritative.
+    let mut matches = [""; 4];
+    for (name, sha) in git_refs(listing) {
+        if name == wanted {
+            matches[0] = sha;
+        } else if wanted != "HEAD" {
+            if name.strip_prefix("refs/heads/") == Some(wanted) {
+                matches[1] = sha;
+            } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+                if tag.strip_suffix("^{}") == Some(wanted) {
+                    matches[2] = sha;
+                }
+                if tag == wanted {
+                    matches[3] = sha;
+                }
+            }
+        }
+    }
+    matches.into_iter().find_map(|sha| {
+        let mut sha: [u8; 40] = sha.as_bytes().try_into().ok()?;
+        if !sha.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        sha.make_ascii_lowercase();
+        Some(sha)
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Tags(Vec<GitTag>);
+
+struct GitTag {
+    name: std::ops::Range<usize>,
+    sha: std::ops::Range<usize>,
+    peeled: bool,
+}
+
+impl Tags {
+    pub(crate) fn write(&mut self, listing: &str, out: &mut String) -> bool {
+        self.0.clear();
+        let location = |text: &str| {
+            let start = text.as_ptr().addr() - listing.as_ptr().addr();
+            start..start + text.len()
+        };
+        for (reference, sha) in git_refs(listing) {
+            if let Some(name) = reference.strip_prefix("refs/tags/") {
+                let peeled = name.strip_suffix("^{}");
+                if name.contains('\0') || sha.contains('\0') || !sha.is_ascii() {
+                    return false;
+                }
+                self.0.push(GitTag {
+                    name: location(peeled.unwrap_or(name)),
+                    sha: location(sha),
+                    peeled: peeled.is_some(),
+                });
+            }
+        }
+        self.0.sort_unstable_by(|a, b| {
+            listing[a.name.clone()]
+                .cmp(&listing[b.name.clone()])
+                .then_with(|| b.peeled.cmp(&a.peeled))
+                .then_with(|| b.sha.start.cmp(&a.sha.start))
+        });
+        let mut previous = None;
+        for tag in &self.0 {
+            let name = &listing[tag.name.clone()];
+            if previous == Some(name) {
+                continue;
+            }
+            previous = Some(name);
+            out.push_str(name);
+            out.push('\0');
+            for byte in listing[tag.sha.clone()].bytes() {
+                out.push(byte.to_ascii_lowercase().into());
+            }
+            out.push('\0');
+        }
+        true
     }
 }

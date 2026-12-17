@@ -62,6 +62,10 @@ impl Route {
         self.pattern.split_once(' ').unwrap_or(("", self.pattern))
     }
 
+    pub(super) fn accepts_peer(&self, method: &Method) -> bool {
+        self.peer != PeerAccess::None && self.split().0 == method.as_str()
+    }
+
     pub(super) fn etag(&self) -> bool {
         !self.no_etag && self.split().1.starts_with("/api/")
     }
@@ -99,6 +103,19 @@ static ROUTES: &[Route] = &[
     route!("POST /api/login", Serve(login), policy: Public),
     route!("POST /api/logout", Serve(logout)),
     route!("POST /api/logout-all", Serve(logout)),
+    route!("POST /api/telemetry", Serve(diagnostics::telemetry)),
+    route!("GET /api/ui-usage", Serve(diagnostics::usage), peer: Read),
+    route!("GET /api/debug/timings", Serve(diagnostics::timings)),
+    route!("POST /api/debug/timings", Serve(diagnostics::timings)),
+    route!("GET /api/debug/pprof/{name...}", Serve(diagnostics::profile), policy: Policy::Cli),
+    route!("POST /api/logs/ingest", Serve(diagnostics::peer), peer: Read),
+    route!("GET /api/logs/trace/{trace}", Serve(diagnostics::peer), peer: Read),
+    route!("GET /api/logs/issues", Serve(diagnostics::issues)),
+    route!("GET /api/logs/issues/{fingerprint}", Serve(diagnostics::issues)),
+    route!("GET /api/logs/traces/{trace}", Serve(diagnostics::traces), timeout: Timeout::Trace),
+    route!("POST /api/logs/issues/{fingerprint}/resolve", Serve(diagnostics::issues)),
+    route!("POST /api/logs/issues/{fingerprint}/reopen", Serve(diagnostics::issues)),
+    route!("POST /api/logs/issues/{fingerprint}/ignore", Serve(diagnostics::issues)),
     route!("GET /api/events", Stream(events), peer: Read, no_etag: true),
     route!("GET /api/identity", Serve(lifecycle::identity), peer: Read),
     route!("POST /api/node/stop", Serve(lifecycle::stop_node), policy: Owner, timeout: Long),
@@ -176,6 +193,34 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restrict_local_and_peer_routes() {
+        let cli = route!("GET /debug", Serve(not_found), policy: Policy::Cli);
+        assert!(Caller::Cli.access(&cli, &Method::Get, false).is_ok());
+        for caller in [Caller::Browser, Caller::Mcp] {
+            assert!(caller.access(&cli, &Method::Get, false).is_err());
+        }
+        let machine = route!("GET /machine", Serve(not_found), policy: Policy::Machine, peer: Read);
+        let peer = Caller::Peer {
+            forwarded: false,
+            account: false,
+        };
+        let browser = Caller::Peer {
+            forwarded: true,
+            account: true,
+        };
+        assert!(peer.access(&machine, &Method::Get, false).is_ok());
+        assert!(peer.access(&machine, &Method::Head, false).is_err());
+        assert!(peer.access(&machine, &Method::Get, true).is_err());
+        assert!(browser.access(&machine, &Method::Get, false).is_err());
+        let write = route!("POST /mesh", Serve(not_found), peer: Write, mesh_only: true);
+        assert!(browser.access(&write, &Method::Post, false).is_ok());
+        assert!(browser.access(&write, &Method::Post, true).is_err());
+        for caller in [Caller::Cli, Caller::Browser, peer] {
+            assert!(caller.access(&write, &Method::Post, false).is_err());
+        }
+    }
 
     #[test]
     fn go_wildcard_captures_the_remaining_path() {

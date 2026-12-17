@@ -21,13 +21,18 @@ var artifactLayout = artifacts.Layout{
 // file name is its Codex name, so that it is a plain identifier.
 func renderAgent(artifact artifacts.Markdown) artifacts.Rendered {
 	name := strings.TrimSuffix(filepath.Base(artifact.NestedPath()), filepath.Ext(artifact.NestedPath()))
+	instructions := strings.TrimSpace(artifact.Body) + "\n"
+	relative := "agents/" + name + ".toml"
+	if native := nativePlan(opRenderAgent, name, artifact.Description, instructions); len(native) == 2 && native[0] == "agent" {
+		return artifacts.Rendered{RelativePath: relative, Contents: native[1]}
+	}
 	encoded, err := toml.Marshal(map[string]any{
 		"name":                   name,
 		"description":            artifact.Description,
-		"developer_instructions": strings.TrimSpace(artifact.Body) + "\n",
+		"developer_instructions": instructions,
 	})
 	if err != nil {
 		return artifacts.Rendered{}
 	}
-	return artifacts.Rendered{RelativePath: "agents/" + name + ".toml", Contents: string(encoded)}
+	return artifacts.Rendered{RelativePath: relative, Contents: string(encoded)}
 }
