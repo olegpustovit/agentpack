@@ -9,6 +9,10 @@ use std::{
     path::PathBuf,
 };
 mod redact;
+// obs.Redact for one string shown to a person: secrets become [redacted].
+pub(crate) fn redact_text(s: &str) -> String {
+    redact::clean(s, 4096)
+}
 use redact::clean;
 
 fn err(error: impl std::fmt::Display) -> String {

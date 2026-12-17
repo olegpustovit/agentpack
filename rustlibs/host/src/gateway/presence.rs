@@ -176,7 +176,7 @@ pub(super) fn set(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
 }
 
 #[cfg(unix)]
-fn folder_id(path: &Path) -> std::io::Result<String> {
+pub(super) fn folder_id(path: &Path) -> std::io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let info = path.metadata()?;
     if !info.is_dir() {
@@ -186,7 +186,7 @@ fn folder_id(path: &Path) -> std::io::Result<String> {
 }
 
 #[cfg(windows)]
-fn folder_id(path: &Path) -> std::io::Result<String> {
+pub(super) fn folder_id(path: &Path) -> std::io::Result<String> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,

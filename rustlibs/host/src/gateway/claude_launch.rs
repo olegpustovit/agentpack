@@ -213,6 +213,10 @@ impl Launches {
         stream::respond(db, request, home, Some(id), events, &self.slots);
     }
 
+    pub(super) fn attach_events(&self, hub: events::Hub) {
+        let _ = self.browser_events.hub.set(hub);
+    }
+
     pub(super) fn browser_events(&self, db: &mut Handle, request: Request, home: &Path) {
         stream::respond(
             db,
