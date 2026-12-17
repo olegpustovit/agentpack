@@ -10,6 +10,13 @@ static LINE: LazyLock<Regex> = LazyLock::new(|| {
 static ERROR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(connection (error|refused|reset)|econnreset|econnrefused|enotfound|eai_again|etimedout|enetunreach|fetch failed|error sending request|stream disconnected|network is unreachable|socket hang up)\b").unwrap()
 });
+fn oversized_history(message: &str) -> bool {
+    static INPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"input\[\d+\]\.(arguments|input)\b").unwrap());
+    message.contains("1048576")
+        && (message.contains("string_above_max_length") || message.contains("string too long"))
+        && INPUT.is_match(message)
+}
 fn network_drop(reply: &str, error: &str) -> bool {
     let last = reply.trim().rsplit('\n').next().unwrap_or_default();
     last.len() < 400 && LINE.is_match(last) || ERROR.is_match(error)
@@ -118,11 +125,17 @@ impl Chat<'_> {
         }
         self.due = None;
         self.retries = 0;
-        if self.log.goal["state"] == "active"
-            && item["from"].is_null()
-            && !field(&item["text"], "text").starts_with("/goal")
+        if item["from"].is_null() && !field(&item["text"], "text").starts_with("/goal") {
+            self.person_prompt().map_err(|_| FAILED)?;
+        }
+        if !item["from"].is_null()
+            && !key.starts_with("crew-")
+            && self.agent.as_ref().is_some_and(|a| a.steering)
         {
-            self.pause_goal().map_err(|_| FAILED)?;
+            item["steer"] = json!(true);
+        }
+        if !item["from"].is_null() && self.log.fold.state.needs_you {
+            item.as_object_mut().unwrap().remove("steer");
         }
         if self.current.is_none()
             && !self.log.fold.state.needs_you
@@ -234,6 +247,7 @@ impl Chat<'_> {
             .ok_or("invalid prompt")?
             .remove("steer");
         self.log.append("prompt", item)?;
+        self.sign_in_lost = false;
         self.last.clear();
         self.used_tools = false;
         self.cancelled = false;
@@ -254,7 +268,7 @@ impl Chat<'_> {
         }
         Ok(())
     }
-    fn inject(&mut self, mut item: Value) -> Result<()> {
+    pub(super) fn inject(&mut self, mut item: Value) -> Result<()> {
         if self.current.is_none() || self.steer.is_some() {
             return Ok(());
         }
@@ -286,7 +300,7 @@ impl Chat<'_> {
     pub(super) fn cancel(&mut self) -> Result<()> {
         self.due = None;
         self.cancelled = true;
-        self.pause_goal()?;
+        self.pause_goal("stopped by the user")?;
         if let Some(agent) = &self.agent {
             agent.cancel(&agent.session)?;
         }
@@ -376,6 +390,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
     }
     pub(super) fn finish(&mut self, f: &Value) -> Result<()> {
         self.current = None;
+        let replacing = self.restored;
         self.restored = false;
         let mut end = f["result"].clone();
         if !end.is_object() {
@@ -384,6 +399,33 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         if self.cancelled {
             end["stopReason"] = json!("cancelled");
         }
+        let error = &f["error"];
+        let message = field(error, "message");
+        let auth = agent::auth_required(error);
+        self.sign_in_lost =
+            auth && !self.cancelled && self.launch.session["crew_link"]["turn_chat"] != true;
+        if !error.is_null() {
+            failure("acp.turns", 409, "");
+            let mut notice = json!({"sessionUpdate":"notice","severity":"error","title":"The agent could not run this prompt"});
+            if auth {
+                use crate::gateway::credentials::harnesses::HarnessKind;
+                let target = field(&self.launch.session, "harness");
+                notice["code"] = json!("auth_required");
+                notice["harness"] = json!(target);
+                notice["methods"] = json!(HarnessKind::from_name(target)
+                    .map(|h| h.methods())
+                    .unwrap_or_default());
+                notice["description"] = json!(if target == "opencode" {
+                    "Sign in again or choose a model you are already signed in to."
+                } else {
+                    "Sign in again to continue."
+                });
+            } else if self.cancelled {
+                notice["description"]=json!("The request to the agent was interrupted before it finished. Send the message again.");
+            }
+            self.log.append("notice", notice)?;
+        }
+        let stop = field(&end, "stopReason").to_owned();
         self.log.append("turn_end", end)?;
         self.pending.retain(|key, _| {
             self.log
@@ -393,7 +435,31 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
                 .iter()
                 .any(|i| i["data"]["requestId"] == *key || i["data"]["elicitationId"] == *key)
         });
+        self.finish_goal(&stop)?;
+        let oversized = self.launch.session["harness"] == "codex"
+            && [message, self.last.as_str()]
+                .iter()
+                .any(|v| oversized_history(v));
+        if !replacing
+            && !self.cancelled
+            && (oversized
+                || error["code"] == -32002
+                || message.contains("process exited unexpectedly"))
+        {
+            self.restored = true;
+            if !oversized {
+                self.log.append("notice",json!({"sessionUpdate":"notice","severity":"warning","title":"The agent stopped unexpectedly","description":"Restarting it on the same conversation."}))?;
+            }
+            publish_private(&self.endpoint.dir.join("restart_pending"), b"")?;
+            self.connect()
+                .inspect_err(|_| failure("worker.replace_lost_agent", 500, ""))?;
+            if oversized && self.agent.as_ref().is_some_and(|a| a.repaired) {
+                self.log.append("queued_prompt",json!({"queueId":token()?,"text":{"text":"Codex reloaded after an oversized tool call blocked the last turn. Continue where you left off. Check the original tool result before retrying changes, and use smaller chunks or files."}}))?;
+            }
+            return Ok(());
+        }
         if !self.cancelled
+            && !auth
             && self.launch.session["crew_link"]["turn_chat"] != true
             && network_drop(&self.last, field(&f["error"], "message"))
         {
@@ -412,10 +478,9 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
                 )
             };
             self.log
-                .append("notice", json!({"title":title,"description":description}))?;
+                .append("notice", json!({"sessionUpdate":"notice","severity":"warning","title":title,"description":description}))?;
         } else {
             self.retries = 0;
-            self.finish_goal()?;
         }
         Ok(())
     }

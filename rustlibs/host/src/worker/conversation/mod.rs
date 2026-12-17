@@ -9,6 +9,7 @@ mod usage;
 mod agent;
 pub(in crate::gateway) mod controls;
 mod daemon;
+mod goal;
 mod history;
 mod prompt;
 mod questions;
@@ -164,10 +165,17 @@ pub(super) fn run(
             due: None,
             restored: false,
             restarts: VecDeque::new(),
+            pause: None,
+            goal_held: false,
+            cleared_goal: None,
+            goal_used: 0,
+            goal_cost: 0.,
+            sign_in_lost: false,
             goal_idle: 0,
             goal_blocked: 0,
             used_tools: false,
         };
+        chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
         chat.connect()?;
         if interrupted && resume && chat.log.queue.is_empty() {
@@ -289,6 +297,12 @@ struct Chat<'a> {
     due: Option<Instant>,
     restored: bool,
     restarts: VecDeque<String>,
+    pause: Option<(u64, Request, Instant)>,
+    goal_held: bool,
+    cleared_goal: Option<String>,
+    goal_used: i64,
+    goal_cost: f64,
+    sign_in_lost: bool,
     goal_idle: u32,
     goal_blocked: u32,
     used_tools: bool,
@@ -297,6 +311,9 @@ impl Chat<'_> {
     fn connect(&mut self) -> Result<()> {
         self.agent = None;
         self.pending.clear();
+        if let Some((_, req, _)) = self.pause.take() {
+            fail(req, 409, "session unavailable");
+        }
         self.steer = None;
         for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
@@ -309,7 +326,7 @@ impl Chat<'_> {
                 &self.session
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
-            let agent = Agent::spawn(
+            let mut agent = Agent::spawn(
                 self.launch,
                 self.home,
                 &self.env,
@@ -319,9 +336,22 @@ impl Chat<'_> {
             native_owner(self.log.db, &self.launch.session, &agent.session, true)?;
             self.session.clone_from(&agent.session);
             caps = agent.capabilities.clone();
+            let snapshot = agent.goals.initial.take();
             self.agent = Some(agent);
+            if let Some(snapshot) = snapshot {
+                self.native_goal(&snapshot)?;
+            }
+            if self.sign_in_lost && self.log.queue.is_empty() {
+                self.log.append("queued_prompt",json!({"text":{"text":"Your sign-in stopped working during your last turn and has been renewed. Continue where you left off."},"queueId":token()?}))?;
+                self.sign_in_lost = false;
+            }
         }
         execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(state,'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
+        if let Err(e) = fs::remove_file(self.endpoint.dir.join("restart_pending")) {
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
         let directory = self.endpoint.dir.clone();
         let root = field(&self.launch.session, "definition_root").to_owned();
         if self.fixture.is_empty() {
@@ -398,6 +428,15 @@ impl Chat<'_> {
                 let (_, (req, _, _)) = self.config.pop_first().unwrap();
                 fail(req, 409, "could not set config");
             }
+            if self
+                .pause
+                .as_ref()
+                .is_some_and(|(_, _, deadline)| Instant::now() >= *deadline)
+            {
+                let (_, req, _) = self.pause.take().unwrap();
+                failure("acp.goal_pause", 408, "");
+                fail(req, 409, "session unavailable");
+            }
             self.drain()?;
             let timeout = if self.current.is_some() {
                 Duration::from_millis(12)
@@ -427,6 +466,14 @@ impl Chat<'_> {
             };
             if self.current.as_ref().is_some_and(|(i, _)| *i == number) {
                 self.finish(&f)?;
+            } else if self.pause.as_ref().is_some_and(|(id, _, _)| *id == number) {
+                let (_, req, _) = self.pause.take().unwrap();
+                if f["error"].is_null() {
+                    reply(req, json!({"accepted":true}));
+                } else {
+                    failure("acp.goal_pause", 409, "");
+                    fail(req, 409, "session unavailable");
+                }
             } else if self.steer.as_ref().is_some_and(|(i, _)| *i == number) {
                 let (_, mut item) = self.steer.take().unwrap();
                 if f["result"]["outcome"] == "injected"
@@ -463,7 +510,29 @@ impl Chat<'_> {
             } else if u.get("_subagent").is_none() && kind == "tool_call" {
                 self.used_tools = true;
             }
+            let native = if u.get("_subagent").is_none() {
+                match kind.as_str() {
+                    "available_commands_update" => {
+                        agent.goals.commands(&u);
+                        None
+                    }
+                    "session_info_update" => u["_meta"]["jetbrains"]["air"].get("goal").cloned(),
+                    "usage_update" => {
+                        self.goal_used = u["used"].as_i64().unwrap_or_default();
+                        if let Some(cost) = u["cost"]["amount"].as_f64() {
+                            self.goal_cost = cost;
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             self.log.append(&kind, u)?;
+            if let Some(snapshot) = native {
+                self.native_goal(&snapshot)?;
+            }
         } else if method == "session/request_permission" {
             let key = token()?;
             let call = &p["toolCall"];

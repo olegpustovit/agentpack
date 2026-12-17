@@ -270,10 +270,27 @@ func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
- *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ *'"method":"initialize"'*)
+ case "$@" in
+ *--add-dir*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"_meta":{"jetbrains":{"air":{"goal":{"version":1,"controlMethod":"_session/goal","actions":["pause"]}}}}}' ;;
+ *) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ esac ;;
+ *'"method":"_session/goal"'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"session_info_update","_meta":{"jetbrains":{"air":{"goal":{"status":"paused","objective":"native goal"}}}}}}}'
+ result='{}' ;;
  *'"method":"session/new"'*) result='{"sessionId":"01a00000-0000-7000-8000-000000000001"}' ;;
  *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
  *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
+ *'"method":"session/prompt"'*'network failure fixture'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"API Error: Connection error."}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/prompt"'*'metered goal'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"usage_update","size":4096,"used":128,"cost":{"amount":0.4,"currency":"USD"}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/prompt"'*'edit fixture file'*)
+ printf '%s' 'new file text long enough for compaction' > wp06-edit
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"tool_call","toolCallId":"edit","title":"edit","kind":"edit","status":"completed","rawInput":{"content":"new file text long enough for compaction"},"content":[{"type":"diff","path":"wp06-edit","oldText":"original","newText":"new file text long enough for compaction"}]}}}'
+ result='{"stopReason":"end_turn"}' ;;
  *'"method":"session/prompt"'*'hold this prompt'*) held=$id; continue ;;
  *'"method":"_session/steering"'*)
  printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"injected"}}\n' "$id"
@@ -448,6 +465,14 @@ done
 					t.Fatal("missing Codex retry status")
 				}
 				checkCodexRecovery(t, root, rec)
+			}
+			if harness == "agy" {
+				t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
+				t.Setenv("AGENTPACK_HOME", goHome)
+				realGo := conversationWorker(t, goHome, "", root, harness)
+				run(t, realGo, "")
+				checkLiveAgent(t, realGo, harness, false)
+				checkLiveAgent(t, rec, harness, false)
 			}
 			if harness == "opencode" || harness == "claude" {
 				checkLiveAgent(t, rec, harness, false)
@@ -663,6 +688,32 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 	if !replay {
 		wait("turn_end")
 	}
+	if harness == "agy" {
+		send("POST", "prompt", `{"text":"edit fixture file"}`, 200)
+		wait("turn_end")
+		if send("POST", "revert", `{"turn":2}`, 200)["reverted"] != float64(1) {
+			t.Fatal("wrong file count")
+		}
+		content, err := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("HOME")), "wp06-edit"))
+		if err != nil || string(content) != "original" {
+			t.Fatal("revert lost the original file")
+		}
+		send("POST", "prompt", `{"text":"network failure fixture"}`, 200)
+		if wait("notice")["description"] != "Retrying in 30s (1 of 3)." {
+			t.Fatal("network retry was not scheduled")
+		}
+		send("POST", "goal", `{"objective":"native goal"}`, 200)
+		if wait("goal_update")["engine"] != "native" {
+			t.Fatal("missing AIR goal support")
+		}
+		wait("turn_end")
+		send("PATCH", "goal", `{"action":"pause"}`, 200)
+		if wait("goal_update")["state"] != "paused" {
+			t.Fatal("agent did not confirm pause")
+		}
+		send("DELETE", "goal", "", 200)
+		return
+	}
 	if harness == "cursor" {
 		send("POST", "prompt", `{"text":"cursor form"}`, 200)
 		for _, value := range []string{"a", `["b","c"]`, "Accept plan", "decline"} {
@@ -693,6 +744,11 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 		}
 		send("DELETE", "goal", "", 200)
 		wait("goal_update")
+		send("POST", "goal", `{"objective":"metered goal","limits":{"tokens":128}}`, 200)
+		wait("goal_update")
+		if wait("goal_update")["last_reason"] != "token limit reached" {
+			t.Fatal("goal exceeded token limit")
+		}
 		send("POST", "goal", `{"objective":"hold this prompt"}`, 200)
 		wait("prompt")
 		send("POST", "cancel", "", 200)

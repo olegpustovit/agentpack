@@ -11,6 +11,12 @@ enum Frame {
     Data(Value),
     Oversize,
 }
+pub(super) fn auth_required(error: &Value) -> bool {
+    let message = field(error, "message");
+    error["code"] == -32000
+        || message.contains("access token could not be refreshed")
+        || message.contains("refresh token was revoked")
+}
 fn read_frames(
     reader: impl Read,
     tx: SyncSender<Frame>,
@@ -62,6 +68,9 @@ pub(super) struct Agent {
     child_updates: Option<String>,
     codex_index: Option<PathBuf>,
     retry: Option<history::Retry>,
+    pub children: BTreeMap<String, bool>,
+    pub goals: goal::Support,
+    pub repaired: bool,
     pub prompt_steers: bool,
     group: Arc<terminal::Group>,
     dir: PathBuf,
@@ -279,6 +288,9 @@ impl Agent {
             child_updates,
             codex_index,
             retry: None,
+            children: BTreeMap::new(),
+            goals: Default::default(),
+            repaired: false,
             prompt_steers: false,
             _lease: lease,
             tx,
@@ -291,6 +303,7 @@ impl Agent {
             steering,
         };
         let init=agent.rpc("initialize",json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}}),log)?;
+        agent.goals = goal::Support::from_init(&init);
         agent.capabilities = init["agentCapabilities"].clone();
         if let Some(method) = auth {
             if !init["authMethods"]
@@ -338,6 +351,7 @@ impl Agent {
             if let Some(message) =
                 rollout::repair(&mut agent.harness, native, staged, index, thread)?
             {
+                agent.repaired = true;
                 log.append(
                     "notice",
                     json!({"title":"Recovered Codex conversation history","description":message}),
@@ -355,13 +369,25 @@ impl Agent {
             let method = if fork.is_empty() {
                 "session/new"
             } else {
+                if !agent.capabilities["sessionCapabilities"]["fork"].is_object() {
+                    return Err("fork unsupported".into());
+                }
                 params["sessionId"] = json!(fork);
                 "session/fork"
             };
-            let result = agent.rpc(method, params, log)?;
+            let mut result = agent.rpc(method, params.clone(), log)?;
             agent.session = field(&result, "sessionId").into();
             if agent.session.is_empty() || agent.session == *fork {
                 return Err("invalid native session ID".into());
+            }
+            if !fork.is_empty() && agent.capabilities["loadSession"] == true {
+                params["sessionId"] = json!(agent.session);
+                let loaded = agent.rpc("session/load", params, log)?;
+                for key in ["configOptions", "modes"] {
+                    if let Some(value) = loaded.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
             }
             result
         };
@@ -634,9 +660,42 @@ impl Agent {
         }
         Ok(true)
     }
-    pub(super) fn update(&self, p: &Value, log: &mut Log) -> Option<(String, Value)> {
+    pub(super) fn update(&mut self, p: &Value, log: &mut Log) -> Option<(String, Value)> {
         let mut u = p["update"].clone();
-        let kind = field(&u, "sessionUpdate").to_owned();
+        let mut kind = field(&u, "sessionUpdate").to_owned();
+        if matches!(kind.as_str(), "subagent_spawned" | "subagent_state_update") {
+            let id = field(&u, "subagentSessionId");
+            if id.is_empty() {
+                return None;
+            }
+            let mut item = json!({"sessionUpdate":"subagent_update","sessionId":id});
+            if kind == "subagent_spawned" {
+                if !field(&u, "name").is_empty() {
+                    item["title"] = u["name"].clone();
+                }
+                if !field(&u, "task").is_empty() {
+                    item["description"] = u["task"].clone();
+                }
+                item["state"] = json!({"state":"running"});
+            } else {
+                item["state"] = json!({"state":"idle"});
+                if !matches!(field(&u, "state"), "" | "completed") {
+                    item["state"]["stopReason"] = u["state"].clone();
+                }
+            }
+            u = item;
+            kind = "subagent_update".into();
+        }
+        if kind == "subagent_update" {
+            let id = field(&u, "sessionId");
+            if id.is_empty() {
+                return None;
+            }
+            let cancellable = self.children.entry(id.to_owned()).or_default();
+            if let Some(caps) = u.get("capabilities") {
+                *cancellable = !caps["cancel"].is_null();
+            }
+        }
         if kind.is_empty()
             || matches!(
                 kind.as_str(),
@@ -684,13 +743,27 @@ impl Agent {
             };
         }
         let child = field(p, "sessionId");
-        if !child.is_empty() && child != self.session {
+        let meta = &p["update"]["_meta"];
+        let parent = field(&meta["claudeCode"], "parentToolUseId");
+        let open = &meta["opencode/child-session"];
+        if self.children.contains_key(child) {
             u["_subagent"] = json!(child);
+        } else if !parent.is_empty() {
+            u["_subagent"] = json!(format!("tool:{parent}"));
+        } else if let Some(id) = open
+            .as_str()
+            .or_else(|| open["sessionId"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            u["_subagent"] = json!(id);
+        } else if let Some(map) = u.as_object_mut() {
+            map.remove("_subagent");
         }
         Some((kind, u))
     }
     fn rpc(&mut self, method: &str, params: Value, log: &mut store::Log) -> Result<Value> {
         let replay = method != "session/load" || log.seq == 0;
+        let fallback = (method == "session/load" && !replay).then(|| params.clone());
         let id = self.request(method, params)?;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -703,10 +776,26 @@ impl Agent {
             };
             if frame["method"].is_null() && frame["id"] == id {
                 if !frame["error"].is_null() {
-                    if frame["error"]["code"] == -32000 {
+                    let error = &frame["error"];
+                    if error["code"] == -32002
+                        || error["code"] == -32602
+                            && error["data"].to_string().contains("not found")
+                    {
+                        if let Some(mut new_params) = fallback {
+                            new_params.as_object_mut().unwrap().remove("sessionId");
+                            self.session.clear();
+                            let new = self.rpc("session/new", new_params, log)?;
+                            self.session = field(&new, "sessionId").into();
+                            if self.session.is_empty() {
+                                return Err("invalid native session ID".into());
+                            }
+                            return Ok(new);
+                        }
+                    }
+                    if auth_required(error) {
                         log.append(
                             "notice",
-                            json!({"kind":"auth_required","title":"Sign in to continue"}),
+                            json!({"sessionUpdate":"notice","severity":"error","code":"auth_required","title":"Sign in to continue"}),
                         )?;
                     }
                     return Err("ACP handshake refused".into());
@@ -715,9 +804,21 @@ impl Agent {
             }
             if !frame["id"].is_null() {
                 self.reject(&frame["id"])?;
-            } else if replay && frame["method"] == "session/update" {
+            } else if frame["method"] == "session/update" {
                 if let Some((kind, update)) = self.update(&frame["params"], log) {
-                    log.append(&kind, update)?;
+                    if kind == "available_commands_update" {
+                        self.goals.commands(&update);
+                    }
+                    let native = update["_meta"]["jetbrains"]["air"].get("goal");
+                    if kind == "session_info_update"
+                        && (replay || self.goals.reports)
+                        && native.is_some()
+                    {
+                        self.goals.initial = native.cloned();
+                    }
+                    if replay || self.goals.reports && native.is_some() {
+                        log.append(&kind, update)?;
+                    }
                 }
             }
         }

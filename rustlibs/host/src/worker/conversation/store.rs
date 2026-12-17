@@ -136,6 +136,16 @@ impl<'a> Log<'a> {
         drop(tail);
         Ok(log)
     }
+    pub fn snapshot(&self) -> Result<Vec<Value>> {
+        self.feed
+            .tail
+            .lock()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|(_, line)| Ok(serde_json::from_str(line)?))
+            .collect()
+    }
     pub fn seen(&mut self, key: &str) -> Result<bool> {
         let mut seen = false;
         bound_rows(self.db,DB_PREPARE,b"SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND json_extract(body,'$.kind') IN ('queued_prompt','prompt','dequeued_prompt') LIMIT 1",&[&text_param(&self.id),&text_param(key)],1,|row|{seen=take_integer(row)?==1;Ok(())})?;
