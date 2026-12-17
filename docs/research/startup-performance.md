@@ -31,6 +31,15 @@ previously validated launch inputs before opening PM on a warm launch.
 | `BenchmarkCodexSetup/cold` | 5263825, 4864390, 4678037, 4706106, 4707105 | 4.707 | <20 |
 | `BenchmarkCodexSetup/warm` | 119471, 106704, 133573, 141819, 132471 | 0.132 | <1 |
 
+The named-mode follow-up at `8f123251` used the same Colima VM, tmpfs, and
+32 MiB fixture. All three medians remained within budget.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 965176, 215723, 205845, 151222, 114746 | 0.206 | <1 |
+| `BenchmarkCodexSetup/cold` | 6330520, 5417859, 5945382, 6159584, 5639068 | 5.945 | <20 |
+| `BenchmarkCodexSetup/warm` | 203990, 170932, 109416, 105052, 104342 | 0.109 | <1 |
+
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
 
