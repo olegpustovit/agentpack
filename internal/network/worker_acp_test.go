@@ -53,7 +53,13 @@ type authReplayAgent struct {
 	loadRequest       *sdkacp.LoadSessionRequest
 	loadResponse      sdkacp.LoadSessionResponse
 	newRequest        sdkacp.NewSessionRequest
+	promptRequest     sdkacp.PromptRequest
 	loadError         error
+}
+
+func (agent *authReplayAgent) Prompt(ctx context.Context, request sdkacp.PromptRequest) (sdkacp.PromptResponse, error) {
+	agent.promptRequest = request
+	return agent.ReplayAgent.Prompt(ctx, request)
 }
 
 func (agent *authReplayAgent) LoadSession(_ context.Context, request sdkacp.LoadSessionRequest) (sdkacp.LoadSessionResponse, error) {

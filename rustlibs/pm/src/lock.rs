@@ -1,11 +1,13 @@
 use crate::{sha256::Sha256, tree::PREFIX};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::borrow::Cow;
 
 // shortcut: read the lock writer's table/array-table form, use a full TOML parser if arbitrary TOML lock syntax is required.
 pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
     let mut section = "";
-    let mut fields = BTreeMap::new();
-    let mut single_tables = Vec::new();
+    // The largest accepted table, mcp_servers, has 16 distinct fields.
+    let mut fields = [const { ("", Cow::Borrowed("")) }; 16];
+    let mut count = 0;
+    let (mut meta, mut config) = (false, false);
     let mut has_mcp = false;
     for line in std::str::from_utf8(bytes).ok()?.lines() {
         let line = line.trim();
@@ -13,13 +15,12 @@ pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
             continue;
         }
         if line.starts_with('[') {
-            check_section(section, &fields)?;
-            fields.clear();
+            check_section(section, &fields[..count])?;
+            count = 0;
             section = bare(line);
             match section {
-                "[meta]" | "[config]" if !single_tables.contains(&section) => {
-                    single_tables.push(section)
-                }
+                "[meta]" if !meta => meta = true,
+                "[config]" if !config => config = true,
                 "[[packages]]" => {}
                 "[[mcp_servers]]" => has_mcp = true,
                 "[[mcp_servers.tree]]" if has_mcp => {}
@@ -36,7 +37,7 @@ pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
                 if !matches!(version, "2" | "3" | "4") {
                     return None;
                 }
-                version.to_owned()
+                Cow::Borrowed(version)
             }
             ("[meta]", "name" | "version")
             | (
@@ -55,7 +56,7 @@ pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
                 if !bare(rest).is_empty() {
                     return None;
                 }
-                value.into_owned()
+                value
             }
             ("[[packages]]", "direct")
             | ("[[mcp_servers]]", "allow_unpinned")
@@ -63,26 +64,36 @@ pub(crate) fn check_lock(bytes: &[u8]) -> Option<()> {
                 if !matches!(bare(value), "true" | "false") {
                     return None;
                 }
-                String::new()
+                Cow::Borrowed("")
             }
             ("[config]", "disabled_plugins") | ("[[mcp_servers.tree]]", "os" | "cpu") => {
                 string_array(value)?;
-                String::new()
+                Cow::Borrowed("")
             }
             _ => return None,
         };
-        if fields.insert(key, parsed).is_some() {
+        if get_field(&fields[..count], key).is_some() {
             return None;
         }
+        *fields.get_mut(count)? = (key, parsed);
+        count += 1;
     }
-    check_section(section, &fields)
+    check_section(section, &fields[..count])
 }
 
-fn check_section(section: &str, fields: &BTreeMap<&str, String>) -> Option<()> {
+type Fields<'a> = [(&'a str, Cow<'a, str>)];
+
+fn get_field<'a>(fields: &'a Fields<'_>, key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find_map(|(name, value)| (*name == key).then_some(value.as_ref()))
+}
+
+fn check_section(section: &str, fields: &Fields<'_>) -> Option<()> {
     match section {
         "" => match (
-            fields.get("lockfile_version"),
-            fields.get("lockfile-version"),
+            get_field(fields, "lockfile_version"),
+            get_field(fields, "lockfile-version"),
         ) {
             (None, None) => None,
             (Some(a), Some(b)) if a != b => None,
@@ -114,16 +125,29 @@ pub(crate) fn toml_control(byte: u8) -> bool {
     (byte < b' ' && byte != b'\t') || byte == 0x7f
 }
 
-pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
+fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
+    let mut scratch = String::new();
+    let (plain, rest) = quoted_into(value, &mut scratch)?;
+    Some((
+        plain.map_or_else(|| Cow::Owned(scratch), Cow::Borrowed),
+        rest,
+    ))
+}
+
+// A plain string borrows the input. Escaped text is appended to the caller's scratch.
+pub(crate) fn quoted_into<'a>(
+    value: &'a str,
+    scratch: &mut String,
+) -> Option<(Option<&'a str>, &'a str)> {
     if let Some(literal) = value.strip_prefix('\'') {
         let (contents, rest) = literal.split_once('\'')?;
         if contents.bytes().any(toml_control) {
             return None;
         }
-        return Some((Cow::Borrowed(contents), rest));
+        return Some((Some(contents), rest));
     }
     let mut rest = value.strip_prefix('"')?;
-    let mut escaped = None::<String>;
+    let mut escaped = false;
     loop {
         let end = rest.find(['"', '\\'])?;
         let plain = &rest[..end];
@@ -133,21 +157,20 @@ pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
         let (mark, tail) = rest.split_at(end + 1);
         if mark.ends_with('"') {
             return Some((
-                match escaped {
-                    Some(mut out) => {
-                        out.push_str(plain);
-                        Cow::Owned(out)
-                    }
-                    None => Cow::Borrowed(plain),
+                if escaped {
+                    scratch.push_str(plain);
+                    None
+                } else {
+                    Some(plain)
                 },
                 tail,
             ));
         }
-        let out = escaped.get_or_insert_with(String::new);
-        out.push_str(plain);
+        escaped = true;
+        scratch.push_str(plain);
         let (escape, tail) = tail.split_at_checked(1)?;
         rest = tail;
-        out.push(match escape {
+        scratch.push(match escape {
             "\"" => '"',
             "\\" => '\\',
             "t" => '\t',
@@ -168,8 +191,8 @@ pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
     }
 }
 
-fn check_package(fields: &BTreeMap<&str, String>) -> Option<()> {
-    let get = |key| fields.get(key).map_or(&b""[..], |v| v.as_bytes());
+fn check_package(fields: &Fields<'_>) -> Option<()> {
+    let get = |key| get_field(fields, key).map_or(&b""[..], str::as_bytes);
     let pin = LockPin {
         module: get("module"),
         kind: get("kind"),
@@ -179,7 +202,7 @@ fn check_package(fields: &BTreeMap<&str, String>) -> Option<()> {
         path: get("path"),
         commit: get("commit"),
         cache_key: get("cache_key"),
-        content_hash: fields.get("content_hash").map(|v| v.as_bytes()),
+        content_hash: get_field(fields, "content_hash").map(str::as_bytes),
     };
     if !supported_kind(pin.kind) || matches!(project_hash(pin.content_hash), ProjectHash::Malformed)
     {
@@ -291,19 +314,30 @@ fn check_pin(pin: LockPin<'_>, legacy_toml: bool) -> Result<(), LockPinError> {
     {
         return Ok(());
     }
-    hash.update(b"github:");
-    update_coordinate(&mut hash, pin.owner, false, legacy_toml)?;
-    hash.update(b"/");
-    update_coordinate(&mut hash, pin.repo, false, legacy_toml)?;
-    hash.update(b"\0");
-    hash.update(pin.path);
-    hash.update(b"\0");
-    update_coordinate(&mut hash, pin.commit, true, legacy_toml)?;
-    let expected = hash.hex();
+    let expected = github_cache_key(pin.owner, pin.repo, pin.path, pin.commit, legacy_toml)?;
     if pin.cache_key != expected {
         return Err(LockPinError::Inconsistent(expected));
     }
     Ok(())
+}
+
+pub(crate) fn github_cache_key(
+    owner: &[u8],
+    repo: &[u8],
+    path: &[u8],
+    commit: &[u8],
+    legacy_toml: bool,
+) -> Result<[u8; 64], LockPinError> {
+    let mut hash = Sha256::new();
+    hash.update(b"github:");
+    update_coordinate(&mut hash, owner, false, legacy_toml)?;
+    hash.update(b"/");
+    update_coordinate(&mut hash, repo, false, legacy_toml)?;
+    hash.update(b"\0");
+    hash.update(path);
+    hash.update(b"\0");
+    update_coordinate(&mut hash, commit, true, legacy_toml)?;
+    Ok(hash.hex())
 }
 
 fn update_coordinate(
@@ -395,7 +429,8 @@ pub(crate) fn pins_wire(wire: &[u8]) -> Result<Option<Vec<u8>>, ()> {
 }
 
 fn pin_result(tag: u8, value: u64) -> Vec<u8> {
-    let mut result = Vec::with_capacity(if tag == 2 { 73 } else { 9 });
+    let mut result = crate::output::VARIABLE.with(ap_abi::output::Output::take);
+    result.reserve(if tag == 2 { 73 } else { 9 });
     result.push(tag);
     result.extend_from_slice(&value.to_le_bytes());
     result

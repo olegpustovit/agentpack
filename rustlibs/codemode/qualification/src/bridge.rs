@@ -195,5 +195,5 @@ pub(super) fn run(candidate: &Candidate) -> wasmtime::Result<()> {
 #[cfg(test)]
 #[test]
 fn synthetic_prelude_and_out_of_order_replies() -> wasmtime::Result<()> {
-    run(&Candidate::load()?)
+    run(super::candidate().expect("Code Mode engine"))
 }

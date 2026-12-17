@@ -28,7 +28,7 @@ const libraryReleases = "https://github.com/olegpustovit/agentpack/releases/down
 func UpgradeLibrary(ctx context.Context, name, version string) error {
 	component := name
 	switch {
-	case name == "pm", name == "db", name == "secrets":
+	case name == "pm", name == "db", name == "secrets", name == "codemode":
 	default:
 		agent, ok := strings.CutPrefix(name, "harness_")
 		if !ok || agent == "" || strings.Trim(agent, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
@@ -129,6 +129,13 @@ func fetchLibraryAsset(ctx context.Context, client *http.Client, url string, lim
 }
 
 func probeLibrary(path, name string) error {
+	if name == "codemode" {
+		_, unload, err := loadCodeMode(path)
+		if err == nil {
+			unload()
+		}
+		return err
+	}
 	if name == "pm" {
 		pm, err := loadPM(path)
 		if err == nil {

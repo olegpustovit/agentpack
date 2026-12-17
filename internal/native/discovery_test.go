@@ -37,13 +37,14 @@ func TestDiscoverMacAppLibrary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !findInstalledLibrary(exe, "pm", 1, func(path string) bool { return path == library }) {
+	if !findInstalledLibrary(exe, "pm", 1, func(path string) bool { return path == library }, func(err error) { t.Fatal(err) }) {
 		t.Fatal("bundled library was not found")
 	}
 	if err := os.WriteFile(library, []byte("tampered"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if findInstalledLibrary(exe, "pm", 1, func(string) bool { t.Fatal("opened tampered library"); return true }) {
+	var reported error
+	if findInstalledLibrary(exe, "pm", 1, func(string) bool { t.Fatal("opened tampered library"); return true }, func(err error) { reported = err }) || reported == nil {
 		t.Fatal("accepted tampered library")
 	}
 }
@@ -95,7 +96,7 @@ func TestDiscoverInstalledLibraries(t *testing.T) {
 				found := findInstalledLibrary(exe, name, 1, func(path string) bool {
 					visited = append(visited, path)
 					return path != reject
-				})
+				}, func(error) {})
 				if !found || !slices.Equal(visited, want) {
 					t.Fatalf("discovery = %t, candidates %q; want %q", found, visited, want)
 				}

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 const NoAttributionBody = `# Attribution policy
@@ -24,6 +26,9 @@ Write commit messages and PR descriptions as if a human author wrote them.
 `
 
 func CopySelectedEntries(sourceRoot, destinationRoot string, entries []string) error {
+	if handled, err := native.CopyStageSeed(sourceRoot, destinationRoot, entries); err != nil || handled {
+		return err
+	}
 	for _, entry := range entries {
 		source := filepath.Join(sourceRoot, entry)
 		if _, err := os.Lstat(source); os.IsNotExist(err) {

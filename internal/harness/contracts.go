@@ -273,6 +273,9 @@ type Harness struct {
 	ACPAdapter        string
 	ACPStageAtSession bool
 	LaunchACP         func(LaunchContext) (ACPLaunch, error)
+	// CrewDeliveryEcho allows the worker to require prompt-bound MCP calls when
+	// the running agent advertises space.agentpack/crew-delivery in agentCapabilities._meta.
+	CrewDeliveryEcho bool
 	// CodeMode is set when LaunchACP hides the agent's own shell and file tools for
 	// LaunchContext.CodeMode; only such harnesses get code mode.
 	CodeMode bool

@@ -1,8 +1,8 @@
 # Code Mode runtime dependency admission
 
 Evidence for the Windows qualification candidate at
-`b4ede5277a8821123c4eeff1cc9b14a5e68119c1`. This is a policy proposal. The
-shipping manifest, dependency gate, and wazero default retain their current settings.
+`b4ede5277a8821123c4eeff1cc9b14a5e68119c1`. This historical proposal preceded the
+[approved, measured runtime exception](../README.md).
 
 ## Proposed scope
 

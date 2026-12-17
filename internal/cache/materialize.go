@@ -26,6 +26,13 @@ func BlobParentPrefixes(blobPath string) []string {
 	return append(prefixes, "")
 }
 
+func githubCacheKey(source githubsource.Source, commit string) string {
+	if key, ok := native.GitHubPackageCacheKey(source.Owner, source.Repo, source.Path, commit); ok {
+		return key
+	}
+	return ComputeKey(githubsource.NormalizedIdentity(source, commit))
+}
+
 func MaterializeGitHubTree(ctx context.Context, client *http.Client, source githubsource.Source, displayURL string, forceRefresh bool) (lockfile.Package, error) {
 	if _, err := paths.EnsureUserAgentpackLayout(); err != nil {
 		return lockfile.Package{}, err
@@ -41,7 +48,7 @@ func MaterializeGitHubTree(ctx context.Context, client *http.Client, source gith
 		for _, prefix := range BlobParentPrefixes(source.Path) {
 			candidate := source
 			candidate.Path = prefix
-			key := ComputeKey(githubsource.NormalizedIdentity(candidate, commit))
+			key := githubCacheKey(candidate, commit)
 			out, entryErr := EntryDir(key)
 			if entryErr == nil && IsPackageRoot(out) {
 				effective.Path = prefix
@@ -62,7 +69,7 @@ func MaterializeGitHubTree(ctx context.Context, client *http.Client, source gith
 	} else {
 		effective.Path = strings.Trim(source.Path, "/")
 	}
-	cacheKey := ComputeKey(githubsource.NormalizedIdentity(effective, commit))
+	cacheKey := githubCacheKey(effective, commit)
 	out, err := EntryDir(cacheKey)
 	if err != nil {
 		return lockfile.Package{}, err

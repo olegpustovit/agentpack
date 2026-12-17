@@ -205,16 +205,22 @@ the same hardened runtime, Team ID checks, notarization and Sparkle policy.
 ## Optional native library upgrades
 
 Use `ap lib upgrade LIBRARY VERSION` when that version has an independent
-release. Library names are `pm`, `db`, `secrets`, and `harness_<agent>`, such as
+release. Library names are `pm`, `db`, `secrets`, `codemode`, and `harness_<agent>`, such as
 `harness_codex`. Supply the version without the leading `v`. The command
 checks the library's SHA-256 and ABI before pinning it in
 `$AGENTPACK_HOME/libs.lock`. New processes use the pin. Upgrade each library
 with the current host binary to preserve all pins in that file.
 
+After `ap lib upgrade codemode VERSION`, restart the gateway to use the verified
+native QuickJS-NG guest. Set `AGENTPACK_CODEMODE=off` before starting the gateway
+to force wazero. An absent pin selects wazero automatically. Verification,
+loading and guest initialization failures also select wazero and emit a
+`gateway.code_cell` diagnostic for `load_native`.
+
 ## Independent native library releases
 
 For the first independent release, use `lib/pm/v0.1.0`, `lib/db/v0.1.0`,
-`lib/secrets/v0.1.0`, and `lib/harness/<agent>/v0.1.0` for each of `agy`,
+`lib/secrets/v0.1.0`, `lib/codemode/v0.1.0`, and `lib/harness/<agent>/v0.1.0` for each of `agy`,
 `claude`, `codex`, `cursor`, `grok`, `omp`, and `opencode`. Each tag runs the
 selected crate's tests on the five targets and its scoped Go qualification on
 Linux. The Darwin jobs sign and verify each library before CI records its hash.
@@ -228,7 +234,7 @@ For hosted qualification before tagging, dispatch Release with
 `lib/db/v0.1.1` or `lib/harness/opencode/v0.1.0`. The workflow builds the
 selected library and requires Rust tests and ABI smoke on all five targets.
 Linux amd64 and Intel macOS compare native and Go behavior using each job's
-built library. PM also runs parity on Apple Silicon and linked marketplace
+built library. Code Mode runs the broker fixtures on every target. PM also runs parity on Apple Silicon and linked marketplace
 parity on Windows. Each target uploads its evidence independently. Download the unsigned
 libraries from `native-*` and the Go reports from `qualification-evidence-*`.
 The dispatch uses read-only repository access. Signing and release publication

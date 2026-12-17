@@ -77,8 +77,11 @@ func TestChatToolsRelayKeepsALoopbackHostHeader(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "network", "node.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tools := NewChatTools(home, "session-x", nil)
+	tools := workerChatTools(home, WorkerRecord{ID: "session-x"}, nil)
 	defer tools.Close()
+	if tools.crewCapability != nil || tools.originGate != nil {
+		t.Fatal("ordinary chat received Crew credentials")
+	}
 	response, err := http.Get(tools.URL)
 	if err != nil {
 		t.Fatal(err)

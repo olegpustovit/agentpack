@@ -1,5 +1,7 @@
 use std::ffi::c_void;
 
+use ap_abi::output::{publish, reclaim, Output};
+
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 #[global_allocator]
@@ -18,6 +20,10 @@ const CAP_LOGIN: u64 = 1 << 2;
 
 const ADD_DIR: &[u8] = b"--add-dir";
 const SKIP_PERMISSIONS: &[u8] = b"--dangerously-skip-permissions";
+thread_local! {
+    static PLAN: Output = const { Output::new() };
+}
+
 const PLAN_TAG: &[u8] = b"plan\0";
 const PLAN_LIMIT: usize = 1 << 20;
 
@@ -77,7 +83,7 @@ fn launch_flags<'a>(yolo: bool, argv: impl Iterator<Item = &'a [u8]>) -> (bool, 
     (add_dir, skip_permissions)
 }
 
-fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
+fn launch_plan(input: &[ApBuf]) -> Option<ApBuf> {
     let [kind, mode, workspace, argv @ ..] = input else {
         return None;
     };
@@ -112,13 +118,14 @@ fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
     if len > PLAN_LIMIT {
         return None;
     }
-    let mut plan = Vec::with_capacity(len);
+    let mut plan = PLAN.with(Output::take);
+    plan.reserve(len + size_of::<usize>());
     plan.extend_from_slice(header);
     for arg in args().chain(acp) {
         plan.push(0);
         plan.extend_from_slice(arg);
     }
-    Some(plan.into_boxed_slice())
+    Some(publish(plan))
 }
 
 /// Returns read-only, NUL-separated harness plans and decisions.
@@ -143,15 +150,10 @@ pub unsafe extern "C" fn libap_harness_agy_call(
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
     if op == OP_LAUNCH {
-        let Some(mut plan) = launch_plan(input) else {
+        let Some(plan) = launch_plan(input) else {
             return ERR_UNSUPPORTED;
         };
-        let buf = ApBuf {
-            ptr: plan.as_mut_ptr(),
-            len: plan.len(),
-        };
-        let _ = Box::into_raw(plan);
-        unsafe { out.write(buf) };
+        unsafe { out.write(plan) };
         return ERR_OK;
     }
     let args: &[u8] = match op {
@@ -235,11 +237,8 @@ pub unsafe extern "C" fn libap_harness_agy_free(buf: ApBuf) {
         && !buf.ptr.is_null()
         && unsafe { input_bytes(&buf) }.starts_with(PLAN_TAG)
     {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
+        let plan = unsafe { reclaim(buf) };
+        let _ = PLAN.try_with(|slot| slot.recycle(plan));
     }
 }
 
@@ -257,7 +256,10 @@ mod tests {
     use std::{hint::black_box, ptr, slice};
 
     #[test]
-    fn repeated_calls_return_the_same_bytes_without_allocating() {
+    fn warm_calls_do_not_allocate() {
+        let mut abi = ap_abi::info();
+        assert_eq!(unsafe { libap_harness_agy_abi(&mut abi) }, ERR_OK);
+        let mut covered = 0;
         let mut handle = ptr::null_mut();
         assert_eq!(unsafe { libap_harness_agy_open(&mut handle) }, ERR_OK);
         let mode = ApBuf {
@@ -309,60 +311,32 @@ mod tests {
                 &[input(b"Antigravity ACP Server"), input(b"false"), input(b"1"), input(b"5"), input(b"0"), input(b"false")],
                 b"1".as_slice(),
             ),
+            (OP_LAUNCH, &[input(b"code-acp"), input(b"yolo"), input(b"/w")], b"plan\0true\x002s\0--dangerously-skip-permissions\0--add-dir\0/w\0acp\0--agent\0agentpack-code-mode".as_slice()),
             (OP_LOGIN, &[], b"agentpack-agy-login-\0Select login method\0\r\0url\x0012s\0-p\0/usage\0--output-format\0json".as_slice()),
         ] {
-            let mut out = ApBuf {
-                ptr: ptr::null_mut(),
-                len: 0,
-            };
-            let mut call = || unsafe {
-                libap_harness_agy_call(
+            let call = || unsafe {
+                let mut out = ApBuf { ptr: ptr::null_mut(), len: 0 };
+                let status = libap_harness_agy_call(
                     handle,
                     black_box(op),
                     input.as_ptr(),
                     input.len(),
                     &mut out,
                     1,
-                )
+                );
+                assert_eq!(status, ERR_OK, "op {op}");
+                assert_eq!(slice::from_raw_parts(out.ptr, out.len), expected);
+                libap_harness_agy_free(out);
             };
-            assert_eq!(call(), ERR_OK);
-            let before = ap_mem::alloc_bytes();
-            let status = call();
-            let bytes = ap_mem::alloc_bytes() - before;
-            assert_eq!(status, ERR_OK);
-            assert_eq!(bytes, 0);
-            assert_eq!(unsafe { slice::from_raw_parts(out.ptr, out.len) }, expected);
-            unsafe { libap_harness_agy_free(out) };
+            call();
+            let before = (libap_harness_agy_alloc_count(), ap_mem::alloc_bytes());
+            call();
+            assert_eq!((libap_harness_agy_alloc_count(), ap_mem::alloc_bytes()), before, "op {op} allocated");
+            if op >= OP_LAUNCH {
+                covered |= 1 << (op - OP_LAUNCH);
+            }
         }
+        assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
         libap_harness_agy_close(handle);
-        assert_launch_uses_only_the_exact_output_allocation();
-    }
-
-    fn assert_launch_uses_only_the_exact_output_allocation() {
-        let expected = b"plan\0true\x002s\0--dangerously-skip-permissions\0--add-dir\0/w\0acp\0--agent\0agentpack-code-mode";
-        let args = [b"code-acp".as_slice(), b"yolo", b"/w"].map(|arg| ApBuf {
-            ptr: arg.as_ptr().cast_mut(),
-            len: arg.len(),
-        });
-        let mut out = ApBuf {
-            ptr: ptr::null_mut(),
-            len: 0,
-        };
-        let before = ap_mem::alloc_bytes();
-        let status = unsafe {
-            libap_harness_agy_call(
-                std::ptr::dangling_mut(),
-                OP_LAUNCH,
-                args.as_ptr(),
-                args.len(),
-                &mut out,
-                1,
-            )
-        };
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(unsafe { input_bytes(&out) }, expected);
-        assert_eq!(allocated, expected.len() as u64);
-        unsafe { libap_harness_agy_free(out) };
     }
 }

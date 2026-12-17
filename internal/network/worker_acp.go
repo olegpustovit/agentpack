@@ -99,6 +99,7 @@ func startACPConversation(ctx context.Context, launch WorkerLaunch, sessionDir s
 	if err != nil {
 		return nil, nil, err
 	}
+	launch.tools.crewDeliveryEcho = harness.CrewDeliveryEcho
 	launchCtx.AgentpackTools = launch.Session.Tools && launch.tools.token != ""
 	launchCtx.ReplaceSubagents = launchCtx.AgentpackTools && !launch.Session.KeepNativeSubagents
 	// Without agentpack tools there is no code mode, so the agent keeps its own tools.
@@ -140,7 +141,7 @@ func startACPReplayAgent(ctx context.Context, launch WorkerLaunch, sessionDir st
 		workspace = launch.Directory
 	}
 
-	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness}
+	prompter := &acpPrompter{log: log, sessionDir: sessionDir, crewCapability: launch.tools.crewCapability, harness: launch.Session.Harness}
 	broker := prompter.broker()
 	conv.mu.Lock()
 	conv.broker = broker
@@ -207,7 +208,7 @@ func startACPAgentProcess(ctx context.Context, launch WorkerLaunch, launchCtx ba
 			event.Set("stderr", stderr.Redacted())
 		}
 	}()
-	prompter := &acpPrompter{log: log, sessionDir: sessionDir, harness: launch.Session.Harness, historyFailure: acpLaunch.HistoryFailure}
+	prompter := &acpPrompter{log: log, sessionDir: sessionDir, crewCapability: launch.tools.crewCapability, harness: launch.Session.Harness, historyFailure: acpLaunch.HistoryFailure}
 	// A fresh agent on a chat with history took it over from another agent: it gets that history once.
 	reader := ""
 	if launch.Session.Tools && launch.tools.token != "" {
@@ -577,6 +578,10 @@ func initializeACPSession(ctx context.Context, conn *sdkacp.ClientSideConnection
 	if initialize.AgentInfo != nil {
 		setup.InitInfo.AgentName = initialize.AgentInfo.Name
 		setup.InitInfo.AgentVersion = initialize.AgentInfo.Version
+	}
+	// Session setup can connect to MCP immediately. Negotiate again on every agent restart.
+	if tools.originGate != nil {
+		tools.originGate.Store(tools.crewDeliveryEcho && setup.InitInfo.CapabilitiesMeta[crewOriginKey] == true)
 	}
 	servers := tools.servers(initialize.AgentCapabilities.McpCapabilities)
 	if forkSessionID != "" {
@@ -1122,6 +1127,7 @@ func listACPAgentSessions(ctx context.Context, launch WorkerLaunch, launchCtx ba
 // acpPrompter sends prompts over one ACP connection. An agent with QueuesPrompts answers each
 // prompt sent during another's turn separately, so the chat's turn ends with the last answer.
 type acpPrompter struct {
+	crewCapability func(attempt string) string
 	historyFailure func(string) bool
 	log            *acp.EventLog
 	sessionDir     string
@@ -1239,7 +1245,11 @@ func (p *acpPrompter) prompt(ctx context.Context, input acp.PromptInput) (result
 	p.mu.Unlock()
 	_ = log.Flush()
 	acp.Accepted(ctx)
-	response, err := c.Prompt(ctx, sdkacp.PromptRequest{SessionId: sid, Prompt: blocks})
+	request := sdkacp.PromptRequest{SessionId: sid, Prompt: blocks}
+	if p.crewCapability != nil && isCrewAttemptID(input.QueueID) {
+		request.Meta = map[string]any{crewOriginKey: p.crewCapability(input.QueueID)}
+	}
+	response, err := c.Prompt(ctx, request)
 	if p.historyFailure != nil && err == nil {
 		jetbrains, _ := response.Meta["jetbrains"].(map[string]any)
 		air, _ := jetbrains["air"].(map[string]any)
