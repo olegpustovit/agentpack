@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -529,30 +530,26 @@ func TestVaultAuthorityProvisionAndReattach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
 	pin := sha256.Sum256(serverKey.Leaf.RawSubjectPublicKeyInfo)
 	p["pin"] = hex.EncodeToString(pin[:])
-	p["endpoint"] = "https://" + address
-	p["server"] = map[string]any{
-		"stateHome": filepath.Join(home, "new-authority"), "listen": address,
+	server := map[string]any{
+		"stateHome": filepath.Join(home, "new-authority"), "listen": "127.0.0.1:0",
 		"tls": map[string]string{
 			"certificate": write("server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverKey.Certificate[0]})),
 			"key":         write("server-key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})),
 			"ca":          filepath.Join(home, "ca.pem"),
 		},
 	}
-	data, err = json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
+	p["server"] = server
+	writeAuthority := func() string {
+		t.Helper()
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write("authority.json", data)
 	}
-	file = write("authority.json", data)
+	file = writeAuthority()
 	if err := mesh.InitializeVaultProvision(ctx, home, file, []string{"a", "b"}); err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +565,24 @@ func TestVaultAuthorityProvisionAndReattach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeServer, err := mesh.StartVaultProvision(ctx, home2, file, "a", library2)
+	var closeServer func() error
+	for range 3 {
+		listener, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		if listenErr != nil {
+			t.Fatal(listenErr)
+		}
+		address := listener.Addr().String()
+		p["endpoint"], server["listen"] = "https://"+address, address
+		file = writeAuthority()
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Another listener can claim the ephemeral port before production binds it.
+		closeServer, err = mesh.StartVaultProvision(ctx, home2, file, "a", library2)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			break
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

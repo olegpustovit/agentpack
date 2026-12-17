@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 )
@@ -14,10 +13,8 @@ import (
 // opened on the first write of a transaction, and subsequent rows reuse it.
 func installCapture(ctx context.Context, conn *sql.Conn, fields map[string]tableFields) error {
 	scripts := captureScripts(fields)
-	if os.Getenv("AGENTPACK_IMPL_DB_CAPTURE") == "rust" {
-		if native, err := runNativeSchemaScripts(ctx, conn, dbInstallCapture, nil, scripts); err != nil || native {
-			return err
-		}
+	if native, err := runNativeSchemaScripts(ctx, conn, dbInstallCapture, nil, scripts); err != nil || native {
+		return err
 	}
 	for _, script := range scripts {
 		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {

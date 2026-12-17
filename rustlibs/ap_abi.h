@@ -276,6 +276,10 @@ typedef struct {
    one boolean that is true if the origin is behind or any deferred work
    exists. The probe is read-only and can run before a writer transaction.
    Finalize the prepared statement as usual.
+   DB ABI 1.19 capability bit 29 exports ap_db_call_borrowed with the same
+   arguments and wire as ap_db_call. The handle owns its outputs until the
+   next call or close on that handle. Copy outputs before reusing the handle
+   and never pass a borrowed buffer to ap_db_free.
    secrets ops (libap_secrets_ prefix):
            1 seal (plaintext, key, nonce), 2 open (sealed, key),
            3 record put (plaintext, key, nonce, aad),

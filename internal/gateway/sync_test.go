@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -283,6 +285,74 @@ func TestStatePullConvergesThroughPeerAndHealsPartition(t *testing.T) {
 	partition.Store(0)
 	if err := pull(c, bs); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDefaultNativeAndGoMeshRollbackParity(t *testing.T) {
+	if os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_APPLY_PATH") != "1" || os.Getenv("AGENTPACK_IMPL_DB") == "go" {
+		t.Skip("requires the native default-admission qualification lane")
+	}
+	native, nativeServer, _ := syncGateway(t, "native")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	fallback, fallbackServer, _ := syncGateway(t, "go")
+	t.Setenv("AGENTPACK_IMPL_DB", "")
+	for _, lane := range []struct {
+		name     string
+		from, to *state.Store
+		server   *httptest.Server
+	}{
+		{"native-to-go", native.store, fallback.store, nativeServer},
+		{"go-to-native", fallback.store, native.store, fallbackServer},
+	} {
+		t.Run(lane.name, func(t *testing.T) {
+			ctx := t.Context()
+			site, err := lane.from.SiteID(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lane.from.DB.Exec("INSERT INTO mesh_settings VALUES (?, 'remote')", lane.name); err != nil {
+				t.Fatal(err)
+			}
+			want, next, err := lane.from.Replicator().LogPage(ctx, site, 0, 1<<20)
+			if err != nil || len(want) == 0 || next < 1 {
+				t.Fatalf("source log at %d: %s %v", next, want, err)
+			}
+			exec := func(statement string) {
+				t.Helper()
+				if _, err := lane.to.DB.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(fmt.Sprintf(`CREATE TRIGGER reject_mesh_position BEFORE INSERT ON peer_positions
+				WHEN EXISTS(SELECT 1 FROM mesh_settings WHERE key='%s')
+				BEGIN SELECT RAISE(ABORT,'mesh position fault'); END`, lane.name))
+			endpoint, err := url.Parse(lane.server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pull := func() error {
+				_, _, err := pullState(ctx, lane.to, lane.server.Client(), endpoint, nil)
+				return err
+			}
+			if err := pull(); err == nil || !strings.Contains(err.Error(), "mesh position fault") {
+				t.Fatalf("expected injected position fault: %v", err)
+			}
+			var rows, applying int
+			if err := lane.to.Reader.QueryRow(`SELECT (SELECT count(*) FROM mesh_settings WHERE key=?), applying FROM sync_meta`, lane.name).Scan(&rows, &applying); err != nil || rows != 0 || applying != 0 {
+				t.Fatalf("rollback left row=%d applying=%d: %v", rows, applying, err)
+			}
+			if _, cursor, err := lane.to.Replicator().LogPage(ctx, site, 0, 1<<20); err != nil || cursor != 0 {
+				t.Fatalf("rollback left origin log at %d: %v", cursor, err)
+			}
+			exec("DROP TRIGGER reject_mesh_position")
+			if err := pull(); err != nil {
+				t.Fatal(err)
+			}
+			got, cursor, err := lane.to.Replicator().LogPage(ctx, site, 0, 1<<20)
+			if err != nil || cursor != next || !bytes.Equal(got, want) {
+				t.Fatalf("retry relay at %d: got %s want %s: %v", cursor, got, want, err)
+			}
+		})
 	}
 }
 

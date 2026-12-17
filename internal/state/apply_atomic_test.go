@@ -221,13 +221,15 @@ func TestNativeApplyBatchTransaction(t *testing.T) {
 
 func TestNativeApplyPathUsesTypedDatabaseOperations(t *testing.T) {
 	lib := stateDBLibrary()
-	if lib == nil || !lib.emptyOriginPage {
+	if lib == nil || !lib.nativeReplication("") {
 		if os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_APPLY_PATH") == "1" && os.Getenv("AGENTPACK_IMPL_DB") != "go" {
-			t.Fatal("qualification library lacks native empty origin page probe")
+			t.Fatal("qualification library lacks the full native replication capability set")
 		}
-		t.Skip("native empty origin page probe unavailable")
+		t.Skip("full native replication capabilities unavailable")
 	}
-	t.Setenv("AGENTPACK_IMPL_DB_APPLY", "rust")
+	if os.Getenv("AGENTPACK_IMPL_DB_APPLY") != "" || os.Getenv("AGENTPACK_IMPL_DB_CAPTURE") != "" {
+		t.Skip("default admission requires no apply or capture override")
+	}
 	ctx := t.Context()
 	source, receiver := originStore(t, "source"), originStore(t, "receiver")
 	executeSQL(t, source, "INSERT INTO mesh_settings VALUES ('typed-apply','remote')")
@@ -261,6 +263,24 @@ func TestNativeApplyPathUsesTypedDatabaseOperations(t *testing.T) {
 		crewOK(t, (*pool).PingContext(ctx))
 		crewOK(t, original.Close())
 	}
+	conn, err := receiver.DB.Conn(ctx)
+	crewOK(t, err)
+	crewOK(t, func() error {
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			return err
+		}
+		defer conn.ExecContext(ctx, "ROLLBACK")
+		operations = make(map[uint32]int)
+		defer func() { operations = nil }()
+		if err := installCapture(ctx, conn, receiver.fields); err != nil {
+			return err
+		}
+		if operations[dbInstallCapture] != 1 || operations[dbExec]+operations[dbPrepare] != 0 {
+			t.Fatalf("default capture installation ABI op counts: %v", operations)
+		}
+		return nil
+	}())
 	apply := func(probes, pageActions int, run func() error) error {
 		t.Helper()
 		operations = make(map[uint32]int)

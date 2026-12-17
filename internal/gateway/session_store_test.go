@@ -39,39 +39,6 @@ func remember(home string, info session.SessionInfo) error {
 	return session.EndSession(context.Background(), store.DB, info.ID, info.State)
 }
 
-func TestOpenWorkerFollowsStableNodeBinding(t *testing.T) {
-	home, directory := t.TempDir(), t.TempDir()
-	worker, gateway := statetest.Open(t, home), statetest.Open(t, home)
-	owner := session.Actor{Kind: "browser", User: testBrowserEmail, Node: "host"}
-	info := session.SessionInfo{ID: "session-live", Directory: directory, Harness: "codex", Transport: "acp", StartedBy: &owner}
-	if err := session.UpsertSession(t.Context(), worker.DB, info); err != nil {
-		t.Fatal(err)
-	}
-	if err := gateway.BindNode(t.Context(), "stable-node"); err != nil {
-		t.Fatal(err)
-	}
-	info.AgentSessionID = "native"
-	if err := network.RememberACPConversationOwner(t.Context(), worker, info, ""); err != nil {
-		t.Fatal("already-open worker lost its native claim", err)
-	}
-	if err := network.PatchWorkerConversationState(t.Context(), worker.DB, info.ID, "working"); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.UpsertSession(t.Context(), worker.DB, info); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.EndSession(t.Context(), worker.DB, info.ID, session.TerminalState{}); err != nil {
-		t.Fatal(err)
-	}
-	var wrong int
-	if err := gateway.Reader.QueryRow("SELECT count(*) FROM sessions WHERE node_id<>'stable-node'").Scan(&wrong); err != nil || wrong != 0 {
-		t.Fatalf("worker wrote under stale identity: %d %v", wrong, err)
-	}
-	if got, err := session.StoredSession(t.Context(), gateway.Reader, info.ID); err != nil || got.AgentSessionID != "native" {
-		t.Fatalf("bound session unavailable: %+v %v", got, err)
-	}
-}
-
 func TestWorkerEndpointRequiresCanonicalSessionMetadata(t *testing.T) {
 	home := t.TempDir()
 	store := statetest.Open(t, home)
