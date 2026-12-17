@@ -99,8 +99,7 @@ impl Request {
         self.raw.respond(self.trace.prepare(reply))
     }
 
-    pub(super) fn into_upgrade(mut self) -> (Trace, tiny_http::Request) {
-        self.trace.status = 101;
+    pub(super) fn into_upgrade(self) -> (Trace, tiny_http::Request) {
         (self.trace, self.raw)
     }
 

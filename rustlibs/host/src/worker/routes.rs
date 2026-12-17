@@ -178,7 +178,6 @@ pub(in crate::gateway) fn terminal_socket(g: &mut Gateway, request: Request, cal
         let Ok(connection) = socket::connect(&worker, since) else {
             return http::respond(request, error(502, "session unavailable"));
         };
-        let (_trace, raw) = request.into_upgrade();
-        let _ = socket::relay(raw, connection, hash);
+        let _ = socket::relay(request, connection, hash);
     });
 }

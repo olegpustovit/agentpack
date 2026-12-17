@@ -33,7 +33,7 @@ pub(super) struct Socket {
     writer: Writer,
     control: TcpStream,
 }
-fn upgrade(req: Request) -> Result<Socket> {
+fn upgrade(req: Request, trace: Option<&mut crate::gateway::http::Trace>) -> Result<Socket> {
     let key = header(&req, "Sec-WebSocket-Key");
     if !header(&req, "Upgrade").eq_ignore_ascii_case("websocket")
         || !header(&req, "Connection")
@@ -43,7 +43,13 @@ fn upgrade(req: Request) -> Result<Socket> {
         || key.len() != 24
         || !STANDARD.decode(key).is_ok_and(|bytes| bytes.len() == 16)
     {
-        fail(req, 400, "Bad Request");
+        if let Some(trace) = trace {
+            req.respond(
+                trace.prepare(Response::from_string("Bad Request\n").with_status_code(400)),
+            )?;
+        } else {
+            fail(req, 400, "Bad Request");
+        }
         return Err("invalid WebSocket request".into());
     }
     let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
@@ -53,7 +59,10 @@ fn upgrade(req: Request) -> Result<Socket> {
     control.set_nodelay(true)?;
     let response = Response::empty(101)
         .with_header(tiny_http::Header::from_bytes("Sec-WebSocket-Accept", accept).unwrap());
-    let (reader, writer) = req.upgrade_split("websocket", response)?;
+    let (reader, writer) = match trace {
+        Some(trace) => req.upgrade_split("websocket", trace.prepare(response))?,
+        None => req.upgrade_split("websocket", response)?,
+    };
     let writer = Arc::new(Mutex::new(writer));
     let config = WebSocketConfig::default()
         .max_message_size(Some(CHUNK))
@@ -94,7 +103,7 @@ pub(super) fn attach(req: Request, s: Arc<Session>) {
             reader,
             mut writer,
             control,
-        }) = upgrade(req)
+        }) = upgrade(req, None)
         {
             s.output.lock().unwrap().attached = true;
             let (send, recv) = std::sync::mpsc::sync_channel(8);
@@ -309,8 +318,13 @@ fn still_authorized(hash: &[u8; 33]) -> Result<bool> {
     )?;
     Ok(crate::gateway::browser_auth::authenticate(&mut db, hash, state::now_ms()?)?.is_some())
 }
-pub(super) fn relay(request: Request, worker: Socket, hash: Option<[u8; 33]>) -> Result<()> {
-    let browser = upgrade(request)?;
+pub(super) fn relay(
+    request: crate::gateway::Request,
+    worker: Socket,
+    hash: Option<[u8; 33]>,
+) -> Result<()> {
+    let (mut trace, raw) = request.into_upgrade();
+    let browser = upgrade(raw, Some(&mut trace))?;
     let (done, wait) = std::sync::mpsc::channel();
     thread::scope(|scope| {
         let closed = done.clone();

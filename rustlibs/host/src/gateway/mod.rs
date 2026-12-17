@@ -22,9 +22,9 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
-mod worker_conversation;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
+mod worker_conversation;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
