@@ -101,6 +101,18 @@ impl Chat<'_> {
             if !valid_config(&p) {
                 return fail(req, 400, "valid key and value are required");
             }
+            if self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.permission.local(field(&p, "key"), &p["value"]))
+            {
+                if self.save_config(&p).is_ok() {
+                    reply(req, json!({"accepted":true}));
+                } else {
+                    fail(req, 409, "could not set config");
+                }
+                return;
+            }
             if let Some(agent) = &mut self.agent {
                 let (method, params) = agent.config_call(field(&p, "key"), &p["value"]);
                 match agent.request(method, params) {
@@ -148,6 +160,15 @@ impl Chat<'_> {
     pub(super) fn save_config(&mut self, p: &Value) -> Result<()> {
         let patch = json!({(field(p,"key")):&p["value"]});
         execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0",&text_param(&patch.to_string()),&text_param(&self.log.id)])?;
+        if let Some(agent) = self.agent.as_mut() {
+            let key = field(p, "key");
+            if key == agent.permission.key {
+                agent.permission.select(key, &p["value"]);
+                let setting = format!("permission_mode.{}", field(&self.launch.session, "harness"));
+                if execute(self.log.db,DB_EXEC,&[b"INSERT INTO mesh_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",&text_param(&setting),&text_param(field(p,"value"))]).is_err(){failure("worker.remember_permissions",500,"")}
+            }
+            agent.snapshot(&mut self.log)?;
+        }
         Ok(())
     }
     fn action(&mut self, req: &Request, method: &str, path: &str, p: &Value) -> Api<Value> {

@@ -199,3 +199,188 @@ fn grok_signout_overrides_staged_login() -> Result<()> {
     assert!(!grok_login(home.path(), staged.path())?);
     Ok(())
 }
+
+#[derive(Default)]
+pub(super) struct Permissions {
+    pub key: String,
+    current: String,
+    native: bool,
+    client: bool,
+    bypass: bool,
+}
+impl Permissions {
+    pub fn from_config(config: &Value, client: bool) -> Self {
+        let option = config["configOptions"].as_array().and_then(|a| {
+            a.iter()
+                .find(|o| o["category"] == "mode" && o["currentValue"].is_string())
+        });
+        let (key, current) = if let Some(option) = option {
+            (field(option, "id"), field(option, "currentValue"))
+        } else {
+            ("mode", field(&config["modes"], "currentModeId"))
+        };
+        Self {
+            key: key.into(),
+            current: current.into(),
+            native: !current.is_empty(),
+            client,
+            bypass: false,
+        }
+    }
+    pub fn bypassing(&self) -> bool {
+        self.bypass
+            || matches!(
+                self.current.as_str(),
+                "agent-full-access" | "bypassPermissions"
+            )
+    }
+    pub fn local(&self, key: &str, v: &Value) -> bool {
+        key == self.key
+            && self.client
+            && (v == "bypassPermissions" || !self.native && v == "default")
+    }
+    pub fn select(&mut self, key: &str, v: &Value) {
+        if key == self.key {
+            self.bypass = self.local(key, v) && v == "bypassPermissions";
+            if !self.bypass {
+                self.current = v.as_str().unwrap_or_default().into();
+            }
+        }
+    }
+    pub fn display(&self, config: &Value) -> Value {
+        let mut result = config.clone();
+        if !self.client {
+            return result;
+        }
+        let mut options = config["configOptions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mode = options
+            .iter_mut()
+            .find(|option| option["category"] == "mode" && option["type"] == "select");
+        let bypass = json!({"value":"bypassPermissions","name":"Bypass Permissions"});
+        let current = if self.bypass {
+            "bypassPermissions"
+        } else if self.current.is_empty() {
+            "default"
+        } else {
+            &self.current
+        };
+        if let Some(option) = mode {
+            if let Some(choices) = option["options"].as_array_mut() {
+                choices.push(bypass)
+            }
+            option["currentValue"] = json!(current);
+        } else {
+            let mut choices = config["modes"]["availableModes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![json!({"name":"Ask","value":"default"})]);
+            choices.push(bypass);
+            options.push(json!({"id":"mode","name":"Permissions","category":"mode","type":"select","currentValue":current,"options":choices}));
+        }
+        result["configOptions"] = json!(options);
+        result
+    }
+    pub fn defaults(
+        &mut self,
+        db: &mut Handle,
+        info: &Value,
+        config: &Value,
+    ) -> Result<(String, bool)> {
+        let defaults: Value = serde_json::from_str(
+            &crate::gateway::defaults(db).map_err(|_| "invalid agent defaults")?,
+        )?;
+        let bypass = defaults["bypass_permissions"] == true
+            || defaults["auto_approve_helpers"] == true && !field(info, "parent_id").is_empty();
+        if bypass {
+            if self.bypassing() {
+                return Ok((self.current.clone(), true));
+            }
+            let choices = config["configOptions"]
+                .as_array()
+                .and_then(|a| a.iter().find(|o| o["id"] == self.key))
+                .map_or(&config["modes"]["availableModes"], |o| &o["options"]);
+            for choice in ["agent-full-access", "bypassPermissions"] {
+                if has_choice(choices, &json!(choice)) {
+                    return Ok((choice.into(), true));
+                }
+            }
+            self.client = true;
+            return Ok(("bypassPermissions".into(), true));
+        }
+        let mut remembered = String::new();
+        let key = format!("permission_mode.{}", field(info, "harness"));
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT value FROM mesh_settings WHERE key=?",
+            &[&text_param(&key)],
+            1,
+            |r| {
+                remembered = state::db_string(r)?;
+                Ok(())
+            },
+        )?;
+        Ok((remembered, false))
+    }
+}
+pub(super) fn has_choice(list: &Value, v: &Value) -> bool {
+    list.as_array().is_some_and(|options| {
+        options
+            .iter()
+            .any(|o| o["value"] == *v || o["id"] == *v || has_choice(&o["options"], v))
+    })
+}
+
+pub(super) fn restore_choices(
+    db: &mut Handle,
+    id: &str,
+    exclude: &str,
+) -> Result<BTreeMap<String, Value>> {
+    let mut wanted = BTreeMap::new();
+    let patch = if exclude.is_empty() {
+        json!({})
+    } else {
+        json!({(exclude):null})
+    };
+    bound_rows(db,DB_PREPARE,br#"UPDATE sessions AS s SET wanted_config=coalesce((
+        SELECT json_patch(json_patch(p.wanted_config,?1),s.wanted_config) FROM sessions AS p
+        WHERE p.id<>s.id AND p.harness=s.harness AND p.node_id=s.node_id AND p.owner_email=s.owner_email
+        AND coalesce(nullif(p.definition_root,''),p.directory)=coalesce(nullif(s.definition_root,''),s.directory)
+        AND p.wanted_config<>'{}' AND json_type(p.wanted_config,'$."$start"') IS NULL
+        ORDER BY p.last_used DESC LIMIT 1),'{}')
+        WHERE s.id=?2 AND s.node_id=(SELECT node_id FROM local_node WHERE id=1) AND s.archived_at=0 AND s.wanted_config='{}'
+        RETURNING wanted_config"#,&[&text_param(&patch.to_string()),&text_param(id)],1,|r|{wanted=serde_json::from_str(&state::db_string(r)?).map_err(|_|"invalid saved config")?;Ok(())})?;
+    if wanted.is_empty() {
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT wanted_config FROM sessions WHERE id=?",
+            &[&text_param(id)],
+            1,
+            |r| {
+                wanted = serde_json::from_str(&state::db_string(r)?)
+                    .map_err(|_| "invalid saved config")?;
+                Ok(())
+            },
+        )?;
+    }
+    Ok(wanted)
+}
+
+#[test]
+fn permission_picker_preserves_native_choice() {
+    let config = json!({"configOptions":[{"id":"permissions","category":"mode","type":"select","currentValue":"ask","options":[{"value":"ask"}]}]});
+    let mut p = Permissions::from_config(&config, true);
+    assert!(!p.bypassing());
+    p.select("permissions", &json!("bypassPermissions"));
+    assert!(p.bypassing());
+    assert_eq!(
+        p.display(&config)["configOptions"][0]["currentValue"],
+        "bypassPermissions"
+    );
+    p.select("permissions", &json!("ask"));
+    assert!(!p.bypassing());
+}

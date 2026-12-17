@@ -484,6 +484,9 @@ impl Chat<'_> {
                     self.log.append("prompt", item)?;
                 }
             } else if let Some((req, change, _)) = self.config.remove(&number) {
+                if let Some(options) = f["result"].get("configOptions") {
+                    self.agent.as_mut().unwrap().config["configOptions"] = options.clone();
+                }
                 if f["error"].is_null() && self.save_config(&change).is_ok() {
                     if !f["result"]["configOptions"].is_null() {
                         self.log
@@ -515,6 +518,8 @@ impl Chat<'_> {
                 match kind.as_str() {
                     "available_commands_update" => {
                         agent.goals.commands(&u);
+                        agent.commands = u["availableCommands"].clone();
+                        agent.snapshot(&mut self.log)?;
                         None
                     }
                     "session_info_update" => u["_meta"]["jetbrains"]["air"].get("goal").cloned(),
@@ -556,6 +561,17 @@ impl Chat<'_> {
                     None => json!({"outcome":"cancelled"}),
                 };
                 return agent.answer(id, json!({"outcome":answer}));
+            }
+            if agent.permission.bypassing() {
+                if let Some(selected) = ["allow_once", "allow_always"]
+                    .into_iter()
+                    .find_map(|k| choices.iter().find(|v| v["kind"] == k))
+                {
+                    return agent.answer(
+                        id,
+                        json!({"outcome":{"outcome":"selected","optionId":selected["optionId"]}}),
+                    );
+                }
             }
             let options: Vec<_> = choices
                 .iter()

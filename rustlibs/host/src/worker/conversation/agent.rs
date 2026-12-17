@@ -70,6 +70,10 @@ pub(super) struct Agent {
     retry: Option<history::Retry>,
     pub children: BTreeMap<String, bool>,
     pub goals: goal::Support,
+    pub permission: options::Permissions,
+    pub config: Value,
+    pub commands: Value,
+    version: String,
     pub repaired: bool,
     pub prompt_steers: bool,
     group: Arc<terminal::Group>,
@@ -326,6 +330,10 @@ impl Agent {
             retry: None,
             children: BTreeMap::new(),
             goals: Default::default(),
+            permission: Default::default(),
+            config: json!({}),
+            commands: Value::Null,
+            version: String::new(),
             repaired: false,
             prompt_steers: false,
             _lease: lease,
@@ -340,6 +348,7 @@ impl Agent {
         };
         let init=agent.rpc("initialize",json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}}),log)?;
         agent.goals = goal::Support::from_init(&init);
+        agent.version = field(&init["agentInfo"], "version").into();
         agent.capabilities = init["agentCapabilities"].clone();
         if let Some(method) = auth {
             if !init["authMethods"]
@@ -439,11 +448,24 @@ impl Agent {
                 config[k] = v.take();
             }
         }
-        agent.restore_config(log, &mut config)?;
-        log.append("agent_configuration", config)?;
+        agent.restore_config(log, &mut config, info)?;
+        agent.config = config;
+        agent.snapshot(log)?;
         Ok(agent)
     }
 
+    pub fn snapshot(&self, log: &mut Log) -> Result<()> {
+        let config = self.permission.display(&self.config);
+        let mut snapshot = json!({"config":config,"capabilities":self.capabilities});
+        if !self.commands.is_null() {
+            snapshot["commands"] = self.commands.clone();
+        }
+        if execute(log.db,DB_EXEC,&[b"INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot,updated_at)
+            SELECT node_id,harness,coalesce(nullif(definition_root,''),directory),coalesce(nullif(mode,''),'default'),?,?,? FROM sessions WHERE id=?
+            ON CONFLICT DO UPDATE SET snapshot=excluded.snapshot,updated_at=excluded.updated_at WHERE snapshot<>excluded.snapshot",
+            &text_param(&self.version),&text_param(&snapshot.to_string()),&integer(now()/1_000_000),&text_param(&log.id)]).is_err(){failure("worker.save_agent_snapshot",500,"");}
+        log.append("agent_configuration", config)
+    }
     pub fn config_call(&self, key: &str, value: &Value) -> (&'static str, Value) {
         if key == "mode" {
             (
@@ -464,12 +486,9 @@ impl Agent {
         key: &str,
         value: &Value,
     ) -> Result<()> {
-        fn choice(list: &Value, v: &Value) -> bool {
-            list.as_array().is_some_and(|options| {
-                options
-                    .iter()
-                    .any(|o| o["value"] == *v || o["id"] == *v || choice(&o["options"], v))
-            })
+        if self.permission.local(key, value) {
+            self.permission.select(key, value);
+            return Ok(());
         }
         if let Some(opt) = config["configOptions"]
             .as_array()
@@ -477,7 +496,7 @@ impl Agent {
         {
             let valid = match field(opt, "type") {
                 "boolean" => value.is_boolean(),
-                "select" => value.is_string() && choice(&opt["options"], value),
+                "select" => value.is_string() && options::has_choice(&opt["options"], value),
                 _ => false,
             };
             if !valid {
@@ -488,7 +507,7 @@ impl Agent {
             }
         } else if key == "mode"
             && value.is_string()
-            && choice(&config["modes"]["availableModes"], value)
+            && options::has_choice(&config["modes"]["availableModes"], value)
         {
             if config["modes"]["currentModeId"] == *value {
                 return Ok(());
@@ -498,6 +517,7 @@ impl Agent {
         }
         let (method, params) = self.config_call(key, value);
         let result = self.rpc(method, params, log)?;
+        self.permission.select(key, value);
         if key == "mode" {
             config["modes"]["currentModeId"] = value.clone();
         }
@@ -506,20 +526,21 @@ impl Agent {
         }
         Ok(())
     }
-    fn restore_config(&mut self, log: &mut Log, config: &mut Value) -> Result<()> {
-        let mut wanted = BTreeMap::<String, Value>::new();
-        bound_rows(
-            log.db,
-            DB_PREPARE,
-            b"SELECT wanted_config FROM sessions WHERE id=?",
-            &[&text_param(&log.id)],
-            1,
-            |r| {
-                wanted = serde_json::from_str(&state::db_string(r)?)
-                    .map_err(|_| "invalid saved config")?;
-                Ok(())
-            },
-        )?;
+    fn restore_config(&mut self, log: &mut Log, config: &mut Value, info: &Value) -> Result<()> {
+        self.permission = options::Permissions::from_config(
+            config,
+            matches!(field(info, "harness"), "cursor" | "agy"),
+        );
+        let (mode, exclude) = self.permission.defaults(log.db, info, config)?;
+        let key = self.permission.key.clone();
+        let mut wanted =
+            options::restore_choices(log.db, &log.id, if exclude { &key } else { "" })?;
+        if !mode.is_empty()
+            && !wanted.contains_key(&key)
+            && self.apply_config(log, config, &key, &json!(mode)).is_err()
+        {
+            failure("worker.apply_permissions", 409, "")
+        }
         if wanted.is_empty() {
             return Ok(());
         }
@@ -850,6 +871,7 @@ impl Agent {
                 if let Some((kind, update)) = self.update(&frame["params"], log) {
                     if kind == "available_commands_update" {
                         self.goals.commands(&update);
+                        self.commands = update["availableCommands"].clone();
                     }
                     let native = update["_meta"]["jetbrains"]["air"].get("goal");
                     if kind == "session_info_update"
