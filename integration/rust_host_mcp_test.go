@@ -116,7 +116,7 @@ func TestRustMCPGoParity(t *testing.T) {
 		Headers map[string]string
 		Body    any
 	}
-	random := regexp.MustCompile("[0-9a-f]{64}")
+	random := regexp.MustCompile("[0-9a-f]{64}|\\b[0-9a-f]{32}\\b")
 	// Each gateway records its own resolution time.
 	resolvedAt := regexp.MustCompile(`(resolved_at\\*":\\*")[^"\\]+`)
 	// Values each gateway makes for itself, written as one placeholder in comparisons.
@@ -562,6 +562,55 @@ func TestRustMCPGoParity(t *testing.T) {
 	if cards[0] != cards[1] || strings.Count(cards[1], "\n") != 2 {
 		t.Errorf("cards differ:\nGo   %s\nRust %s", cards[0], cards[1])
 	}
+	// Project app tools, as the owner's client in a folder and as a chat's agent in its checkout.
+	appDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "agentpack.toml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := network.FolderIdentity(appDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := session.SessionInfo{ID: "session-app", Directory: appDir, FolderID: identity, Harness: "codex", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+	}
+	for _, call := range []struct{ label, auth, args string }{
+		{"list_apps without a folder", "oauth", `{"name":"list_apps","arguments":{}}`},
+		{"list_apps", "oauth", `{"name":"list_apps","arguments":{"directory":"` + appDir + `"}}`},
+		{"define_app", "oauth", `{"name":"define_app","arguments":{"directory":"` + appDir + `","name":"web","app":{"run":"true"}}}`},
+		{"read_app_logs", "oauth", `{"name":"read_app_logs","arguments":{"directory":"` + appDir + `","name":"web"}}`},
+		{"stop_app", "oauth", `{"name":"stop_app","arguments":{"directory":"` + appDir + `","name":"web"}}`},
+		{"start_app of an undefined app", "oauth", `{"name":"start_app","arguments":{"directory":"` + appDir + `","name":"missing"}}`},
+		{"list_apps after defining", "oauth", `{"name":"list_apps","arguments":{"directory":"` + appDir + `"}}`},
+		{"define_app with an unknown field", "oauth", `{"name":"define_app","arguments":{"directory":"` + appDir + `","name":"web","app":{"run":"x","command":["npm"]}}}`},
+		{"define_app with a bad name", "oauth", `{"name":"define_app","arguments":{"directory":"` + appDir + `","name":"Web App","app":{"run":"x"}}}`},
+		{"set_project_env", "oauth", `{"name":"set_project_env","arguments":{"directory":"` + appDir + `","name":"PORT","entry":{"value":"1"}}}`},
+		{"list_apps in a missing checkout", "chat", `{"name":"list_apps","arguments":{}}`},
+		{"list_apps elsewhere", "chat", `{"name":"list_apps","arguments":{"directory":"` + appDir + `"}}`},
+	} {
+		auth := oauthToken
+		if call.auth == "chat" {
+			auth = chat("session-chat")
+		}
+		got := rpcEach("app "+call.label, auth, `{"jsonrpc":"2.0","id":60,"method":"tools/call","params":`+call.args+`}`)
+		message, _ := got.Body.(map[string]any)
+		result, _ := message["result"].(map[string]any)
+		if slices.Contains([]string{"list_apps", "define_app", "list_apps after defining"}, call.label) && (result == nil || result["isError"] == true) {
+			t.Errorf("app %s did not succeed: %+v", call.label, got.Body)
+		}
+	}
+
 	// Agent tasks: session-chat asks each gateway's live chat, which answers.
 	agnostic = true
 	for _, base := range []string{goURL, rustURL} {

@@ -2,6 +2,7 @@
 // JSON transport of the Go SDK (StreamableHTTPOptions{Stateless, JSONResponse}), and the tools.
 // Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
+mod apps;
 pub(super) mod oauth;
 pub(super) mod tasks;
 mod tools;
@@ -710,10 +711,26 @@ mod schema {
         check(schema, value, "")
     }
 
-    // Go's %v of a decoded JSON value: strings bare, the rest as JSON.
+    // Go's %v of a decoded JSON value: strings bare, maps as map[k:v] with sorted keys.
     fn go_value(value: &Value) -> String {
         match value {
             Value::String(text) => text.clone(),
+            Value::Null => "<nil>".into(),
+            Value::Array(items) => format!(
+                "[{}]",
+                items.iter().map(go_value).collect::<Vec<_>>().join(" ")
+            ),
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                format!(
+                    "map[{}]",
+                    keys.iter()
+                        .map(|k| format!("{k}:{}", go_value(&map[*k])))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            }
             other => other.to_string(),
         }
     }
@@ -764,6 +781,53 @@ mod schema {
                 "type: {} has type {actual:?}, want {want}",
                 go_value(value)
             )));
+        }
+        if let Some(any) = schema["anyOf"].as_array() {
+            let errors: Vec<String> = any
+                .iter()
+                .enumerate()
+                .filter_map(|(i, sub)| check(sub, value, &format!("{at}/anyOf/{i}")).err())
+                .collect();
+            if errors.len() == any.len() {
+                let names = vec!["<anonymous schema>"; any.len()].join(" ");
+                return Err(inner(format!(
+                    "anyOf: did not validate against any of [{names}]:\n{}",
+                    errors.join("\n")
+                )));
+            }
+        }
+        if let Some(text) = value.as_str() {
+            let count = text.chars().count() as u64;
+            if let Some(min) = schema["minLength"].as_u64().filter(|m| count < *m) {
+                return Err(inner(format!(
+                    "minLength: {text:?} contains {count} Unicode code points, fewer than {min}"
+                )));
+            }
+            if let Some(max) = schema["maxLength"].as_u64().filter(|m| count > *m) {
+                return Err(inner(format!(
+                    "maxLength: {text:?} contains {count} Unicode code points, more than {max}"
+                )));
+            }
+            if let Some(pattern) = schema["pattern"].as_str() {
+                if !regex::Regex::new(pattern).is_ok_and(|re| re.is_match(text)) {
+                    return Err(inner(format!(
+                        "pattern: {text:?} does not match regular expression {pattern:?}"
+                    )));
+                }
+            }
+        }
+        if let Some(items) = value.as_array() {
+            let length = items.len() as u64;
+            if let Some(min) = schema["minItems"].as_u64().filter(|m| length < *m) {
+                return Err(inner(format!(
+                    "minItems: array length {length} is less than {min}"
+                )));
+            }
+            if let Some(max) = schema["maxItems"].as_u64().filter(|m| length > *m) {
+                return Err(inner(format!(
+                    "maxItems: array length {length} is greater than {max}"
+                )));
+            }
         }
         if let Some(options) = schema["enum"].as_array() {
             if !options.contains(value) {

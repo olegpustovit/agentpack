@@ -72,6 +72,8 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
         }
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
+        "list_apps" | "define_app" | "set_project_env" | "start_app" | "stop_app"
+        | "read_app_logs" => apps::call(ctx, name, input),
         "get_attention" => attention(ctx),
         "send_message" => tasks::send_message(ctx, &input),
         "reply" => tasks::reply(ctx, &input),
@@ -740,7 +742,7 @@ fn page(items: Value, cursor: &str) -> Result<(Value, String), String> {
     Ok((Value::Array(items[start..end].to_vec()), next))
 }
 
-fn query(text: &str) -> String {
+pub(super) fn query(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes())
         .collect::<String>()
         .replace('*', "%2A")
