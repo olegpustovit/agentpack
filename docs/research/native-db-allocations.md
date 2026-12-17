@@ -146,18 +146,23 @@ error was unavailable. The test now retries up to three times when another
 listener takes the fixture's ephemeral port between closing the probe
 listener and binding the production listener.
 
-Five persistence cases moved from `internal/gateway` to the worker database
-owner in `internal/network`. They cover usage replay, cost reset, unknown
-cost, cost after worker restart, and stable node binding on an already-open
-worker. The DB qualification pipeline runs these cases in both backend
-lanes. They use the actual worker persistence API and remain Go integration
-tests. Gateway tests covering HTTP, Vault, mesh replication, authorization,
-archive orchestration and worker lifecycle stay at the gateway boundary.
+Five cases now exercise the worker persistence API from
+`internal/network/conversation_store_test.go`. The DB qualification pipeline
+runs them in the native and forced-Go lanes.
 
-The forced-Go host smoke ran below eight seconds once warm (5.245 s median
-of 5.61, 4.44, 5.24 and 5.25 s). Its first, build-cold run took 106.40 s
-under shared load. The smoke covers four named cases. The full gateway
-suite and full Go tests have a separate qualification budget.
+- `TestUsageReplayedEventCountsOnce`
+- `TestUsageCostResetCountsTheNewTotal`
+- `TestUsageWithoutReportedCostStaysUnknown`
+- `TestUsageCostAfterWorkerRestartCountsTheNewProcessInFull`
+- `TestOpenWorkerFollowsStableNodeBinding`
+
+The gateway suite covers HTTP, Vault, mesh replication, authorization,
+archive orchestration and worker lifecycle. The host smoke covers four
+named integration cases. Its forced-Go median was 5.245 s warm (5.61,
+4.44, 5.24 and 5.25 s) and the first, build-cold run took 106.40 s under
+shared load. With the release dylib, the median was 7.31 s (7.31, 4.55 and
+12.08 s). The full gateway suite and full Go tests have a separate
+qualification budget.
 
 The debug two-backend qualification passed all ten packages in both lanes
 in 348.30 s wall time under shared load. Gateway package time was 185.734 s
