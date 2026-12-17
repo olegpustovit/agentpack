@@ -1835,6 +1835,9 @@ pub(crate) fn spawn_mcp_credentials_loop(
     logs: Arc<Runtime>,
 ) {
     use std::sync::atomic::Ordering;
+    if !super::may_touch_agent_credentials(&home, &logs, "mcp_credentials") {
+        return;
+    }
     let started = std::time::Instant::now();
     let catchup_window = std::env::var("AGENTPACK_CATCHUP_SECONDS")
         .ok()

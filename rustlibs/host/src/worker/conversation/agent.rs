@@ -1,0 +1,794 @@
+use super::*;
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader},
+    process::{Child, Stdio},
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+};
+
+const MAX_FRAME: u64 = 4 << 20;
+enum Frame {
+    Data(Value),
+    Oversize,
+}
+fn read_frames(
+    reader: impl Read,
+    tx: SyncSender<Frame>,
+    group: std::sync::Weak<terminal::Group>,
+    deadline: Duration,
+) -> Result<()> {
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let size = reader
+            .by_ref()
+            .take(MAX_FRAME + 1)
+            .read_until(b'\n', &mut line)?;
+        if size == 0 {
+            return Ok(());
+        }
+        if size as u64 > MAX_FRAME {
+            tx.send(Frame::Oversize)?;
+            if !line.ends_with(b"\n") {
+                // The worker can be serving a slow HTTP upload while the reader is stuck.
+                let (done, timer) = mpsc::channel::<()>();
+                let target = group.clone();
+                thread::spawn(move || {
+                    if matches!(
+                        timer.recv_timeout(deadline),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        if let Some(group) = target.upgrade() {
+                            failure("acp.frame_timeout", 408, "");
+                            if group.kill().is_err() {
+                                failure("acp.frame_kill", 500, "");
+                            }
+                        }
+                    }
+                });
+                reader.skip_until(b'\n')?;
+                drop(done);
+            }
+        } else if !line.iter().all(u8::is_ascii_whitespace) {
+            tx.send(Frame::Data(serde_json::from_slice(&line)?))?;
+        }
+    }
+}
+
+pub(super) struct Agent {
+    child: Child,
+    harness: Handle,
+    child_updates: Option<String>,
+    codex_index: Option<PathBuf>,
+    retry: Option<history::Retry>,
+    pub prompt_steers: bool,
+    group: Arc<terminal::Group>,
+    dir: PathBuf,
+    _lease: Option<fs::File>,
+    tx: SyncSender<Value>,
+    rx: Receiver<Frame>,
+    next: u64,
+    pub session: String,
+    pub capabilities: Value,
+    pub terminals: terminal::Pool,
+    pub steering: bool,
+}
+impl Drop for Agent {
+    fn drop(&mut self) {
+        if self.group.kill().is_err() || self.child.wait().is_err() {
+            failure("worker.acp_agent", 500, "");
+        }
+    }
+}
+
+pub(super) fn recipe(handle: &mut Handle, op: u32, args: &[&str]) -> Result<Vec<String>> {
+    let fields: Vec<_> = args.iter().map(|s| s.as_bytes()).collect();
+    let (status, [data]) = handle.invoke(op, &fields, 1 << 20)?;
+    if status != ap_abi::ERR_OK {
+        return Err("unsupported ACP launch recipe".into());
+    }
+    Ok(std::str::from_utf8(&data)?
+        .split('\0')
+        .map(str::to_string)
+        .collect())
+}
+impl Agent {
+    pub fn spawn(
+        launch: &Launch,
+        home: &Path,
+        env: &BTreeMap<String, String>,
+        load: &str,
+        log: &mut store::Log,
+    ) -> Result<Self> {
+        let info = &launch.session;
+        let target = field(info, "harness");
+        let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
+        let tools = info["tools"] == true;
+        let code = tools && info["replace_shell"] == true;
+        let replace = (tools && info["keep_native_subagents"] != true).to_string();
+        let kind = if code { "code-acp" } else { "acp" };
+        let key = match target {
+            "cursor" => "CURSOR_AGENT_PATH".into(),
+            "claude" => "CLAUDE_CODE_PATH".into(),
+            "opencode" | "codex" | "omp" | "agy" | "grok" => {
+                format!("{}_PATH", target.to_ascii_uppercase())
+            }
+            _ => return Err("unsupported harness".into()),
+        };
+        let binary = env
+            .get(&key)
+            .map(String::as_str)
+            .unwrap_or(if target == "cursor" {
+                "cursor-agent"
+            } else {
+                target
+            });
+        let mut harness = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+        let mut child_updates = None;
+        let mut cmd = Command::new(binary);
+        let mut auth = None;
+        let mut lease = None;
+        let mut steering = false;
+        let mut extra = BTreeMap::<String, String>::new();
+        let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
+        let mut codex_index = native.clone().filter(|_| target == "codex");
+        if launch.stage_in_worker && matches!(target, "grok" | "codex") {
+            let root = native.as_ref().ok_or("native history path unavailable")?;
+            let staged = env
+                .get(if target == "grok" {
+                    "GROK_HOME"
+                } else {
+                    "CODEX_HOME"
+                })
+                .ok_or("staged history path unavailable")?;
+            history::link(Path::new(staged), root, target == "codex")?;
+        }
+        match target {
+            "claude" | "codex" => {
+                let plan = if target == "claude" {
+                    recipe(&mut harness, 11, &[&replace])?
+                } else {
+                    recipe(&mut harness, 12, &[&replace, &code.to_string()])?
+                };
+                let pin = plan.first().ok_or("empty bootstrap")?;
+                let (adapter, lock) = cache::ensure_adapter(home, pin)?;
+                lease = Some(lock);
+                cmd = Command::new("node");
+                cmd.arg(adapter);
+                steering = plan.get(2).is_some_and(|s| s == "true");
+                if target == "claude" {
+                    extra.insert("CLAUDE_CODE_EXECUTABLE".into(), binary.into());
+                    if plan
+                        .get(5)
+                        .is_some_and(|s| s == "CLAUDE_CODE_DISABLE_WORKFLOWS=1")
+                    {
+                        extra.insert("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into());
+                    }
+                } else if let [_, _, _, _, _, agents, catalog, _, _] = plan.as_slice() {
+                    let mut config: Value =
+                        serde_json::from_str(env.get("CODEX_CONFIG").map_or("{}", String::as_str))?;
+                    if !config.is_object() {
+                        return Err("invalid Codex config".into());
+                    }
+                    if let Some(path) = config["sqlite_home"].as_str() {
+                        codex_index = Some(PathBuf::from(path));
+                    } else if launch.stage_in_worker {
+                        config["sqlite_home"] = json!(codex_index);
+                    }
+                    if !agents.is_empty() {
+                        config[agents] = json!(false);
+                    }
+                    if !catalog.is_empty() && config[catalog].is_null() {
+                        return Err("code mode needs a staged Codex model catalog".into());
+                    }
+                    extra.insert("CODEX_CONFIG".into(), config.to_string());
+                } else {
+                    return Err("invalid Codex bootstrap".into());
+                }
+            }
+            "opencode" => {
+                let plan = recipe(&mut harness, 3, &[])?;
+                cmd.arg(plan.first().ok_or("empty OpenCode recipe")?);
+                child_updates = plan.get(1).cloned();
+            }
+            _ => {
+                let (plan, start) = match target {
+                    "agy" => (recipe(&mut harness, 8, &[kind, "normal", workspace])?, 3),
+                    "cursor" => {
+                        if code {
+                            extra.insert("AGENTPACK_CODE_MODE".into(), "1".into());
+                        }
+                        (recipe(&mut harness, 6, &["acp", workspace, "false"])?, 1)
+                    }
+                    "grok" => {
+                        let grok = env
+                            .get("GROK_HOME")
+                            .map(String::as_str)
+                            .ok_or("Grok home missing")?;
+                        let plan = recipe(
+                            &mut harness,
+                            14,
+                            &[grok, workspace, "false", &code.to_string()],
+                        )?;
+                        auth = plan.get(1).cloned();
+                        (plan, 4)
+                    }
+                    "omp" => {
+                        let bundle = env.get("OMP_PLUGIN_DIR").map_or(workspace, String::as_str);
+                        (
+                            recipe(
+                                &mut harness,
+                                7,
+                                &[
+                                    if code && replace == "false" {
+                                        "code-acp-with-task"
+                                    } else {
+                                        kind
+                                    },
+                                    bundle,
+                                    "",
+                                    "false",
+                                ],
+                            )?,
+                            1,
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                if plan.first().is_none_or(|tag| tag != "plan") || plan.len() <= start {
+                    return Err("invalid harness recipe".into());
+                }
+                cmd.args(&plan[start..]);
+            }
+        }
+        cmd.env_clear()
+            .envs(env)
+            .envs(extra)
+            .env("PWD", workspace)
+            .current_dir(workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let (group, mut child) = terminal::Group::spawn(&mut cmd)?;
+        let group = Arc::new(group);
+        let watched = Arc::downgrade(&group);
+        let mut input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        let (frames, rx) = mpsc::sync_channel(8);
+        let (tx, writes) = mpsc::sync_channel::<Value>(4);
+        thread::spawn(move || {
+            if read_frames(output, frames, watched, Duration::from_secs(10)).is_err() {
+                failure("acp.adapt_later", 500, "");
+            }
+        });
+        thread::spawn(move || {
+            for frame in writes {
+                if serde_json::to_writer(&mut input, &frame).is_err()
+                    || input.write_all(b"\n").is_err()
+                {
+                    failure("acp.deliver", 500, "");
+                    break;
+                }
+            }
+        });
+        let mut agent = Self {
+            group,
+            child,
+            harness,
+            child_updates,
+            codex_index,
+            retry: None,
+            prompt_steers: false,
+            _lease: lease,
+            tx,
+            rx,
+            dir: home.join("network/sessions").join(&log.id),
+            next: 0,
+            session: String::new(),
+            capabilities: Value::Null,
+            terminals: Default::default(),
+            steering,
+        };
+        let init=agent.rpc("initialize",json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}}),log)?;
+        agent.capabilities = init["agentCapabilities"].clone();
+        if let Some(method) = auth {
+            if !init["authMethods"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|m| m["id"] == method))
+            {
+                return Err("missing authentication method".into());
+            }
+            agent.rpc("authenticate", json!({"methodId":method}), log)?;
+        }
+        let mut params = json!({"cwd":workspace,"mcpServers":[]});
+        if code && target == "grok" {
+            let method = if load.is_empty() {
+                "session/new"
+            } else {
+                "session/load"
+            };
+            let plan = recipe(&mut agent.harness, 10, &[method])?;
+            params["_meta"] = json!({"agentProfile":serde_json::from_str::<Value>(&plan[0])?});
+        }
+        if target == "agy" {
+            let info = &init["agentInfo"];
+            if let Ok(v) =
+                semver::Version::parse(field(info, "version").trim().trim_start_matches('v'))
+            {
+                let meta = agent.capabilities["_meta"].get("antigravity").is_some();
+                agent.prompt_steers = recipe(
+                    &mut agent.harness,
+                    9,
+                    &[
+                        field(info, "name"),
+                        &meta.to_string(),
+                        &v.major.to_string(),
+                        &v.minor.to_string(),
+                        &v.patch.to_string(),
+                        &(!v.pre.is_empty()).to_string(),
+                    ],
+                )? == ["1"];
+            }
+        }
+        let fork = &launch.fork_session_id;
+        let thread = if load.is_empty() { fork.as_str() } else { load };
+        if let (Some(native), Some(index)) = (&native, &agent.codex_index) {
+            let staged = env.get("CODEX_HOME").map(Path::new).unwrap_or(native);
+            if let Some(message) =
+                rollout::repair(&mut agent.harness, native, staged, index, thread)?
+            {
+                log.append(
+                    "notice",
+                    json!({"title":"Recovered Codex conversation history","description":message}),
+                )?;
+            }
+        }
+        let mut result = if !load.is_empty() {
+            if agent.capabilities["loadSession"] != true {
+                return Err("resume unsupported".into());
+            }
+            params["sessionId"] = json!(load);
+            agent.session = load.into();
+            agent.rpc("session/load", params, log)?
+        } else {
+            let method = if fork.is_empty() {
+                "session/new"
+            } else {
+                params["sessionId"] = json!(fork);
+                "session/fork"
+            };
+            let result = agent.rpc(method, params, log)?;
+            agent.session = field(&result, "sessionId").into();
+            if agent.session.is_empty() || agent.session == *fork {
+                return Err("invalid native session ID".into());
+            }
+            result
+        };
+        let mut config = json!({});
+        for k in ["configOptions", "modes"] {
+            if let Some(v) = result.get_mut(k) {
+                config[k] = v.take();
+            }
+        }
+        agent.restore_config(log, &mut config)?;
+        log.append("agent_configuration", config)?;
+        Ok(agent)
+    }
+
+    pub fn config_call(&self, key: &str, value: &Value) -> (&'static str, Value) {
+        if key == "mode" {
+            (
+                "session/set_mode",
+                json!({"sessionId":self.session,"modeId":value}),
+            )
+        } else {
+            (
+                "session/set_config_option",
+                json!({"sessionId":self.session,"configId":key,"value":value}),
+            )
+        }
+    }
+    fn apply_config(
+        &mut self,
+        log: &mut Log,
+        config: &mut Value,
+        key: &str,
+        value: &Value,
+    ) -> Result<()> {
+        fn choice(list: &Value, v: &Value) -> bool {
+            list.as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|o| o["value"] == *v || o["id"] == *v || choice(&o["options"], v))
+            })
+        }
+        if let Some(opt) = config["configOptions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|o| o["id"] == key))
+        {
+            let valid = match field(opt, "type") {
+                "boolean" => value.is_boolean(),
+                "select" => value.is_string() && choice(&opt["options"], value),
+                _ => false,
+            };
+            if !valid {
+                return Err("unknown config choice".into());
+            }
+            if opt["currentValue"] == *value {
+                return Ok(());
+            }
+        } else if key == "mode"
+            && value.is_string()
+            && choice(&config["modes"]["availableModes"], value)
+        {
+            if config["modes"]["currentModeId"] == *value {
+                return Ok(());
+            }
+        } else {
+            return Err("unavailable config".into());
+        }
+        let (method, params) = self.config_call(key, value);
+        let result = self.rpc(method, params, log)?;
+        if key == "mode" {
+            config["modes"]["currentModeId"] = value.clone();
+        }
+        if let Some(v) = result.get("configOptions") {
+            config["configOptions"] = v.clone();
+        }
+        Ok(())
+    }
+    fn restore_config(&mut self, log: &mut Log, config: &mut Value) -> Result<()> {
+        let mut wanted = BTreeMap::<String, Value>::new();
+        bound_rows(
+            log.db,
+            DB_PREPARE,
+            b"SELECT wanted_config FROM sessions WHERE id=?",
+            &[&text_param(&log.id)],
+            1,
+            |r| {
+                wanted = serde_json::from_str(&state::db_string(r)?)
+                    .map_err(|_| "invalid saved config")?;
+                Ok(())
+            },
+        )?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        fn role_key(config: &Value, role: &str) -> Option<String> {
+            config["configOptions"]
+                .as_array()?
+                .iter()
+                .find(|o| {
+                    let mut category = field(o, "category");
+                    if category.is_empty() {
+                        category = field(o, "id");
+                    }
+                    let category = category.to_ascii_lowercase().replace([' ', '_', '-'], "");
+                    o["type"] == "select"
+                        && if role == "model" {
+                            category == "model"
+                        } else {
+                            matches!(
+                                category.as_str(),
+                                "effort" | "reasoningeffort" | "thoughtlevel"
+                            )
+                        }
+                })
+                .map(|o| field(o, "id").to_owned())
+        }
+        if let Some(start) = wanted.remove("$start") {
+            let mut patch = json!({"$start":null});
+            for role in ["model", "effort"] {
+                if field(&start, role).is_empty() {
+                    continue;
+                }
+                let key = role_key(config, role).ok_or("selected chat option unavailable")?;
+                let value = wanted.remove(&key).unwrap_or_else(|| start[role].clone());
+                self.apply_config(log, config, &key, &value)?;
+                patch[key] = value;
+            }
+            execute(log.db,DB_EXEC,&[b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0",&text_param(&patch.to_string()),&text_param(&log.id)])?;
+        }
+        let model = role_key(config, "model");
+        let mut choices: Vec<_> = wanted.into_iter().collect();
+        choices.sort_by_key(|(key, _)| model.as_ref() != Some(key));
+        for (key, value) in choices {
+            if self.apply_config(log, config, &key, &value).is_err() {
+                failure("worker.apply_saved_config", 409, "");
+                log.append("notice",json!({"sessionUpdate":"notice","severity":"info","title":"A saved agent option could not be applied","description":key}))?;
+            }
+        }
+        Ok(())
+    }
+    pub fn refuse(&mut self, info: &Value, call: &Value) -> Result<bool> {
+        if info["replace_shell"] != true || info["tools"] != true {
+            return Ok(false);
+        }
+        match field(info, "harness") {
+            "cursor" => Ok(recipe(&mut self.harness, 9, &[field(call, "kind")])? == ["1"]),
+            "grok" => Ok(recipe(
+                &mut self.harness,
+                15,
+                &[field(&call["rawInput"], "tool_name")],
+            )? == ["refuse"]),
+            _ => Ok(false),
+        }
+    }
+    pub fn adapt(&mut self, target: &str, frame: &mut Value, log: &mut Log) -> Result<bool> {
+        let method = field(frame, "method");
+        if target == "cursor" && method.starts_with("cursor/") {
+            let plan = recipe(
+                &mut self.harness,
+                5,
+                &[method, &(!frame["id"].is_null()).to_string()],
+            )?;
+            if plan[0] == "drop" {
+                return Ok(false);
+            }
+            log.append(
+                &plan[0],
+                frame.get("params").cloned().unwrap_or_else(|| json!({})),
+            )?;
+            let Some(forward) = plan.get(1) else {
+                return Ok(false);
+            };
+            frame["method"] = json!(forward);
+            return Ok(true);
+        }
+        if target == "grok" && !method.is_empty() {
+            let plan = recipe(
+                &mut self.harness,
+                11,
+                &[method, &frame["params"].is_object().to_string()],
+            )?;
+            match plan[0].as_str() {
+                "drop" => return Ok(false),
+                "session/update" => frame["method"] = json!("session/update"),
+                _ => {}
+            }
+        }
+        if frame["method"] != "session/update" {
+            return Ok(true);
+        }
+        let p = &frame["params"];
+        let err = &p["update"]["_meta"]["codex"]["error"];
+        if target == "codex"
+            && p["update"]["sessionUpdate"] == "session_info_update"
+            && err["willRetry"] == true
+        {
+            let info = &err["codexErrorInfo"];
+            let name = if let Some((key, value)) = info.as_object().and_then(|o| o.iter().next()) {
+                match value["httpStatusCode"].as_u64() {
+                    Some(429) => "rateLimitExceeded",
+                    Some(500..) => "internalServerError",
+                    _ => key,
+                }
+            } else {
+                info.as_str().unwrap_or_default()
+            };
+            let message = field(err, "message");
+            let details = err["additionalDetails"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(message);
+            let condition = if details.contains("Selected model is at capacity") {
+                "capacity"
+            } else {
+                ""
+            };
+            let plan = recipe(&mut self.harness, 7, &[name, condition, message])?;
+            let mut status =
+                json!({"sessionUpdate":"retry_status","title":plan[0],"details":details});
+            if let [_, title, n, max] = plan.as_slice() {
+                let attempt = n.parse::<u32>()?;
+                let limit = max.parse::<u32>()?;
+                status["title"] = json!(title);
+                status["attempt"] = json!(attempt);
+                status["maxAttempts"] = json!(limit);
+                if let Some(dir) = self.codex_index.clone() {
+                    self.retry = Some(history::Retry::start(
+                        dir,
+                        field(p, "sessionId").to_owned(),
+                        attempt,
+                        limit,
+                        status.clone(),
+                    ));
+                }
+            }
+            log.append("retry_status", status)?;
+        }
+        if target == "cursor" && p["update"]["sessionUpdate"] == "agent_message_chunk" {
+            let line = field(&p["update"]["content"], "text")
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default();
+            if line.starts_with("Error: ") && recipe(&mut self.harness, 8, &[line])? == ["1"] {
+                log.append("notice",json!({"severity":"error","title":"Cursor's run failed","description":line.trim()}))?;
+            }
+        }
+        if target == "agy" && p["update"]["sessionUpdate"] == "agent_message_chunk" {
+            let text = field(&p["update"]["content"], "text");
+            if text.contains("quota reached") && recipe(&mut self.harness, 5, &[text])? == ["1"] {
+                log.append("notice",json!({"severity":"error","title":"Antigravity quota reached","description":text.trim()}))?;
+            }
+        }
+        if let Some(raw) = self
+            .child_updates
+            .as_ref()
+            .and_then(|key| p["_meta"].get(key))
+        {
+            if recipe(&mut self.harness, 8, &[&raw.is_array().to_string()])? == ["drop"] {
+                return Ok(false);
+            }
+            for item in raw.as_array().into_iter().flatten() {
+                let ids = ["groupId", "groupedId", "groupedToolCallId", "toolCallId"]
+                    .map(|key| field(item, key));
+                let choice = recipe(&mut self.harness, 4, &ids)?;
+                if let Some(id) = choice[0].parse::<usize>().ok().and_then(|i| ids.get(i)) {
+                    let mut group = item.clone();
+                    group["toolCallId"] = json!(id);
+                    log.append("tool_call", group)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+    pub(super) fn update(&self, p: &Value, log: &mut Log) -> Option<(String, Value)> {
+        let mut u = p["update"].clone();
+        let kind = field(&u, "sessionUpdate").to_owned();
+        if kind.is_empty()
+            || matches!(
+                kind.as_str(),
+                "prompt"
+                    | "queued_prompt"
+                    | "dequeued_prompt"
+                    | "agent_exit"
+                    | "turn_end"
+                    | "turn_start"
+                    | "goal_update"
+                    | "agent_configuration"
+                    | "elicitation"
+                    | "elicitation_result"
+                    | "show"
+                    | "revert"
+                    | "permission_request"
+                    | "permission_result"
+            )
+        {
+            return None;
+        }
+        if matches!(
+            kind.as_str(),
+            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
+        ) {
+            let block = &u["content"];
+            u = match field(block, "type") {
+                "image" => {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    let saved = STANDARD
+                        .decode(field(block, "data"))
+                        .ok()
+                        .and_then(|b| blobs::save(log.db, &self.dir, &b).ok());
+                    if let Some(image) = saved {
+                        json!({"image":{"blob":format!("sha256:{}",field(&image,"sha")),"mime":image["mime"]}})
+                    } else {
+                        failure("acp.image", 400, "");
+                        json!({"text":{"text":"[image unavailable]"}})
+                    }
+                }
+                "resource_link" => {
+                    json!({"resource_link":{"uri":field(block,"uri"),"name":field(block,"name"),"mime":field(block,"mimeType")}})
+                }
+                _ => json!({"text":{"text":field(block,"text")}}),
+            };
+        }
+        let child = field(p, "sessionId");
+        if !child.is_empty() && child != self.session {
+            u["_subagent"] = json!(child);
+        }
+        Some((kind, u))
+    }
+    fn rpc(&mut self, method: &str, params: Value, log: &mut store::Log) -> Result<Value> {
+        let replay = method != "session/load" || log.seq == 0;
+        let id = self.request(method, params)?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if Instant::now() > deadline {
+                return Err("ACP handshake timeout".into());
+            }
+            let Some(frame) = self.frame(log)? else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if frame["method"].is_null() && frame["id"] == id {
+                if !frame["error"].is_null() {
+                    if frame["error"]["code"] == -32000 {
+                        log.append(
+                            "notice",
+                            json!({"kind":"auth_required","title":"Sign in to continue"}),
+                        )?;
+                    }
+                    return Err("ACP handshake refused".into());
+                }
+                return Ok(frame["result"].clone());
+            }
+            if !frame["id"].is_null() {
+                self.reject(&frame["id"])?;
+            } else if replay && frame["method"] == "session/update" {
+                if let Some((kind, update)) = self.update(&frame["params"], log) {
+                    log.append(&kind, update)?;
+                }
+            }
+        }
+    }
+    pub fn request(&mut self, method: &str, params: Value) -> Result<u64> {
+        self.next += 1;
+        self.tx
+            .try_send(json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params}))
+            .map_err(|_| "agent unavailable")?;
+        Ok(self.next)
+    }
+    pub fn cancel(&self, session: &str) -> Result<()> {
+        self.tx
+            .try_send(
+                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}),
+            )
+            .map_err(|_| "agent unavailable")?;
+        Ok(())
+    }
+    pub fn answer(&self, id: &Value, result: Value) -> Result<()> {
+        self.tx
+            .try_send(json!({"jsonrpc":"2.0","id":id,"result":result}))
+            .map_err(|_| "agent unavailable")?;
+        Ok(())
+    }
+    pub fn reject(&self, id: &Value) -> Result<()> {
+        self.tx.try_send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"request unavailable"}})).map_err(|_|"agent unavailable")?;
+        Ok(())
+    }
+    pub fn frame(&mut self, log: &mut store::Log) -> Result<Option<Value>> {
+        if let Some(status) = self.retry.as_ref().and_then(history::Retry::poll) {
+            log.append("retry_status", status)?;
+            self.retry = None;
+        }
+        match self.rx.try_recv() {
+            Ok(Frame::Data(v)) => return Ok(Some(v)),
+            Ok(Frame::Oversize) => log.loss()?,
+            Err(TryRecvError::Disconnected) => return Err("agent disconnected".into()),
+            Err(TryRecvError::Empty) => {}
+        }
+        Ok(None)
+    }
+}
+#[test]
+fn oversized_frame_recovers_at_newline() -> Result<()> {
+    let (sender, rx) = mpsc::sync_channel(4);
+    let mut data = vec![b'x'; MAX_FRAME as usize + 1];
+    data.extend(b"\n{}\n");
+    read_frames(
+        data.as_slice(),
+        sender,
+        std::sync::Weak::new(),
+        Duration::from_secs(10),
+    )?;
+    assert!(matches!(rx.recv()?, Frame::Oversize));
+    assert!(matches!(rx.recv()?, Frame::Data(_)));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unterminated_frame_stops_blocked_reader() -> Result<()> {
+    let (group, mut child) =
+        terminal::Group::spawn(Command::new("sleep").arg("2").stdout(Stdio::piped()))?;
+    let group = Arc::new(group);
+    let (tx, rx) = mpsc::sync_channel(2);
+    let input = io::repeat(b'x')
+        .take(MAX_FRAME + 1)
+        .chain(child.stdout.take().unwrap());
+    read_frames(input, tx, Arc::downgrade(&group), Duration::from_millis(20))?;
+    assert!(matches!(rx.recv()?, Frame::Oversize));
+    assert!(!child.wait()?.success());
+    Ok(())
+}

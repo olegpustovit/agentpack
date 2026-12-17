@@ -1,4 +1,4 @@
-mod cache;
+use crate::gateway::worker::conversation::cache;
 #[cfg(target_os = "linux")]
 pub(crate) mod gateway;
 

@@ -11,6 +11,7 @@ DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
+DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents
 GET /api/agents/defaults
@@ -47,7 +48,10 @@ GET /api/nodes
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/agent-env
+GET /api/sessions/{id}/blobs/{sha}
+GET /api/sessions/{id}/blobs/{sha}/held
 GET /api/sessions/{id}/conversation
+GET /api/sessions/{id}/conversation/file
 GET /api/sessions/{id}/git-identity
 GET /api/sessions/{id}/output
 GET /api/sessions/{id}/shells
@@ -62,6 +66,8 @@ GET /healthz
 GET /mcp-oauth/callback
 PATCH /api/crew/threads/{id}
 PATCH /api/git-identities/{id}
+PATCH /api/sessions/{id}/conversation/goal
+PATCH /api/sessions/{id}/conversation/queue/{queueId}
 POST /api/agents/{harness}/login
 POST /api/agents/{harness}/login/{id}
 POST /api/agents/{harness}/logout
@@ -98,11 +104,17 @@ POST /api/mesh/moves
 POST /api/mesh/moves/{id}/failed
 POST /api/mesh/moves/{id}/ready
 POST /api/node/stop
+POST /api/sessions/{id}/conversation/blobs
 POST /api/sessions/{id}/conversation/cancel
+POST /api/sessions/{id}/conversation/config
 POST /api/sessions/{id}/conversation/elicitation
+POST /api/sessions/{id}/conversation/goal
+POST /api/sessions/{id}/conversation/message
 POST /api/sessions/{id}/conversation/permission
 POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
+POST /api/sessions/{id}/conversation/queue/{queueId}/steer
+POST /api/sessions/{id}/conversation/revert
 POST /api/sessions/{id}/detach-shell
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/move
