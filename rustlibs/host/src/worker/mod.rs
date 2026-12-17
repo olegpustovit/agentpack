@@ -23,7 +23,7 @@ use subtle::ConstantTimeEq;
 use tiny_http::{Request, Response, Server};
 
 mod app;
-pub(super) mod conversation;
+pub(crate) mod conversation;
 pub(super) mod routes;
 use super::worker_conversation::WorkerRecord;
 

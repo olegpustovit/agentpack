@@ -27,9 +27,11 @@ struct Package {
     integrity: String,
 }
 
-pub(super) fn verified_adapter(home: &Path, pin: &str) -> Result<(PathBuf, File), String> {
+pub(crate) fn verified_adapter(home: &Path, pin: &str) -> Result<(PathBuf, File), String> {
     let (name, version) = pin.rsplit_once('@').ok_or("invalid Claude adapter pin")?;
-    if name != PACKAGE || semver::Version::parse(version).is_err() {
+    if !matches!(name, PACKAGE | "@agentclientprotocol/codex-acp")
+        || semver::Version::parse(version).is_err()
+    {
         return Err("invalid Claude adapter pin".into());
     }
     verify_cache(home, name, version, pin)
@@ -168,7 +170,7 @@ fn digest_hex(digest: Sha256) -> String {
     hex
 }
 
-pub(super) fn small_file(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn small_file(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     if !path.symlink_metadata()?.is_file() {
         return Err(invalid("expected a regular file"));
     }
