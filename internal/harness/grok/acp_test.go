@@ -11,13 +11,14 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv("AGENTPACK_TEST_GROK_STDIO_CHILD") == "1" {
 		os.Exit(grokStdioChild())
 	}
-	os.Exit(m.Run())
+	os.Exit(paths.RunIsolated(m))
 }
 
 func grokStdioChild() int {
