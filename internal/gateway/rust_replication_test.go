@@ -1,0 +1,370 @@
+//go:build darwin || linux
+
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+func TestRustReplicationGoParity(t *testing.T) {
+	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	ctx := t.Context()
+	client := &http.Client{Timeout: time.Second}
+	defer client.CloseIdleConnections()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(method, path, body string, want int) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, base+path, strings.NewReader(body))
+		check(err)
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		req.Header.Set("Origin", base)
+		resp, err := client.Do(req)
+		check(err)
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		check(err)
+		if resp.StatusCode != want {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, data)
+		}
+		return string(data)
+	}
+	target, err := url.Parse("http://" + addr)
+	check(err)
+	request("GET", "/api/sync/log?schema=0", "", 403)
+	goWrite := func(sql string) { t.Helper(); _, err := goNode.store.DB.Exec(sql); check(err) }
+	rustWrite := func(sql string) { t.Helper(); _, err := rustNode.store.DB.Exec(sql); check(err) }
+	goWrite("INSERT INTO sessions(id,node_id,name) VALUES ('replicated','go-node','go')")
+	goWrite("INSERT INTO agent_credentials(key,value) VALUES ('fixture',json_object('rev',3))")
+	rustWrite("INSERT INTO agent_credentials(key,value) VALUES ('fixture',json_object('rev',2))")
+	rustWrite("INSERT INTO mesh_settings(key,value) VALUES ('from-rust','ok')")
+	// The first pull also enrolls the caller at the verified peer boundary.
+	pull := func(g *Gateway) { t.Helper(); _, _, err := pullState(ctx, g.store, client, target, nil); check(err) }
+	pull(goNode)
+	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`, 200)
+	deadline := time.Now().Add(time.Second)
+	for {
+		var count int
+		check(rustNode.store.Reader.QueryRow("SELECT count(*) FROM sessions WHERE id='replicated' AND name='go'").Scan(&count))
+		if count == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(request("GET", "/api/library/replication/peers", "", 200))
+		}
+		runtime.Gosched()
+	}
+	rustWrite("UPDATE sessions SET name='shared' WHERE id='replicated'")
+	pull(goNode)
+	relay, err := state.Open(t.TempDir())
+	check(err)
+	defer relay.Close()
+	third := &Gateway{store: relay}
+	pull(third)
+	pull(third)
+	for _, g := range []*Gateway{rustNode, goNode, third} {
+		var name, setting string
+		var rev int
+		check(g.store.Reader.QueryRow("SELECT name,(SELECT value FROM mesh_settings WHERE key='from-rust'),(SELECT json_extract(value,'$.rev') FROM agent_credentials WHERE key='fixture') FROM sessions WHERE id='replicated'").Scan(&name, &setting, &rev))
+		if name != "shared" || setting != "ok" || rev != 3 {
+			t.Fatalf("convergence: name=%s setting=%s rev=%d", name, setting, rev)
+		}
+	}
+	site, err := rustNode.store.SiteID(ctx)
+	check(err)
+	response, err := client.Get(fmt.Sprintf("%s/api/sync/log?schema=%d&origin=%x&after=0&max_bytes=2", target, replicationVersion, site))
+	check(err)
+	defer response.Body.Close()
+	var page stateChangePage
+	check(json.NewDecoder(response.Body).Decode(&page))
+	if page.Transfer == nil {
+		t.Fatal("expected oversized transaction")
+	}
+	_, err = fetchStateTransfer(ctx, client, target, page)
+	check(err)
+	events, err := client.Get(target.String() + "/api/sync/events")
+	check(err)
+	event, err := bufio.NewReader(events.Body).ReadString('\n')
+	events.Body.Close()
+	check(err)
+	if event != "event: state\n" || events.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatal("missing state SSE")
+	}
+	if list := request("GET", "/api/library/replication/peers", "", 200); !strings.Contains(list, "go-node") {
+		t.Fatal(list)
+	}
+	request("DELETE", "/api/library/replication/peers/go-node", "", 200)
+	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`, 400)
+	request("POST", "/api/library/replication/peers", `{"peer":"go-node"}`, 200)
+	rustWrite("INSERT INTO mesh_settings(key,value) SELECT 'main_node',node_id FROM local_node UNION ALL SELECT 'main_epoch','7'")
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{{"{}", 400}, {`{"epoch":6}`, 409}, {`{"epoch":7}`, 200}} {
+		resp, err := client.Post(target.String()+"/api/sync/main/release", "application/json", strings.NewReader(tc.body))
+		check(err)
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		check(err)
+		if resp.StatusCode != tc.status {
+			t.Fatalf("release %d %s", resp.StatusCode, data)
+		}
+	}
+	var released int
+	check(rustNode.store.Reader.QueryRow("SELECT count(*) FROM main_release WHERE epoch=7").Scan(&released))
+	if released != 1 {
+		t.Fatal("wrong epoch released")
+	}
+}
+
+func rustMoveRepo(t *testing.T) string {
+	t.Helper()
+	if os.Getenv("AGENTPACK_RUST_HOST") == "" || os.Getenv("AGENTPACK_RUST_DB") == "" {
+		t.Skip("requires Rust host and DB")
+	}
+	repo := gitRepo(t)
+	write(t, filepath.Join(repo, "pending"), "uncommitted")
+
+	write(t, filepath.Join(repo, ".env"), "included")
+	return repo
+}
+
+func TestRustMoveGoParity(t *testing.T) {
+	repo := rustMoveRepo(t)
+	goNode, rustNode, _, _, addr := rustMeshPair(t, false)
+	target, err := url.Parse("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &movePair{a: goNode, b: rustNode, bID: "rust-node"}
+	if err := goNode.options.Library.Store.EnrollPeer(pair.bID); err != nil {
+		t.Fatal(err)
+	}
+	goNode.moveTarget = func(_ context.Context, node string) (*url.URL, error) { return pick(node, pair.bID, target) }
+	const id = "session-move1"
+	pair.chat(t, id, repo, "")
+	if err := goNode.startMove(t.Context(), id, pair.bID, testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		row := pair.row(t, id)
+		if row.NodeID == pair.bID {
+			if row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
+				t.Fatal("incomplete handover")
+			}
+			fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
+			fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+			return
+		}
+		codes, last := pair.notices(t, id)
+		if len(codes) > 1 || time.Now().After(deadline) {
+			t.Fatal(codes, last)
+		}
+		runtime.Gosched()
+	}
+}
+
+func TestRustMoveSourceGoParity(t *testing.T)  { rustMoveSource(t, false) }
+func TestRustMoveFailureGoParity(t *testing.T) { rustMoveSource(t, true) }
+func rustMoveSource(t *testing.T, fail bool) {
+	t.Helper()
+	repo := rustMoveRepo(t)
+	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	target, err := url.Parse("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &movePair{a: rustNode, b: goNode, bID: "go-node"}
+	if err := goNode.options.Library.Store.EnrollPeer("rust-node"); err != nil {
+		t.Fatal(err)
+	}
+	goNode.moveTarget = func(_ context.Context, node string) (*url.URL, error) { return pick(node, "rust-node", target) }
+	if fail {
+		if err := goNode.setNodeSetting(t.Context(), settingWorkspaceFolder, filepath.Join(repo, "README.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "session-move2"
+	pair.chat(t, id, repo, "")
+	req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/api/sessions/"+id+"/move", strings.NewReader(`{"to":"go-node"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+	req.Header.Set("Origin", base)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("start %d %s", resp.StatusCode, data)
+	}
+	goNode.starting.Wait()
+	row := pair.row(t, id)
+	if fail {
+		codes, _ := pair.notices(t, id)
+		if row.NodeID != "rust-node" || row.AgentSessionID != "native" || strings.Join(codes, ",") != "moving,move_failed" {
+			t.Fatal("failed transfer lost its source", codes)
+		}
+		fileIs(t, filepath.Join(repo, "pending"), "uncommitted")
+		return
+	}
+	if row.NodeID != pair.bID || row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
+		codes, last := pair.notices(t, id)
+		t.Fatal("incomplete handover", codes, last)
+	}
+	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
+	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+}
+
+func TestRustContentLocationsGoParity(t *testing.T) {
+	if os.Getenv("AGENTPACK_RUST_PM") == "" {
+		t.Skip("requires pinned PM")
+	}
+	key := strings.Repeat("a", 64)
+	var root, hash string
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, rustNode, _, _, addr := rustMeshPair(t, false, func(g *Gateway) {
+		root = filepath.Join(g.options.Home, "cache", key)
+		check(os.MkdirAll(root, 0700))
+		write(t, filepath.Join(root, "script"), "verified")
+		var err error
+		hash, err = cache.TreeDigest(root)
+		check(err)
+		stamps := filepath.Join(g.options.Home, "verified")
+		check(os.MkdirAll(stamps, 0700))
+		write(t, filepath.Join(stamps, key+".json"), fmt.Sprintf(`{"content_hash":%q,"metadata":"stamp"}`, hash))
+	})
+	var count int
+	deadline := time.Now().Add(time.Second)
+	for count == 0 {
+		check(rustNode.store.Reader.QueryRow("SELECT count(*) FROM cache_locations WHERE cache_key=? AND content_hash=?", key, hash).Scan(&count))
+		if time.Now().After(deadline) {
+			t.Fatal("cache entry missing")
+		}
+		runtime.Gosched()
+	}
+	path := "http://" + addr + "/api/cache/" + key + "?hash=" + url.QueryEscape(hash)
+	resp, err := http.Get(path)
+	check(err)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+	dest := t.TempDir()
+	check(cache.ExtractPeerTar(resp.Body, dest))
+	fileIs(t, filepath.Join(dest, "script"), "verified")
+	write(t, filepath.Join(root, "script"), "corrupt")
+	resp, err = http.Get(path)
+	check(err)
+	defer resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("corruption: %d", resp.StatusCode)
+	}
+}
+func TestRustLegacyHistoryGoParity(t *testing.T) {
+	seed := func(g *Gateway) {
+		_, err := g.store.DB.Exec(`INSERT INTO sessions(id,node_id,transport,ended_at,last_used,hidden,last_seq) SELECT 'session-old',node_id,'acp',42,51,1,1 FROM local_node;
+ INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-old',1,'{"seq":1,"kind":"prompt"}')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	goNode, rustNode, _, _, _ := rustMeshPair(t, false, seed)
+	seed(goNode)
+	if err := restoreLegacyHistory(t.Context(), goNode.store); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []*Gateway{goNode, rustNode} {
+		var hidden, closed int
+		deadline := time.Now().Add(time.Second)
+		for {
+			err := g.store.Reader.QueryRow("SELECT hidden,closed_at FROM sessions WHERE id='session-old'").Scan(&hidden, &closed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hidden == 0 && closed == 51 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(hidden, closed)
+			}
+			runtime.Gosched()
+		}
+	}
+}
+
+func TestRustArchiveGoParity(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-8 * 24 * time.Hour)
+	seed := func(g *Gateway, node string) {
+		if err := g.store.BindNode(t.Context(), node); err != nil {
+			t.Fatal(err)
+		}
+		archiveRoles(t, g, node, node)
+		archiveFixture(t, g, "session-complete", old, 3, 1, 3)
+		archiveFixture(t, g, "session-incomplete", old, 3, 1)
+		archiveFixture(t, g, "session-working", old, 1, 1)
+		archiveFixture(t, g, "session-approval", old, 1, 1)
+		if _, err := g.store.DB.Exec("UPDATE sessions SET conversation_state='working' WHERE id='session-working'; UPDATE sessions SET conversation_state='needs_you' WHERE id='session-approval'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goNode, rustNode, _, _, _ := rustMeshPair(t, false, func(g *Gateway) { seed(g, "rust-node") })
+	seed(goNode, "go-node")
+	if count, err := goNode.archivePass(t.Context(), now); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	for _, g := range []*Gateway{goNode, rustNode} {
+		deadline := time.Now().Add(time.Second)
+		for {
+			var complete, held, clocks int
+			if err := g.store.Reader.QueryRow(`SELECT count(*),(SELECT count(*) FROM conversation_events),(SELECT count(*) FROM archive_event_clocks) FROM sessions WHERE id='session-complete' AND archived_seq=3 AND archived_at>0`).Scan(&complete, &held, &clocks); err != nil {
+				t.Fatal(err)
+			}
+			if complete == 1 && held == 3 && clocks == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(complete, held, clocks)
+			}
+			runtime.Gosched()
+		}
+		archive, err := state.ReadArchive(g.options.Home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer archive.Close()
+		var body string
+		if err := archive.QueryRow("SELECT body FROM conversation_events WHERE session_id='session-complete' AND seq=3").Scan(&body); err != nil || !strings.Contains(body, "saved history") {
+			t.Fatal("archive read", err)
+		}
+	}
+}

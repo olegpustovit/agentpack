@@ -28,7 +28,8 @@ import (
 )
 
 // Exercise the real Go peer dispatcher and proxy. Only the daemon and workers are fixtures.
-func TestRustMeshGoParity(t *testing.T) {
+func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
+	t.Helper()
 	host, db := os.Getenv("AGENTPACK_RUST_HOST"), os.Getenv("AGENTPACK_RUST_DB")
 	if host == "" || db == "" {
 		t.Skip("set AGENTPACK_RUST_HOST (debug) and AGENTPACK_RUST_DB")
@@ -54,14 +55,23 @@ func TestRustMeshGoParity(t *testing.T) {
 	check(os.MkdirAll(filepath.Dir(lib), 0700))
 	hash := sha256.Sum256(copyFile(db, lib))
 	manifest := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, hash)
+	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" && len(prepare) > 0 {
+		path := filepath.Join(root, "agentpack-libs", "pm", "1.2.3", filepath.Base(pm))
+		check(os.MkdirAll(filepath.Dir(path), 0700))
+		digest := sha256.Sum256(copyFile(pm, path))
+		manifest = strings.TrimSuffix(manifest, "]}") + fmt.Sprintf(`,{"name":"pm","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+	}
 	check(os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(manifest), 0600))
-	goNode, _ := registryGateway(t, "go-node", "rust-node")
-	rustNode, _ := identityGateway(t, t.TempDir(), nil)
-	owner := session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
+	goNode, _ = registryGateway(t, "go-node", "rust-node")
+	rustNode, _ = identityGateway(t, t.TempDir(), nil)
+	owner = session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
 	for name, g := range map[string]*Gateway{"go": goNode, "rust": rustNode} {
 		_, err := g.store.DB.Exec("UPDATE users SET incarnation=? WHERE email=?", owner.Incarnation, owner.User)
 		check(err)
 		testBrowserSession(t, g.auth, owner.User, "viewer")
+		if !workers {
+			continue
+		}
 		id := "session-" + name
 		check(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Transport: "acp", StartedBy: &owner}))
 		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,11 +104,16 @@ func TestRustMeshGoParity(t *testing.T) {
 		check(os.MkdirAll(dir, 0700))
 		check(network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: strings.Repeat("a", 64)}))
 	}
-	check(session.UpsertSession(t.Context(), rustNode.store.DB, session.SessionInfo{ID: "saved", Transport: "acp", StartedBy: &owner}))
-	_, err := rustNode.store.DB.Exec("UPDATE sessions SET node_id='go-node',last_seq=1 WHERE id='saved'")
-	check(err)
-	_, err = rustNode.store.DB.Exec(`INSERT INTO conversation_events(session_id,seq,body) VALUES('saved',1,'{"seq":1,"kind":"prompt"}')`)
-	check(err)
+	if workers {
+		check(session.UpsertSession(t.Context(), rustNode.store.DB, session.SessionInfo{ID: "saved", Transport: "acp", StartedBy: &owner}))
+		_, err := rustNode.store.DB.Exec("UPDATE sessions SET node_id='go-node',last_seq=1 WHERE id='saved'")
+		check(err)
+		_, err = rustNode.store.DB.Exec(`INSERT INTO conversation_events(session_id,seq,body) VALUES('saved',1,'{"seq":1,"kind":"prompt"}')`)
+		check(err)
+	}
+	for _, seed := range prepare {
+		seed(rustNode)
+	}
 	peer := httptest.NewUnstartedServer(nil)
 	handler := goNode.tailnet.PeerHandler(goNode.store, goNode, &mesh.Peer{ID: "go-node", HostName: "go", UserID: 7}, peer.Listener.Addr().String())
 	probe := make(chan struct{}, 1)
@@ -148,7 +163,7 @@ func TestRustMeshGoParity(t *testing.T) {
 	t.Cleanup(func() { localAPI.Close() })
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	check(err)
-	addr := reserved.Addr().String()
+	addr = reserved.Addr().String()
 	reserved.Close()
 	ports := strings.Split(peer.Listener.Addr().String(), ":")[1] + "," + strings.Split(addr, ":")[1]
 	command := exec.CommandContext(t.Context(), binary, "gateway", "serve", "--listen", "127.0.0.1:0")
@@ -160,7 +175,24 @@ func TestRustMeshGoParity(t *testing.T) {
 	t.Cleanup(func() { command.Process.Kill(); command.Wait() })
 	line, err := bufio.NewReader(pipe).ReadString('\n')
 	check(err)
-	base := strings.TrimSpace(line)
+	base = strings.TrimSpace(line)
+	select {
+	case <-probe:
+	case <-time.After(time.Second):
+		t.Fatal("no initial discovery")
+	}
+	return
+}
+
+func TestRustMeshGoParity(t *testing.T) {
+	goNode, rustNode, owner, base, addr := rustMeshPair(t, true)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var err error
 	client := &http.Client{Timeout: time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	fromRust := func(method, path string, code int, want string) {
@@ -182,11 +214,6 @@ func TestRustMeshGoParity(t *testing.T) {
 		if resp.StatusCode != code || !strings.Contains(string(data), want) {
 			t.Fatalf("Rust %s got %d %s", path, resp.StatusCode, data)
 		}
-	}
-	select {
-	case <-probe:
-	case <-time.After(time.Second):
-		t.Fatal("no initial discovery")
 	}
 	goNode.options.PublicURL = "https://gateway.test"
 	check(goNode.loadPublic(t.Context()))
