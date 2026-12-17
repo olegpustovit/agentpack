@@ -23,6 +23,8 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
+#[path = "../worker/mod.rs"]
+pub(crate) mod worker;
 mod worker_conversation;
 
 use crate::state::{

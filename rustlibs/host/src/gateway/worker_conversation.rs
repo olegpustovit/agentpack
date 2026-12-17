@@ -298,8 +298,8 @@ fn authorize(
 #[derive(Deserialize)]
 pub(super) struct WorkerRecord {
     id: String,
-    address: SocketAddr,
-    secret: String,
+    pub(super) address: SocketAddr,
+    pub(super) secret: String,
 }
 
 impl WorkerRecord {

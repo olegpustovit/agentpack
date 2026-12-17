@@ -45,14 +45,9 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	root := t.TempDir()
 	detachedGateway(t, root)
-	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	binary := installBrowserParity(t, root, host, library)
 	const nodeID = "fixture-stable-node"
-	seedLifecycleState(t, goHome, nodeID)
-	if err := os.Mkdir(rustHome, 0700); err != nil {
-		t.Fatal(err)
-	}
-	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	goHome, rustHome := gatewayParityHomes(t, root, nodeID)
 
 	goCommand := func(ctx context.Context, home string) *exec.Cmd {
 		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
@@ -257,6 +252,17 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("process termination instead of a stop request wrote the disabled marker: %v", err)
 	}
+}
+
+func gatewayParityHomes(t *testing.T, root, nodeID string) (string, string) {
+	t.Helper()
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, nodeID)
+	if err := os.Mkdir(rustHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
+	return goHome, rustHome
 }
 
 func seedLifecycleState(t *testing.T, home, nodeID string) {

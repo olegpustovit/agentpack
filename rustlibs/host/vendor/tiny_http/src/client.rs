@@ -116,7 +116,7 @@ impl ClientConnection {
 
             // getting all headers
             let headers = {
-                let mut headers = Vec::new();
+                let mut headers: Vec<crate::Header> = Vec::new();
                 loop {
                     let line = self.read_next_line().map_err(ReadError::ReadIoError)?;
 
@@ -144,7 +144,15 @@ impl ClientConnection {
         std::mem::swap(&mut self.next_header_source, &mut data_source);
 
         // building the next reader
-        let request = crate::request::new_request(
+        let upgrade_socket = if headers.iter().any(|h| h.field.equiv("Upgrade")) {
+            data_source
+                .current()
+                .and_then(|r| r.get_ref().tcp())
+                .and_then(|s| s.try_clone().ok())
+        } else {
+            None
+        };
+        let mut request = crate::request::new_request(
             self.secure,
             method,
             path,
@@ -164,7 +172,7 @@ impl ClientConnection {
             }
         })?;
 
-        // return the request
+        request.upgrade_socket = upgrade_socket;
         Ok(request)
     }
 }

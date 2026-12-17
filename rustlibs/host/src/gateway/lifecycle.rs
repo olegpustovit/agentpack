@@ -21,9 +21,9 @@ const LOCAL_ACCOUNT: Failure = (
 pub(super) const REPLICATION_VERSION: u32 = 1355446320;
 
 #[derive(Deserialize, Serialize)]
-struct NodeRecord {
+pub(super) struct NodeRecord {
     address: String,
-    secret: String,
+    pub(super) secret: String,
 }
 
 pub(super) struct Lifecycle {
@@ -319,7 +319,7 @@ pub(super) fn healthy_origin(home: &Path, timeout: Duration) -> Result<String, S
     Ok(origin)
 }
 
-fn load_node(directory: &Path) -> Result<(NodeRecord, SocketAddr), String> {
+pub(super) fn load_node(directory: &Path) -> Result<(NodeRecord, SocketAddr), String> {
     let path = directory.join("node.json");
     if !regular(&path).map_err(|error| error.to_string())? {
         return Err("gateway is stopped".into());

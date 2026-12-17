@@ -106,6 +106,10 @@ impl Request {
         self.raw.respond(self.trace.prepare(reply))
     }
 
+    pub(super) fn into_upgrade(self) -> (Trace, tiny_http::Request) {
+        (self.trace, self.raw)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn into_stream(self) -> (Trace, Box<dyn Write + Send>) {
         (self.trace, self.raw.into_writer())

@@ -89,6 +89,14 @@ pub struct RefinedTcpStream {
 }
 
 impl RefinedTcpStream {
+    pub(crate) fn tcp(&self) -> Option<&std::net::TcpStream> {
+        match &self.stream {
+            Stream::Http(Connection::Tcp(socket)) => Some(socket),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
     pub(crate) fn new<S>(stream: S) -> (RefinedTcpStream, RefinedTcpStream)
     where
         S: Into<Stream>,
