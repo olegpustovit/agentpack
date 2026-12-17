@@ -398,9 +398,23 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
     {
         return Ok(false);
     }
-    Ok(overlay_paths(state, workspace)?.iter().all(|path| {
-        fs::read_link(path).is_ok_and(|target| target == bundle.join(path.file_name().unwrap()))
-    }))
+    let owned = overlay_paths(state, workspace)?;
+    for name in ["agents", "rules"] {
+        let source = bundle.join(name);
+        let dest = workspace.join(".cursor").join(name);
+        if owned.contains(&dest) {
+            if fs::read_link(&dest).as_deref().ok() != Some(source.as_path()) {
+                return Ok(false);
+            }
+        } else if has_overlay(&source)?
+            && !dest
+                .symlink_metadata()
+                .is_ok_and(|info| info.is_dir() || info.is_file())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn install_overlay(bundle: &Path, state: &Path, workspace: &Path) -> Result<(), String> {

@@ -151,8 +151,10 @@ pub(super) fn staged_for(
     target: &str,
     inherited: &[PathBuf],
 ) -> Result<String, &'static str> {
-    let per_target = matches!(target, "omp" | "codex" | "grok" | "opencode")
-        .then(|| fingerprint_files(inherited).map_err(|_| "cannot fingerprint OMP configuration"))
+    let per_target = matches!(target, "omp" | "codex" | "cursor" | "grok" | "opencode")
+        .then(|| {
+            fingerprint_files(inherited).map_err(|_| "cannot fingerprint harness configuration")
+        })
         .transpose()?;
     staged_digest(
         home,
