@@ -129,7 +129,9 @@ impl Builder {
         }
     }
 
-    pub(super) fn reclaim_alongside_launch(&self) {
+    pub(super) fn reclaim_alongside_launch(&self, target: &str) {
+        let command = std::ffi::OsString::from(target);
+        let background_command = command.clone();
         let modes = self.modes.clone();
         let state = self.state.clone();
         let owner = self.owner;
@@ -137,11 +139,11 @@ impl Builder {
             .name("launch-staging-cleanup".into())
             .spawn(move || {
                 if reclaim_claude(&modes, &state, owner).is_err() {
-                    crate::state::obs::command_failure(&["claude".into()]);
+                    crate::state::obs::command_failure(&[background_command]);
                 }
             });
         if result.is_err() {
-            crate::state::obs::command_failure(&["claude".into()]);
+            crate::state::obs::command_failure(&[command]);
         }
     }
 
@@ -298,7 +300,7 @@ fn reclaim_claude(modes: &Path, state: &Path, owner: u32) -> Result<(), Error> {
             continue;
         }
         drop(guard);
-        if !claude_only(&root) || named_by_record(state, &root)? {
+        if !can_reclaim(&root) || named_by_record(state, &root)? {
             continue;
         }
         fs::remove_dir_all(&root).map_err(|error| io_error(&root, error))?;
@@ -309,7 +311,7 @@ fn reclaim_claude(modes: &Path, state: &Path, owner: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn claude_only(root: &Path) -> bool {
+fn can_reclaim(root: &Path) -> bool {
     // Other harnesses can have homes outside the generation with their own retirement rules.
     let path = root.join(".staged.json");
     let Ok(data) = super::document(&path) else {
@@ -321,7 +323,7 @@ fn claude_only(root: &Path) -> bool {
     else {
         return false;
     };
-    roots.len() == 1 && roots.contains_key("claude")
+    roots.len() == 1 && ["claude", "omp", "agy"].iter().any(|target| roots.contains_key(*target))
 }
 
 fn named_by_record(state: &Path, root: &Path) -> Result<bool, Error> {
