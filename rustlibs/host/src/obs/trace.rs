@@ -157,34 +157,3 @@ pub(crate) fn page(
     }
     Ok(out)
 }
-
-// The Go gateway parity harness supplies the same verified socket the mesh resolver provides.
-#[test]
-#[ignore = "driven by TestRustLogsForwardGoParity"]
-fn go_main() {
-    let home = libraries::agentpack_home().unwrap();
-    let address: SocketAddr = std::env::var("AGENTPACK_TEST_GO_MAIN")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(address.ip().is_loopback());
-    let mut store = Store::open(&home).unwrap();
-    let mut first = Event::new(&store.node, "gateway", "http", "parent", "");
-    first.trace_id = "a".repeat(32);
-    let healthy = Event::new(&store.node, "gateway", "http", "healthy", "");
-    store.import(vec![first.clone(), healthy]).unwrap();
-    store.forward("main", address).unwrap();
-    let mut child = Event::new(&store.node, "gateway", "worker", "failure", "");
-    child.trace_id = first.trace_id.clone();
-    child.fail("test failure");
-    store.import(vec![child]).unwrap();
-    assert!(store.forward("main", address).is_err());
-    store.forward("main", address).unwrap();
-    store.forward("main", address).unwrap();
-    let peers = BTreeMap::from([("main".into(), Some(address))]);
-    let isolated = tempfile::tempdir().unwrap();
-    let result = page(isolated.path(), &first.trace_id, "", &peers).unwrap();
-    assert!(result.unavailable_nodes.is_empty());
-    assert_eq!(result.events.len(), 2);
-    assert_eq!(result.events[0].span_id, first.span_id);
-}

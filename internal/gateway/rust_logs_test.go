@@ -59,7 +59,7 @@ func TestRustLogsForwardGoParity(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(home, "libs.lock"), []byte(pin), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), host, "--ignored", "--exact", "state::obs::trace::go_main")
+	cmd := exec.CommandContext(t.Context(), host, "--ignored", "--exact", "state::obs::store::go_main")
 	cmd.Env = append(os.Environ(), "AGENTPACK_HOME="+home, "AGENTPACK_TEST_GO_MAIN="+strings.TrimPrefix(server.URL, "http://"))
 	if out, err := cmd.CombinedOutput(); err != nil || calls.Load() != 2 {
 		t.Fatalf("uploads=%d %s %v", calls.Load(), out, err)

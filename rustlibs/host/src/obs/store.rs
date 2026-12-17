@@ -81,7 +81,31 @@ pub(super) fn private_dir(path: &Path) -> Result<(), String> {
 pub(super) fn reader(path: &Path) -> Result<Option<Handle>, String> {
     match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        result => open_read_only(path, result.map_err(err)?, 0).map(Some),
+        Ok(info) if info.is_file() => {
+            #[cfg(windows)]
+            if path.to_str().is_none() {
+                return Err("state inspection requires a Unicode Windows path".into());
+            }
+            // A query or bundle can open many days on the same thread. Verify the pin once.
+            thread_local! {
+                static PIN: std::cell::OnceCell<libraries::VerifiedLibrary> = const {std::cell::OnceCell::new()};
+            }
+            PIN.with(|pin| {
+                if pin.get().is_none() {
+                    let library = libraries::load_pinned("db")?;
+                    if library.info.caps & CAP_OPEN_MODES == 0 {
+                        return Err("installed libap_db lacks read-only open mode".into());
+                    }
+                    let _ = pin.set(library);
+                }
+                open_plain_read_only(pin.get().unwrap(), path).map(Some)
+            })
+        }
+        Ok(_) => Err(format!(
+            "expected a regular database file: {}",
+            path.display()
+        )),
+        Err(e) => Err(err(e)),
     }
 }
 pub(super) fn day_path(home: &Path, day: &str) -> PathBuf {
@@ -170,7 +194,12 @@ impl Filter {
         } else {
             "CASE WHEN EXISTS(SELECT 1 FROM events f WHERE f.trace_id=e.trace_id AND f.level='error') THEN e.id ELSE 0 END"
         };
-        let mut sql=format!("SELECT json_array(e.ts,e.duration_us,lower(hex(e.trace_id)),lower(hex(e.span_id)),e.node_id,e.proc,e.kind,e.name,e.level,e.status,coalesce(e.session_id,''),e.user,coalesce(e.fingerprint,''),coalesce(s.text,''),json(e.attrs),{flag}) FROM events e LEFT JOIN stacks s ON s.hash=e.stack WHERE 1=1");
+        let mut sql = format!(
+            "SELECT json_array(e.ts,e.duration_us,lower(hex(e.trace_id)),lower(hex(e.span_id)),
+            e.node_id,e.proc,e.kind,e.name,e.level,e.status,coalesce(e.session_id,''),e.user,
+            coalesce(e.fingerprint,''),coalesce(s.text,''),json(e.attrs),{flag}) FROM events e LEFT
+            JOIN stacks s ON s.hash=e.stack WHERE 1=1"
+        );
         let mut params = vec![];
         for (key, value, _) in self.fields(&Event::default()) {
             if !value.is_empty() {
@@ -195,7 +224,8 @@ impl Filter {
             ]);
         }
         if !self.grep.is_empty() {
-            sql+=" AND instr(lower(e.name||' '||e.kind||' '||e.node_id||' '||e.proc||' '||COALESCE(e.session_id,'')||' '||json(e.attrs)||' '||COALESCE(s.text,'')),lower(?))>0";
+            sql+=" AND instr(lower(e.name||' '||e.kind||' '||e.node_id||' '||e.proc||'
+            '||COALESCE(e.session_id,'')||' '||json(e.attrs)||' '||COALESCE(s.text,'')),lower(?))>0";
             params.push(text_param(&self.grep))
         }
         if let Some(cursor) = self.forward {
@@ -272,8 +302,15 @@ impl Filter {
             let Some(mut db) = reader(&day_path(home, &day))? else {
                 continue;
             };
-            if scalar(&mut db,"SELECT 'ready' FROM sqlite_schema WHERE type='table' AND name IN ('events','stacks','meta') GROUP BY type HAVING count(*)=3",&[])?.is_none(){continue}
-            for (name,line) in select::<(String,i64)>(&mut db,"SELECT json_array(substr(key,7),CAST(value AS INTEGER)) FROM meta WHERE key LIKE 'spool:%'",&[])?{processed.insert((day.clone(),name),line);}
+            let sql = "SELECT 'ready' FROM sqlite_schema WHERE type='table' AND name IN ('events','stacks',
+                'meta') GROUP BY type HAVING count(*)=3";
+            if scalar(&mut db, sql, &[])?.is_none() {
+                continue;
+            }
+            let sql = "SELECT json_array(substr(key,7),CAST(value AS INTEGER)) FROM meta WHERE key LIKE 'spool:%'";
+            for (name, line) in select::<(String, i64)>(&mut db, sql, &[])? {
+                processed.insert((day.clone(), name), line);
+            }
             events.extend(self.day(&mut db)?);
         }
         for file in spool::files(home)? {
@@ -387,7 +424,12 @@ impl Store {
                 for e in &group {
                     if let Some((source, line)) = &e.source {
                         let key = text_param(&format!("spool:{source}"));
-                        if scalar(db,"INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER) RETURNING key",&[&key,&text_param(&line.to_string())])?.is_none(){continue}
+                        let sql = "INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET
+                            value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)
+                            RETURNING key";
+                        if scalar(db, sql, &[&key, &text_param(&line.to_string())])?.is_none() {
+                            continue;
+                        }
                     }
                     if e.level == "error" && e.node_id == self.node {
                         dirty = true;
@@ -412,9 +454,20 @@ impl Store {
                     report.attrs["reason"] = json!("day_size_cap");
                     insert(db, &report, &report.attrs.to_string())?;
                 }
-                let pos=scalar(db,"SELECT CAST(coalesce(max(error_trace),0) AS TEXT) FROM events WHERE error_trace>0",&[])?.unwrap_or_default();
+                let sql = "SELECT CAST(coalesce(max(error_trace),0) AS TEXT) FROM events WHERE error_trace>0";
+                let pos = scalar(db, sql, &[])?.unwrap_or_default();
                 for e in &group {
-                    change(db,"UPDATE events SET error_trace=?1+id WHERE trace_id=unhex(?2) AND error_trace=0 AND (?3 OR EXISTS(SELECT 1 FROM events WHERE trace_id=unhex(?2) AND error_trace>0))",&[&text_param(&pos),&text_param(&e.trace_id),&integer(i64::from(e.level=="error"||e.error_trace))])?;
+                    let sql = "UPDATE events SET error_trace=?1+id WHERE trace_id=unhex(?2) AND error_trace=0 AND (?3 OR
+                        EXISTS(SELECT 1 FROM events WHERE trace_id=unhex(?2) AND error_trace>0))";
+                    change(
+                        db,
+                        sql,
+                        &[
+                            &text_param(&pos),
+                            &text_param(&e.trace_id),
+                            &integer(i64::from(e.level == "error" || e.error_trace)),
+                        ],
+                    )?;
                 }
                 Ok(())
             })?;
@@ -435,15 +488,35 @@ fn insert(db: &mut Handle, e: &Event, attrs: &str) -> Result<(), String> {
             &[&text_param(&hash), &text_param(&e.stack)],
         )?;
     }
-    change(db,"INSERT OR IGNORE INTO events(ts,duration_us,trace_id,span_id,node_id,proc,kind,name,level,status,session_id,user,fingerprint,stack,attrs) VALUES (?,?,unhex(?),unhex(?),?,?,?,?,?,?,nullif(?,''),?,nullif(?,''),unhex(nullif(?,'')),jsonb(?))",&[&integer(e.ts.timestamp_micros()),&integer(e.duration_us),&text_param(&e.trace_id),&text_param(&e.span_id),&text_param(&e.node_id),&text_param(&e.proc),&text_param(&e.kind),&text_param(&e.name),&text_param(&e.level),&integer(e.status),&text_param(&e.session_id),&text_param(&e.user),&text_param(&e.fingerprint),&text_param(&hash),&text_param(attrs)])
+    let sql =
+        "INSERT OR IGNORE INTO events(ts,duration_us,trace_id,span_id,node_id,proc,kind,name,level,
+        status,session_id,user,fingerprint,stack,attrs) VALUES (?,?,unhex(?),unhex(?),?,?,?,?,?,?,
+        nullif(?,''),?,nullif(?,''),unhex(nullif(?,'')),jsonb(?))";
+    change(
+        db,
+        sql,
+        &[
+            &integer(e.ts.timestamp_micros()),
+            &integer(e.duration_us),
+            &text_param(&e.trace_id),
+            &text_param(&e.span_id),
+            &text_param(&e.node_id),
+            &text_param(&e.proc),
+            &text_param(&e.kind),
+            &text_param(&e.name),
+            &text_param(&e.level),
+            &integer(e.status),
+            &text_param(&e.session_id),
+            &text_param(&e.user),
+            &text_param(&e.fingerprint),
+            &text_param(&hash),
+            &text_param(attrs),
+        ],
+    )
 }
 
 impl Store {
-    pub(crate) fn forward(
-        &mut self,
-        main: &str,
-        address: std::net::SocketAddr,
-    ) -> Result<(), String> {
+    fn forward(&mut self, main: &str, address: std::net::SocketAddr) -> Result<(), String> {
         let client = trace::client(std::time::Duration::from_secs(30));
         let start = std::time::Instant::now();
         let key = text_param(&format!("forward:{main}"));
@@ -481,14 +554,16 @@ impl Store {
                     ));
                 }
                 cursor = last.position;
-                change(&mut db,"INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)",&[&key,&text_param(&cursor.to_string())])?;
+                change(
+                    &mut db,
+                    "INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET
+            value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)",
+                    &[&key, &text_param(&cursor.to_string())],
+                )?;
             }
         }
         Ok(())
     }
-}
-
-impl Store {
     fn forward_main(&mut self) -> Result<(), String> {
         let main = runtime::main_node(&mut self.state)?;
         if main.is_empty() || main == self.node {
@@ -531,4 +606,54 @@ impl Store {
             }
         }
     }
+}
+
+// The Go gateway parity harness supplies the same verified socket the mesh resolver provides.
+#[test]
+#[ignore = "driven by TestRustLogsForwardGoParity"]
+fn go_main() {
+    let home = libraries::agentpack_home().unwrap();
+    runtime::PEER_TARGET
+        .set(|node| {
+            assert_eq!(node, "main");
+            let address: std::net::SocketAddr = std::env::var("AGENTPACK_TEST_GO_MAIN")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(address.ip().is_loopback());
+            Some(address)
+        })
+        .unwrap();
+    let mut store = Store::open(&home).unwrap();
+    change(
+        &mut store.state,
+        "INSERT INTO mesh_settings(key,value) VALUES ('main_node','main')",
+        &[],
+    )
+    .unwrap();
+    assert!(store.forward_main().is_err());
+    change(
+        &mut store.state,
+        "INSERT INTO registry_peers(node_id,mesh) VALUES ('main',1)",
+        &[],
+    )
+    .unwrap();
+    let mut first = Event::new(&store.node, "gateway", "http", "parent", "");
+    first.trace_id = "a".repeat(32);
+    let healthy = Event::new(&store.node, "gateway", "http", "healthy", "");
+    store.import(vec![first.clone(), healthy]).unwrap();
+    store.forward_main().unwrap();
+    let mut child = Event::new(&store.node, "gateway", "worker", "failure", "");
+    child.trace_id = first.trace_id.clone();
+    child.fail("test failure");
+    store.import(vec![child]).unwrap();
+    assert!(store.forward_main().is_err());
+    store.forward_main().unwrap();
+    store.forward_main().unwrap();
+    let peers = runtime::targets(&mut store.state, false).unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    let result = trace::page(isolated.path(), &first.trace_id, "", &peers).unwrap();
+    assert!(result.unavailable_nodes.is_empty());
+    assert_eq!(result.events.len(), 2);
+    assert_eq!(result.events[0].span_id, first.span_id);
 }

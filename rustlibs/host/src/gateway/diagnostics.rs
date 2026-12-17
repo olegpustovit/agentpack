@@ -53,10 +53,7 @@ impl http::Diagnostics for Rc<Hook> {
         request: &tiny_http::Request,
         method: &str,
         pattern: &'static str,
-    ) -> http::Finish {
-        if pattern == "GET /healthz" {
-            return Box::new(|_, _| {});
-        }
+    ) -> http::Observation {
         let parent = request
             .headers()
             .iter()
@@ -68,6 +65,14 @@ impl http::Diagnostics for Rc<Hook> {
             pattern
         };
         let mut event = Event::new(&self.logs.node, "gateway", "http", name, parent);
+        let headers =
+            vec![Header::from_bytes("X-Agentpack-Trace", event.trace_id.as_bytes()).unwrap()];
+        if pattern == "GET /healthz" {
+            return http::Observation {
+                headers,
+                finish: Box::new(|_, _, _| {}),
+            };
+        }
         event.attrs["method"] = json!(method);
         let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
         if let Some((_, node)) =
@@ -94,11 +99,12 @@ impl http::Diagnostics for Rc<Hook> {
         self.current.replace(pending.clone());
         let logs = self.logs.clone();
         let metrics = self.metrics.clone();
-        Box::new(move |status, duration| {
+        let finish: http::Finish = Box::new(move |status, duration, bytes| {
             let mut e = std::mem::take(&mut *pending.lock().unwrap());
             e.ts = std::time::SystemTime::now().into();
             e.duration_us = duration.as_micros() as i64;
             e.status = status.into();
+            e.attrs["response_bytes"] = json!(bytes);
             if status >= 500 && e.level != "error" {
                 e.fail(&format!("HTTP {status}"))
             }
@@ -111,7 +117,8 @@ impl http::Diagnostics for Rc<Hook> {
                 profile.errors += u64::from(e.level == "error");
             }
             logs.record(e);
-        })
+        });
+        http::Observation { headers, finish }
     }
 }
 fn reply(value: &impl Serialize) -> Result<Reply, Failure> {
@@ -396,7 +403,26 @@ pub(super) fn telemetry(
         let day = text_param(&today().to_string());
         transaction(g.db, true, |db| {
             for row in uses {
-                bound_rows(db,DB_PREPARE,b"INSERT INTO ui_usage(day,id,route,device,n) VALUES (?,?,?,?,?) ON CONFLICT(day,id,route,device) DO UPDATE SET n=n+excluded.n",&[&day,&text_param(&row.id),&text_param(&row.route),&text_param(&row.device),&integer(row.n)],0,|_|Ok(())).map_err(|e|{g.logs.hook.fail(&e);(503,"could not store interface use")})?;
+                let sql = b"INSERT INTO ui_usage(day,id,route,device,n) VALUES (?,?,?,?,?) ON CONFLICT(day,id,route,
+                    device) DO UPDATE SET n=n+excluded.n";
+                bound_rows(
+                    db,
+                    DB_PREPARE,
+                    sql,
+                    &[
+                        &day,
+                        &text_param(&row.id),
+                        &text_param(&row.route),
+                        &text_param(&row.device),
+                        &integer(row.n),
+                    ],
+                    0,
+                    |_| Ok(()),
+                )
+                .map_err(|e| {
+                    g.logs.hook.fail(&e);
+                    (503, "could not store interface use")
+                })?;
             }
             Ok(())
         })?;
@@ -420,7 +446,22 @@ pub(super) fn usage(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Rep
         g.logs.hook.fail(&s);
         (503, "could not read interface use")
     };
-    bound_rows(g.db,DB_PREPARE,b"SELECT id,sum(n),count(distinct day) FROM ui_usage WHERE day>=? AND id NOT LIKE 'view.%' AND id NOT LIKE 'untagged.%' GROUP BY id ORDER BY sum(n) DESC,id",&[&since],3,|row|{let id=db_string(row)?;let uses=take_integer(row)?;let days=take_integer(row)?;rows.push(json!({"id":id,"uses":uses,"days":days}));Ok(())}).map_err(failure)?;
+    bound_rows(
+        g.db,
+        DB_PREPARE,
+        b"SELECT id,sum(n),count(distinct day) FROM ui_usage WHERE day>=? AND id NOT LIKE 'view.%'
+            AND id NOT LIKE 'untagged.%' GROUP BY id ORDER BY sum(n) DESC,id",
+        &[&since],
+        3,
+        |row| {
+            let id = db_string(row)?;
+            let uses = take_integer(row)?;
+            let days = take_integer(row)?;
+            rows.push(json!({"id":id,"uses":uses,"days":days}));
+            Ok(())
+        },
+    )
+    .map_err(failure)?;
     bound_rows(
         g.db,
         DB_PREPARE,

@@ -106,10 +106,18 @@ fn counters(db: &mut Handle, fp: &str) -> Result<Vec<(Counter, String)>, String>
         return Ok(vec![]);
     }
     let mut out = vec![];
-    for (k,c,sample) in select::<(String,Counter,Option<String>)>(db,"SELECT json_array(m.key,json(m.value),s.value) FROM meta m LEFT JOIN meta s ON s.key='sample:'||m.key WHERE m.key LIKE 'issue:%' AND (?1='' OR json_extract(m.value,'$.Fingerprint')=?1)",&[&text_param(fp)])?{
- if k!=key(&c.node,&c.fingerprint){return Err("invalid diagnostic issue counter".into())}
- out.push((c,sample.ok_or("missing diagnostic sample")?));
- }
+    for (k, c, sample) in select::<(String, Counter, Option<String>)>(
+        db,
+        "SELECT json_array(m.key,json(m.value),s.value) FROM meta m LEFT JOIN meta s ON
+            s.key='sample:'||m.key WHERE m.key LIKE 'issue:%' AND (?1='' OR json_extract(m.value,
+            '$.Fingerprint')=?1)",
+        &[&text_param(fp)],
+    )? {
+        if k != key(&c.node, &c.fingerprint) {
+            return Err("invalid diagnostic issue counter".into());
+        }
+        out.push((c, sample.ok_or("missing diagnostic sample")?));
+    }
     Ok(out)
 }
 pub(super) fn publish(state: &mut Handle, db: &mut Handle, day: &str) -> Result<(), String> {
@@ -118,17 +126,57 @@ pub(super) fn publish(state: &mut Handle, db: &mut Handle, day: &str) -> Result<
             let fp = text_param(&c.fingerprint);
             let node = text_param(&c.node);
             let d = text_param(day);
-            change(state,"INSERT INTO issues(fingerprint,kind,title,first_seen,sample) VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET first_seen=excluded.first_seen WHERE excluded.first_seen<issues.first_seen",&[&fp,&text_param(&c.kind),&text_param(&c.title),&integer(c.first_seen),&text_param(&sample)])?;
-            let resolved=select::<(String,i64)>(state,"SELECT json_array(resolved_version,resolved_at) FROM issues WHERE fingerprint=? AND status='resolved'",&[&fp])?.pop();
+            let sql =
+                "INSERT INTO issues(fingerprint,kind,title,first_seen,sample) VALUES (?,?,?,?,?) ON
+                CONFLICT(fingerprint) DO UPDATE SET first_seen=excluded.first_seen WHERE
+                excluded.first_seen<issues.first_seen";
+            change(
+                state,
+                sql,
+                &[
+                    &fp,
+                    &text_param(&c.kind),
+                    &text_param(&c.title),
+                    &integer(c.first_seen),
+                    &text_param(&sample),
+                ],
+            )?;
+            let sql = "SELECT json_array(resolved_version,resolved_at) FROM issues WHERE fingerprint=? AND status='resolved'";
+            let resolved = select::<(String, i64)>(state, sql, &[&fp])?.pop();
             for (version, hit) in c.versions {
                 let v = text_param(&version);
-                let done=scalar(state,"SELECT CAST(count AS TEXT) FROM issue_log_cursors WHERE day=? AND fingerprint=? AND node_id=? AND version=?",&[&d,&fp,&node,&v])?.unwrap_or_else(||"0".into()).parse::<i64>().map_err(err)?;
+                let sql = "SELECT CAST(count AS TEXT) FROM issue_log_cursors WHERE day=? AND fingerprint=? AND
+                    node_id=? AND version=?";
+                let done = scalar(state, sql, &[&d, &fp, &node, &v])?
+                    .unwrap_or_else(|| "0".into())
+                    .parse::<i64>()
+                    .map_err(err)?;
                 if done >= hit.count {
                     continue;
                 }
-                change(state,"INSERT INTO issue_counts(fingerprint,node_id,count,first_seen,last_seen,last_version,last_trace) VALUES (?1,CASE WHEN EXISTS(SELECT 1 FROM local_node_aliases WHERE node_id=?2) THEN (SELECT node_id FROM local_node WHERE id=1) ELSE ?2 END,?3,?4,?5,?6,unhex(?7))
- ON CONFLICT(fingerprint,node_id) DO UPDATE SET count=count+excluded.count,first_seen=min(first_seen,excluded.first_seen),last_seen=max(last_seen,excluded.last_seen),last_version=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_version ELSE last_version END,last_trace=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_trace ELSE last_trace END",&[&fp,&node,&integer(hit.count-done),&integer(hit.first_seen),&integer(hit.last_seen),&v,&text_param(&hit.trace)])?;
-                change(state,"INSERT OR REPLACE INTO issue_log_cursors(day,fingerprint,node_id,version,count) VALUES (?,?,?,?,?)",&[&d,&fp,&node,&v,&integer(hit.count)])?;
+                let sql = "INSERT INTO issue_counts(fingerprint,node_id,count,first_seen,last_seen,last_version,
+                    last_trace) VALUES (?1,CASE WHEN EXISTS(SELECT 1 FROM local_node_aliases WHERE node_id=?2)
+                    THEN (SELECT node_id FROM local_node WHERE id=1) ELSE ?2 END,?3,?4,?5,?6,unhex(?7)) ON
+                    CONFLICT(fingerprint,node_id) DO UPDATE SET count=count+excluded.count,
+                    first_seen=min(first_seen,excluded.first_seen),last_seen=max(last_seen,excluded.last_seen),
+                    last_version=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_version ELSE
+                    last_version END,last_trace=CASE WHEN excluded.last_seen>=last_seen THEN
+                    excluded.last_trace ELSE last_trace END";
+                change(
+                    state,
+                    sql,
+                    &[
+                        &fp,
+                        &node,
+                        &integer(hit.count - done),
+                        &integer(hit.first_seen),
+                        &integer(hit.last_seen),
+                        &v,
+                        &text_param(&hit.trace),
+                    ],
+                )?;
+                let sql = "INSERT OR REPLACE INTO issue_log_cursors(day,fingerprint,node_id,version,count) VALUES (?,?,?,?,?)";
+                change(state, sql, &[&d, &fp, &node, &v, &integer(hit.count)])?;
                 if resolved
                     .as_ref()
                     .is_some_and(|(fix, at)| hit.last_seen > *at && regressed(&version, fix))
@@ -251,16 +299,74 @@ pub(crate) fn list(home: &Path, status: &str, fp: &str) -> Result<Vec<Issue>, St
     if let Some(mut db) = reader(&home.join("state.db"))? {
         execute(&mut db, DB_EXEC, &[b"BEGIN"])?;
         let p = text_param(fp);
-        for (id,kind,title,first,state,reg,resolved,who,fix,note,sample) in select::<(String,String,String,i64,String,i64,i64,String,String,String,String)>(&mut db,"SELECT json_array(fingerprint,kind,title,first_seen,status,regressed,resolved_at,resolved_by,resolved_version,note,CASE WHEN ?1='' THEN '' ELSE sample END) FROM issues WHERE ?1='' OR fingerprint=?1",&[&p])?{
- let mut issue=Issue::new(&id,&kind,&title,millis(first)?);issue.status=state;issue.regressed=reg!=0;issue.resolved_by=who;issue.resolved_version=fix;issue.note=note;
- if resolved!=0{issue.resolved_at=Some(millis(resolved)?)}
- if !sample.is_empty(){issue.sample=Some(serde_json::from_str::<Event>(&sample).map_err(err)?.sanitized(32768))}
- issues.insert(id,issue);
- }
-        for (id,node_id,count,first,last,last_version,last_trace) in select::<(String,String,i64,i64,i64,String,String)>(&mut db,"SELECT json_array(fingerprint,node_id,count,first_seen,last_seen,last_version,lower(hex(last_trace))) FROM issue_counts WHERE ?1='' OR fingerprint=?1",&[&p])?{
- if let Some(issue)=issues.get_mut(&id){canonical.insert(key(&node_id,&id));issue.add(Count{node_id,count,first_seen:millis(first)?,last_seen:millis(last)?,last_version,last_trace},false)}
- }
-        for (day,id,node,v,n) in select::<(String,String,String,String,i64)>(&mut db,"SELECT json_array(day,fingerprint,node_id,version,count) FROM issue_log_cursors WHERE ?1='' OR fingerprint=?1",&[&p])?{published.insert((day,key(&node,&id),v),n);}
+        for (id, kind, title, first, state, reg, resolved, who, fix, note, sample) in select::<(
+            String,
+            String,
+            String,
+            i64,
+            String,
+            i64,
+            i64,
+            String,
+            String,
+            String,
+            String,
+        )>(
+            &mut db,
+            "SELECT json_array(fingerprint,kind,title,first_seen,status,regressed,resolved_at,
+            resolved_by,resolved_version,note,CASE WHEN ?1='' THEN '' ELSE sample END) FROM issues
+            WHERE ?1='' OR fingerprint=?1",
+            &[&p],
+        )? {
+            let mut issue = Issue::new(&id, &kind, &title, millis(first)?);
+            issue.status = state;
+            issue.regressed = reg != 0;
+            issue.resolved_by = who;
+            issue.resolved_version = fix;
+            issue.note = note;
+            if resolved != 0 {
+                issue.resolved_at = Some(millis(resolved)?)
+            }
+            if !sample.is_empty() {
+                issue.sample = Some(
+                    serde_json::from_str::<Event>(&sample)
+                        .map_err(err)?
+                        .sanitized(32768),
+                )
+            }
+            issues.insert(id, issue);
+        }
+        for (id, node_id, count, first, last, last_version, last_trace) in
+            select::<(String, String, i64, i64, i64, String, String)>(
+                &mut db,
+                "SELECT json_array(fingerprint,node_id,count,first_seen,last_seen,last_version,
+            lower(hex(last_trace))) FROM issue_counts WHERE ?1='' OR fingerprint=?1",
+                &[&p],
+            )?
+        {
+            if let Some(issue) = issues.get_mut(&id) {
+                canonical.insert(key(&node_id, &id));
+                issue.add(
+                    Count {
+                        node_id,
+                        count,
+                        first_seen: millis(first)?,
+                        last_seen: millis(last)?,
+                        last_version,
+                        last_trace,
+                    },
+                    false,
+                )
+            }
+        }
+        for (day, id, node, v, n) in select::<(String, String, String, String, i64)>(
+            &mut db,
+            "SELECT json_array(day,fingerprint,node_id,version,count) FROM issue_log_cursors WHERE
+            ?1='' OR fingerprint=?1",
+            &[&p],
+        )? {
+            published.insert((day, key(&node, &id), v), n);
+        }
     }
     for day in days(home)? {
         let Some(mut db) = reader(&day_path(home, &day))? else {
@@ -392,9 +498,31 @@ pub(crate) fn update(
             .transpose()
             .map_err(err)?
             .unwrap_or_default();
-        change(db,"INSERT OR IGNORE INTO issues(fingerprint,kind,title,first_seen,sample) VALUES (?,?,?,?,?)",&[&id,&text_param(&issue.kind),&text_param(&issue.title),&integer(issue.first_seen.timestamp_millis()),&text_param(&sample)])?;
+        let sql = "INSERT OR IGNORE INTO issues(fingerprint,kind,title,first_seen,sample) VALUES (?,?,?,?,?)";
+        change(
+            db,
+            sql,
+            &[
+                &id,
+                &text_param(&issue.kind),
+                &text_param(&issue.title),
+                &integer(issue.first_seen.timestamp_millis()),
+                &text_param(&sample),
+            ],
+        )?;
         if status == "resolved" {
-            change(db,"UPDATE issues SET status='resolved',regressed=0,resolved_at=?,resolved_by=?,resolved_version=?,note=? WHERE fingerprint=?",&[&integer(now_ms()?),&text_param(&clean(user,4096)),&text_param(&clean(version,4096)),&text_param(&clean(note,4096)),&id])
+            change(
+                db,
+                "UPDATE issues SET status='resolved',regressed=0,resolved_at=?,resolved_by=?,
+            resolved_version=?,note=? WHERE fingerprint=?",
+                &[
+                    &integer(now_ms()?),
+                    &text_param(&clean(user, 4096)),
+                    &text_param(&clean(version, 4096)),
+                    &text_param(&clean(note, 4096)),
+                    &id,
+                ],
+            )
         } else {
             change(
                 db,
