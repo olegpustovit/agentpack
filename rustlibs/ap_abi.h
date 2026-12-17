@@ -308,6 +308,10 @@ typedef struct {
    OMP ABI 1.1 op 6 takes a method and four true/false presence flags:
    prompt, steering text, metadata text, metadata message. It returns
    steering-prompt, steering-text, prompt-text, prompt-message, or unchanged.
+   Codex ABI 1.6 op 13 takes the agent name, description and instructions and
+   returns agent, a NUL separator, and canonical custom-agent TOML.
+   Cursor ABI 1.3 op 10 takes the staged bundle name and returns the marketplace
+   manifest, plugin manifest and README separated by NUL bytes.
    Cursor ABI 1.1 op 5 takes a cursor/ method and true/false for a non-null
    request ID. It returns drop, or a notice kind optionally followed by
    NUL and the forwarded method. The caller retains JSON framing.
