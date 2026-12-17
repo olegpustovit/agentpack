@@ -26,3 +26,147 @@ The warm zero-allocation target holds for the selected no-output cases. Typed re
 	cargo t -p ap_db
 
 All three DB cases passed the existing 5-second per-case runner deadline. The slowest observed runner time was 5.322 ms, including process startup and runner polling.
+
+## December 17, 2026 follow-up
+
+Measured on December 17, 2026 with Rust 1.99.1 and Go 1.27.3. The
+integration base was `5917124b`. The ABI 1.18 allocation baseline came from
+`9876e4b2`. See the [state store implementation record](state-store.md)
+for the earlier allocation and WSL2 measurements.
+
+### Rust and SQLite allocations
+
+DB ABI 1.19 advertises `ap_db_call_borrowed`. Go copies the returned bytes
+before the next call on that connection. Each SQLite handle reuses its
+result capacity and statement slots. Typed field writes reuse the SQL
+schema across pages. A schema cookie change, raw SQL that can change the
+schema, or a rollback that can restore an older cookie invalidates it.
+The original ABI entry point still returns caller-owned buffers.
+
+The allocation fixture warms the same operation before asserting zero Rust
+calls and bytes with `ap_mem`. It covers generic SQL and statement lifecycle,
+every typed statement prepare, mutation and replication operations, schema
+scripts and bootstrap, and standalone conflict and session-owner decisions.
+Representative release-profile counts on the Mac follow. SQLite counts come
+from its own allocator. Byte counts are requested bytes.
+
+| Warm operation | Rust ABI 1.18 calls / bytes | Rust ABI 1.19 calls / bytes | SQLite ABI 1.19 calls / bytes |
+| --- | ---: | ---: | ---: |
+| Empty-origin probe prepare through finalize (58) | 2 / 155 | 0 / 0 | 0 / 0 |
+| One-row origin batch read (17) | 8 / 762 | 0 / 0 | 22 / 8,672 |
+| Cached integer statement row lifecycle (5–7) | 1 / 14 | 0 / 0 | 0 / 0 |
+| HLC merge (25) | 2 / 28 | 0 / 0 | 0 / 0 |
+| Stored field conflict (49) | 1 / 1 | 0 / 0 | 4 / 4,256 |
+| Stored Crew owner proof (51) | 1 / 1 | 0 / 0 | 2 / 4,080 |
+| Typed event upsert (40) | 1 / 1 | 0 / 0 | 874 / 345,312 |
+| Archive journal duplicate check (47) | 1 / 16 | 0 / 0 | 526 / 161,784 |
+| Typed field plus later page finalize and commit (45/48/44/45) | unmeasured | 0 / 0 | 1,738 / 265,632 |
+
+The named connection-creation exception caps the `:memory:` fixture at two
+Rust allocations and 185 bytes (handle and C path). It measured 62 SQLite
+allocations and 59,568 bytes. Cold table-schema reads, larger result
+high-water marks, and error construction can allocate. The gate covers
+successful warm calls through the borrowed-result ABI.
+
+The DB crate disables optimization in the development profile to shorten
+clean SQLite compilation. Release optimization is unchanged. The clean
+DB-only debug build finished in 7.69 s with an empty target directory, and
+warm `cargo check -p ap_db` took 0.06 s. All seven debug and release Rust
+cases passed. The slowest case in the final bounded debug run was 0.942 s.
+
+```sh
+(cd rustlibs && cargo check -p ap_db && cargo t -p ap_db)
+(cd rustlibs && cargo test --locked -p ap_db --release -- --test-threads=1 --nocapture)
+```
+
+### WAL on the Mac and WSL2
+
+`BenchmarkEmptyOriginWAL` advances a remote origin with an empty
+`ApplyLog` page per transaction. Each run verifies WAL, FULL synchronization
+and the 1,000-page autocheckpoint setting on the writer and checks the final
+cursor. Each cell below is the median of seven per-run nearest-rank
+percentiles after 48 warmups and 512 timed commits per run. Go uses the Go
+SQLite driver. Go apply uses Go apply and capture on the native SQLite
+driver. Rust uses the native driver and default native apply and capture.
+
+| Host and artifact | Mode | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Mac M1, internal APFS SSD, ABI 1.18 debug | Go | 0.1606 | 0.3306 | 1.651 |
+| Mac M1, internal APFS SSD, ABI 1.18 debug | Go apply | 0.1727 | 0.2922 | 1.331 |
+| Mac M1, internal APFS SSD, ABI 1.18 debug | Rust | 0.1545 | 0.1990 | 0.2791 |
+| Mac M1, internal APFS SSD, ABI 1.19 release | Go | 0.1570 | 0.2331 | 0.6294 |
+| Mac M1, internal APFS SSD, ABI 1.19 release | Go apply | 0.1573 | 0.2635 | 0.6947 |
+| Mac M1, internal APFS SSD, ABI 1.19 release | Rust | 0.1554 | 0.2751 | 0.6538 |
+| WSL2 amd64, ext4, ABI 1.19 debug | Go | 1.071 | 1.248 | 1.375 |
+| WSL2 amd64, ext4, ABI 1.19 debug | Go apply | 1.104 | 1.265 | 1.440 |
+| WSL2 amd64, ext4, ABI 1.19 debug | Rust | 1.097 | 1.272 | 1.434 |
+
+The previous WSL2 result had p99 values of 8.239 ms for Go apply and
+11.523 ms for native apply on the same driver. Its median paired delta
+favored native by 0.314 ms. This WSL2 run alternated the order and used
+ext4, with a verified loaded library. Its median paired p99 delta for
+native vs Go apply was +0.018 ms. This run found no multi-millisecond
+regression. The original source of that tail variation remains unverified.
+The shared Mac release run also kept the modes close. Its native p99 was
+0.0244 ms higher than the Go driver and 0.0409 ms lower than Go apply on
+the native driver. Native apply and capture remain enabled by default when
+the loaded library advertises the complete typed replication capability set.
+WAL settings were preserved.
+
+Reproduce the Mac release measurement from the checkout on the volume under
+test. On Linux, substitute `libap_db.so`. The temporary directory must live
+on the intended volume (WSL2 `/tmp` may be tmpfs).
+
+```sh
+(cd rustlibs && cargo build --locked -p ap_db --release)
+CGO_ENABLED=0 go test -c -o rustlibs/target/state-wal.test ./internal/state
+mkdir -p "$PWD/rustlibs/target/wal-tmp"
+export TMPDIR="$PWD/rustlibs/target/wal-tmp"
+export AGENTPACK_LIB_DB="$PWD/rustlibs/target/release/libap_db.dylib"
+for pair in 1 2 3 4 5 6 7; do
+    case $pair in
+        1|3|5|7) order='Go GoApply Rust';;
+        *) order='Rust GoApply Go';;
+    esac
+    for backend in $order; do
+        ./rustlibs/target/state-wal.test -test.run '^$' \
+            -test.bench "^BenchmarkEmptyOriginWAL$/$backend$" \
+            -test.benchtime 512x -test.cpu 2
+    done
+done
+```
+
+### Vault and gateway test ownership
+
+The ABI 1.16 fixture at `7e5dedc2` passed 30 isolated Mac runs and 60
+Linux amd64 WSL2 runs against ext4 under two CPU-load processes. The WSL2
+runs used `-test.count=30 -test.cpu=1,4` and the `TestStatePoolsUseSelectedBackend`
+check independently confirmed the exact library loaded. The original
+error was unavailable. The test now retries up to three times when another
+listener takes the fixture's ephemeral port between closing the probe
+listener and binding the production listener.
+
+Five persistence cases moved from `internal/gateway` to the worker database
+owner in `internal/network`. They cover usage replay, cost reset, unknown
+cost, cost after worker restart, and stable node binding on an already-open
+worker. The DB qualification pipeline runs these cases in both backend
+lanes. They use the actual worker persistence API and remain Go integration
+tests. Gateway tests covering HTTP, Vault, mesh replication, authorization,
+archive orchestration and worker lifecycle stay at the gateway boundary.
+
+The forced-Go host smoke ran below eight seconds once warm (5.245 s median
+of 5.61, 4.44, 5.24 and 5.25 s). Its first, build-cold run took 106.40 s
+under shared load. The smoke covers four named cases. The full gateway
+suite and full Go tests have a separate qualification budget.
+
+The debug two-backend qualification passed all ten packages in both lanes
+in 348.30 s wall time under shared load. Gateway package time was 185.734 s
+native and 149.744 s forced Go. The five moved cases totaled 1.11 s native
+and 1.49 s forced Go within their worker package. The Vault case passed in
+0.52 s and 0.88 s respectively.
+
+```sh
+AGENTPACK_IMPL_DB=go GOMAXPROCS=2 /usr/bin/time -p make host-smoke
+mkdir -p rustlibs/target/db-qualification
+./scripts/check-db-backends.sh "$PWD/rustlibs/target/db-qualification"
+```
