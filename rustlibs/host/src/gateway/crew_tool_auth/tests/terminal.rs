@@ -77,7 +77,7 @@ fn terminal_fixture(room: bool) {
         "memories": supplied.map(|id| serde_json::json!({"id":id}))});
     let submit = |dispatch: &Dispatch<'_>| {
         std::thread::scope(|scope| {
-            let send = scope.spawn(|| dispatch.submit("synthetic prompt"));
+            let send = scope.spawn(|| dispatch.submit("synthetic prompt", &[]));
             worker
                 .recv_timeout(Duration::from_secs(3))
                 .unwrap()

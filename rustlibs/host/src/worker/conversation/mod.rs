@@ -175,6 +175,7 @@ pub(super) fn run(
             pending: BTreeMap::new(),
             current: None,
             steer: None,
+            steer_wait: None,
             config: BTreeMap::new(),
             last: String::new(),
             cancelled: false,
@@ -210,7 +211,11 @@ pub(super) fn run(
         Ok(())
     })();
     // session.EndSession: the row ends idle, with the worker's exit code, as Go's worker records it.
-    crate::gateway::sessions::reaper::end_worker_session(db, &endpoint.id, if result.is_ok() { 0 } else { 1 })?;
+    crate::gateway::sessions::reaper::end_worker_session(
+        db,
+        &endpoint.id,
+        if result.is_ok() { 0 } else { 1 },
+    )?;
     result?;
     Ok(0)
 }
@@ -377,6 +382,7 @@ struct Chat<'a> {
     pending: BTreeMap<String, (Value, questions::Pending)>,
     current: Option<(u64, String)>,
     steer: Option<(u64, Value)>,
+    steer_wait: Option<(Request, String, Instant)>,
     config: BTreeMap<u64, (Request, Value, Instant)>,
     last: String,
     cancelled: bool,
@@ -405,6 +411,7 @@ impl Chat<'_> {
             fail(req, 409, "session unavailable");
         }
         self.steer = None;
+        self.reply_steer(false);
         for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
         }
@@ -558,6 +565,13 @@ impl Chat<'_> {
                 failure("acp.goal_pause", 408, "");
                 fail(req, 409, "session unavailable");
             }
+            if self
+                .steer_wait
+                .as_ref()
+                .is_some_and(|(_, _, deadline)| Instant::now() >= *deadline)
+            {
+                self.reply_steer(false);
+            }
             if self.current.is_none()
                 && !self.log.fold.in_turn
                 && self.log.fold.state.status() == "working"
@@ -583,6 +597,15 @@ impl Chat<'_> {
             }
         }
         Ok(())
+    }
+
+    fn reply_steer(&mut self, delivered: bool) {
+        if let Some((request, queued, _)) = self.steer_wait.take() {
+            reply(
+                request,
+                json!({"accepted":true,"queued":queued,"delivered":delivered}),
+            );
+        }
     }
     fn frame(&mut self, mut f: Value) -> Result<()> {
         if !self.agent.as_mut().unwrap().adapt(
@@ -611,12 +634,13 @@ impl Chat<'_> {
                 }
             } else if self.steer.as_ref().is_some_and(|(i, _)| *i == number) {
                 let (_, mut item) = self.steer.take().unwrap();
-                if f["result"]["outcome"] == "injected"
-                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null()
-                {
+                let delivered = f["result"]["outcome"] == "injected"
+                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null();
+                if delivered {
                     item["steered"] = json!(true);
                     self.log.append("prompt", item)?;
                 }
+                self.reply_steer(delivered);
             } else if let Some((req, change, _)) = self.config.remove(&number) {
                 if let Some(options) = f["result"].get("configOptions") {
                     self.agent.as_mut().unwrap().config["configOptions"] = options.clone();

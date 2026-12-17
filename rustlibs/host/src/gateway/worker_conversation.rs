@@ -432,15 +432,32 @@ pub(super) fn crew_attempt_id(turn: &str, attempt: i64) -> String {
 }
 
 impl WorkerRecord {
-    pub(super) fn submit_crew_prompt(&self, operation: &str, body: &[u8]) -> Result<(), Failure> {
+    pub(super) fn steer_prompt(&self, operation: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
         let response = self.send(Action::Prompt, Some(operation), body)?;
+        if response.status_code() != StatusCode(200) {
+            return Err(WORKER_FAILED);
+        }
+        Ok(response.into_reader().into_inner())
+    }
+
+    pub(super) fn submit_crew_prompt(
+        &self,
+        operation: &str,
+        images: bool,
+        body: &[u8],
+    ) -> Result<(), Failure> {
+        let action = if images {
+            Action::PromptImages
+        } else {
+            Action::Prompt
+        };
+        let response = self.send(action, Some(operation), body)?;
         if response.status_code() != StatusCode(200) {
             return Err(WORKER_FAILED);
         }
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn proves_crew_delivery(
         &self,
         home: &Path,

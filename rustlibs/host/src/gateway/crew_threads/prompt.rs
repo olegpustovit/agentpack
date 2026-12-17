@@ -1,4 +1,5 @@
 // A turn's prompt and its receipt (Go's crew prompt.go and receipt.go).
+use super::builds::CrewBuild;
 use super::*;
 use agents::Agent;
 
@@ -121,28 +122,6 @@ fn is_zero(value: &i64) -> bool {
     *value == 0
 }
 
-// Go's state.CrewBuild, in its field order.
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-struct CrewBuild {
-    project_key: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    machine: String,
-    objective: String,
-    done_when: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    verify: String,
-    thread_id: String,
-    agent_id: String,
-    harness: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    session_id: String,
-    title: String,
-    state: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    result: String,
-}
-
 #[derive(Serialize)]
 struct Project<'a> {
     project_key: &'a str,
@@ -151,19 +130,19 @@ struct Project<'a> {
 
 // CrewBuildScope: the projects and machines the agent may build in, newest checkout first.
 fn scope(db: &mut Handle, account: &[u8], agent: &Agent) -> Result<String, Failure> {
-    let checkouts = rows(db, "SELECT project_key,node_id FROM sessions
-        WHERE hidden=0 AND transport<>'shell' AND project_key<>'' AND directory<>''
-        AND (node_id=(SELECT node_id FROM local_node WHERE id=1) OR node_id IN (SELECT node_id FROM mesh_nodes))
-        AND (crew_link='' AND account_private=0 OR CASE WHEN json_valid(started_by) THEN coalesce(json_extract(started_by,'$.incarnation')=nullif(?,''),0) ELSE 0 END)
-        AND directory NOT IN (SELECT directory FROM sessions WHERE crew_link LIKE '%\"turn_chat\":true%')
-        GROUP BY project_key,node_id,directory ORDER BY max(last_used) DESC,project_key,node_id,directory LIMIT 2000",
-        &[account], 2, |row| Ok((db_string(row)?, db_string(row)?)))?;
+    let checkouts = builds::checkouts(db, account, "", "")?;
     let mut scope: Vec<Project> = Vec::new();
-    for (project, machine) in checkouts.iter().filter(|(p, m)| agent.allows_build(p, m)) {
+    for (project, machine, _) in checkouts
+        .iter()
+        .filter(|(p, m, _)| agent.allows_build(p, m))
+    {
         let index = match scope.iter().position(|p| p.project_key == project) {
             Some(index) => index,
             None => {
-                scope.push(Project { project_key: project, machines: Vec::new() });
+                scope.push(Project {
+                    project_key: project,
+                    machines: Vec::new(),
+                });
                 scope.len() - 1
             }
         };
@@ -208,9 +187,15 @@ pub(super) fn build(
     if r.context_start == 0 {
         return Err(NOT_FOUND);
     }
-    let trigger = rows(db, &format!("{ITEM} AND seq=?"), &[account, &id, &integer(turn.trigger)], 11, scan_item)?
-        .pop()
-        .ok_or(NOT_FOUND)?;
+    let trigger = rows(
+        db,
+        &format!("{ITEM} AND seq=?"),
+        &[account, &id, &integer(turn.trigger)],
+        11,
+        scan_item,
+    )?
+    .pop()
+    .ok_or(NOT_FOUND)?;
     // shortcut: no memories are selected until the Crew memories port (dev2-crew-memories) lands its Select.
     (r.memories, r.not_loaded) = (Some(Vec::new()), Some(Vec::new()));
     let memory_prompt = "";
@@ -249,33 +234,66 @@ pub(super) fn build(
         r.summary_bytes = summary.len();
         r.summary_through = thread_row.summary_through;
     }
-    let tail = rows(db, &format!("{ITEM} AND seq>=? AND seq<=? AND NOT (author_kind='system' AND kind='notice'
-        AND op_id GLOB 'queued-follow-up:*') ORDER BY seq DESC LIMIT 200"),
-        &[account, &id, &integer(r.context_start.max(r.summary_through + 1)), &integer(turn.trigger - 1)], 11, scan_item)?;
+    let tail = rows(
+        db,
+        &format!(
+            "{ITEM} AND seq>=? AND seq<=? AND NOT (author_kind='system' AND kind='notice'
+        AND op_id GLOB 'queued-follow-up:*') ORDER BY seq DESC LIMIT 200"
+        ),
+        &[
+            account,
+            &id,
+            &integer(r.context_start.max(r.summary_through + 1)),
+            &integer(turn.trigger - 1),
+        ],
+        11,
+        scan_item,
+    )?;
     let (mut posts, mut entries, mut posts_bytes) = (Vec::new(), Vec::new(), 0);
     for item in &tail {
         // Memory context is selected by current scope and state, never by historical memory items.
-        if matches!(item.kind.as_str(), "memory" | "memory_used" | "summary" | "build") {
+        if matches!(
+            item.kind.as_str(),
+            "memory" | "memory_used" | "summary" | "build"
+        ) {
             continue;
         }
         let line = context_post(item, None)?;
         if posts_bytes + line.len() + 1 > POST_TAIL_BYTES {
             break;
         }
-        entries.push(Entry { id: item.id.clone(), seq: item.seq, kind: item.kind.clone(), bytes: line.len(), ..Entry::default() });
+        entries.push(Entry {
+            id: item.id.clone(),
+            seq: item.seq,
+            kind: item.kind.clone(),
+            bytes: line.len(),
+            ..Entry::default()
+        });
         posts_bytes += line.len() + 1;
         posts.push(line);
     }
     posts.reverse();
     entries.reverse();
     let posts = posts.join("\n");
-    (r.posts_count, r.posts_bytes, r.posts_tokens, r.posts) = (entries.len(), posts_bytes, tokens(&posts), Some(entries));
+    (r.posts_count, r.posts_bytes, r.posts_tokens, r.posts) =
+        (entries.len(), posts_bytes, tokens(&posts), Some(entries));
     let mut trigger_line = context_post(&trigger, None)?;
     if trigger_line.len() > 24 << 10 {
         let text = item_text(&trigger);
-        trigger_line = context_post(&trigger, Some(&json(&serde_json::json!({"text": bounded(&text, 3 << 10)}))?))?;
+        trigger_line = context_post(
+            &trigger,
+            Some(&json(
+                &serde_json::json!({"text": bounded(&text, 3 << 10)}),
+            )?),
+        )?;
     }
-    r.trigger = Entry { id: trigger.id.clone(), seq: trigger.seq, kind: trigger.kind.clone(), bytes: trigger_line.len(), ..Entry::default() };
+    r.trigger = Entry {
+        id: trigger.id.clone(),
+        seq: trigger.seq,
+        kind: trigger.kind.clone(),
+        bytes: trigger_line.len(),
+        ..Entry::default()
+    };
     let builds = rows(db, &format!("{ITEM} AND kind='build' AND seq>=? AND seq<=? AND json_type(body,'$.session_id')='text'
         AND NOT EXISTS (SELECT 1 FROM crew_items AS newer WHERE newer.account=crew_items.account AND newer.thread_id=crew_items.thread_id
         AND newer.kind='build' AND newer.seq>crew_items.seq AND newer.seq<=? AND json_extract(newer.body,'$.session_id')=json_extract(crew_items.body,'$.session_id'))
@@ -285,18 +303,11 @@ pub(super) fn build(
         let Ok(build) = serde_json::from_str::<CrewBuild>(item.body.get()) else {
             continue;
         };
-        if matches!(build.state.as_str(), "unknown" | "starting" | "working" | "needs_you") {
-            let shown = CrewBuild {
-                project_key: build.project_key.clone(),
-                machine: build.machine.clone(),
-                thread_id: build.thread_id.clone(),
-                agent_id: build.agent_id.clone(),
-                harness: build.harness.clone(),
-                session_id: build.session_id.clone(),
-                title: build.title.clone(),
-                state: build.state.clone(),
-                ..CrewBuild::default()
-            };
+        if matches!(
+            build.state.as_str(),
+            "unknown" | "starting" | "working" | "needs_you"
+        ) {
+            let shown = build.summary(true);
             let line = context_post(item, Some(&json(&shown)?))?;
             if active_size + line.len() + 1 <= 4 << 10 {
                 active_size += line.len() + 1;
@@ -311,9 +322,20 @@ pub(super) fn build(
             continue;
         }
         size += line.len() + 1;
-        let name = if build.title.is_empty() { "Build result".into() } else { build.title };
+        let name = if build.title.is_empty() {
+            "Build result".into()
+        } else {
+            build.title
+        };
         if let Some(results) = r.results.as_mut() {
-            results.push(Entry { id: item.id.clone(), seq: item.seq, kind: item.kind.clone(), bytes: line.len(), name, session_id: build.session_id });
+            results.push(Entry {
+                id: item.id.clone(),
+                seq: item.seq,
+                kind: item.kind.clone(),
+                bytes: line.len(),
+                name,
+                session_id: build.session_id,
+            });
         }
         results.push(line);
     }
@@ -338,7 +360,10 @@ fn steer(steer: &Value) -> Result<String, Failure> {
     let outcome = match field("status") {
         "steered" => "it reached the running Build now".to_owned(),
         "queued" => "it is queued and the Build reads it when its current step ends".to_owned(),
-        _ => format!("it did not reach the Build ({})", bounded(field("error"), 200)),
+        _ => format!(
+            "it did not reach the Build ({})",
+            bounded(field("error"), 200)
+        ),
     };
     Ok(format!("\n\nAgentpack already passed this message to your coordinator Build {} (session {}): {outcome}. Do not send it to the Build again. \
         Reply in one to three sentences: say what you understood and what happened to it. Claim delivery only as reported here, and if it failed say so plainly and what you will do.",

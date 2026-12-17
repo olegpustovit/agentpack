@@ -1,12 +1,25 @@
 mod agents;
+mod builds;
 mod prompt;
+mod relay;
+mod steer;
+mod tell;
+mod tools;
 mod turns;
 mod wakes;
 mod write;
 
 pub(super) use agents::{detail as agent_detail, list as agents};
-pub(super) use turns::spawn as spawn_turns;
-pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes, Signal as WakeSignal};
+pub(super) use builds::serve as start_build;
+pub(super) use relay::spawn as spawn_relay;
+pub(super) use steer::post as post_item;
+pub(super) use tell::mcp_tell;
+pub(super) use tools::{mcp_build, mcp_tool};
+pub(super) use turns::{progress, spawn as spawn_turns, Dispatcher};
+pub(super) use wakes::{
+    detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs,
+    spawn_scheduler as spawn_wakes, Signal as WakeSignal,
+};
 
 use super::*;
 use serde::de::DeserializeOwned;
@@ -57,7 +70,8 @@ pub(super) fn thread_detail(
     match request.method() {
         Method::Patch => respond(write::save(g.db, request, call, Some(&id)).map(Some)),
         Method::Delete => {
-            let reply = respond(write::stop(g.db, request, call, g.archive.home, &id, true).map(|()| None));
+            let reply =
+                respond(write::stop(g.db, request, call, g.archive.home, &id, true).map(|()| None));
             g.turns.notify();
             reply
         }
@@ -71,27 +85,60 @@ pub(super) fn thread_detail(
 
 pub(super) fn thread_items(
     g: &mut Gateway,
-    request: &mut Request,
+    _: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
-    if *request.method() == Method::Post {
-        let reply = respond(write::post(g.db, request, call, &id).map(Some));
-        g.turns.notify();
-        return reply;
-    }
     read(g.db, call, |db, account| {
         items(db, account, &text_param(&id), &call.query)
     })
 }
 
-pub(super) fn answer(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let reply = respond(write::answer(g.db, request, call, &call.param("id")?, &call.param("seq")?).map(Some));
+pub(super) fn answer(g: &mut Gateway, mut request: Request, call: &Call) {
+    let result = (|| {
+        write::answer(
+            g.db,
+            &mut request,
+            call,
+            &call.param("id")?,
+            &call.param("seq")?,
+        )
+    })();
     g.turns.notify();
-    reply
+    let (owner, build) = match result {
+        Ok(write::Answer::Thread(body)) => return call.finish(request, Ok(json_response(body))),
+        Ok(write::Answer::Build(owner, build)) => (owner, build),
+        Err(failure) => return call.finish(request, respond(Err(failure))),
+    };
+    let Some(slot) = worker_conversation::DispatchSlot::take(&g.turns.posts, 8) else {
+        return call.finish(request, Err((503, "too many Crew builds")));
+    };
+    let job = builds::CrewBuildJob::new(g, owner, build);
+    let logs = g.logs.hook.logs();
+    if std::thread::Builder::new()
+        .name("crew.build_answer".into())
+        .spawn(move || {
+            let _slot = slot;
+            let result = job
+                .run()
+                .and_then(|item| render(&serde_json::json!({"item":item})))
+                .map(Some);
+            http::respond(
+                request,
+                respond(result).unwrap_or_else(|(status, msg)| error(status, msg)),
+            );
+        })
+        .is_err()
+    {
+        replication::failure(&logs, "crew.build_answer", "start Build approval");
+    }
 }
 
-pub(super) fn resume(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+pub(super) fn resume(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
     let reply = respond(write::resume(g.db, request, call, &call.param("id")?).map(Some));
     g.turns.notify();
     reply
@@ -144,7 +191,13 @@ pub(super) fn owner(g: &mut Gateway, call: &Call, request: &Request) -> Option<S
         let account = account(db, call)?;
         let mut id = text_param(&call.param("id")?);
         if wake {
-            let thread = rows(db, "SELECT thread_id FROM crew_wakes WHERE account=? AND id=?", &[&account, &id], 1, db_string)?;
+            let thread = rows(
+                db,
+                "SELECT thread_id FROM crew_wakes WHERE account=? AND id=?",
+                &[&account, &id],
+                1,
+                db_string,
+            )?;
             id = text_param(&thread.into_iter().next().ok_or(NOT_FOUND)?);
         }
         let local = write::local_node(db)?;
@@ -167,16 +220,53 @@ pub(super) fn blob(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
     if let Err(failure) = found {
         return respond(Err(failure));
     }
-    let dir = g.archive.home.join("crew").join("threads").join(&id);
+    let dir = blob_dir(g.archive.home, &id)?;
     if *request.method() != Method::Post {
         let missing = (404, "blob not found");
         let sha = blobs::sha(&call.param("sha")?).ok_or(missing)?;
-        return blobs::load(&dir, &sha).map(blobs::response).map_err(|_| missing);
+        return blobs::load(&dir, &sha)
+            .map(blobs::response)
+            .map_err(|_| missing);
     }
     let data = blobs::receive(request)?;
     crate::state::obs::store::private_dir(&dir).map_err(|_| (400, "could not store blob"))?;
     let saved = blobs::keep(&dir, &data)?;
     Ok(json_response(format!("{saved}\n")))
+}
+
+fn blob_dir(home: &std::path::Path, thread: &str) -> Result<std::path::PathBuf, Failure> {
+    use std::path::{Component, Path};
+    if !matches!(Path::new(thread).components().collect::<Vec<_>>().as_slice(), [Component::Normal(name)] if *name == thread)
+        || thread.contains('\\')
+    {
+        return Err(INVALID);
+    }
+    Ok(home.join("crew").join("threads").join(thread))
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Image {
+    #[serde(deserialize_with = "nullable")]
+    sha: String,
+    #[serde(
+        deserialize_with = "nullable",
+        skip_serializing_if = "String::is_empty"
+    )]
+    name: String,
+    #[serde(
+        deserialize_with = "nullable",
+        skip_serializing_if = "String::is_empty"
+    )]
+    mime: String,
+    #[serde(deserialize_with = "nullable", skip_serializing_if = "zero")]
+    width: i64,
+    #[serde(deserialize_with = "nullable", skip_serializing_if = "zero")]
+    height: i64,
+}
+
+fn zero(value: &i64) -> bool {
+    *value == 0
 }
 
 fn read(
@@ -194,9 +284,17 @@ fn respond(result: Result<Option<String>, Failure>) -> Result<Reply, Failure> {
     match result {
         Ok(Some(body)) => Ok(json_response(body)),
         Ok(None) => Ok(Response::from_data(Vec::new()).with_status_code(204)),
-        Err(failure @ (NOT_FOUND | INVALID | FAILED | write::CONFLICT | write::OFFLINE)) => {
-            Ok(crew_error(failure))
-        }
+        Err(
+            failure @ (NOT_FOUND
+            | INVALID
+            | FAILED
+            | write::CONFLICT
+            | write::OFFLINE
+            | builds::NO_CHECKOUT
+            | builds::SCOPE
+            | builds::BUILDS_OFF
+            | builds::BUILD_LIMIT),
+        ) => Ok(crew_error(failure)),
         Err(failure) => Err(failure),
     }
 }
@@ -256,7 +354,9 @@ fn decode<T: Default + DeserializeOwned>(source: &str) -> Result<T, String> {
 }
 
 // Go's decoder leaves a field at its zero value when the JSON holds null.
-fn nullable<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+fn nullable<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(input)?.unwrap_or_default())
 }
 
@@ -561,7 +661,12 @@ fn items(
 
 // Each agent works in a private folder whose agentpack.toml stages its own packages.
 fn workspace(home: &std::path::Path, agent: &str) -> Result<std::path::PathBuf, Failure> {
-    if !home.is_absolute() || agent.is_empty() || agent == "." || agent == ".." || agent.contains(['/', '\\']) {
+    if !home.is_absolute()
+        || agent.is_empty()
+        || agent == "."
+        || agent == ".."
+        || agent.contains(['/', '\\'])
+    {
         return Err(INVALID);
     }
     let dir = home.join("crew").join("agents").join(agent);

@@ -1,8 +1,8 @@
 use super::*;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+#[cfg(all(test, unix))]
+use {subtle::ConstantTimeEq, zeroize::Zeroizing};
 
 mod dispatch;
 mod outcome;
@@ -10,19 +10,19 @@ mod wake;
 
 pub(in crate::gateway) use dispatch::Dispatch;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 const INVALID_TOKEN: Failure = (401, "invalid_token");
 pub(in crate::gateway) const NO_ATTEMPT: Failure = (404, "no active Crew turn");
 
 // Captured by the dispatcher when the attempt is admitted. Never populated from
 // tool arguments or from whichever attempt happens to be running at call time.
 pub(in crate::gateway) struct Attempt<'a> {
-    session: &'a str,
-    account: &'a str,
-    thread: &'a str,
-    agent: &'a str,
-    turn: &'a str,
-    attempt: i64,
+    pub(in crate::gateway) session: &'a str,
+    pub(in crate::gateway) account: &'a str,
+    pub(in crate::gateway) thread: &'a str,
+    pub(in crate::gateway) agent: &'a str,
+    pub(in crate::gateway) turn: &'a str,
+    pub(in crate::gateway) attempt: i64,
     revoked: AtomicBool,
 }
 
@@ -35,7 +35,15 @@ impl<'a> Attempt<'a> {
         turn: &'a str,
         attempt: i64,
     ) -> Self {
-        Self { session, account, thread, agent, turn, attempt, revoked: AtomicBool::new(false) }
+        Self {
+            session,
+            account,
+            thread,
+            agent,
+            turn,
+            attempt,
+            revoked: AtomicBool::new(false),
+        }
     }
 
     /// Ends a turn without a reply (Go's FinishCrewTurn for a failed or interrupted attempt). A
@@ -73,7 +81,7 @@ impl<'a> Attempt<'a> {
         })
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, unix))]
     fn read<T>(
         &self,
         db: &mut Handle,
@@ -97,7 +105,7 @@ impl<'a> Attempt<'a> {
         })
     }
 
-    fn trigger(&self, db: &mut Handle, live: bool) -> Result<i64, Failure> {
+    pub(in crate::gateway) fn trigger(&self, db: &mut Handle, live: bool) -> Result<i64, Failure> {
         integer_query(db, br#"
                 SELECT t.trigger_seq FROM crew_turns t
                 JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
@@ -125,9 +133,21 @@ impl<'a> Attempt<'a> {
                 &text_param(self.agent), &text_param(self.turn), &integer(self.attempt), &integer(i64::from(live)),
             ]).map_err(|_| UNAVAILABLE)?.ok_or(NO_ATTEMPT)
     }
+
+    /// Commits the waiting status in the same transaction as the agent's question.
+    pub(in crate::gateway) fn needs_you(&self, db: &mut Handle) -> Result<(), Failure> {
+        exec(db, &[br#"
+            UPDATE crew_turns SET execution=json_set(execution,'$.status','needs_you','$.visible',json('true'),
+                '$.rev',json_extract(execution,'$.rev')+1) WHERE id=? AND account=?
+            "#, &text_param(self.turn), &text_param(self.account)])?;
+        if let Some(run) = wake::Run::from_turn(self.turn)? {
+            run.finish(db, self, "needs_you", true)?;
+        }
+        Ok(())
+    }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<(&'a str, &'a str), Failure> {
     if request.method() != &Method::Post
         || request.url() != "/mcp"
@@ -165,5 +185,5 @@ fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<(&'a str, &'a s
     Ok((session, token))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests;

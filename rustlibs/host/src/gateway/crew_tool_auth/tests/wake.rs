@@ -151,7 +151,7 @@ fn wake_fixture(case: Case) {
         let dispatch = admit(&mut db).unwrap();
         assert_eq!(admit(&mut db).err(), Some(NO_ATTEMPT));
         std::thread::scope(|scope| {
-            let submit = scope.spawn(|| dispatch.submit("synthetic wake"));
+            let submit = scope.spawn(|| dispatch.submit("synthetic wake", &[]));
             on_worker(Method::Post, 200);
             assert_eq!(submit.join().unwrap(), Ok(()));
         });

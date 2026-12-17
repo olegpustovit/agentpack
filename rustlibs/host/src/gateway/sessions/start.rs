@@ -438,13 +438,33 @@ fn claim_chat(
         }
         let state =
             serde_json::to_string(&saved_sessions::Terminal::default()).map_err(|_| UNAVAILABLE)?;
-        exec(db, &[INSERT_CHAT,
-            &text_param(&id), &integer(now), &text_param(&folder_id), &text_param(&input.name), &text_param(&directory),
-            &text_param(&definition_root), &text_param(&input.harness), &text_param(&input.mode),
-            &text_param(&agent_session), &text_param(&state), &integer(now), &text_param(&actor_text(&actor)), &text_param(&worktree_of),
-            &text_param(&email), &text_param(&input.parent_id), &integer(tools.into()), &integer(keep_native.into()),
-            &integer(code_mode.into()), &integer(replace_shell.into()),
-            &input.git_identity.as_deref().map_or(vec![5], text_param), &text_param("")])?;
+        exec(
+            db,
+            &[
+                INSERT_CHAT,
+                &text_param(&id),
+                &integer(now),
+                &text_param(&folder_id),
+                &text_param(&input.name),
+                &text_param(&directory),
+                &text_param(&definition_root),
+                &text_param(&input.harness),
+                &text_param(&input.mode),
+                &text_param(&agent_session),
+                &text_param(&state),
+                &integer(now),
+                &text_param(&actor_text(&actor)),
+                &text_param(&worktree_of),
+                &text_param(&email),
+                &text_param(&input.parent_id),
+                &integer(tools.into()),
+                &integer(keep_native.into()),
+                &integer(code_mode.into()),
+                &integer(replace_shell.into()),
+                &input.git_identity.as_deref().map_or(vec![5], text_param),
+                &text_param(""),
+            ],
+        )?;
         if !wanted.is_empty() {
             exec(
                 db,
@@ -497,8 +517,13 @@ const INSERT_CHAT: &[u8] = b"INSERT INTO sessions (id,last_used,folder_id,name,d
     transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,title,worktree_of,project_origin,project_key,node_id,owner_email,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private,origin_id)
     VALUES (?,?,?,?,?,?,?,?,'acp',?,'null','starting',?,?,?,'',?,'','',(SELECT node_id FROM local_node WHERE id=1),?,?,?,?,?,?,0,?,?,0,'')";
 
-/// A Crew turn chat (ChatRuntime.Start): the owner's code-mode chat in the agent's workspace,
-/// linked to its thread. It has no start claim; the turn that needs it starts it.
+pub(in crate::gateway) struct CrewBuildStart<'a> {
+    pub id: &'a str,
+    pub project: &'a str,
+    pub prompt: &'a str,
+}
+
+/// A Crew-linked chat, started from its turn or from a coordinator Build reservation.
 pub(in crate::gateway) fn crew_chat(
     db: &mut Handle,
     home: &Path,
@@ -507,31 +532,90 @@ pub(in crate::gateway) fn crew_chat(
     harness: &str,
     name: &str,
     link: &str,
-) -> Result<(String, Launch), Failure> {
+    build: Option<CrewBuildStart<'_>>,
+) -> Result<(String, Option<Launch>), Failure> {
     let (incarnation, email) = owner;
     let actor = serde_json::to_string(&Actor {
-        kind: "browser",
+        kind: if build.is_some() { "mcp" } else { "browser" },
         account: true,
         incarnation: incarnation.into(),
         user: email.into(),
-        node: hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+        node: hostname::get()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     })
     .map_err(|_| UNAVAILABLE)?;
     let defaults: Value = serde_json::from_str(&transaction(db, false, |db| defaults(db))?)
         .map_err(|_| UNAVAILABLE)?;
     let folder_id = presence::folder_id(Path::new(directory)).map_err(|_| UNAVAILABLE)?;
-    let id = format!("session-{}", random_hex(16)?);
+    let id = match &build {
+        Some(build) => build.id.to_owned(),
+        None => format!("session-{}", random_hex(16)?),
+    };
     let now = now_nanos();
     let state =
         serde_json::to_string(&saved_sessions::Terminal::default()).map_err(|_| UNAVAILABLE)?;
     let empty = text_param("");
-    transaction(db, true, |db| {
-        exec(db, &[INSERT_CHAT, &text_param(&id), &integer(now), &text_param(&folder_id), &text_param(name),
-            &text_param(directory), &empty, &text_param(harness), &empty, &empty, &text_param(&state), &integer(now),
-            &text_param(&actor), &empty, &text_param(&email.to_lowercase()), &empty, &integer(1),
-            &integer((defaults["replace_subagents"] != true).into()), &integer(1), &integer(1), &empty, &text_param(link)])
+    let tools = build.is_none() || defaults["agentpack_tools"] == true;
+    let code =
+        build.is_none() || tools && defaults["code_mode"] == true && supports_code_mode(harness);
+    let started = transaction(db, true, |db| {
+        if let Some(build) = &build {
+            if client_token(build.id).is_none() {
+                return Err(START_CLAIMED);
+            }
+            // Idempotence is based on the persisted link and owner, including after a lost response.
+            if saved_sessions::lookup(db, build.id, true, "")?.is_some() {
+                let same = integer_query(db, b"SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND crew_link=?
+                    AND json_extract(started_by,'$.incarnation')=? AND json_extract(started_by,'$.user')=?)",
+                    &[&text_param(build.id), &text_param(link), &text_param(incarnation), &text_param(email)])
+                    .map_err(|_| UNAVAILABLE)? == Some(1);
+                return if same { Ok(false) } else { Err(START_CLAIMED) };
+            }
+        }
+        exec(
+            db,
+            &[
+                INSERT_CHAT,
+                &text_param(&id),
+                &integer(now),
+                &text_param(&folder_id),
+                &text_param(name),
+                &text_param(directory),
+                &empty,
+                &text_param(harness),
+                &empty,
+                &empty,
+                &text_param(&state),
+                &integer(now),
+                &text_param(&actor),
+                &empty,
+                &text_param(&email.to_lowercase()),
+                &empty,
+                &integer(i64::from(tools)),
+                &integer((defaults["replace_subagents"] != true).into()),
+                &integer(i64::from(code)),
+                &integer(i64::from(code)),
+                &empty,
+                &text_param(link),
+            ],
+        )?;
+        if let Some(build) = &build {
+            exec(
+                db,
+                &[
+                    b"UPDATE sessions SET project_key=? WHERE id=?",
+                    &text_param(build.project),
+                    &text_param(&id),
+                ],
+            )?;
+            let first =
+                serde_json::json!({"text":{"text":build.prompt},"queueId":client_token(build.id)});
+            append_starting(db, &id, &first, now)?;
+        }
+        Ok(true)
     })?;
-    Ok((id.clone(), Launch::new(&id, home, None)))
+    Ok((id.clone(), started.then(|| Launch::new(&id, home, None))))
 }
 
 // network.AppendStartingPrompt: a queued prompt the worker takes over when it starts.

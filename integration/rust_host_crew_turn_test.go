@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -65,6 +66,9 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Origin", origin)
+		if path == "/blobs" {
+			request.Header.Set("Content-Type", "application/octet-stream")
+		}
 		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
 		response, err := client.Do(request)
 		if err != nil {
@@ -158,6 +162,13 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 				texts = append(texts, text)
 			}
 			prompts.Close()
+			var blobs int
+			if err := db.Reader.QueryRow("SELECT count(*) FROM blob_locations WHERE session_id=?", id).Scan(&blobs); err != nil {
+				t.Fatal(err)
+			}
+			if blobs != turns-1 {
+				t.Fatalf("%s: chat advertises %d attachments after %d turns", home, blobs, turns)
+			}
 			chats = append(chats, map[string]any{"name": name, "harness": harness, "directory": directory, "crew_link": link,
 				"started_by": startedBy, "tools": tools, "code_mode": codeMode, "replace_shell": replaceShell, "prompts": texts})
 		}
@@ -177,8 +188,16 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	if !strings.Contains(goFirst, "fixture \\u003creply\\u003e") || !strings.Contains(goFirst, `"status": "completed"`) {
 		t.Fatalf("turn did not post the reply: %s", goFirst)
 	}
+	image, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aSyQAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
-		requestCrew(record, http.MethodPost, "/items", `{"op_id":"second","text":"again"}`)
+		var blob struct{ SHA string }
+		if err := json.Unmarshal(requestCrew(record, http.MethodPost, "/blobs", string(image)), &blob); err != nil || len(blob.SHA) != 64 {
+			t.Fatalf("missing thread attachment: %v", err)
+		}
+		requestCrew(record, http.MethodPost, "/items", `{"op_id":"second","images":[{"sha":"`+blob.SHA+`","name":"tmp/image.png","mime":"image/png","width":1,"height":1}]}`)
 	}
 	goSecond, rustSecond := snapshot(goRecord, goHome, 2), snapshot(rustRecord, rustHome, 2)
 	if goSecond != rustSecond {

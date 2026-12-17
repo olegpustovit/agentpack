@@ -15,16 +15,31 @@ pub(super) use local::{Peer, Status};
 pub(super) fn self_names() -> (String, String) {
     match local::snapshot() {
         Ok(status) => {
-            let dns = status.me.dns_name.split('.').next().unwrap_or_default().to_owned();
+            let dns = status
+                .me
+                .dns_name
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
             let name = status.me.host_name;
-            (if name.is_empty() { local_hostname() } else { name }, dns)
+            (
+                if name.is_empty() {
+                    local_hostname()
+                } else {
+                    name
+                },
+                dns,
+            )
         }
         Err(_) => (local_hostname(), String::new()),
     }
 }
 
 fn local_hostname() -> String {
-    hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default()
+    hostname::get()
+        .map(|h| h.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 pub(super) use machine::machine;
 pub(super) use nodes::{nodes, topology};

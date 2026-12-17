@@ -76,7 +76,7 @@ fn fixture() -> (tempfile::TempDir, Handle) {
     let home = fixture.path();
     fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
     let library_path = std::env::var_os("AGENTPACK_RUST_DB").expect("set AGENTPACK_RUST_DB");
-    let library = libraries::open_test_db(Path::new(&library_path)).unwrap();
+    let library = libraries::open_test_lib(Path::new(&library_path), "libap_db").unwrap();
     let mut db = crate::state::bootstrap::open(home, &library).unwrap();
     sql(
         &mut db,
@@ -355,7 +355,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         r.respond(Response::empty(status)).unwrap();
     };
     std::thread::scope(|scope| {
-        let sent = scope.spawn(|| first.submit("fixture prompt"));
+        let sent = scope.spawn(|| first.submit("fixture prompt", &[]));
         worker_request(Method::Post, FIRST, 200);
         assert_eq!(sent.join().unwrap(), Ok(()));
     });
@@ -385,7 +385,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     lifecycle::publish_private(&worker_path, replacement.to_string().as_bytes()).unwrap();
     assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
     lifecycle::publish_private(&worker_path, worker_body.to_string().as_bytes()).unwrap();
-    assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
+    assert_eq!(first.submit("fixture prompt", &[]), Err(NO_ATTEMPT));
     std::thread::scope(|scope| {
         let drain = scope.spawn(|| {
             worker_request(Method::Delete, FIRST, 202);
@@ -407,7 +407,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     });
     assert_eq!(state(&mut db), Some(3));
     assert_eq!(first.finish(&mut db), Err(NO_ATTEMPT));
-    assert_eq!(first.submit("fixture prompt"), Err(NO_ATTEMPT));
+    assert_eq!(first.submit("fixture prompt", &[]), Err(NO_ATTEMPT));
     assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
 
     sql(
@@ -416,7 +416,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     );
     let second = Dispatch::admit(&mut db, home, attempt(2), &receipt).unwrap();
     std::thread::scope(|scope| {
-        let sent = scope.spawn(|| second.submit("fixture prompt"));
+        let sent = scope.spawn(|| second.submit("fixture prompt", &[]));
         worker_request(Method::Post, SECOND, 200);
         assert_eq!(sent.join().unwrap(), Ok(()));
     });
@@ -438,7 +438,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     );
     let third = Dispatch::admit(&mut db, home, attempt(3), &receipt).unwrap();
     std::thread::scope(|scope| {
-        let sent = scope.spawn(|| third.submit("fixture prompt"));
+        let sent = scope.spawn(|| third.submit("fixture prompt", &[]));
         worker_request(Method::Post, THIRD, 503);
         worker_request(Method::Delete, THIRD, 204);
         assert_eq!(sent.join().unwrap().unwrap_err().0, 502);

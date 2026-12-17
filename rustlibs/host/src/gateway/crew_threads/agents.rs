@@ -55,13 +55,19 @@ impl Agent {
     // AllowsBuild: exclusions always apply, and a non-empty legacy projects list still restricts
     // Builds to its projects and machines. An empty machine checks only the project.
     pub(super) fn allows_build(&self, project: &str, machine: &str) -> bool {
-        let has = |list: &Option<Vec<String>>, v: &str| list.as_deref().unwrap_or_default().iter().any(|x| x == v);
-        if has(&self.exclude_projects, project) || !machine.is_empty() && has(&self.exclude_machines, machine) {
+        let has = |list: &Option<Vec<String>>, v: &str| {
+            list.as_deref().unwrap_or_default().iter().any(|x| x == v)
+        };
+        if has(&self.exclude_projects, project)
+            || !machine.is_empty() && has(&self.exclude_machines, machine)
+        {
             return false;
         }
         let projects = self.projects.as_deref().unwrap_or_default();
         projects.is_empty()
-            || projects.iter().any(|p| p.project_key == project && (machine.is_empty() || has(&p.machines, machine)))
+            || projects.iter().any(|p| {
+                p.project_key == project && (machine.is_empty() || has(&p.machines, machine))
+            })
     }
 }
 
