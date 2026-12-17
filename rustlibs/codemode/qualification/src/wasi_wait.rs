@@ -80,14 +80,19 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
-    use wasmtime::{InstancePre, Module};
+    use wasmtime::InstancePre;
 
     #[test]
     fn cancel_during_preview1_wait() -> wasmtime::Result<()> {
         let candidate = candidate().expect("qualification engine");
-        let artifact = include_bytes!(concat!(env!("OUT_DIR"), "/wasi_wait.cwasm"));
-        // SAFETY: build.rs compiles the checked-in clock fixture with this engine's config.
-        let module = unsafe { Module::deserialize(&candidate.engine, artifact)? };
+        #[cfg(target_os = "macos")]
+        let module = crate::apple::wait(&candidate.engine)?;
+        #[cfg(not(target_os = "macos"))]
+        let module = {
+            let artifact = include_bytes!(concat!(env!("OUT_DIR"), "/wasi_wait.cwasm"));
+            // SAFETY: the pinned producer compiled the clock fixture with this engine's config.
+            unsafe { wasmtime::Module::deserialize(&candidate.engine, artifact)? }
+        };
         let pre = guest_linker(&candidate.engine)?.instantiate_pre(&module)?;
         let mut cancelled = candidate.new_store();
         let mut surviving = candidate.new_store();

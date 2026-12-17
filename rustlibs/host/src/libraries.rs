@@ -327,7 +327,21 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, S
 
 fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
     let lib = Library::open(path)?;
-    let (prefix, info) = check_abi(&lib, name, &["open", "call", "free", "close"])?;
+    let required: &[&str] = if name == "libap_codemode" {
+        &[
+            "guest_open",
+            "guest_call",
+            "guest_memory",
+            "guest_cancel",
+            "guest_close",
+        ]
+    } else {
+        &["open", "call", "free", "close"]
+    };
+    let (prefix, info) = check_abi(&lib, name, required)?;
+    if name == "libap_codemode" && info.caps & 1 == 0 {
+        return Err("incompatible libap_codemode guest ABI".into());
+    }
     Ok(VerifiedLibrary {
         library: std::rc::Rc::new(lib),
         prefix: prefix.into(),

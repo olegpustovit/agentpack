@@ -6,8 +6,7 @@ The [native AOT qualification](aot.md) measures the same QuickJS-NG image in
 ## Native Apple silicon comparison
 
 Run from the checkout root with the pinned Rust and Go toolchains. Use a fresh
-local AOT directory. Only load a library built from this checkout. The Go
-loader exists only in the tagged MCP test binary.
+local AOT directory. Only load a library built from this checkout. The tagged MCP test binary stages a temporary SHA-256 pin for the regular Go loader.
 
 ~~~sh
 mkdir -p .build/aot
@@ -33,10 +32,10 @@ include measurement boundaries and the signing requirements for release.
 
 ## Selectable gateway engine
 
-The normal build embeds both pinned Wasm images. The original image remains the
-default. Set `AGENTPACK_CODEMODE_ENGINE=quickjs-ng` in the gateway's environment
-before starting it to select QuickJS-NG. Set it to `shipping` or unset it to use
-the default. See [the pinned sources and build](../../../third_party/qjs/README.md).
+The gateway selects the verified native guest when installed. Set
+`AGENTPACK_CODEMODE=off` for wazero. For the comparison arms on wazero,
+`AGENTPACK_CODEMODE_ENGINE=quickjs-ng` selects the NG image and
+`AGENTPACK_CODEMODE_ENGINE=shipping` selects the original image. See [the pinned sources and build](../../../third_party/qjs/README.md).
 
 Both engines reuse their immutable compiled modules and retain Wasm export
 handles within the cell that owns them. Each cell starts a fresh Wasm instance,

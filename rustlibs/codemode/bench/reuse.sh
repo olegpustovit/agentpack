@@ -27,8 +27,8 @@ run() {
     case $variant in
         shipped) AGENTPACK_CODEMODE_ENGINE=shipping "$shipped" "$@" ;;
         optimized) AGENTPACK_CODEMODE_ENGINE=shipping "$selectable" "$@" ;;
-        candidate) AGENTPACK_CODEMODE_ENGINE=quickjs-ng "$selectable" "$@" ;;
-        native) AGENTPACK_CODEMODE_ENGINE=quickjs-ng "$selectable" "-code-test-aot-library=$native" "$@" ;;
+        candidate) AGENTPACK_CODEMODE=off AGENTPACK_CODEMODE_ENGINE=quickjs-ng "$selectable" "$@" ;;
+        native) AGENTPACK_CODEMODE= AGENTPACK_CODEMODE_ENGINE=quickjs-ng "$selectable" "-code-test-aot-library=$native" "$@" ;;
     esac
 }
 

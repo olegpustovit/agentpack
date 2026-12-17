@@ -26,7 +26,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     let name = name.to_str().ok_or("invalid library name")?;
     let version = version.to_str().ok_or("invalid library version")?;
     let component = match name {
-        "pm" | "db" | "secrets" => name.to_owned(),
+        "pm" | "db" | "secrets" | "codemode" => name.to_owned(),
         "harness_agy" | "harness_omp" | "harness_grok" | "harness_cursor" | "harness_claude"
         | "harness_opencode" | "harness_codex" => {
             format!("harness%2F{}", &name[8..])
@@ -126,7 +126,7 @@ fn install(
             return Err(format!("missing {}", symbol.to_string_lossy()));
         }
     }
-    if pin.name != "pm" {
+    if !matches!(pin.name.as_str(), "pm" | "codemode") {
         library.allocate()?;
     }
     drop(library);

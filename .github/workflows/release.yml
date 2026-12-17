@@ -47,6 +47,7 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/pm/v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/db/v[0-9]+.[0-9]+.[0-9]+*"
+      - "lib/codemode/v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/secrets/v[0-9]+.[0-9]+.[0-9]+*"
       - "lib/harness/*/v[0-9]+.[0-9]+.[0-9]+*"
 
@@ -427,6 +428,12 @@ jobs:
         run: |
           source scripts/setup-macos-signing.sh
           scripts/sign-macos-library.sh .release-assets/native-input/libap_*-darwin_${{ matrix.goarch }}.dylib
+      - name: Collect Code Mode notices for the final library bytes
+        if: needs.native-selection.outputs.library == 'codemode'
+        working-directory: rustlibs
+        run: |
+          rustup component add rust-docs
+          rustup run "$(rustup show active-toolchain | cut -d' ' -f1)" python3 -B codemode/bench/release.py notices ${{ matrix.goos }}/${{ matrix.goarch }} ../.release-assets/native-input
       - name: Smoke the native ABI
         env:
           AGENTPACK_REQUIRE_DB_BOOTSTRAP: ${{ needs.native-selection.outputs.library == 'db' && '1' || '0' }}
@@ -439,9 +446,11 @@ jobs:
           if-no-files-found: error
       - name: Set up Go for native qualification
         if: >-
-          github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
-          ((matrix.goarch == 'amd64' && matrix.goos != 'windows') ||
-           (needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux'))
+          (needs.native-selection.outputs.library == 'codemode' &&
+           (github.event_name == 'workflow_dispatch' || matrix.goos != 'linux' || matrix.goarch != 'amd64')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
+           ((matrix.goarch == 'amd64' && matrix.goos != 'windows') ||
+            (needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux')))
         uses: actions/setup-go@v5
         timeout-minutes: 5
         with:
@@ -449,9 +458,11 @@ jobs:
           cache: true
       - name: Qualify the smoked native artifact
         if: >-
-          github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
-          ((matrix.goarch == 'amd64' && matrix.goos != 'windows') ||
-           (needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux'))
+          (needs.native-selection.outputs.library == 'codemode' &&
+           (github.event_name == 'workflow_dispatch' || matrix.goos != 'linux' || matrix.goarch != 'amd64')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' &&
+           ((matrix.goarch == 'amd64' && matrix.goos != 'windows') ||
+            (needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux')))
         timeout-minutes: 30
         env:
           LIBRARY: ${{ needs.native-selection.outputs.library }}
@@ -597,7 +608,7 @@ jobs:
         run: |
           selection=$(python3 scripts/release-native.py select "$INSTALLED_NATIVE_TAG")
           if grep -Fxq 'library=pm' <<< "$selection"; then
-            echo 'Host snapshot installed-pin qualification accepts DB, Secrets and harness tags.' >&2
+            echo 'Host snapshot installed-pin qualification accepts DB, Secrets, Code Mode and harness tags.' >&2
             exit 1
           fi
           gh release view "$INSTALLED_NATIVE_TAG" -R olegpustovit/agentpack --json isDraft --jq '.isDraft' | grep -Fx false

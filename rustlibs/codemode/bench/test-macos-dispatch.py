@@ -3,7 +3,6 @@
 
 from pathlib import Path
 import re
-import subprocess
 import unittest
 
 import yaml
@@ -11,7 +10,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = Path(".github/workflows/release.yml")
-BASE = "5917124b87c98ec78e20e1ae21dc6aa06a77b422"
 
 
 def load(document):
@@ -53,16 +51,14 @@ class MacOSDispatch(unittest.TestCase):
                 with self.subTest(field=field, value=value):
                     self.assertFalse(selected(approved | {field: value}))
 
-    def test_only_qualification_changed(self):
-        base = load(subprocess.check_output(["git", "show", f"{BASE}:{WORKFLOW}"], cwd=ROOT, text=True))
-        self.assertEqual(list((ROOT / WORKFLOW.parent).iterdir()), [ROOT / WORKFLOW])
-        candidate = load((ROOT / WORKFLOW).read_text())
-        inputs = candidate["on"]["workflow_dispatch"]["inputs"]
-        inputs.pop("codemode_sha")
-        for mode in ("codemode-macos", "codemode-windows"):
-            candidate["jobs"].pop(mode)
-            inputs["mode"]["options"].remove(mode)
-        self.assertEqual(candidate, base)
+    def test_tag_uses_normal_signed_release(self):
+        workflow = self.candidate
+        self.assertIn("lib/codemode/v[0-9]+.[0-9]+.[0-9]+*", workflow["on"]["push"]["tags"])
+        steps = workflow["jobs"]["native-build"]["steps"]
+        signing, = (i for i, step in enumerate(steps) if "sign-macos-library.sh" in step.get("run", ""))
+        self.assertIn("libap_*-darwin_", steps[signing]["run"])
+        smoke, = (i for i, step in enumerate(steps) if "smoke-asset" in step.get("run", ""))
+        self.assertLess(signing, smoke)
 
     def test_matrix_checkout_and_credentials(self):
         job = self.job

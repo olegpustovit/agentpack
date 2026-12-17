@@ -86,6 +86,17 @@ pub extern "C" fn libap_harness_agy_abi(info: &mut Abi) -> i32 { ap_pm_abi(info)
 #[no_mangle] pub extern "C" fn libap_harness_agy_close() {}
 #[no_mangle]
 pub extern "C" fn ap_secrets_abi(info: &mut Abi) -> i32 { ap_pm_abi(info) }
+#[no_mangle]
+pub extern "C" fn libap_codemode_abi(info: &mut Abi) -> i32 {
+    ap_pm_abi(info);
+    info.capabilities = 1;
+    0
+}
+#[no_mangle] pub extern "C" fn libap_codemode_guest_open() {}
+#[no_mangle] pub extern "C" fn libap_codemode_guest_call() {}
+#[no_mangle] pub extern "C" fn libap_codemode_guest_memory() {}
+#[no_mangle] pub extern "C" fn libap_codemode_guest_cancel() {}
+#[no_mangle] pub extern "C" fn libap_codemode_guest_close() {}
 "#,
     )
     .unwrap();
@@ -195,8 +206,16 @@ fn verified_product_and_local_layouts() {
 
     let (pm, _) = pin(&source, &root.0, "pm", true);
     let (agy, _) = pin(&source, &root.0, "harness_agy", true);
+    let (codemode, _) = pin(&source, &root.0, "codemode", true);
     let lock = root.0.join("libs.lock");
-    fs::write(&lock, json!({"abi_major":1,"libraries":[pm],"pins":{"harness_agy":{"abi_major":1,"libraries":[agy.clone()]}}}).to_string()).unwrap();
+    let installed = json!({
+        "abi_major": 1, "libraries": [pm],
+        "pins": {
+            "harness_agy": {"abi_major": 1, "libraries": [agy.clone()]},
+            "codemode": {"abi_major": 1, "libraries": [codemode]}
+        }
+    });
+    fs::write(&lock, installed.to_string()).unwrap();
     let upgraded = || {
         Command::new(&host)
             .arg("verify-upgrade")

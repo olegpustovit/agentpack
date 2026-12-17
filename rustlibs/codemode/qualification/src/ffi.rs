@@ -1,4 +1,4 @@
-//! Guest-only ABI for exercising the existing Go broker in qualification tests.
+//! Guest ABI for the Go Code Mode broker.
 
 use std::ffi::c_void;
 use std::sync::Arc;

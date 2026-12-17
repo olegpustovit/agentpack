@@ -105,30 +105,39 @@ func upgradedLibraryPath(home, name, version string, digest [sha256.Size]byte) s
 	return filepath.Join(home, "agentpack-libs", name, version, hex.EncodeToString(digest[:]), releaseLibraryFilename(name))
 }
 
-func pinnedLibraryPath(name string, abiMajor uint16) string {
+func pinnedLibraryPath(name string, abiMajor uint16) (string, error) {
 	home, err := paths.UserAgentpackHome()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	lock, err := readLibraryLock(filepath.Join(home, "libs.lock"))
-	if err != nil {
-		return ""
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
 	}
-	manifest := lock.Pins[name]
+	if err != nil {
+		return "", err
+	}
+	manifest, pinned := lock.Pins[name]
 	if name == "pm" {
-		manifest = lock.releaseManifest
+		manifest, pinned = lock.releaseManifest, len(lock.Libraries) != 0
+	}
+	if !pinned {
+		return "", nil
 	}
 	entry, digest, err := libraryRelease(manifest, name, abiMajor)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	path, err := filepath.Abs(upgradedLibraryPath(home, name, entry.Version, digest))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || verifyLibraryHash(path, digest[:]) != nil {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return path
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("invalid %s library file", name)
+	}
+	return path, verifyLibraryHash(path, digest[:])
 }

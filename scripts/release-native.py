@@ -32,7 +32,7 @@ MANIFEST = "release-manifest.json"
 
 
 LIBRARIES = {
-    "pm", "db", "secrets", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
+    "pm", "db", "secrets", "codemode", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
     "harness_grok", "harness_omp", "harness_opencode",
 }
 
@@ -40,7 +40,7 @@ LIBRARIES = {
 def release_selection(tag):
     if not tag:
         return "pm", PM_VERSION
-    match = re.fullmatch(r"lib/(pm|db|secrets|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
+    match = re.fullmatch(r"lib/(pm|db|secrets|codemode|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
     if not match:
         raise ValueError("unsupported native library release tag")
     component, version = match.groups()
@@ -130,12 +130,11 @@ def smoke(root, target):
 
 
 def smoke_library(path, target, name, require_product_caps=False):
+    if name == "codemode" and path.stat().st_size > 32 << 20:
+        raise ValueError(f"Code Mode exceeds the host download limit: {target}")
     library = ctypes.CDLL(str(path.resolve()))
-    prefix = "libap_" if name == "secrets" or name.startswith("harness_") else "ap_"
-    abi, open_handle, call, free, close = (
-        getattr(library, f"{prefix}{name}_{symbol}")
-        for symbol in ("abi", "open", "call", "free", "close")
-    )
+    prefix = "libap_" if name in ("secrets", "codemode") or name.startswith("harness_") else "ap_"
+    abi = getattr(library, f"{prefix}{name}_abi")
 
     class ABI(ctypes.Structure):
         _fields_ = [("size", ctypes.c_uint32), ("major", ctypes.c_uint16),
@@ -145,6 +144,18 @@ def smoke_library(path, target, name, require_product_caps=False):
         _fields_ = [("ptr", ctypes.c_void_p), ("length", ctypes.c_size_t)]
 
     abi.argtypes = [ctypes.POINTER(ABI)]
+    info = ABI()
+    if abi(ctypes.byref(info)) or info.size != ctypes.sizeof(info) or info.major != ABI_MAJOR:
+        raise ValueError(f"packaged {name} ABI mismatch: {target}")
+    if name == "codemode":
+        for symbol in ("open", "call", "memory", "cancel", "close"):
+            getattr(library, f"libap_codemode_guest_{symbol}")
+        if not info.caps & 1 or library.libap_codemode_qualification_fixture(1):
+            raise ValueError(f"packaged Code Mode failed its guest smoke: {target}")
+        return
+    open_handle, call, free, close = (
+        getattr(library, f"{prefix}{name}_{symbol}") for symbol in ("open", "call", "free", "close")
+    )
     open_handle.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     call.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Buffer),
                      ctypes.c_size_t, ctypes.POINTER(Buffer), ctypes.c_size_t]
@@ -152,9 +163,6 @@ def smoke_library(path, target, name, require_product_caps=False):
     free.restype = None
     close.argtypes = [ctypes.c_void_p]
     close.restype = None
-    info = ABI()
-    if abi(ctypes.byref(info)) or info.size != ctypes.sizeof(info) or info.major != ABI_MAJOR:
-        raise ValueError(f"packaged {name} ABI mismatch: {target}")
     handle = ctypes.c_void_p()
     if open_handle(ctypes.byref(handle)) or not handle:
         raise ValueError(f"could not open packaged {name}: {target}")

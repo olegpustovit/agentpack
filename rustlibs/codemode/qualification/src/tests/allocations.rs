@@ -23,7 +23,7 @@ fn warm_allocations() -> wasmtime::Result<()> {
         );
     }
 
-    let candidate = Candidate::load()?;
+    let candidate = candidate().expect("Code Mode engine");
     assert_eq!(candidate.run(RETURN)?, 42);
     let (result, counts) = measure(|| -> wasmtime::Result<()> {
         for _ in 0..RUNS {
