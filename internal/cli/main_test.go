@@ -26,6 +26,7 @@ func setTestStagingRoot(t testing.TB, root string) {
 // diagnostics, state or caches into the developer's real home.
 func TestMain(m *testing.M) {
 	paths.RestoreUserEnvironment()
+	paths.ClearGitLocalEnv()
 	// Gateways started by tests discover and pair peers in the background; never the real tailnet.
 	mesh.Tailscale = local.Client{UseSocketOnly: true, Socket: filepath.Join(os.TempDir(), "agentpack-test-no-tailscaled.sock")}
 	// A child process re-run from a test inherits the parent's home, so both share its locks.

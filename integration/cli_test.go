@@ -23,6 +23,7 @@ import (
 var agentpackBinary string
 
 func TestMain(m *testing.M) {
+	paths.ClearGitLocalEnv()
 	_, source, _, _ := runtime.Caller(0)
 	repositoryRoot := filepath.Dir(filepath.Dir(source))
 	buildRoot, err := os.MkdirTemp("", "agentpack-integration-")
