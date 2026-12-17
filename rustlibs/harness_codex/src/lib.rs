@@ -1,15 +1,25 @@
 use std::ffi::c_void;
 
-use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
+use ap_abi::{
+    output::{publish, reclaim, Output},
+    AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED,
+};
+use std::io::Write;
 
 mod agents;
 mod limits;
+mod staging;
+
+thread_local! {
+    static PLAN: Output = const { Output::new() };
+}
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_ACP_BOOTSTRAP: u32 = 12;
 const OP_RENDER_AGENT: u32 = 13;
+const OP_STAGE_CONFIG: u32 = 14;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -19,8 +29,8 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 6;
-    info.caps = (1 << (OP_ACP_BOOTSTRAP - 1)) | (1 << (OP_RENDER_AGENT - 1));
+    info.abi_minor = 7;
+    info.caps = (1 << (OP_ACP_BOOTSTRAP - 1)) | (1 << (OP_RENDER_AGENT - 1)) | (1 << (OP_STAGE_CONFIG - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -69,6 +79,9 @@ pub unsafe extern "C" fn libap_harness_codex_call(
     if let (OP_RENDER_AGENT, [name, description, instructions]) = (op, input) {
         return unsafe { agents::render(input_bytes(name), input_bytes(description), input_bytes(instructions), out) };
     }
+    if let (OP_STAGE_CONFIG, [native_home]) = (op, input) {
+        return unsafe { staging::render(input_bytes(native_home), out) };
+    }
     let output: &[u8] = match (op, input) {
         (1, argv) => match unsafe { approval_index(argv) } {
             Some(0) => b"before",
@@ -94,7 +107,12 @@ pub unsafe extern "C" fn libap_harness_codex_call(
                 return ERR_UNSUPPORTED;
             }
             if let Some((attempt, limit)) = retry_attempt(unsafe { input_bytes(message) }) {
-                let bytes = [b"plan".as_slice(), title, attempt, limit].join(&0);
+                let mut bytes = PLAN.with(Output::take);
+                bytes.extend_from_slice(b"plan");
+                for field in [title, attempt, limit] {
+                    bytes.push(0);
+                    bytes.extend_from_slice(field);
+                }
                 return unsafe { write_plan(bytes, out) };
             }
             title
@@ -118,8 +136,9 @@ pub unsafe extern "C" fn libap_harness_codex_call(
             if length <= 1 << 20 || rollout_field(unsafe { input_bytes(kind) }) == b"skip" {
                 b"skip"
             } else {
-                let message = format!("plan\0Oversized tool input ({length} characters) was removed during recovery and was not applied by recovery. See the original tool output for execution status. Use smaller chunks or files.");
-                return unsafe { write_plan(message.into_bytes(), out) };
+                let mut message = PLAN.with(Output::take);
+                write!(message, "plan\0Oversized tool input ({length} characters) was removed during recovery and was not applied by recovery. See the original tool output for execution status. Use smaller chunks or files.").unwrap();
+                return unsafe { write_plan(message, out) };
             }
         }
         (11, []) => limits::REQUEST,
@@ -247,7 +266,8 @@ unsafe fn terminal_plan(input: &[ApBuf], out: *mut ApBuf) -> i32 {
     {
         return ERR_UNSUPPORTED;
     }
-    let mut buffer = Vec::with_capacity(size);
+    let mut buffer = PLAN.with(Output::take);
+    buffer.reserve(size + size_of::<usize>());
     buffer.extend_from_slice(header);
     for (i, arg) in args.iter().enumerate() {
         if index == Some(i) {
@@ -301,15 +321,10 @@ fn retry_attempt(message: &[u8]) -> Option<(&[u8], &[u8])> {
 
 unsafe fn write_plan(bytes: Vec<u8>, out: *mut ApBuf) -> i32 {
     if bytes.len() > MAX_PLAN {
+        PLAN.with(|slot| slot.recycle(bytes));
         return ERR_UNSUPPORTED;
     }
-    let mut bytes = bytes.into_boxed_slice();
-    let buf = ApBuf {
-        ptr: bytes.as_mut_ptr(),
-        len: bytes.len(),
-    };
-    let _ = Box::into_raw(bytes);
-    unsafe { out.write(buf) };
+    unsafe { out.write(publish(bytes)) };
     ERR_OK
 }
 
@@ -317,19 +332,18 @@ unsafe fn write_plan(bytes: Vec<u8>, out: *mut ApBuf) -> i32 {
 /// buf must be an unmodified output from this library. Only tagged plans are owned.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_codex_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && unsafe { input_bytes(&buf) }.starts_with(agents::TAG) {
-        unsafe { agents::free(buf) };
+    if buf.ptr.is_null() {
         return;
     }
-    if !buf.ptr.is_null()
-        && buf.len >= 5
-        && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
-    {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
+    let bytes = unsafe { input_bytes(&buf) };
+    if bytes.starts_with(agents::TAG) {
+        unsafe { agents::free(buf) };
+    } else if bytes.starts_with(staging::TAG) {
+        unsafe { staging::free(buf) };
+    } else if bytes.starts_with(b"plan\0") {
+        let mut bytes = unsafe { reclaim(buf) };
+        bytes.fill(0);
+        let _ = PLAN.try_with(|slot| slot.recycle(bytes));
     }
 }
 
@@ -359,6 +373,7 @@ fn warm_calls_do_not_allocate() {
         (1, &[input(b"exec")][..]),
         (2, &[]),
         (3, &[input(b"rateLimitExceeded"), input(b"")]),
+        (4, &[input(b"true"), input(b"exec"), input(b"test")]),
         (5, &[input(b"device")]),
         (6, &[input(b"true"), input(b"true")]),
         (
@@ -372,10 +387,13 @@ fn warm_calls_do_not_allocate() {
         (8, &[]),
         (9, &[input(b"mcp"), input(b"logout")]),
         (10, &[input(b"function_call")]),
+        (7, &[input(b"rateLimitExceeded"), input(b""), input(b"retry /1/5")]),
         (10, &[input(b"custom_tool_call"), input(b"1048576")]),
+        (10, &[input(b"custom_tool_call"), input(b"1048577")]),
         (11, &[]),
         (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
         (OP_RENDER_AGENT, &[input(b"check"), input(b"Check work"), input(b"Check it.\n")]),
+        (OP_STAGE_CONFIG, &[input(b"/tmp/home/.codex")]),
     ] {
         let call = || {
             let mut out = input(b"");

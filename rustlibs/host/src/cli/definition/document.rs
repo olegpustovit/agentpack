@@ -11,7 +11,7 @@ pub(super) fn decode_toml(text: &str) -> Result<Value, String> {
     Ok(json_table(parse(text)?.as_table()))
 }
 
-pub(super) fn decode_manifest(text: &str, directory: &str) -> Result<Value, String> {
+pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, String> {
     let doc = parse(text)?;
     let mut value = json_table(doc.as_table());
     let name_declared = value.get("name").is_some();
@@ -312,7 +312,7 @@ pub(super) fn table(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
         .map(|(key, val)| (key.as_str(), val))
 }
 
-pub(super) fn decode_lock(text: &str) -> Result<Value, String> {
+pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
     let doc = parse(text)?;
     fn convert(value: Value, section: &str) -> Result<Value, String> {
         let allowed: &[&str] = match section {

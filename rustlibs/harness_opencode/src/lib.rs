@@ -2,6 +2,8 @@ use std::ffi::c_void;
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod staging;
+
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
@@ -10,6 +12,7 @@ const OP_LOGIN: u32 = 6;
 const OP_ACCOUNT: u32 = 7;
 const OP_CHILD_UPDATES: u32 = 8;
 const OP_CODE_MODE_TOOLS: u32 = 9;
+const OP_STAGE_COMPANION: u32 = 10;
 
 fn boolean(value: &[u8]) -> Option<bool> {
     match value {
@@ -62,8 +65,8 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
-    info.caps = 0b11111;
+    info.abi_minor = 2;
+    info.caps = 0b111111;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -145,6 +148,12 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
             None => return ERR_UNSUPPORTED,
         },
         (OP_CODE_MODE_TOOLS, []) => b"bash\0read\0glob\0grep\0list\0edit",
+        (OP_STAGE_COMPANION, [kind]) => {
+            let Some(contents) = staging::companion(unsafe { input_bytes(kind) }) else {
+                return ERR_UNSUPPORTED;
+            };
+            contents
+        }
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -195,6 +204,9 @@ fn warm_calls_do_not_allocate() {
         (OP_ACCOUNT, &[]),
         (OP_CHILD_UPDATES, &[input(b"true")]),
         (OP_CODE_MODE_TOOLS, &[]),
+        (OP_STAGE_COMPANION, &[input(b"config")]),
+        (OP_STAGE_COMPANION, &[input(b"instructions")]),
+        (OP_STAGE_COMPANION, &[input(b"plugin")]),
     ] {
         let call = || {
             let mut out = input(b"");
@@ -216,6 +228,10 @@ fn warm_calls_do_not_allocate() {
             covered |= 1 << (op - OP_LAUNCH);
         }
     }
-    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    assert_eq!(
+        abi.caps & !covered,
+        0,
+        "missing fixtures for capability bits"
+    );
     libap_harness_opencode_close(handle);
 }

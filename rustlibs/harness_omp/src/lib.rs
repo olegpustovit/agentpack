@@ -4,6 +4,8 @@ use ap_abi::output::{publish, reclaim, Output};
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod staging;
+
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
@@ -11,6 +13,7 @@ const OP_STEERING_META_SOURCE: u32 = 5;
 const OP_LAUNCH: u32 = 7;
 const OP_LOGIN: u32 = 8;
 const OP_ACCOUNT: u32 = 9;
+const OP_STAGE_COMPANION: u32 = 10;
 const CAP_LAUNCH: u64 = 1;
 const CAP_LOGIN: u64 = 1 << 1;
 const CAP_ACCOUNT: u64 = 1 << 2;
@@ -31,8 +34,8 @@ pub unsafe extern "C" fn libap_harness_omp_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = CAP_LAUNCH | CAP_LOGIN | CAP_ACCOUNT;
+    info.abi_minor = 3;
+    info.caps = CAP_LAUNCH | CAP_LOGIN | CAP_ACCOUNT | (1 << (OP_STAGE_COMPANION - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -182,6 +185,12 @@ pub unsafe extern "C" fn libap_harness_omp_call(
         }
         (OP_LOGIN, [provider]) => login_plan(unsafe { input_bytes(provider) }),
         (OP_ACCOUNT, []) => b"20s\0models\0--json\0--no-extensions",
+        (OP_STAGE_COMPANION, [kind]) => {
+            let Some(contents) = staging::companion(unsafe { input_bytes(kind) }) else {
+                return ERR_UNSUPPORTED;
+            };
+            contents
+        }
         _ => return ERR_UNSUPPORTED,
     };
     unsafe {
@@ -249,6 +258,8 @@ fn warm_calls_do_not_allocate() {
         ),
         (OP_LOGIN, &[input(b"anthropic")]),
         (OP_ACCOUNT, &[]),
+        (OP_STAGE_COMPANION, &[input(b"manifest")]),
+        (OP_STAGE_COMPANION, &[input(b"attribution")]),
         (OP_LAUNCH, &[input(b"code-acp-with-task"), input(b"/bundle"), input(b"/overlay"), input(b"true")]),
     ] {
         let call = || {
