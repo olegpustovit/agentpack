@@ -2,6 +2,7 @@ mod browser_auth;
 pub(crate) mod credentials;
 mod diagnostics;
 mod http;
+mod projects;
 pub(crate) mod presence;
 pub(crate) mod replication;
 pub(crate) mod mesh;
@@ -122,6 +123,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
+    let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
@@ -139,6 +141,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),
         logs,
+        project_omp: Default::default(),
         host: &host,
         origin: &origin,
         build,
@@ -199,6 +202,7 @@ struct Gateway<'a> {
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
     logs: diagnostics::Logs,
+    project_omp: projects::Settings,
     host: &'a str,
     origin: &'a str,
     build: ui::Build,
