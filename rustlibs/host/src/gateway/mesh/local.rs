@@ -161,6 +161,12 @@ pub(in crate::gateway) struct Status {
     pub user: Value,
 }
 impl Status {
+    pub(super) fn target(&self, sharing: &Sharing, id: &str) -> Option<SocketAddr> {
+        self.peers()
+            .find(|p| p.id == id && p.online && self.me.allows(p, sharing))
+            .and_then(Peer::address)
+            .map(endpoint)
+    }
     pub fn peers(&self) -> impl Iterator<Item = &Peer> {
         self.peers.iter().flat_map(|map| map.values().flatten())
     }

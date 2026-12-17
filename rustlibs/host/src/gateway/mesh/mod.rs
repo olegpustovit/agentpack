@@ -7,6 +7,7 @@ mod public;
 mod state;
 
 use super::*;
+use crate::state::obs;
 pub(super) use local::{Peer, Status};
 pub(super) use machine::machine;
 pub(super) use nodes::{nodes, topology};
@@ -14,8 +15,8 @@ pub(super) use proxy::{forward, route};
 pub(super) use public::{set_public, Public};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-pub(super) use state::node_id;
 use state::*;
+pub(super) use state::{enrolled, node_id};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{atomic::AtomicUsize, mpsc, Weak};
@@ -26,8 +27,16 @@ pub(super) type Event = Box<dyn FnOnce(&mut Gateway, &routes::Router) + Send>;
 pub(super) struct Sender {
     tx: mpsc::SyncSender<Event>,
     server: Weak<Server>,
+    logs: Weak<obs::runtime::Runtime>,
 }
 impl Sender {
+    fn failure(&self, task: &str, message: &str) {
+        if let Some(logs) = self.logs.upgrade() {
+            let mut event = obs::Event::new(&logs.node, "gateway", "background", task, "");
+            event.fail(message);
+            logs.record(event);
+        }
+    }
     fn post(&self, event: Event) {
         if self.tx.send(event).is_ok() {
             if let Some(server) = self.server.upgrade() {
@@ -49,20 +58,22 @@ impl Mesh {
         db: &mut Handle,
         server: &Arc<Server>,
         managed: bool,
+        logs: &diagnostics::Logs,
     ) -> Result<(Self, mpsc::Receiver<Event>), String> {
         let public = Public::load(db)?;
         let (tx, rx) = mpsc::sync_channel(64);
         let sender = Sender {
             tx,
             server: Arc::downgrade(server),
+            logs: Arc::downgrade(&logs.hook.logs),
         };
         if managed {
             let listener = sender.clone();
             std::thread::Builder::new()
                 .name("gateway.tailnet_sharing".into())
                 .spawn(move || {
-                    if let Err(e) = listen(listener) {
-                        eprintln!("ap-host: tailnet sharing: {e}")
+                    if listen(&listener).is_err() {
+                        listener.failure("gateway.tailnet_sharing", "open gateway state")
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -108,7 +119,7 @@ impl Mesh {
 
 // Only the test daemon may translate the two virtual tailnet IPs to loopback.
 fn endpoint(address: SocketAddr) -> SocketAddr {
-    #[cfg(all(debug_assertions, unix))]
+    #[cfg(all(any(debug_assertions, test), unix))]
     if std::env::var_os("TS_SOCKET").is_some() {
         if let Ok(ports) = std::env::var("AGENTPACK_TEST_MESH_PORTS") {
             if let Some((a, b)) = ports.split_once(',') {
@@ -126,7 +137,7 @@ fn endpoint(address: SocketAddr) -> SocketAddr {
     address
 }
 
-fn listen(sender: Sender) -> Result<(), String> {
+fn listen(sender: &Sender) -> Result<(), String> {
     let library = libraries::load_pinned("db")?;
     let mut db = crate::state::bootstrap::open(&lifecycle::home()?, &library)?;
     let mut listener: Option<(SocketAddr, Server)> = None;
@@ -162,7 +173,7 @@ fn listen(sender: Sender) -> Result<(), String> {
                     let hits = nodes::probe(&status, &sharing);
                     sender.post(Box::new(move |g, _| {
                         if let Err(e) = nodes::pair(g.db, &sharing, &hits) {
-                            eprintln!("ap-host: mesh enrollment: {}", e.1)
+                            g.mesh.sender.failure("mesh.auto_enroll", e.1)
                         }
                     }));
                 });
@@ -172,7 +183,7 @@ fn listen(sender: Sender) -> Result<(), String> {
         let result = refresh();
         if let Err(err) = result.as_ref() {
             if last_error != Some(*err) {
-                eprintln!("ap-host: tailnet sharing: {}", err.1)
+                sender.failure("gateway.tailnet_sharing", err.1)
             }
         }
         last_error = result.as_ref().err().copied();
@@ -192,14 +203,30 @@ fn listen(sender: Sender) -> Result<(), String> {
                     }));
                 }
                 Ok(None) => break,
-                Err(err) => {
-                    eprintln!("ap-host: peer listener: {err}");
+                Err(_) => {
+                    sender.failure("gateway.peer_listener", "receive peer request");
                     break;
                 }
             }
         }
     }
     Ok(())
+}
+
+pub(super) fn bind_initial(db: &mut Handle) -> Result<(), String> {
+    if node_id(db).map_err(|e| e.1)?.starts_with("site:") {
+        if let Ok(status) = local::snapshot() {
+            bind(db, &status.me.id).map_err(|e| e.1)?;
+        }
+    }
+    Ok(())
+}
+
+// Diagnostic relays resolve only the already enrolled nodes selected by obs.
+pub(crate) fn resolve(db: &mut Handle) -> impl Fn(&str) -> Option<SocketAddr> {
+    let config = Sharing::read(db).ok().filter(|s| s.enabled);
+    let status = config.as_ref().and_then(|_| local::snapshot().ok());
+    move |id| status.as_ref()?.target(config.as_ref()?, id)
 }
 
 pub(super) struct Identity {

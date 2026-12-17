@@ -170,12 +170,12 @@ fn probe(path: &Path) -> Option<String> {
     out.seek(SeekFrom::Start(0)).ok()?;
     let mut bytes = vec![];
     out.take(4096).read_to_end(&mut bytes).ok()?;
-    String::from_utf8_lossy(&bytes)
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '+'))
-        .find_map(|s| {
-            let version = s.trim_start_matches(|c: char| !c.is_ascii_digit());
-            semver::Version::parse(version).ok().map(|_| version.into())
-        })
+    static VERSION: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?").unwrap()
+    });
+    VERSION
+        .find(&String::from_utf8_lossy(&bytes))
+        .map(|m| m.as_str().to_owned())
 }
 struct Cached {
     size: u64,

@@ -13,10 +13,13 @@ pub(in crate::gateway) fn node_id(db: &mut Handle) -> Result<String, Failure> {
     scalar(db, b"SELECT node_id FROM local_node WHERE id=1", &[])
 }
 pub(super) fn setting(db: &mut Handle, key: &str) -> Result<String, Failure> {
-    scalar(db,b"SELECT value FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND key=?",&[&text_param(key)])
+    let sql=b"SELECT value FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND key=?";
+    scalar(db, sql, &[&text_param(key)])
 }
 pub(super) fn save(db: &mut Handle, key: &str, value: &str) -> Result<(), Failure> {
-    exec(db,&[b"INSERT INTO node_settings(node_id,key,value) VALUES ((SELECT node_id FROM local_node WHERE id=1),?,?) ON CONFLICT(node_id,key) DO UPDATE SET value=excluded.value",&text_param(key),&text_param(value)])
+    let sql=b"INSERT INTO node_settings(node_id,key,value) VALUES ((SELECT node_id FROM local_node WHERE id=1),?,?)
+        ON CONFLICT(node_id,key) DO UPDATE SET value=excluded.value";
+    exec(db, &[sql, &text_param(key), &text_param(value)])
 }
 
 // Move every owned key under the same sync binding in one transaction (state.BindNode).
@@ -36,12 +39,20 @@ pub(super) fn bind(db: &mut Handle, id: &str) -> Result<(), Failure> {
         let id = text_param(id);
         exec(db, &[b"UPDATE sync_meta SET binding=? WHERE id=1", &id])?;
         let mut updates = vec![];
-        bound_rows(db,DB_PREPARE,br#"SELECT printf('UPDATE "%w" SET "%w"=? WHERE "%w"=?',s.name,c.name,c.name)
-            FROM sqlite_schema s JOIN pragma_table_info(s.name) c WHERE s.type='table' AND s.name NOT IN ('local_node','local_node_aliases') AND (c.name='node_id' OR c.name GLOB '*_node')"#,&[],1,|r|{updates.push(db_string(r)?);Ok(())}).map_err(|_|UNAVAILABLE)?;
+        let columns=br#"SELECT printf('UPDATE "%w" SET "%w"=? WHERE "%w"=?',s.name,c.name,c.name)
+            FROM sqlite_schema s JOIN pragma_table_info(s.name) c WHERE s.type='table' AND s.name NOT IN ('local_node','local_node_aliases') AND (c.name='node_id' OR c.name GLOB '*_node')"#;
+        bound_rows(db, DB_PREPARE, columns, &[], 1, |r| {
+            updates.push(db_string(r)?);
+            Ok(())
+        })
+        .map_err(|_| UNAVAILABLE)?;
         for sql in updates.iter().map(String::as_str).chain([
             "UPDATE registry_drafts SET body=json_set(body,'$.node',?) WHERE json_valid(body) AND json_extract(body,'$.node')=?",
             "UPDATE agent_credentials SET value=json_set(value,'$.node',?) WHERE json_valid(value) AND json_extract(value,'$.node')=?",
-            "UPDATE mesh_settings SET value=? WHERE key IN ('main_node','archive_node') AND value=?"]){exec(db,&[sql.as_bytes(),&id,&old])?}
+            "UPDATE mesh_settings SET value=? WHERE key IN ('main_node','archive_node') AND value=?",
+        ]) {
+            exec(db, &[sql.as_bytes(), &id, &old])?;
+        }
         exec(
             db,
             &[b"INSERT INTO local_node_aliases(node_id) VALUES (?)", &old],
@@ -58,7 +69,7 @@ pub(super) fn valid(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
 }
-pub(super) fn enrolled(db: &mut Handle, id: &str) -> Result<bool, Failure> {
+pub(in crate::gateway) fn enrolled(db: &mut Handle, id: &str) -> Result<bool, Failure> {
     Ok(integer_query(
         db,
         b"SELECT mesh FROM registry_peers WHERE removed=0 AND node_id=?",
@@ -93,7 +104,9 @@ pub(super) fn enroll(db: &mut Handle, id: &str, mode: Mode) -> Result<(), Failur
             return Err((503, "vault authority unavailable"));
         }
         let peer = text_param(id);
-        exec(db,&[b"INSERT INTO registry_peers(node_id,mesh,removed) VALUES (?,1,0) ON CONFLICT(node_id) DO UPDATE SET mesh=1,removed=0 WHERE registry_peers.removed=0 OR ?",&peer,&integer(i64::from(mode==Mode::Join))])?;
+        let sql=b"INSERT INTO registry_peers(node_id,mesh,removed) VALUES (?,1,0)
+            ON CONFLICT(node_id) DO UPDATE SET mesh=1,removed=0 WHERE registry_peers.removed=0 OR ?";
+        exec(db, &[sql, &peer, &integer(i64::from(mode == Mode::Join))])?;
         if !enrolled(db, id)? {
             return Err((403, "peer is not enrolled"));
         }

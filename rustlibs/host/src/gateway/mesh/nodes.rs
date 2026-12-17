@@ -98,16 +98,29 @@ fn main_node(db: &mut Handle) -> Result<String, Failure> {
     )
 }
 fn known(db: &mut Handle, status: Option<&Status>, mut hits: Hits) -> Result<Reply, Failure> {
-    bound_rows(db,DB_PREPARE,b"SELECT node_id,name,app_version,schema_version FROM mesh_nodes WHERE node_id<>(SELECT node_id FROM local_node WHERE id=1)",&[],4,|r|{
-        let id=db_string(r)?;
-        let node=hits.entry(id.clone()).or_insert_with(||Node{id,..Node::default()});
-        let name=db_string(r)?;let version=db_string(r)?;let schema=take_integer(r)?;
-        if node.name.is_empty(){node.name=name}
-        if node.version.is_empty(){node.version=version}
-        if node.schema_version==0{node.schema_version=schema}
-        node.claimed=false;
+    let sql=b"SELECT node_id,name,app_version,schema_version FROM mesh_nodes WHERE node_id<>(SELECT node_id FROM local_node WHERE id=1)";
+    bound_rows(db, DB_PREPARE, sql, &[], 4, |r| {
+        let id = db_string(r)?;
+        let node = hits.entry(id.clone()).or_insert_with(|| Node {
+            id,
+            ..Node::default()
+        });
+        let name = db_string(r)?;
+        let version = db_string(r)?;
+        let schema = take_integer(r)?;
+        if node.name.is_empty() {
+            node.name = name
+        }
+        if node.version.is_empty() {
+            node.version = version
+        }
+        if node.schema_version == 0 {
+            node.schema_version = schema
+        }
+        node.claimed = false;
         Ok(())
-    }).map_err(|_|UNAVAILABLE)?;
+    })
+    .map_err(|_| UNAVAILABLE)?;
     bound_rows(
         db,
         DB_PREPARE,

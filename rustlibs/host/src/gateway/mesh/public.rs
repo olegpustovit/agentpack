@@ -385,11 +385,15 @@ pub(in crate::gateway) fn set_public(g: &mut Gateway, mut request: Request, call
         );
     }
     g.mesh.public.pending = Some(probe.clone());
+    let event = g.logs.hook.current.borrow().clone();
     let sender = g.mesh.sender.clone();
     // The receiver must remain free to answer our own HTTPS request.
     std::thread::spawn(move || {
         let mut lines = vec![];
         let ok = verify(&probe, &mut lines);
+        if !ok {
+            event.lock().unwrap().fail("verify public access")
+        }
         sender.post(Box::new(move |g, _| {
             g.mesh.public.pending = None;
             finish(g, request, lines, ok.then_some(probe.origin), check_only)

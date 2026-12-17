@@ -35,18 +35,28 @@ pub(crate) fn command(action: &std::ffi::OsStr, arguments: &[OsString]) -> Resul
         return Ok(());
     }
     let mut config = Sharing::read(&mut db).map_err(|e| e.1)?;
-    match args.as_slice(){
-        ["status"]=>{println!("{}",serde_json::to_string(&config).map_err(|e|e.to_string())?);return Ok(())},
-        ["on"|"off"]=>{
-            config.toggle(&mut db,args[0]=="on").map_err(|e|e.1)?;
-            if config.enabled{lifecycle::set_enabled(&home,true)?;entrypoint::ensure_gateway(&home)?;}
-        },
-        ["allow"|"revoke",value]=>{
-            if args[0]=="revoke"{config.allow.retain(|v|v!=value)}else if !config.allow.iter().any(|v|v==value){config.allow.push(value.to_string())}
-            config.save(&mut db).map_err(|e|e.1)?;
-        },
-        ["allow"|"revoke",..]=>return Err("provide exactly one stable Tailscale node ID or tag:name".into()),
-        _=>return Err("expected gateway sharing on, off, status, allow <node-id|tag:name>, or revoke <node-id|tag:name>".into()),
+    match args.as_slice() {
+        ["status"] => {
+            println!("{}", serde_json::to_string(&config).map_err(|e| e.to_string())?);
+            return Ok(());
+        }
+        ["on" | "off"] => {
+            config.toggle(&mut db, args[0] == "on").map_err(|e| e.1)?;
+            if config.enabled {
+                lifecycle::set_enabled(&home, true)?;
+                entrypoint::ensure_gateway(&home)?;
+            }
+        }
+        ["allow" | "revoke", value] => {
+            if args[0] == "revoke" {
+                config.allow.retain(|v| v != value);
+            } else if !config.allow.iter().any(|v| v == value) {
+                config.allow.push(value.to_string());
+            }
+            config.save(&mut db).map_err(|e| e.1)?;
+        }
+        ["allow" | "revoke", ..] => return Err("provide exactly one stable Tailscale node ID or tag:name".into()),
+        _ => return Err("expected gateway sharing on, off, status, allow <node-id|tag:name>, or revoke <node-id|tag:name>".into()),
     }
     println!("Tailnet sharing configuration saved. The running gateway applies it within five seconds; CLI sessions keep running.");
     Ok(())

@@ -121,23 +121,25 @@ pub(crate) fn main_node(db: &mut Handle) -> Result<String, String> {
     )?
     .unwrap_or_default())
 }
-// Only the mesh transport can resolve an enrolled peer to a verified socket.
-pub(crate) static PEER_TARGET: std::sync::OnceLock<fn(&str) -> Option<SocketAddr>> =
-    std::sync::OnceLock::new();
 pub(crate) fn targets(
     db: &mut Handle,
     all: bool,
 ) -> Result<BTreeMap<String, Option<SocketAddr>>, String> {
     let mut peers = BTreeMap::new();
     let main = main_node(db)?;
-    for node in select::<String>(
+    let nodes = select::<String>(
         db,
         "SELECT json_quote(node_id) FROM registry_peers WHERE mesh=1 AND removed=0 AND
             node_id<>(SELECT node_id FROM local_node WHERE id=1) AND (? OR node_id=?)",
         &[&integer(i64::from(all)), &text_param(&main)],
-    )? {
-        let addr = PEER_TARGET.get().and_then(|resolve| resolve(&node));
-        peers.insert(node, addr);
+    )?;
+    if nodes.is_empty() {
+        return Ok(peers);
+    }
+    let resolve = crate::gateway::mesh::resolve(db);
+    for node in nodes {
+        let address = resolve(&node);
+        peers.insert(node, address);
     }
     Ok(peers)
 }

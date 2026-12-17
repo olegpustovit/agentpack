@@ -608,22 +608,11 @@ impl Store {
     }
 }
 
-// The Go gateway parity harness supplies the same verified socket the mesh resolver provides.
+// The Go harness serves LocalAPI status and a Main gateway on a test tailnet.
 #[test]
 #[ignore = "driven by TestRustLogsForwardGoParity"]
 fn go_main() {
     let home = libraries::agentpack_home().unwrap();
-    runtime::PEER_TARGET
-        .set(|node| {
-            assert_eq!(node, "main");
-            let address: std::net::SocketAddr = std::env::var("AGENTPACK_TEST_GO_MAIN")
-                .unwrap()
-                .parse()
-                .unwrap();
-            assert!(address.ip().is_loopback());
-            Some(address)
-        })
-        .unwrap();
     let mut store = Store::open(&home).unwrap();
     change(
         &mut store.state,
@@ -656,4 +645,13 @@ fn go_main() {
     assert!(result.unavailable_nodes.is_empty());
     assert_eq!(result.events.len(), 2);
     assert_eq!(result.events[0].span_id, first.span_id);
+    change(
+        &mut store.state,
+        r#"INSERT INTO node_settings(node_id,key,value) SELECT node_id,'sharing','{"enabled":false}' FROM local_node"#,
+        &[],
+    ).unwrap();
+    assert_eq!(
+        runtime::targets(&mut store.state, true).unwrap()["main"],
+        None
+    );
 }

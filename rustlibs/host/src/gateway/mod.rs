@@ -111,12 +111,15 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         return Ok(());
     }
     let mut db = crate::state::bootstrap::open(&home, &library)?;
+    if managed {
+        mesh::bind_initial(&mut db)?;
+    }
     let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
-    let (mesh, events) = mesh::Mesh::new(&mut db, &server, managed)?;
+    let (mesh, events) = mesh::Mesh::new(&mut db, &server, managed, &logs)?;
     if let Some(lifecycle) = lifecycle.as_mut() {
         lifecycle.publish(&mut db, &host, &server)?;
     }

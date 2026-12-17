@@ -1,23 +1,27 @@
+//go:build darwin || linux
+
 package gateway
 
 import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 )
 
-// Run the host libtest executable so only the test can inject a loopback mesh target.
+// Drive Rust maintenance against a Go Main through an enrolled LocalAPI peer.
 func TestRustLogsForwardGoParity(t *testing.T) {
 	host, db := os.Getenv("AGENTPACK_RUST_HOST_TEST"), os.Getenv("AGENTPACK_RUST_DB")
 	if host == "" || db == "" {
@@ -60,7 +64,21 @@ func TestRustLogsForwardGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), host, "--ignored", "--exact", "state::obs::store::go_main")
-	cmd.Env = append(os.Environ(), "AGENTPACK_HOME="+home, "AGENTPACK_TEST_GO_MAIN="+strings.TrimPrefix(server.URL, "http://"))
+	socket := fmt.Sprintf("/tmp/ap-logs-%s.sock", network.RandomToken()[:14])
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localAPI := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/localapi/v0/status" {
+			t.Errorf("unexpected LocalAPI request %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"BackendState":"Running","Self":{"ID":"source","UserID":7},"Peer":{"go":{"ID":"main","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.1"]}}}`)
+	})}
+	go localAPI.Serve(listener)
+	defer localAPI.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	cmd.Env = append(os.Environ(), "AGENTPACK_HOME="+home, "TS_SOCKET="+socket, "AGENTPACK_TEST_MESH_PORTS="+strconv.Itoa(port)+",0")
 	if out, err := cmd.CombinedOutput(); err != nil || calls.Load() != 2 {
 		t.Fatalf("uploads=%d %s %v", calls.Load(), out, err)
 	}

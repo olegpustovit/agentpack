@@ -1,8 +1,8 @@
 use super::*;
-use routes::{PeerAccess, Route, Timeout};
+use routes::{Route, Timeout};
 
 pub(super) fn allowed(route: &Route, method: &Method, path: &str) -> bool {
-    if *method == Method::Head || route.peer == PeerAccess::None || !path.starts_with("/api/") {
+    if !route.accepts_peer(method) || !path.starts_with("/api/") {
         return false;
     }
     let decoded = percent_encoding::percent_decode_str(path).decode_utf8();
@@ -101,12 +101,8 @@ fn target(g: &mut Gateway, id: &str) -> Result<SocketAddr, Failure> {
     let config = Sharing::read(g.db)?;
     if config.enabled {
         if let Ok(status) = g.mesh.snapshot() {
-            if let Some(address) = status
-                .peers()
-                .find(|p| p.id == id && p.online && status.me.allows(p, &config))
-                .and_then(Peer::address)
-            {
-                return Ok(endpoint(address));
+            if let Some(address) = status.target(&config, id) {
+                return Ok(address);
             }
         }
     }
@@ -147,6 +143,7 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
                 key.as_str(),
                 "cookie"
                     | "authorization"
+                    | "traceparent"
                     | "host"
                     | "origin"
                     | "forwarded"
@@ -171,6 +168,12 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             }
             builder = builder.header(key, h.value.as_str());
         }
+        let event = g.logs.hook.current.borrow();
+        let event = event.lock().unwrap();
+        builder = builder.header(
+            "traceparent",
+            format!("00-{}-{}-01", event.trace_id, event.span_id),
+        );
         builder = builder.header("Accept-Encoding", "identity");
         if let Some(size) = request.body_length() {
             builder = builder.header("Content-Length", size)
