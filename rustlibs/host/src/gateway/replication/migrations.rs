@@ -135,7 +135,8 @@ pub(super) fn event_key(raw: &[u8]) -> Result<(String, i64), String> {
     ))
 }
 fn cutover(db: &mut Handle, seed: &str) -> Result<(), String> {
-    let old=strings(db,"SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB '*__crsql_clock' OR name GLOB '*__crsql_pks' OR name IN ('crsql_site_id','crsql_master','crsql_db_versions','crsql_tracked_peers'))",&[],1)?;
+    let old = strings(db, "SELECT name FROM sqlite_schema WHERE type='table'
+        AND (name GLOB '*__crsql_clock' OR name GLOB '*__crsql_pks' OR name IN ('crsql_site_id','crsql_master','crsql_db_versions','crsql_tracked_peers'))", &[], 1)?;
     let has = |s: &str| old.iter().any(|entry| entry[0] == s);
     if !has("crsql_site_id") {
         execute(db, 34, &[b"", b"seed", seed.as_bytes()])?;
@@ -161,7 +162,13 @@ fn cutover(db: &mut Handle, seed: &str) -> Result<(), String> {
             ],
         )?;
     }
-    execute(db,DB_EXEC,&[b"INSERT INTO sync_meta(id,site) SELECT 1,site_id FROM crsql_site_id WHERE ordinal=0; CREATE TEMP TABLE legacy_deletes(\"table\" TEXT NOT NULL,pk BLOB NOT NULL)"])?;
+    execute(
+        db,
+        DB_EXEC,
+        &[b"INSERT INTO sync_meta(id,site) SELECT 1,site_id
+        FROM crsql_site_id WHERE ordinal=0; CREATE TEMP TABLE legacy_deletes(\"table\" TEXT
+        NOT NULL,pk BLOB NOT NULL)"],
+    )?;
     site(db)?;
     for entry in &old {
         let Some(table) = entry[0].strip_suffix("__crsql_clock") else {
@@ -193,7 +200,13 @@ fn cutover(db: &mut Handle, seed: &str) -> Result<(), String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-        let sql=format!("INSERT INTO legacy_deletes SELECT ?,CAST(json_array({keys}) AS BLOB) FROM {} c JOIN {} p ON c.key=p.__crsql_key WHERE c.col_name='-1' AND c.col_version%2=0",identifier(&entry[0]),identifier(&pks));
+        let sql = format!(
+            "INSERT INTO legacy_deletes SELECT ?,CAST(json_array({keys}) AS BLOB)
+            FROM {} c JOIN {} p ON c.key=p.__crsql_key WHERE c.col_name='-1'
+            AND c.col_version%2=0",
+            identifier(&entry[0]),
+            identifier(&pks)
+        );
         execute(db, DB_EXEC, &[sql.as_bytes(), &text_param(table)])?;
     }
     drop_objects(db, "TABLE", &old)?;
@@ -213,7 +226,13 @@ pub(crate) fn upgrade(db: &mut Handle) -> Result<(), String> {
         if current == SCRIPTS.len() {
             return Ok(());
         }
-        let triggers=strings(db,"SELECT name FROM sqlite_schema WHERE type='trigger' AND (name GLOB '*__crsql_*' OR name GLOB 'crsql_site_id_*_trig')",&[],1)?;
+        let triggers = strings(
+            db,
+            "SELECT name FROM sqlite_schema WHERE type='trigger'
+            AND (name GLOB '*__crsql_*' OR name GLOB 'crsql_site_id_*_trig')",
+            &[],
+            1,
+        )?;
         drop_objects(db, "TRIGGER", &triggers)?;
         let header = (current as u32).to_le_bytes();
         let mut args = vec![header.as_slice()];
@@ -276,12 +295,32 @@ pub(crate) fn upgrade(db: &mut Handle) -> Result<(), String> {
     })
 }
 pub(super) fn restore_history(db: &mut Handle) -> Result<(), String> {
-    if scalar(db,"SELECT EXISTS(SELECT 1 FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND key='legacy_chat_history_restored')",&[])?!=0{return Ok(())}
+    if scalar(
+        db,
+        "SELECT EXISTS(SELECT 1 FROM node_settings WHERE node_id=(SELECT node_id
+        FROM local_node WHERE id=1) AND key='legacy_chat_history_restored')",
+        &[],
+    )? != 0
+    {
+        return Ok(());
+    }
     loop {
-        execute(db,DB_EXEC,&[b"UPDATE sessions SET hidden=0,closed_at=coalesce(nullif(last_used,0),ended_at) WHERE id IN (SELECT id FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND hidden=1 AND transport='acp' AND ended_at>0 AND archived_at=0 AND EXISTS(SELECT 1 FROM conversation_events WHERE session_id=sessions.id AND kind='prompt') LIMIT 128)"])?;
+        execute(
+            db,
+            DB_EXEC,
+            &[
+                b"UPDATE sessions SET hidden=0,closed_at=coalesce(nullif(last_used,0),ended_at)
+            WHERE id IN (SELECT id FROM sessions WHERE node_id=(SELECT node_id
+            FROM local_node WHERE id=1) AND hidden=1 AND transport='acp'
+            AND ended_at>0 AND archived_at=0 AND EXISTS(SELECT 1
+            FROM conversation_events WHERE session_id=sessions.id
+            AND kind='prompt') LIMIT 128)",
+            ],
+        )?;
         if scalar(db, "SELECT changes()", &[])? == 0 {
             break;
         }
     }
-    execute(db,DB_EXEC,&[b"INSERT OR IGNORE INTO node_settings(node_id,key,value) SELECT node_id,'legacy_chat_history_restored','1' FROM local_node WHERE id=1"])
+    execute(db, DB_EXEC, &[b"INSERT OR IGNORE INTO node_settings(node_id,key,value) SELECT node_id,'legacy_chat_history_restored','1'
+        FROM local_node WHERE id=1"])
 }
