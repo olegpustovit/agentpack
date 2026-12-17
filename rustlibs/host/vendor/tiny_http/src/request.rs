@@ -54,6 +54,7 @@ pub struct Request {
     // if this writer is empty, then the request has been answered
     response_writer: Option<Box<dyn Write + Send + 'static>>,
 
+    pub(crate) upgrade_socket: Option<std::net::TcpStream>,
     remote_addr: Option<SocketAddr>,
 
     // true if HTTPS, false if HTTP
@@ -229,6 +230,7 @@ where
     Ok(Request {
         data_reader: Some(reader),
         response_writer: Some(Box::new(writer) as Box<dyn Write + Send + 'static>),
+        upgrade_socket: None,
         remote_addr,
         secure,
         method,
@@ -331,6 +333,31 @@ impl Request {
         } else {
             Box::new(stream) as Box<dyn ReadWrite + Send>
         }
+    }
+
+    /// Clone the upgrade socket for setting deadlines and interrupting blocked reads.
+    pub fn upgrade_socket(&self) -> std::io::Result<std::net::TcpStream> {
+        self.upgrade_socket
+            .as_ref()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))?
+            .try_clone()
+    }
+
+    /// Upgrade with independently movable halves, preserving buffered request bytes.
+    pub fn upgrade_split<R: Read>(
+        mut self,
+        protocol: &str,
+        response: Response<R>,
+    ) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
+        response.raw_print(
+            self.response_writer.as_mut().unwrap().by_ref(),
+            self.http_version.clone(),
+            &self.headers,
+            false,
+            Some(protocol),
+        )?;
+        self.response_writer.as_mut().unwrap().flush()?;
+        Ok((self.extract_reader_impl(), self.into_writer()))
     }
 
     /// Allows to read the body of the request.
