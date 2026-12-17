@@ -1779,7 +1779,7 @@ pub(in crate::gateway) fn note_named_secrets(
     Ok(())
 }
 
-/// The session owner's agent approvals and per-command, mask-aware chat grants.
+/// The session owner's agent approvals and masked chat grants for startup and commands.
 pub(in crate::gateway) fn serve_session_agent_env(
     g: &mut Gateway,
     _request: &mut Request,
@@ -1791,23 +1791,28 @@ pub(in crate::gateway) fn serve_session_agent_env(
     let info = gateway::saved_sessions::lookup(g.db, &session_id, false, "")?
         .ok_or((404, "session not found"))?;
     let mut account = String::new();
+    let mut incarnation = String::new();
     if let Some(owner) = info.started_by().filter(|o| {
         info.transport != "shell" && info.writable_by_account(&o.user, &o.incarnation, true)
     }) {
         bound_rows(
             g.db,
             DB_PREPARE,
-            b"SELECT email FROM users WHERE email=? AND disabled=0",
+            b"SELECT email, incarnation FROM users WHERE email=? AND disabled=0",
             &[&text_param(&owner.user)],
-            1,
+            2,
             |row| {
                 account = db_string(row)?;
+                incarnation = db_string(row)?;
                 Ok(())
             },
         )
         .map_err(|_| gateway::UNAVAILABLE)?;
     }
-    let named = if git_only && call.arg("masked") == Some("1") && info.transport == "acp" {
+    let named = if call.arg("masked") == Some("1")
+        && info.transport == "acp"
+        && info.writable_by_account(&account, &incarnation, true)
+    {
         g.credentials.mcp.chat_secrets.get(&session_id)
     } else {
         None
@@ -1815,6 +1820,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
     let has_grants = named.is_some();
     let ids = serde_json::to_string(&named).map_err(|_| gateway::UNAVAILABLE)?;
     let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let mut credentials = Vec::new();
     let mut masked: BTreeSet<String> = BTreeSet::new();
     let mut codec = g.credentials.codec().ok();
 
@@ -1850,41 +1856,45 @@ pub(in crate::gateway) fn serve_session_agent_env(
         for row in &rows {
             let env_entries: BTreeMap<String, Zeroizing<String>> = if is_sealed_cell(&row.state_raw)
             {
-                let cell: McpSealedCell = serde_json::from_str(&row.state_raw).unwrap_or_default();
-                let Ok(mesh_key) = load_mesh_secret_key(g.archive.home) else {
-                    continue;
-                };
-                let Some(c) = codec.as_mut() else {
-                    continue;
-                };
+                let cell: McpSealedCell =
+                    serde_json::from_str(&row.state_raw).map_err(|_| gateway::UNAVAILABLE)?;
+                let mesh_key =
+                    load_mesh_secret_key(g.archive.home).map_err(|_| gateway::UNAVAILABLE)?;
                 let rec = mcp_seal_record(&row.account, &row.id, cell.envelope.seal_revision);
-                match c.static_mcp_delivery(
-                    &rec,
-                    &mesh_key,
-                    &cell.envelope.sealed_payload,
-                    cell.generation,
-                ) {
-                    Ok(Some(d)) => d.env,
-                    _ => continue,
-                }
+                codec
+                    .as_mut()
+                    .ok_or(gateway::UNAVAILABLE)?
+                    .static_mcp_delivery(
+                        &rec,
+                        &mesh_key,
+                        &cell.envelope.sealed_payload,
+                        cell.generation,
+                    )
+                    .map_err(|_| gateway::UNAVAILABLE)?
+                    .ok_or(gateway::UNAVAILABLE)?
+                    .env
             } else {
-                match open_mcp_record(g.archive.home, &mut codec, row) {
-                    Ok((rec, _)) => rec
-                        .state
-                        .env
-                        .into_iter()
-                        .map(|(k, v)| (k, Zeroizing::new(v)))
-                        .collect(),
-                    Err(_) => continue,
-                }
+                let (record, _) = open_mcp_record(g.archive.home, &mut codec, row)
+                    .map_err(|_| gateway::UNAVAILABLE)?;
+                record
+                    .state
+                    .env
+                    .into_iter()
+                    .map(|(k, v)| (k, Zeroizing::new(v)))
+                    .collect()
             };
+            let mut used = false;
             for (k, v) in env_entries {
                 if valid_env_name(&k) && !reserved_agent_env(&k) {
+                    used = true;
                     masked.insert(k.clone());
                     if !masks_only {
                         env.insert(k, v.to_string());
                     }
                 }
+            }
+            if used {
+                credentials.push(row.id.clone());
             }
         }
     }
@@ -1904,11 +1914,16 @@ pub(in crate::gateway) fn serve_session_agent_env(
         }
     }
 
-    let masked_vec: Vec<String> = masked.into_iter().collect();
-    Ok(gateway::json_response(format!(
-        "{}\n",
-        json!({"env": env, "masked": masked_vec})
-    )))
+    let mut body = json!({"env": env, "masked": masked});
+    if !credentials.is_empty() {
+        body["credentials"] = json!(credentials);
+    }
+    let mut reply = gateway::json_response(format!("{body}\n"));
+    if git_only {
+        // A command worker discards responses from gateways that ignored its git-only filter.
+        reply = gateway::add(reply, "X-Agentpack-Agent-Env", "git");
+    }
+    Ok(reply)
 }
 
 pub(crate) fn spawn_mcp_credentials_loop(

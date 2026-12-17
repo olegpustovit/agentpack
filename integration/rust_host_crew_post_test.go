@@ -150,15 +150,9 @@ func TestRustCrewPostGoParity(t *testing.T) {
 		if replay := call(true, path, step.body, "owner"); replay != got {
 			t.Fatalf("duplicate produced a different post: %+v, first %+v", replay, got)
 		}
-		changes, next, err := rustStore.Replicator().Changes(t.Context(), before, nil, 1<<20)
-		if err != nil || next != before+1 {
-			t.Fatalf("post and replay used %d DB versions, %v", next-before, err)
-		}
+		changes, _, next := crewBatch(t, rustStore, before)
 		var item, turn, thread bool
 		for _, change := range changes {
-			if change.DBVersion != next {
-				t.Fatalf("post used more than one capture batch: %+v", change)
-			}
 			item = item || change.Table == "crew_items"
 			turn = turn || change.Table == "crew_turns"
 			thread = thread || change.Table == "crew_threads"

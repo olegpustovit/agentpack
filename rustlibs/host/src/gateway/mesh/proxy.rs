@@ -43,8 +43,13 @@ pub(in crate::gateway) fn route(
     request: &Request,
     path: &str,
 ) -> Result<Option<String>, Failure> {
-    if !path.starts_with("/api/") || path.starts_with("/api/crew/") {
+    if !path.starts_with("/api/") {
         return Ok(None);
+    }
+    if path.starts_with("/api/crew/") {
+        // Writes to a thread another gateway owns run on that gateway, as Go's ForwardCrew.
+        return Ok(crate::gateway::crew_threads::owner(g, call, request)
+            .filter(|_| allowed(call.route, request.method(), path)));
     }
     let explicit = call.arg("node").filter(|s| !s.is_empty());
     let detail = call.route.pattern == "GET /api/sessions/{id}";
@@ -112,7 +117,17 @@ pub(in crate::gateway) fn target(g: &mut Gateway, id: &str) -> Result<SocketAddr
     ))
 }
 
+// Go's crewForwardResponse: an owner that cannot answer is an offline thread, with no proxy detail.
+fn thread_offline() -> Reply {
+    add(
+        json_response("{\"error\":\"thread_offline\"}\n".into()).with_status_code(503),
+        "Cache-Control",
+        "no-store",
+    )
+}
+
 pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &Call, id: &str) {
+    let crew = call.route.pattern.contains(" /api/crew/");
     let saved = call.route.pattern == "GET /api/sessions/{id}/conversation"
         && enrolled(g.db, id) == Ok(true);
     let terminal = call.route.pattern == "GET /api/sessions/{id}/terminal";
@@ -211,6 +226,9 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             if saved {
                 return conversation_page(g, request, call);
             }
+            if crew && matches!(e.0, 502..=504) {
+                return call.finish(request, Ok(thread_offline()));
+            }
             return call.finish(request, Err(e));
         }
     };
@@ -288,7 +306,11 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             return;
         }
         let response = match result {
+            Ok(v) if crew && matches!(v.status().as_u16(), 502..=504) => {
+                return http::respond(request, thread_offline())
+            }
             Ok(v) => v,
+            Err(_) if crew => return http::respond(request, thread_offline()),
             Err(ureq::Error::Io(e))
                 if matches!(
                     e.kind(),
