@@ -118,18 +118,28 @@ fn store(dir: &Path, data: &[u8]) -> Result<String> {
     Ok(id)
 }
 
-pub(in crate::gateway) fn save(
-    db: &mut Handle,
-    dir: &Path,
-    data: &[u8],
-) -> Result<Value, (u16, &'static str)> {
-    let id = store(dir, data).map_err(|e| {
+fn stored(dir: &Path, data: &[u8]) -> Result<String, (u16, &'static str)> {
+    store(dir, data).map_err(|e| {
         if e.to_string() == QUOTA {
             (507, QUOTA)
         } else {
             (400, INVALID)
         }
-    })?;
+    })
+}
+
+// Crew thread attachments are not advertised: only the thread's owner serves them.
+pub(in crate::gateway) fn keep(dir: &Path, data: &[u8]) -> Result<Value, (u16, &'static str)> {
+    let id = stored(dir, data)?;
+    Ok(json!({"sha":id,"mime":mime(data)}))
+}
+
+pub(in crate::gateway) fn save(
+    db: &mut Handle,
+    dir: &Path,
+    data: &[u8],
+) -> Result<Value, (u16, &'static str)> {
+    let id = stored(dir, data)?;
     let session = dir
         .file_name()
         .and_then(OsStr::to_str)
@@ -140,6 +150,10 @@ pub(in crate::gateway) fn save(
 }
 
 pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
+    // An empty upload has no body socket to bound; the store rejects it like Go does.
+    if req.body_length() == Some(0) {
+        return Ok(Vec::new());
+    }
     let _guard = UPLOAD.lock().unwrap();
     let socket = req
         .upgrade_socket()

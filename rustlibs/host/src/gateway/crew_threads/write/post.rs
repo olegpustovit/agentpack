@@ -11,9 +11,9 @@ struct Input {
 }
 
 #[derive(Serialize)]
-struct Posted {
-    item: Item,
-    turn: TurnView,
+pub(super) struct Posted {
+    pub(super) item: Item,
+    pub(super) turn: TurnView,
 }
 
 pub(in super::super) fn post(
@@ -132,10 +132,7 @@ pub(in super::super) fn post(
         mutate(db, &[b"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,targets,reply_to,op_id)
             VALUES(?,?,?,?,?,'owner','message',?,?,?,?)", &id, &seq, &text_param(&item_id), &account,
             &integer(now_ms()?), &text_param(&body), &json_param(&to)?, &integer(reply_to), &op])?;
-        let turn_id = text_param(&format!("route:{item_id}"));
-        mutate(db, &[br#"INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution)
-            VALUES(?,?,?,?,?,?,1,'{"status":"queued","attempt":0,"session_id":"","started_at":0,"ended_at":0,"receipt":null,"usage":{"used":null,"size":null,"input":null,"output":null,"cost":null},"rev":1}')"#,
-            &turn_id, &account, &id, &text_param(&agent), &seq, &turn_id])?;
+        enqueue(db, &account, &id, &text_param(&format!("route:{item_id}")), &text_param(&agent), &seq)?;
         let item = rows(
             db,
             &format!("{ITEM} AND op_id=?"),
@@ -147,22 +144,6 @@ pub(in super::super) fn post(
         .ok_or_else(crew_failure)?;
         posted(db, &account, &id, item)
     })
-}
-
-fn active_member(
-    db: &mut Handle,
-    account: &[u8],
-    thread: &[u8],
-    agent: &str,
-) -> Result<(), Failure> {
-    let found = integer_query(db, b"SELECT EXISTS(SELECT 1 FROM crew_members m JOIN crew_agents a
-        ON a.account=m.account AND a.id=m.agent_id WHERE m.account=? AND m.thread_id=? AND m.agent_id=?
-        AND json_extract(m.spec,'$.active')=1 AND coalesce(json_extract(a.spec,'$.retired_at'),0)=0)",
-        &[account, thread, &text_param(agent)]).map_err(|_| crew_failure())?;
-    if found != Some(1) {
-        return Err(NOT_FOUND);
-    }
-    Ok(())
 }
 
 fn posted(db: &mut Handle, account: &[u8], thread: &[u8], item: Item) -> Result<String, Failure> {

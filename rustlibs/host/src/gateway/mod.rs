@@ -174,9 +174,10 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         );
         credentials::mcp::spawn_mcp_credentials_loop(
             home.clone(),
-            stop,
+            Arc::clone(&stop),
             gateway.logs.hook.logs(),
         );
+        crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs());
     }
     let stopping = || {
         lifecycle

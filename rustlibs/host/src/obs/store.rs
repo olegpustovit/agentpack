@@ -62,7 +62,7 @@ pub(super) fn days(home: &Path) -> Result<Vec<String>, String> {
     days.sort_unstable_by(|a, b| b.cmp(a));
     Ok(days)
 }
-pub(super) fn private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

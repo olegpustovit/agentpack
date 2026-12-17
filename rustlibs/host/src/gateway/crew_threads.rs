@@ -1,4 +1,9 @@
+mod agents;
+mod wakes;
 mod write;
+
+pub(super) use agents::{detail as agent_detail, list as agents};
+pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes};
 
 use super::*;
 use serde::de::DeserializeOwned;
@@ -73,6 +78,14 @@ pub(super) fn thread_items(
     })
 }
 
+pub(super) fn answer(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    respond(write::answer(g.db, request, call, &call.param("id")?, &call.param("seq")?).map(Some))
+}
+
+pub(super) fn resume(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    respond(write::resume(g.db, request, call, &call.param("id")?).map(Some))
+}
+
 pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     respond(
         write::stop(
@@ -100,6 +113,30 @@ pub(super) fn turn_receipt(
             &text_param(&call.param("turn")?),
         )
     })
+}
+
+// Thread attachments use the chat blob store's limits, in the owner's thread folder.
+pub(super) fn blob(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    use worker::conversation::blobs;
+    let id = call.param("id")?;
+    let found = transaction(g.db, false, |db| {
+        let account = account(db, call)?;
+        let node = write::local_node(db)?;
+        write::local_thread(db, &account, &text_param(&id), &node).map(|_| ())
+    });
+    if let Err(failure) = found {
+        return respond(Err(failure));
+    }
+    let dir = g.archive.home.join("crew").join("threads").join(&id);
+    if *request.method() != Method::Post {
+        let missing = (404, "blob not found");
+        let sha = blobs::sha(&call.param("sha")?).ok_or(missing)?;
+        return blobs::load(&dir, &sha).map(blobs::response).map_err(|_| missing);
+    }
+    let data = blobs::receive(request)?;
+    crate::state::obs::store::private_dir(&dir).map_err(|_| (400, "could not store blob"))?;
+    let saved = blobs::keep(&dir, &data)?;
+    Ok(json_response(format!("{saved}\n")))
 }
 
 fn read(
@@ -172,6 +209,11 @@ fn decode<T: Default + DeserializeOwned>(source: &str) -> Result<T, String> {
     serde_json::from_str::<Option<T>>(source)
         .map(Option::unwrap_or_default)
         .map_err(|err| err.to_string())
+}
+
+// Go's decoder leaves a field at its zero value when the JSON holds null.
+fn nullable<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(input)?.unwrap_or_default())
 }
 
 fn date(ms: i64) -> String {
@@ -471,6 +513,30 @@ fn items(
         items,
         turns: turns.into_iter().map(Turn::view).collect(),
     })
+}
+
+// Each agent works in a private folder whose agentpack.toml stages its own packages.
+fn workspace(home: &std::path::Path, agent: &str) -> Result<std::path::PathBuf, Failure> {
+    if !home.is_absolute() || agent.is_empty() || agent == "." || agent == ".." || agent.contains(['/', '\\']) {
+        return Err(INVALID);
+    }
+    let dir = home.join("crew").join("agents").join(agent);
+    crate::state::obs::store::private_dir(&dir).map_err(|_| crew_failure())?;
+    let manifest = dir.join("agentpack.toml");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(&manifest) {
+        Ok(_) => Ok(dir),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => manifest
+            .symlink_metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map(|_| dir)
+            .ok_or(INVALID),
+        Err(_) => Err(crew_failure()),
+    }
 }
 
 pub(super) fn new_id() -> Result<String, Failure> {
