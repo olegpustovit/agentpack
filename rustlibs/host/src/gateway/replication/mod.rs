@@ -364,13 +364,14 @@ fn state_peer(
                     }
                 })
             });
-        if let Ok((_, tables, _)) = &result
-            && ["registry_objects", "registry_heads", "registry_tombstones"]
+        if result.as_ref().is_ok_and(|(_, tables, _)| {
+            ["registry_objects", "registry_heads", "registry_tombstones"]
                 .iter()
                 .any(|table| tables.contains(*table))
-            && let Err((_, message)) = super::projects::library::merge::reconcile(&mut db)
-        {
-            failure(&logs, "gateway.state_peer", message);
+        }) {
+            if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db) {
+                failure(&logs, "gateway.state_peer", message);
+            }
         }
         let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
         let mut view = contacts.lock().unwrap();
