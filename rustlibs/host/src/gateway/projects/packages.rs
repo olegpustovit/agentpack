@@ -8,7 +8,7 @@ const UNKNOWN: Failure = (400, "choose a recent folder from this node");
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Package {
+pub(super) struct Package {
     module: String,
     commit: String,
     #[serde(alias = "contentHash")]
@@ -194,7 +194,15 @@ pub(in crate::gateway) fn packages(
     }
     let directory = checkout::canonical(directory).map_err(|_| UNKNOWN)?;
     let node = mesh::node_id(g.db)?;
-    let definition = definition(g.archive.home, &directory, &node)?;
+    super::json(read_packages(g.archive.home, &directory, &node)?)
+}
+
+pub(super) fn read_packages(
+    home: &Path,
+    directory: &Path,
+    node: &str,
+) -> Result<Vec<Package>, Failure> {
+    let definition = definition(home, directory, node)?;
     let lock = read_optional(&definition.join("pack.lock"))?;
     let manifest_bytes = read_optional(&definition.join("agentpack.toml"))?;
     let packages = if lock.is_some() || manifest_bytes.is_some() {
@@ -221,5 +229,5 @@ pub(in crate::gateway) fn packages(
     } else {
         Vec::new()
     };
-    super::json(packages)
+    Ok(packages)
 }
