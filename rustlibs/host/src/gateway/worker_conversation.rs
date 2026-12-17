@@ -81,12 +81,24 @@ pub(super) fn control(g: &mut Gateway, request: Request, call: &Call) {
 }
 
 fn dispatch(g: &mut Gateway, mut request: Request, call: &Call, action: Action) {
+    let (mut worker, operation, body) =
+        match prepare(g.db, &mut request, call, &action, g.archive.home) {
+            Ok(prepared) => prepared,
+            Err(failure) => return call.finish(request, Err(failure)),
+        };
+    if action.is_prompt() {
+        worker.mentions = match super::conversation::live_prompt_metadata(
+            g,
+            call,
+            &worker.id,
+            &body,
+            operation.as_deref().unwrap_or_default(),
+        ) {
+            Ok(mentions) => mentions,
+            Err(failure) => return call.finish(request, Err(failure)),
+        };
+    }
     let slots = &g.worker_slots;
-    let (worker, operation, body) = match prepare(g.db, &mut request, call, &action, g.archive.home)
-    {
-        Ok(prepared) => prepared,
-        Err(failure) => return call.finish(request, Err(failure)),
-    };
     let lane = match action {
         Action::Restart => Some((
             &slots.restarts,
@@ -300,6 +312,8 @@ pub(super) struct WorkerRecord {
     id: String,
     pub(super) address: SocketAddr,
     pub(super) secret: String,
+    #[serde(skip)]
+    mentions: Option<String>,
 }
 
 impl WorkerRecord {
@@ -367,6 +381,9 @@ impl WorkerRecord {
                 .header("Content-Type", "application/json");
             if let Some(operation) = operation {
                 request = request.header("Idempotency-Key", operation);
+            }
+            if let Some(mentions) = &self.mentions {
+                request = request.header("X-Agentpack-Mentions", mentions.as_str());
             }
             request.send(body)
         }

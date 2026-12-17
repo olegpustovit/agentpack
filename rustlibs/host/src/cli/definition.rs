@@ -2,8 +2,8 @@ pub(crate) mod document;
 mod eject;
 mod environment;
 mod extra;
-mod github;
-mod lock;
+pub(crate) mod github;
+pub(crate) mod lock;
 mod mcp;
 mod mode;
 mod package;
@@ -21,6 +21,14 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
+
+pub(crate) fn mode_component(mode: &str) -> String {
+    if mode == "default" {
+        return mode.into();
+    }
+    let name = environment::slug(mode);
+    format!("{}-{}", if name.is_empty() { "mode" } else { &name }, &hex(&Sha256::digest(mode))[..8])
+}
 
 const MANIFEST: &str = "agentpack.toml";
 const LOCK: &str = "pack.lock";
@@ -146,16 +154,18 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
 
 // The frozen launcher holds the same project mutation lock as this CLI.
 #[cfg(unix)]
-pub(crate) fn resolve_launch_dependencies(
+pub(crate) fn resolve_staging_dependencies(
     pm: &mut Handle,
     home: &Path,
     project: &Path,
     manifest: &[u8],
+    refresh: bool,
 ) -> Result<(), String> {
     let text = std::str::from_utf8(manifest).map_err(|_| "agentpack.toml must be UTF-8")?;
     let definition = decode_manifest(pm, text, base(project))?;
-    let mut previous = lock::load(pm, project)
-        .map_err(|error| error.message)?
+    let current = lock::load(pm, project).map_err(|error| error.message)?;
+    let exists = current.is_some();
+    let mut previous = current
         .unwrap_or_else(|| {
             lock::empty(
                 definition["name"].as_str().unwrap_or(base(project)),
@@ -170,16 +180,20 @@ pub(crate) fn resolve_launch_dependencies(
         &definition,
         &previous,
         false,
-        false,
+        refresh,
         &[],
         &mut github::Client::new(home),
     )?;
     if read(&project.join(MANIFEST))?.as_deref() != Some(text) {
-        return Err("project definition changed during launch resolution".into());
+        return Err("project definition changed during dependency resolution".into());
     }
-    if next != previous.packages {
+    if refresh || !exists || next != previous.packages {
+        let changes = exists.then(|| package::lock_changes(&previous.packages, &next, !refresh));
         previous.packages = next;
         previous.save(project)?;
+        for change in changes.into_iter().flatten() {
+            eprintln!("pack.lock: {change}");
+        }
     }
     Ok(())
 }
@@ -195,13 +209,13 @@ pub(super) fn no_args(args: &[&str], code: u8) -> Result<(), Failure> {
     }
 }
 
-struct Roots {
-    definition: PathBuf,
-    workspace: PathBuf,
+pub(super) struct Roots {
+    pub(super) definition: PathBuf,
+    pub(super) workspace: PathBuf,
 }
 
 impl Roots {
-    fn resolve(inv: &Invocation) -> Result<Self, Failure> {
+    pub(super) fn resolve(inv: &Invocation) -> Result<Self, Failure> {
         let explicit = inv.global("definition-root");
         let workspace = selected_workspace(inv)?;
         let env = if inv.command.path == "mcp add" {
@@ -253,7 +267,7 @@ impl Roots {
             && (!(matches!(
                 inv.command.path,
                 "add" | "config compare" | "support export"
-            ) || super::ancestor("env", inv.command.path))
+            ) || inv.command.raw || super::ancestor("env", inv.command.path))
                 || !explicit.is_empty()
                 || !env.is_empty())
         {

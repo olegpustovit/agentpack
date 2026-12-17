@@ -1,10 +1,11 @@
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs, io,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
 };
 
 use serde_json::{json, Map, Value};
@@ -28,31 +29,20 @@ const MUTABLE_FILES: [&str; 4] = [
 ];
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
-    if launch.strict_external {
-        return Err("cursor requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)".into());
-    }
-    let (definition, workspace) = launch.frozen_roots()?;
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
-    let native = home.join(".cursor");
-    let seeds =
-        ["cli-config.json", "mcp.json", "skills", "hooks.json"].map(|name| native.join(name));
+    let (definition, workspace, mode) = launch.frozen_roots()?;
+    let home = super::user_home()?;
     let mut library = libraries::load_pinned("harness_cursor")?.allocate()?;
-    let prepared = crate::pm::frozen::prepare_cursor(
+    let prepared = prepare(
+        &mut library,
         &definition,
-        &seeds,
-        |bundle, state| verify(bundle, state, &workspace),
-        |bundle, state, pm| {
-            stage(&mut library, pm, bundle, &home, &native)?;
-            Ok((bundle.to_owned(), state.to_owned()))
-        },
-        |(bundle, state)| install_overlay(&bundle, &state, &workspace),
+        &workspace,
+        mode,
+        launch.strict_external,
+        &home,
     )?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=cursor mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=cursor mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm
@@ -74,25 +64,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         super::process::command("Cursor", "CURSOR_AGENT_PATH", "cursor-agent", &workspace)?;
     command
         .args(super::process::arguments(plan))
-        .env("HOME", &fake)
-        .env("CURSOR_CONFIG_DIR", fake.join(".cursor"));
-    if cfg!(target_os = "linux") {
-        command
-            .env("XDG_CONFIG_HOME", fake.join(".config"))
-            .env("XDG_DATA_HOME", fake.join(".local/share"));
+        .envs(environment(&fake, &home));
+    if prepare_sign_in(
+        &home,
+        &fake,
+        env::var("AGENT_CLI_CREDENTIAL_STORE").as_deref().ok(),
+    )? {
+        command.env("AGENT_CLI_CREDENTIAL_STORE", "file");
     }
-    for (key, path) in [
-        ("CARGO_HOME", ".cargo"),
-        ("RUSTUP_HOME", ".rustup"),
-        ("DOCKER_CONFIG", ".docker"),
-        ("CURSOR_DATA_DIR", ".cursor"),
-    ] {
-        if env::var_os(key).is_none() {
-            command.env(key, home.join(path));
-        }
-    }
-    link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
-    file_login(&mut command, &native, &fake.join(".cursor"))?;
     let _signals = super::process::Signals::install()?;
     let child = command
         .spawn()
@@ -102,7 +81,70 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn stage(
+pub(super) fn config_inputs(home: &Path) -> Vec<PathBuf> {
+    ["cli-config.json", "mcp.json", "skills", "hooks.json"]
+        .map(|name| home.join(".cursor").join(name))
+        .to_vec()
+}
+
+pub(super) fn prepare(
+    library: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    strict_external: bool,
+    home: &Path,
+) -> Result<crate::pm::frozen::Prepared, String> {
+    if strict_external {
+        return Err("cursor requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)".into());
+    }
+    let native = home.join(".cursor");
+    crate::pm::frozen::prepare_cursor(
+        definition,
+        workspace,
+        mode,
+        &config_inputs(home),
+        |bundle, state| verify(bundle, state, workspace),
+        |bundle, state, pm| {
+            stage(library, pm, bundle, home, &native)?;
+            Ok((bundle.to_owned(), state.to_owned()))
+        },
+        |(bundle, state)| install_overlay(&bundle, &state, workspace),
+    )
+}
+
+pub(super) fn environment(fake: &Path, home: &Path) -> BTreeMap<OsString, OsString> {
+    let mut variables = BTreeMap::from([
+        ("HOME".into(), fake.as_os_str().to_owned()),
+        (
+            "CURSOR_CONFIG_DIR".into(),
+            fake.join(".cursor").into_os_string(),
+        ),
+    ]);
+    if cfg!(target_os = "linux") {
+        variables.insert(
+            "XDG_CONFIG_HOME".into(),
+            fake.join(".config").into_os_string(),
+        );
+        variables.insert(
+            "XDG_DATA_HOME".into(),
+            fake.join(".local/share").into_os_string(),
+        );
+    }
+    for (key, path) in [
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+        ("DOCKER_CONFIG", ".docker"),
+        ("CURSOR_DATA_DIR", ".cursor"),
+    ] {
+        if env::var_os(key).is_none() {
+            variables.insert(key.into(), home.join(path).into_os_string());
+        }
+    }
+    variables
+}
+
+pub(super) fn stage(
     library: &mut Handle,
     pm: &mut Handle,
     bundle: &Path,
@@ -317,25 +359,27 @@ fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(),
     Ok(())
 }
 
-fn file_login(command: &mut Command, native: &Path, cursor: &Path) -> Result<(), String> {
-    if !cfg!(target_os = "macos")
-        || env::var("AGENT_CLI_CREDENTIAL_STORE").as_deref() == Ok("memory")
-    {
-        return Ok(());
+pub(super) fn prepare_sign_in(
+    home: &Path,
+    fake: &Path,
+    store: Option<&str>,
+) -> Result<bool, String> {
+    link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
+    if !cfg!(target_os = "macos") || store == Some("memory") {
+        return Ok(false);
     }
-    let source = native.join("auth.json");
+    let source = home.join(".cursor/auth.json");
     let Some(bytes) = read_regular(&source)? else {
-        return Ok(());
+        return Ok(false);
     };
     if !crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes) {
-        return Ok(());
+        return Ok(false);
     }
-    let dest = cursor.join("auth.json");
+    let dest = fake.join(".cursor/auth.json");
     if !dest.symlink_metadata().is_ok_and(|info| info.is_file()) {
         dir_link(&source, &dest)?;
     }
-    command.env("AGENT_CLI_CREDENTIAL_STORE", "file");
-    Ok(())
+    Ok(true)
 }
 
 fn has_overlay(path: &Path) -> Result<bool, String> {

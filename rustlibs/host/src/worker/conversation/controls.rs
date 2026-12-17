@@ -185,19 +185,14 @@ impl Chat<'_> {
                     return Err((400, "restart requires a valid Idempotency-Key"));
                 }
                 if !self.restarts.iter().any(|s| s == key) {
-                    if self.current.is_some() {
-                        self.cancel().map_err(|_| FAILED)?;
-                        self.current = None;
-                        self.log
-                            .append("turn_end", json!({"stopReason":"cancelled"}))
+                    if query(req.url(), "when").as_deref() == Some("idle") && !self.idle() {
+                        publish_private(&self.endpoint.dir.join("restart_pending"), b"")
                             .map_err(|_| FAILED)?;
+                        self.deferred = Some(key.into());
+                        return Ok(json!({"deferred":true}));
                     }
-                    self.connect()
+                    self.restart(key)
                         .map_err(|_| (409, "could not restart session"))?;
-                    if self.restarts.len() == 64 {
-                        self.restarts.pop_front();
-                    }
-                    self.restarts.push_back(key.into());
                 }
                 return Ok(json!({"restarted":true}));
             }
