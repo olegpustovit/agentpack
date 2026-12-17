@@ -2,10 +2,7 @@ use super::*;
 use crate::gateway::credentials::harnesses::HarnessKind;
 use agent::recipe;
 
-pub(super) fn code_servers(root: Option<&Path>, target: &str) -> Result<Vec<String>> {
-    let Some(root) = root else {
-        return Ok(Vec::new());
-    };
+pub(super) fn code_servers(root: &Path, target: &str) -> Result<Vec<String>> {
     let path = root.join("mcp-code-servers.json");
     if !path.try_exists()? {
         return Ok(Vec::new());
@@ -75,7 +72,7 @@ fn claude_fallback(binary: &str, args: &[String], pair: &(String, String)) -> Re
 
 pub(super) fn claude(
     harness: &mut Handle,
-    root: Option<&Path>,
+    root: &Path,
     replace: &str,
     code: bool,
 ) -> Result<Value> {
@@ -97,7 +94,6 @@ pub(super) fn claude(
     if !denied.is_empty() {
         options["disallowedTools"] = json!(denied);
     }
-    let Some(root) = root else { return Ok(options) };
     let plugins = root.parent().ok_or("missing plugin directory")?;
     if !plugins.try_exists()? {
         return Ok(options);

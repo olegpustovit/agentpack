@@ -294,7 +294,7 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
 }
 struct PreparedAgent {
     env: BTreeMap<String, String>,
-    prepared: Option<crate::launch::PreparedLaunch>,
+    prepared: crate::launch::PreparedLaunch,
 }
 
 fn launch_inputs(launch: &Launch) -> (&Path, &Path, &str, &str) {
@@ -331,20 +331,10 @@ fn prepare_agent(
     if launch.stage_in_worker && target != "claude" {
         return Err("ACP adapter requires staging before startup".into());
     }
-    let prepared = if target == "claude"
-        || mode != "default"
-        || definition.join("agentpack.toml").try_exists()?
-        || definition.join("pack.lock").try_exists()?
-    {
-        Some(crate::launch::prepare_for_worker(
-            definition, workspace, mode, target,
-        )?)
-    } else {
-        None
-    };
+    let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
     let owner = super::terminal::Worker::new(launch, endpoint, home)?;
     let mut env = owner.env()?;
-    if let Some(plan) = &prepared {
+    if !prepared.environment.is_empty() {
         let mut shared: std::collections::BTreeSet<String> = env
             .remove("AGENTPACK_SHARED_ENV")
             .unwrap_or_default()
@@ -352,7 +342,7 @@ fn prepare_agent(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        for (key, value) in &plan.environment {
+        for (key, value) in &prepared.environment {
             let key = key.to_str().ok_or("invalid environment key")?;
             if shared.insert(key.into()) {
                 env.insert(
@@ -445,7 +435,7 @@ impl Chat<'_> {
             }
         }
         if let Some(agent) = &self.agent {
-            match record_environment(&self.endpoint.dir, agent.prepared.as_ref()) {
+            match record_environment(&self.endpoint.dir, &agent.prepared) {
                 Ok(Some(title)) if reloading => {
                     self.log.append(
                         "notice",
@@ -459,7 +449,7 @@ impl Chat<'_> {
         Ok(())
     }
     fn stale(&mut self) -> Result<bool> {
-        let Some(plan) = self.agent.as_mut().and_then(|a| a.prepared.as_mut()) else {
+        let Some(plan) = self.agent.as_mut().map(|a| &mut a.prepared) else {
             return Ok(false);
         };
         let (definition, workspace, mode, target) = launch_inputs(self.launch);
@@ -472,7 +462,7 @@ impl Chat<'_> {
             return Ok(true);
         }
         plan.stamp = stamp;
-        record_environment(&self.endpoint.dir, Some(plan))?;
+        record_environment(&self.endpoint.dir, plan)?;
         Ok(false)
     }
     fn idle(&self) -> bool {
@@ -757,25 +747,14 @@ struct Environment {
     items: Vec<String>,
 }
 
-fn record_environment(
-    dir: &Path,
-    prepared: Option<&crate::launch::PreparedLaunch>,
-) -> Result<Option<String>> {
-    let (stamp, digest, items) = match prepared {
-        Some(p) => (
-            p.stamp.clone(),
-            p.selected.digest.clone(),
-            p.selected.items.clone(),
-        ),
-        None => (String::new(), blobs::digest(&[]), Vec::new()),
-    };
+fn record_environment(dir: &Path, plan: &crate::launch::PreparedLaunch) -> Result<Option<String>> {
     store_environment(
         dir,
         Environment {
             binary: String::new(),
-            stamp,
-            digest,
-            items,
+            stamp: plan.stamp.clone(),
+            digest: plan.selected.digest.clone(),
+            items: plan.selected.items.clone(),
         },
     )
 }

@@ -1,48 +1,6 @@
 use super::*;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
-// A staged home can be discarded. Native conversations and writer locks cannot.
-pub(super) fn link(staged: &Path, native: &Path, codex: bool) -> Result<()> {
-    if !staged.is_absolute() || !native.is_absolute() {
-        return Err("invalid history directory".into());
-    }
-    fs::create_dir_all(staged)?;
-    fs::create_dir_all(native)?;
-    if staged.canonicalize()? == native.canonicalize()? {
-        return Ok(());
-    }
-    let mut names = vec!["sessions"];
-    if codex {
-        names.extend(["archived_sessions", "thread-writer-locks", "history.jsonl"]);
-    }
-    for name in names {
-        let source = native.join(name);
-        let dest = staged.join(name);
-        let file = name == "history.jsonl";
-        if file {
-            crate::gateway::lifecycle::open_lock(&source, true)?;
-        } else {
-            fs::create_dir_all(&source)?;
-        }
-        if !dest.try_exists()? {
-            if file {
-                fs::hard_link(&source, &dest)?;
-            } else {
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&source, &dest)?;
-                #[cfg(windows)]
-                std::os::windows::fs::symlink_dir(&source, &dest)?;
-            }
-        }
-        if source.canonicalize()? != dest.canonicalize()? {
-            if file && identity(&fs::File::open(&source)?)? == identity(&fs::File::open(&dest)?)? {
-                continue;
-            }
-            return Err("staged history points outside native state".into());
-        }
-    }
-    Ok(())
-}
 #[cfg(unix)]
 pub(super) fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -188,17 +146,4 @@ fn codex_retry_durations() {
         assert_eq!(retry_wait(&line, 2, 5), Some(wait));
         assert_eq!(retry_wait(&line, 1, 5), None);
     }
-}
-#[test]
-fn native_history_links() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let staged = root.path().join("stage");
-    let native = root.path().join("native");
-    link(&staged, &native, true)?;
-    link(&staged, &native, true)?;
-    fs::write(staged.join("history.jsonl"), b"x")?;
-    assert_eq!(fs::read(native.join("history.jsonl"))?, b"x");
-    fs::write(native.join("sessions/marker"), b"y")?;
-    assert_eq!(fs::read(staged.join("sessions/marker"))?, b"y");
-    Ok(())
 }

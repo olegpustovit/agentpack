@@ -301,6 +301,13 @@ func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	fake := filepath.Join(root, "fixture")
 	writeACPFile(t, fake, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
+case "$WP06_HARNESS" in
+ codex) printf '%s' "$CODEX_HOME" > staged-codex ;;
+ grok) printf '%s' "$GROK_HOME" > staged-grok ;;
+ cursor) printf '%s' "$HOME" > staged-cursor ;;
+ opencode) [ -n "$OPENCODE_CONFIG_CONTENT" ] || exit 14 ;;
+esac
 [ "$AGENTPACK_SESSION" = 1 ] && [ -z "$AGENTPACK_SESSION_ID$AGENTPACK_SESSION_WORKER" ] || exit 12
 case "$1" in
  *claude-agent-acp*) case ",$AGENTPACK_SHARED_ENV," in *,CLAUDE_CODE_EXECUTABLE,*) ;; *) exit 13 ;; esac ;;
@@ -387,7 +394,7 @@ done
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	writeACPFile(t, filepath.Join(os.Getenv("GROK_HOME"), "auth.json"), "{}")
+	writeACPFile(t, filepath.Join(os.Getenv("HOME"), ".grok", "auth.json"), "{}")
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
 	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CODEX_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
@@ -453,6 +460,7 @@ done
 	home := filepath.Join(root, "rust")
 	seedWorkerCancellation(t, home)
 	seedTestAdapters(t, home)
+	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
 	installProjectParityLibrary(t, root, "pm", filepath.Join(filepath.Dir(lib), rustParityLibraryName("pm")))
 	harnesses := []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"}
 	for _, harness := range harnesses {
@@ -472,16 +480,36 @@ done
 				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)
 			}
 			t.Setenv("AGENTPACK_TEST_ACP", "")
+			t.Setenv("WP06_HARNESS", harness)
 			rec := conversationWorker(t, home, binary, root, harness)
 			got := run(t, rec, "http://"+gateway.Address)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("turn: %q, want %q", got, want)
 			}
 			path := filepath.Join(home, "network", "sessions", rec.ID, "environment")
-			var stamp struct{ Binary, Digest string }
+			var stamp network.Environment
 			data, err := os.ReadFile(path)
-			if err != nil || json.Unmarshal(data, &stamp) != nil || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
+			if err != nil || json.Unmarshal(data, &stamp) != nil || stamp.Stamp == "" || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
 				t.Fatalf("invalid launch fingerprint: %v", err)
+			}
+			if harness == "codex" || harness == "grok" || harness == "cursor" {
+				staged, err := os.ReadFile(filepath.Join(root, "staged-"+harness))
+				if err != nil || !filepath.IsAbs(string(staged)) || string(staged) == os.Getenv("HOME") {
+					t.Fatal("missing staged harness home")
+				}
+				if harness != "cursor" {
+					paths := []string{"sessions"}
+					if harness == "codex" {
+						paths = append(paths, "history.jsonl", "archived_sessions", "thread-writer-locks")
+					}
+					for _, name := range paths {
+						src, a := os.Stat(filepath.Join(os.Getenv("HOME"), "."+harness, name))
+						dst, b := os.Stat(filepath.Join(string(staged), name))
+						if a != nil || b != nil || !os.SameFile(src, dst) {
+							t.Fatalf("staged %s does not share native %s", harness, name)
+						}
+					}
+				}
 			}
 			if harness == "codex" {
 				_, history := conversationCall(t, rec, "GET", "/conversation", nil)
@@ -1010,11 +1038,15 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	root := isolatedConversationHome(t)
 	binary := installBrowserParity(t, root, host, db)
 	installProjectParityLibrary(t, root, "pm", pm)
-	installProjectParityLibrary(t, root, "harness_claude", filepath.Join(filepath.Dir(db), rustParityLibraryName("harness_claude")))
+	targets := []harness.Target{harness.Codex, harness.Cursor, harness.OpenCode, harness.OMP, harness.Grok, harness.Agy}
+	for _, target := range append(targets, harness.Claude) {
+		name := "harness_" + string(target)
+		installProjectParityLibrary(t, root, name, filepath.Join(filepath.Dir(db), rustParityLibraryName(name)))
+		t.Setenv("AGENTPACK_IMPL_"+strings.ToUpper(name), "go")
+	}
 	home := os.Getenv("AGENTPACK_HOME")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	seedWorkerCancellation(t, home)
 	seedTestAdapters(t, home)
@@ -1045,12 +1077,16 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	}
 	fake := filepath.Join(root, "node")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CLAUDE_CODE_PATH", fake)
+	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CODEX_PATH", "CLAUDE_CODE_PATH"} {
+		t.Setenv(key, fake)
+	}
+	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
 	writeACPFile(t, fake, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
- *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
  *'"method":"session/new"'*) printf '%s' "$line" > captured-session.json; result='{"sessionId":"test-claude"}' ;;
  *'"method":"session/prompt"'*) result='{"stopReason":"end_turn"}' ;;
  *'"id":'*) result='{}' ;;
@@ -1129,7 +1165,23 @@ done
 			if !bytes.Contains(history, []byte("Reloaded: −"+items[0])) {
 				t.Fatal("missing removed skill notice")
 			}
-
+		})
+	}
+	if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		t.Run(string(target), func(t *testing.T) {
+			digest, items, err := packSync.SelectedEnvironment(project, project, "default", target)
+			if err != nil || len(items) == 0 {
+				t.Fatalf("select Go environment: %v", err)
+			}
+			rec := conversationWorker(t, home, binary, project, string(target))
+			data, err := os.ReadFile(filepath.Join(home, "network", "sessions", rec.ID, "environment"))
+			var env network.Environment
+			if err != nil || json.Unmarshal(data, &env) != nil || env.Stamp == "" || env.Digest != digest || !reflect.DeepEqual(env.Items, items) {
+				t.Fatal("selected environment differs from Go")
+			}
 		})
 	}
 }

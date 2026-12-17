@@ -95,7 +95,7 @@ pub(super) struct Agent {
     group: Arc<terminal::Group>,
     dir: PathBuf,
     _lease: Option<fs::File>,
-    pub prepared: Option<crate::launch::PreparedLaunch>,
+    pub prepared: crate::launch::PreparedLaunch,
     tx: SyncSender<Value>,
     rx: Receiver<Frame>,
     next: u64,
@@ -169,8 +169,7 @@ impl Agent {
         let mut lease = None;
         let mut steering = false;
         let mut params = json!({"cwd":workspace,"mcpServers":[]});
-        let staging = prepared.as_ref().map(|p| p.staged.as_path());
-        let plugin = prepared.as_ref().map(|p| p.plugin_dir.as_path());
+        let plugin = prepared.plugin_dir.as_path();
         let mut extra = BTreeMap::<String, String>::new();
         match options::claude_sign_in(home, env, target, binary, &mut harness) {
             Ok(Some((key, value))) => {
@@ -181,14 +180,6 @@ impl Agent {
         }
         let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
         let mut codex_index = native.clone().filter(|_| target == "codex");
-        if let Some(staged) = prepared
-            .as_ref()
-            .and_then(|plan| plan.harness_home.as_deref())
-            .filter(|_| matches!(target, "grok" | "codex"))
-        {
-            let root = native.as_ref().ok_or("native history path unavailable")?;
-            history::link(staged, root, target == "codex")?;
-        }
         match target {
             "claude" | "codex" => {
                 let plan = if target == "claude" {
@@ -222,7 +213,7 @@ impl Agent {
                     }
                     if let Some(path) = config["sqlite_home"].as_str() {
                         codex_index = Some(PathBuf::from(path));
-                    } else if prepared.is_some() {
+                    } else {
                         config["sqlite_home"] = json!(codex_index);
                     }
                     if !agents.is_empty() {
@@ -236,7 +227,10 @@ impl Agent {
                             Path::new(root),
                             env
                         )?);
-                        for name in options::code_servers(plugin, "codex")? {
+                        for name in options::code_servers(
+                            &prepared.staged.join("plugins/agentpack-bundle"),
+                            "codex",
+                        )? {
                             config[format!("{prefix}{name}{suffix}")] = json!(false);
                         }
                     }
@@ -286,12 +280,7 @@ impl Agent {
                         (plan, 4)
                     }
                     "omp" => {
-                        let root = staging.map(|s| s.join("omp"));
-                        let bundle = root
-                            .as_deref()
-                            .and_then(Path::to_str)
-                            .or_else(|| env.get("OMP_PLUGIN_DIR").map(String::as_str))
-                            .unwrap_or(workspace);
+                        let bundle = plugin.to_str().ok_or("invalid OMP bundle path")?;
                         let overlay = home.join("omp/settings.yml");
                         let settings = if overlay.try_exists()? {
                             overlay.to_str().ok_or("invalid OMP overlay")?
