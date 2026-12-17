@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 17 | 2 | 190 | 0 |
-| routes | 238 | 17 | 16 | 205 | 0 |
+| commands | 209 | 43 | 2 | 164 | 0 |
+| routes | 238 | 30 | 16 | 192 | 0 |
 | side-routes | 47 | 0 | 0 | 47 | 0 |
-| tasks | 63 | 0 | 0 | 63 | 0 |
+| tasks | 63 | 4 | 0 | 59 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 0 | 9 | 74 | 0 |
-| packages | 45 | 0 | 22 | 19 | 4 |
+| packages | 45 | 1 | 22 | 18 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -376,32 +376,32 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap lock` | missing | — | — | WP03 |
 | `ap lock --allow-unpinned-mcp` | missing | — | — | WP03 |
 | `ap lock --update` | missing | — | — | WP03 |
-| `ap logs` | missing | — | — | WP02 |
-| `ap logs --json` | missing | — | — | WP02 |
-| `ap logs bundle` | missing | — | — | WP02 |
-| `ap logs bundle --output` | missing | — | — | WP02 |
-| `ap logs ignore` | missing | — | — | WP02 |
-| `ap logs issues` | missing | — | — | WP02 |
-| `ap logs issues --status` | missing | — | — | WP02 |
-| `ap logs query` | missing | — | — | WP02 |
-| `ap logs query --grep` | missing | — | — | WP02 |
-| `ap logs query --kind` | missing | — | — | WP02 |
-| `ap logs query --level` | missing | — | — | WP02 |
-| `ap logs query --limit` | missing | — | — | WP02 |
-| `ap logs query --node` | missing | — | — | WP02 |
-| `ap logs query --session` | missing | — | — | WP02 |
-| `ap logs query --since` | missing | — | — | WP02 |
-| `ap logs query --trace` | missing | — | — | WP02 |
-| `ap logs reopen` | missing | — | — | WP02 |
-| `ap logs resolve` | missing | — | — | WP02 |
-| `ap logs resolve --note` | missing | — | — | WP02 |
-| `ap logs resolve --version` | missing | — | — | WP02 |
-| `ap logs show` | missing | — | — | WP02 |
-| `ap logs trace` | missing | — | — | WP02 |
-| `ap logs trace --all-nodes` | missing | — | — | WP02 |
-| `ap logs ui-usage` | missing | — | — | WP02 |
-| `ap logs ui-usage --all-nodes` | missing | — | — | WP02 |
-| `ap logs ui-usage --days` | missing | — | — | WP02 |
+| `ap logs` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs --json` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs bundle` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs bundle --output` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs ignore` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs issues` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs issues --status` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --grep` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --kind` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --level` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --limit` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --node` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --session` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --since` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs query --trace` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs reopen` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs resolve` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs resolve --note` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs resolve --version` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsChangeGoParity` | — |
+| `ap logs show` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs trace` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs trace --all-nodes` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
+| `ap logs ui-usage` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsUsageGoParity` | — |
+| `ap logs ui-usage --all-nodes` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsUsageGoParity` | — |
+| `ap logs ui-usage --days` | done | `rustlibs/host/src/obs/cli.rs#fn run` | `integration/rust_host_logs_test.go#TestRustLogsUsageGoParity` | — |
 | `ap mcp` | missing | — | — | WP03 |
 | `ap mcp add` | missing | — | — | WP03 |
 | `ap mcp add --allow-unpinned` | missing | — | — | WP03 |
@@ -519,8 +519,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/crew/threads/{id}/turns/{turn}/receipt` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/threads/{id}/turns/{turn}/receipt` | — | WP13 |
 | `GET /api/crew/wakes` | missing | — | — | WP13 |
 | `GET /api/crew/wakes/{id}/runs` | missing | — | — | WP13 |
-| `GET /api/debug/pprof/{name...}` | missing | — | — | WP02 |
-| `GET /api/debug/timings` | missing | — | — | WP02 |
+| `GET /api/debug/pprof/{name...}` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn profile` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity`; `integration/rust_host_logs_test.go#TestRustLogsProfileGoParity` | — |
+| `GET /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity`; `integration/rust_host_logs_test.go#TestRustLogsProfileGoParity` | — |
 | `GET /api/events` | partial | `rustlibs/host/src/gateway/claude_launch.rs#fn browser_events` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP07 |
 | `GET /api/folders` | missing | — | — | WP07 |
 | `GET /api/folders/found` | missing | — | — | WP07 |
@@ -546,10 +546,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/library/replication/vault-readiness` | missing | — | — | WP11 |
 | `GET /api/limits` | missing | — | — | WP14 |
 | `GET /api/local/app-runs/{run}/env` | missing | — | — | WP12 |
-| `GET /api/logs/issues` | missing | — | — | WP02 |
-| `GET /api/logs/issues/{fingerprint}` | missing | — | — | WP02 |
-| `GET /api/logs/trace/{trace}` | missing | — | — | WP02 |
-| `GET /api/logs/traces/{trace}` | missing | — | — | WP02 |
+| `GET /api/logs/issues` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn issues` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
+| `GET /api/logs/issues/{fingerprint}` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn issues` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
+| `GET /api/logs/trace/{trace}` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn peer` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
+| `GET /api/logs/traces/{trace}` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn traces` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `GET /api/machine` | missing | — | — | WP09 |
 | `GET /api/mcp/credentials` | missing | — | — | WP11 |
 | `GET /api/mcp/credentials/{id}/secret` | missing | — | — | WP11 |
@@ -586,7 +586,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/sync/events` | missing | — | — | WP10 |
 | `GET /api/sync/log` | missing | — | — | WP10 |
 | `GET /api/topology` | missing | — | — | WP09 |
-| `GET /api/ui-usage` | missing | — | — | WP02 |
+| `GET /api/ui-usage` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn usage` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `GET /api/usage` | missing | — | — | WP14 |
 | `GET /api/version/latest` | missing | — | — | WP14 |
 | `GET /api/worktrees` | missing | — | — | WP07 |
@@ -616,7 +616,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/crew/threads/{id}/stop` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity` | WP13 |
 | `POST /api/crew/wakes` | missing | — | — | WP13 |
 | `POST /api/crew/wakes/{id}/run` | missing | — | — | WP13 |
-| `POST /api/debug/timings` | missing | — | — | WP02 |
+| `POST /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `POST /api/exec` | missing | — | — | WP08 |
 | `POST /api/folders` | missing | — | — | WP07 |
 | `POST /api/git-identities` | missing | — | — | WP11 |
@@ -639,10 +639,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/login` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn login` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
 | `POST /api/logout` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
 | `POST /api/logout-all` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
-| `POST /api/logs/ingest` | missing | — | — | WP02 |
-| `POST /api/logs/issues/{fingerprint}/ignore` | missing | — | — | WP02 |
-| `POST /api/logs/issues/{fingerprint}/reopen` | missing | — | — | WP02 |
-| `POST /api/logs/issues/{fingerprint}/resolve` | missing | — | — | WP02 |
+| `POST /api/logs/ingest` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn peer` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
+| `POST /api/logs/issues/{fingerprint}/ignore` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn issues` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
+| `POST /api/logs/issues/{fingerprint}/reopen` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn issues` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
+| `POST /api/logs/issues/{fingerprint}/resolve` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn issues` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `POST /api/mcp/credentials` | missing | — | — | WP11 |
 | `POST /api/mcp/credentials/revoke-all` | missing | — | — | WP11 |
 | `POST /api/mcp/credentials/{id}/approvals` | missing | — | — | WP11 |
@@ -696,7 +696,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/settings/sharing` | missing | — | — | WP09 |
 | `POST /api/sync/main/release` | missing | — | — | WP10 |
 | `POST /api/sync/vault/mcp-proof` | missing | — | — | WP11 |
-| `POST /api/telemetry` | missing | — | — | WP02 |
+| `POST /api/telemetry` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn telemetry` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `POST /api/worktrees/clean` | missing | — | — | WP07 |
 | `POST /api/worktrees/push` | missing | — | — | WP07 |
 | `POST /api/worktrees/remove` | missing | — | — | WP07 |
@@ -803,8 +803,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.github_login` | missing | — | — | WP11 |
 | `gateway.limits_after_turn` | missing | — | — | WP14 |
 | `gateway.limits_refresh` | missing | — | — | WP14 |
-| `gateway.log_forwarding` | missing | — | — | WP02 |
-| `gateway.log_spool` | missing | — | — | WP02 |
+| `gateway.log_forwarding` | done | `rustlibs/host/src/obs/store.rs#fn forward_main` | `internal/gateway/rust_logs_test.go#TestRustLogsForwardGoParity` | — |
+| `gateway.log_spool` | done | `rustlibs/host/src/obs/store.rs#fn maintain` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
 | `gateway.mcp_credentials` | missing | — | — | WP11 |
 | `gateway.mcp_login` | missing | — | — | WP11 |
 | `gateway.mcp_revoke` | missing | — | — | WP11 |
@@ -825,8 +825,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.state_peer` | missing | — | — | WP10 |
 | `gateway.state_sync` | missing | — | — | WP10 |
 | `gateway.tailnet_sharing` | missing | — | — | WP09 |
-| `gateway.trace_peer` | missing | — | — | WP02 |
-| `gateway.ui_usage` | missing | — | — | WP02 |
+| `gateway.trace_peer` | done | `rustlibs/host/src/obs/trace.rs#fn page` | `internal/gateway/rust_logs_test.go#TestRustLogsForwardGoParity` | — |
+| `gateway.ui_usage` | done | `rustlibs/host/src/obs/store.rs#fn maintain` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `gateway.update` | missing | — | — | WP14 |
 | `gateway.worktrees` | missing | — | — | WP07 |
 | `mcp.first_prompt` | missing | — | — | WP08 |
@@ -1027,7 +1027,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/mode` | missing | — | — | WP03 |
 | `internal/native` | partial | `rustlibs/host/src/libraries.rs`; `rustlibs/host/src/libraries/upgrade.rs` | `rustlibs/host/tests/host.rs#verified_product_and_local_layouts`; `integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity` | WP11 |
 | `internal/network` | partial | `rustlibs/host/src/gateway/worker_conversation.rs` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity` | WP05 |
-| `internal/obs` | missing | — | — | WP02 |
+| `internal/obs` | done | `rustlibs/host/src/obs/mod.rs#struct Event` | `integration/rust_host_logs_test.go#TestRustLogsGoParity` | — |
 | `internal/paths` | partial | `rustlibs/host/src/gateway/lifecycle.rs#fn home` | — | WP03 |
 | `internal/proxy` | missing | — | — | WP04 |
 | `internal/registry` | missing | — | — | WP12 |
