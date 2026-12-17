@@ -200,23 +200,6 @@ fn text(status: u16, message: &str) -> Reply {
     error(status, message)
 }
 
-fn rpc(id: &Value, body: Value) -> Reply {
-    let mut message = serde_json::json!({"jsonrpc": "2.0", "id": id});
-    message
-        .as_object_mut()
-        .unwrap()
-        .extend(body.as_object().unwrap().clone());
-    let reply = json_response(serde_json::to_string(&message).unwrap_or_default());
-    add(reply, "Cache-Control", "no-cache, no-transform")
-}
-
-fn rpc_error(id: &Value, code: i64, message: &str) -> Reply {
-    rpc(
-        id,
-        serde_json::json!({"error": {"code": code, "message": message}}),
-    )
-}
-
 // The stateless streamable HTTP transport with JSON responses.
 fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
     let version = unique_header(request, "Mcp-Protocol-Version")
@@ -306,27 +289,89 @@ fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavou
         Ok(message) => message,
         Err(e) => return text(400, &format!("malformed payload: {e}")),
     };
-    if message.is_array() {
-        // shortcut: batches are refused for every version; the SDK still accepts them before 2025-06-18.
-        let version = if version.is_empty() {
-            "2025-03-26"
-        } else {
-            &version
-        };
+    let version = if version.is_empty() {
+        "2025-03-26".to_owned()
+    } else {
+        version
+    };
+    let (messages, batch) = match message {
+        Value::Array(messages) => (messages, true),
+        message => (vec![message], false),
+    };
+    if batch && version.as_str() >= "2025-06-18" {
         return text(400, &format!("JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"));
     }
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        return Response::from_data(Vec::new()).with_status_code(202); // a response from the client
-    };
-    let id = match message.get("id") {
-        None => return Response::from_data(Vec::new()).with_status_code(202), // a notification
-        Some(Value::Null) => {
-            return text(400, &format!("invalid request: missing id for {method:?}"))
+    if messages.is_empty() {
+        return text(400, "malformed payload: empty batch");
+    }
+    // Every request is checked before any runs; responses and notifications need no answer.
+    let mut calls = Vec::new();
+    for message in &messages {
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        let call = CALLS.contains(&method);
+        match message.get("id") {
+            None | Some(Value::Null) if call => {
+                return text(400, &format!("invalid request: missing id for {method:?}"))
+            }
+            None | Some(Value::Null) => continue,
+            Some(_) if !call => {
+                return text(
+                    400,
+                    &format!("JSON RPC not handled: {method:?} unsupported"),
+                )
+            }
+            Some(id) => calls.push((id, method, message.get("params").unwrap_or(&Value::Null))),
         }
-        Some(id) => id.clone(),
+    }
+    if calls.is_empty() {
+        return Response::from_data(Vec::new()).with_status_code(202);
+    }
+    let mut responses: Vec<Value> = calls
+        .into_iter()
+        .map(|(id, method, params)| {
+            let mut response = serde_json::json!({"jsonrpc": "2.0", "id": id});
+            let body = answer(sender, actor, flavour, method, params);
+            response
+                .as_object_mut()
+                .unwrap()
+                .extend(body.as_object().unwrap().clone());
+            response
+        })
+        .collect();
+    let body = if batch {
+        Value::Array(responses)
+    } else {
+        responses.remove(0)
     };
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let reply = json_response(serde_json::to_string(&body).unwrap_or_default());
+    add(reply, "Cache-Control", "no-cache, no-transform")
+}
+
+// The methods this server answers.
+const CALLS: [&str; 7] = [
+    "initialize",
+    "ping",
+    "logging/setLevel",
+    "resources/list",
+    "prompts/list",
+    "tools/list",
+    "tools/call",
+];
+
+// answer is one call's result or error object.
+fn answer(
+    sender: &mesh::Sender,
+    actor: &Actor,
+    flavour: &str,
+    method: &str,
+    params: &Value,
+) -> Value {
     let server = &SERVERS[flavour];
+    let error =
+        |code: i64, message: &str| serde_json::json!({"error": {"code": code, "message": message}});
+    let result = |value: Value| serde_json::json!({"result": value});
     match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or("");
@@ -335,33 +380,29 @@ fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavou
             } else {
                 VERSIONS[0]
             };
-            rpc(
-                &id,
-                serde_json::json!({"result": {"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}}),
+            result(
+                serde_json::json!({"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}),
             )
         }
-        "ping" | "logging/setLevel" => rpc(&id, serde_json::json!({"result": {}})),
-        "resources/list" => rpc(
-            &id,
-            serde_json::json!({"result": {"ttlMs": 0, "cacheScope": "public", "resources": []}}),
-        ),
-        "prompts/list" => rpc(
-            &id,
-            serde_json::json!({"result": {"ttlMs": 0, "cacheScope": "public", "prompts": []}}),
-        ),
+        "resources/list" => {
+            result(serde_json::json!({"ttlMs": 0, "cacheScope": "public", "resources": []}))
+        }
+        "prompts/list" => {
+            result(serde_json::json!({"ttlMs": 0, "cacheScope": "public", "prompts": []}))
+        }
         "tools/list" => {
             if params["cursor"].as_str().is_some_and(|c| !c.is_empty()) {
-                return rpc_error(&id, -32602, "invalid params");
+                return error(-32602, "invalid params");
             }
-            let mut result = server["list"].clone();
-            if let Some(list) = result["tools"].as_array_mut() {
-                list.retain(|tool| {
+            let mut list = server["list"].clone();
+            if let Some(tools) = list["tools"].as_array_mut() {
+                tools.retain(|tool| {
                     let name = tool["name"].as_str().unwrap_or("");
                     !(name == "show" && actor.kind == "mcp" && actor.chat.is_empty()
                         || APP_TOOLS.contains(&name) && !actor.owner)
                 });
             }
-            rpc(&id, serde_json::json!({"result": result}))
+            result(list)
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
@@ -369,27 +410,20 @@ fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavou
                 .as_array()
                 .and_then(|tools| tools.iter().find(|t| t["name"] == name))
             else {
-                return rpc_error(&id, -32602, &format!("unknown tool {name:?}"));
+                return error(-32602, &format!("unknown tool {name:?}"));
             };
             let arguments = match params.get("arguments") {
                 None | Some(Value::Null) => Value::Object(Default::default()),
                 Some(arguments) => arguments.clone(),
             };
             if let Err(problem) = schema::validate(&tool["inputSchema"], &arguments) {
-                return rpc(
-                    &id,
-                    serde_json::json!({"result": tool_error(&format!("validating \"arguments\": validating root: {problem}"))}),
-                );
+                return result(tool_error(&format!(
+                    "validating \"arguments\": validating root: {problem}"
+                )));
             }
-            rpc(
-                &id,
-                serde_json::json!({"result": call_tool(sender, actor, name, arguments)}),
-            )
+            result(call_tool(sender, actor, name, arguments))
         }
-        _ => text(
-            400,
-            &format!("JSON RPC not handled: {method:?} unsupported"),
-        ),
+        _ => result(serde_json::json!({})), // ping, logging/setLevel
     }
 }
 

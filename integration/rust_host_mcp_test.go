@@ -391,6 +391,27 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
 		}
 	}
+	// Batches: accepted before 2025-06-18 (the default without a version header), checked whole first.
+	batch := func(version string) func(string) string { return func(string) string { return version } }
+	for _, call := range []struct{ label, version, body string }{
+		{"batch", "", `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"list_issues","arguments":{"status":"resolved"}}}]`},
+		{"batch of one", "2025-03-26", `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`},
+		{"batch of notifications", "", `[{"jsonrpc":"2.0","method":"notifications/initialized"}]`},
+		{"batch with an unknown method", "", `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"nope"}]`},
+		{"batch on a current version", "2025-06-18", `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`},
+		{"ping without id", "", `{"jsonrpc":"2.0","method":"ping"}`},
+	} {
+		header := func(base string) map[string]string {
+			h := mcpHeader(oauthToken(base))
+			if v := batch(call.version)(base); v != "" {
+				h["Mcp-Protocol-Version"] = v
+			}
+			return h
+		}
+		want, _ := send(goURL, "POST", "/mcp", header(goURL), call.body)
+		got, _ := send(rustURL, "POST", "/mcp", header(rustURL), call.body)
+		compare("oauth "+call.label, want, got)
+	}
 	both("mcp wrong content type", "POST", "/mcp", map[string]string{"Content-Type": "text/plain", "Accept": "application/json, text/event-stream", "Authorization": "Bearer x"}, "{}")
 
 	// A chat's own bearer: loopback only, its account, its helpers first, and its tools switch.
