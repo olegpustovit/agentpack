@@ -29,6 +29,11 @@ credential and history links, project overlays, hooks, and MCP configuration.
 Full native staging and Rust-host launch parity for Cursor and Codex remain
 open under the launch work in the Rust host inventory.
 
+The strict warm fixture checks every advertised PM op on macOS ARM64 and in
+the Linux ARM64 Colima VM. Both passed, including an actual linked provider.
+The Windows x86-64 target passed `cargo check`. Windows runtime and its warm
+filesystem cases remain unqualified.
+
 ## Phase 1 ownership after Claude publication recovery
 
 PM ABI 1.23 adds standalone vendor normalization and peer archive entry

@@ -1,5 +1,38 @@
 # Home-workspace startup performance
 
+## PM decoder and staging operations (2026-12-17)
+
+Five alternating pairs compare `d072212a` and `12dfcad2` on the Apple M1
+Mac mini’s Linux ARM64 Colima VM. Both use the 32 MiB history fixture, Go
+1.27.3, the release PM and Codex libraries from the respective revisions,
+and a common tmpfs `TMPDIR`. Each sample ran 40 iterations with
+`GOMAXPROCS=2` and `-test.cpu=2`. Values are medians in milliseconds.
+
+| Benchmark | Before | After | Linux budget |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.482 | 0.471 | <1 |
+| `BenchmarkCodexSetup/cold` | 5.418 | 4.851 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.287 | 0.278 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 9.385 | 9.188 | |
+
+Build each Go test binary with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c
+-o sync.test ./internal/sync`. From `rustlibs/`, build the two release libraries
+with `cargo zigbuild --locked --offline --release --target
+aarch64-unknown-linux-gnu -p ap_pm -p ap_harness_codex`. Run each binary in
+Colima with its matching libraries. Alternate the order of the pairs.
+
+```sh
+TMPDIR="$bench_tmp" GOMAXPROCS=2 AGENTPACK_IMPL_PM=native \
+  AGENTPACK_LIB_PM="$pm_library" AGENTPACK_LIB_HARNESS_CODEX="$codex_library" \
+  "$bench_binary" -test.run='^$' -test.cpu=2 -test.benchtime=40x \
+  -test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'
+```
+
+The strict PM capability allocation test and the live digest allocation test
+passed in the VM. The physical Linux ARM64 reference host was outside this
+run. The VM's staging-tree parity tests used `/tmp` so Codex’s history fixture
+and generation could share a hard link.
+
 ## Claude publication recovery and vendor normalization (2026-12-17)
 
 Five alternating pairs of 40 iterations on the shared Apple M1 Mac mini
