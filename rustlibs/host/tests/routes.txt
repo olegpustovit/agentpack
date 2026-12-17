@@ -1,0 +1,33 @@
+/
+/api/
+DELETE /api/crew/threads/{id}
+DELETE /api/sessions/{id}/conversation/queue/{queueId}
+GET /api/agents/defaults
+GET /api/config
+GET /api/crew/threads
+GET /api/crew/threads/{id}
+GET /api/crew/threads/{id}/items
+GET /api/crew/threads/{id}/turns/{turn}/receipt
+GET /api/events
+GET /api/identity
+GET /api/sessions
+GET /api/sessions/{id}
+GET /api/sessions/{id}/conversation
+GET /api/status
+GET /healthz
+PATCH /api/crew/threads/{id}
+POST /api/claim
+POST /api/crew/threads
+POST /api/crew/threads/{id}/items
+POST /api/crew/threads/{id}/stop
+POST /api/login
+POST /api/logout
+POST /api/logout-all
+POST /api/node/stop
+POST /api/sessions/{id}/conversation/cancel
+POST /api/sessions/{id}/conversation/elicitation
+POST /api/sessions/{id}/conversation/permission
+POST /api/sessions/{id}/conversation/prompt
+POST /api/sessions/{id}/conversation/prompt/images
+POST /api/sessions/{id}/restart
+PUT /api/agents/defaults

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -713,7 +714,10 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 			t.Fatalf("%s config did not describe the selected UI build: %+v (%v)", base, got, err)
 		}
 	}
-	for _, path := range []string{"/api/unknown", "/mcp", "/.well-known/oauth-protected-resource", "/oauth/authorize"} {
+	if got := requestAsset(t, client, rustURL, http.MethodGet, "/api/unknown", nil); got.status != http.StatusUnauthorized {
+		t.Errorf("anonymous API fallback bypassed login: %+v", got)
+	}
+	for _, path := range []string{"/mcp", "/.well-known/oauth-protected-resource", "/oauth/authorize"} {
 		if got := requestAsset(t, client, rustURL, http.MethodGet, path, nil); got.status != 404 {
 			t.Errorf("%s served static fallback: %+v", path, got)
 		}
@@ -821,6 +825,9 @@ func installBrowserParity(t *testing.T, root, host, library string) string {
 
 func startBrowserParity(t *testing.T, root, goHome, rustHome, host, library string) (string, string) {
 	t.Helper()
+	socket, only := mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly
+	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(goHome, "offline.sock"), true
+	t.Cleanup(func() { mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = socket, only })
 	binary := installBrowserParity(t, root, host, library)
 	if runtime.GOOS == "windows" && os.Getenv("AGENTPACK_UI") != "" {
 		// Go's selected UI keeps a directory handle for the process lifetime.

@@ -1,4 +1,7 @@
 mod browser_auth;
+mod http;
+mod routes;
+use http::{Call, Caller};
 #[cfg(target_os = "linux")]
 mod claude_launch;
 mod conversation;
@@ -24,7 +27,10 @@ use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
     text_param, DB_EXEC, DB_PREPARE,
 };
-use crate::{libraries::{self, Handle}, ui};
+use crate::{
+    libraries::{self, Handle},
+    ui,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
@@ -33,7 +39,6 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
-const ENDPOINT: &str = "/api/agents/defaults";
 const SESSION_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const SESSION_SLIDE_MS: i64 = 60 * 60 * 1000;
 const BODY_LIMIT: u64 = 1 << 20;
@@ -114,21 +119,29 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     if mode != Listener::Service {
         println!("{origin}");
     }
-    #[cfg(target_os = "linux")]
-    let mut claude_launches = claude_launch::Launches::default();
-    let archive = conversation::ArchiveSource {
-        home: &home,
-        library: &library,
+    let router = routes::Router::new();
+    let mut gateway = Gateway {
+        db: &mut db,
+        host: &host,
+        origin: &origin,
+        build,
+        lifecycle: lifecycle.as_ref(),
+        archive: conversation::ArchiveSource {
+            home: &home,
+            library: &library,
+        },
+        login_limits: browser_auth::LoginLimits::default(),
+        worker_slots: worker_conversation::DispatchSlots::default(),
+        #[cfg(target_os = "linux")]
+        launches: claude_launch::Launches::default(),
     };
-    let mut login_limits = browser_auth::LoginLimits::default();
-    let worker_slots = worker_conversation::DispatchSlots::default();
     let stopping = || {
         lifecycle
             .as_ref()
             .is_some_and(lifecycle::Lifecycle::stopped)
     };
     while !stopping() {
-        let mut request = match server.recv() {
+        let request = match server.recv() {
             Ok(request) => request,
             Err(_) if !managed || stopping() => break,
             Err(error) => return Err(error.to_string()),
@@ -136,225 +149,108 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         if stopping() {
             break;
         }
-        let supplied_origin =
-            unique_header(&request, "Origin").map(|value| value.filter(|value| !value.is_empty()));
-        let same_origin = supplied_origin == Ok(Some(origin.as_str()));
-        let api = request.url().starts_with("/api/");
-        let reply = if !unique_header(&request, "Host").is_ok_and(|value| value == Some(&host)) {
-            error(403, "unrecognized gateway host")
-        } else if supplied_origin != Ok(None) && !same_origin {
-            error(403, "cross-origin access refused")
-        } else {
-            let path = request.url().split('?').next().unwrap_or_default();
-            match path {
-                "/healthz" if matches!(request.method(), Method::Get | Method::Head) => add(
-                    Response::from_data(b"{\"ok\":true}\n".to_vec()),
-                    "Content-Type",
-                    "application/json",
-                ),
-                "/healthz" => add(error(405, "Method Not Allowed"), "Allow", "GET, HEAD"),
-                path if lifecycle::Lifecycle::handles(path) => lifecycle.as_ref().map_or_else(
-                    || error(404, "not found"),
-                    |lifecycle| {
-                        lifecycle
-                            .respond(&mut db, &request, path, same_origin)
-                            .unwrap_or_else(|(status, message)| error(status, message))
-                    },
-                ),
-                "/api/config" => match browser_auth::claimed(&mut db) {
-                    Ok(true) => ui::respond(&request, &build, &host),
-                    Ok(false) => error(403, "unclaimed"),
-                    Err((status, message)) => error(status, message),
-                },
-                #[cfg(target_os = "linux")]
-                "/api/events" if managed => {
-                    claude_launches.browser_events(&mut db, request, &home);
-                    continue;
-                }
-                #[cfg(target_os = "linux")]
-                path if managed
-                    && let Some(id) =
-                        claude_launch::session_id(path, "/conversation/native-prompt") =>
-                {
-                    claude_launches.prompt(&mut db, request, same_origin, &home, &id);
-                    continue;
-                }
-                #[cfg(target_os = "linux")]
-                path if managed
-                    && let Some(id) = claude_launch::session_id(path, "/conversation/launch") =>
-                {
-                    claude_launches
-                        .respond(&mut db, &mut request, same_origin, &home, &id)
-                        .unwrap_or_else(|(status, message)| error(status, message))
-                }
-                #[cfg(target_os = "linux")]
-                path if managed
-                    && let Some(id) = claude_launch::session_id(path, "/conversation")
-                    && claude_launches.stream(&mut db, &id, &request) =>
-                {
-                    claude_launches.follow(&mut db, request, &home, id);
-                    continue;
-                }
-                path if let Some(route) = crew_threads::Route::parse(path) => route.respond(
-                    &mut db,
-                    &mut request,
-                    lifecycle.as_ref(),
-                    same_origin,
-                    &home,
-                ),
-                #[cfg(target_os = "linux")]
-                path if managed
-                    && let Some(id) = claude_launches.cancel_route(&home, path, &request) =>
-                {
-                    claude_launches.cancel(&mut db, &mut request, same_origin, &home, &id)
-                        .unwrap_or_else(|(status, message)| error(status, message))
-                }
-                #[cfg(target_os = "linux")]
-                path if managed
-                    && let Some((id, kind)) = claude_launches.answer_route(&home, path) =>
-                {
-                    claude_launches.answer(&mut db, &mut request, same_origin, &home, &id, kind)
-                        .unwrap_or_else(|(status, message)| error(status, message))
-                }
-                path if let Some(route) = worker_conversation::Route::parse(path) => {
-                    route.respond(
-                        &mut db,
-                        request,
-                        lifecycle.as_ref(),
-                        same_origin,
-                        &home,
-                        &worker_slots,
-                    );
-                    continue;
-                }
-                path if is_ui_path(path) => ui::respond(&request, &build, &host),
-                _ => route(
-                    &mut request,
-                    &mut db,
-                    same_origin,
-                    &archive,
-                    &mut login_limits,
-                )
-                .unwrap_or_else(|(status, message)| error(status, message)),
-            }
-        };
-        let _ = request.respond(secure_headers(reply, api));
+        gateway.dispatch(&router, request);
     }
     Ok(())
 }
 
-fn is_ui_path(path: &str) -> bool {
-    !matches!(path, "/api" | "/mcp")
-        && !["/api/", "/mcp/", "/oauth/", "/.well-known/oauth-"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
+struct Gateway<'a> {
+    db: &'a mut Handle,
+    host: &'a str,
+    origin: &'a str,
+    build: ui::Build,
+    lifecycle: Option<&'a lifecycle::Lifecycle>,
+    archive: conversation::ArchiveSource<'a>,
+    login_limits: browser_auth::LoginLimits,
+    worker_slots: worker_conversation::DispatchSlots,
+    #[cfg(target_os = "linux")]
+    launches: claude_launch::Launches,
 }
 
-fn route(
-    request: &mut Request,
-    db: &mut Handle,
-    same_origin: bool,
-    archive: &conversation::ArchiveSource,
-    limits: &mut browser_auth::LoginLimits,
-) -> Result<Reply, Failure> {
-    let (endpoint, query) = {
-        let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
-        let endpoint = match path {
-            ENDPOINT => ENDPOINT,
-            saved_sessions::COLLECTION => saved_sessions::COLLECTION,
-            path if saved_sessions::detail_path(path).is_some()
-                || conversation::path_id(path).is_some() =>
-            {
-                path
-            }
-            "/api/status" => "/api/status",
-            "/api/login" => "/api/login",
-            "/api/claim" => "/api/claim",
-            "/api/logout" => "/api/logout",
-            "/api/logout-all" => "/api/logout-all",
-            _ => return Err((404, "not found")),
-        };
-        (
-            endpoint,
-            url::form_urlencoded::parse(query.as_bytes())
-                .into_owned()
-                .collect::<Vec<_>>(),
-        )
-    };
-    if endpoint == "/api/claim" && request.method() != &Method::Post && !browser_auth::claimed(db)?
-    {
-        return Err((403, "unclaimed"));
-    }
-    let detail = saved_sessions::detail_path(endpoint);
-    let conversation_id = conversation::path_id(endpoint);
-    let saved =
-        endpoint == saved_sessions::COLLECTION || detail.is_some() || conversation_id.is_some();
-    let write = matches!(request.method(), Method::Put | Method::Post);
-    let read = matches!(request.method(), Method::Get | Method::Head);
-    let allowed = match endpoint {
-        ENDPOINT if read || request.method() == &Method::Put => None,
-        _ if saved && read => None,
-        _ if saved => Some("GET, HEAD"),
-        "/api/status" if read => None,
-        ENDPOINT => Some("GET, HEAD, PUT"),
-        "/api/status" => Some("GET, HEAD"),
-        _ if request.method() == &Method::Post => None,
-        _ => Some("POST"),
-    };
-    if let Some(methods) = allowed {
-        return Ok(add(error(405, "Method Not Allowed"), "Allow", methods));
-    }
-    if write && !same_origin {
-        return Err((403, "origin required"));
-    }
-    if !saved
-        && query
+fn health(_: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    Ok(json_response("{\"ok\":true}\n".into()))
+}
+
+fn not_found(_: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    Ok(json_response("{\"error\":\"not found\"}\n".into()).with_status_code(404))
+}
+
+fn assets(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    let path = request.url().split('?').next().unwrap_or_default();
+    if matches!(path, "/api" | "/mcp")
+        || ["/mcp/", "/oauth/", "/.well-known/oauth-"]
             .iter()
-            .any(|(key, value)| key == "node" && !value.is_empty())
+            .any(|prefix| path.starts_with(prefix))
     {
-        return Err((403, "peer routing is unavailable"));
+        return Err((404, "not found"));
     }
-    if endpoint == "/api/status" {
-        return browser_auth::status(db, request, archive.home);
+    Ok(ui::respond(request, &g.build, g.host))
+}
+
+fn status(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    browser_auth::status(g.db, request, g.archive.home)
+}
+
+fn claim(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    browser_auth::claim::handle(g.db, request, g.archive.home, &mut g.login_limits)
+}
+
+fn login(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    browser_auth::login(g.db, request, &mut g.login_limits)
+}
+
+fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    browser_auth::logout(g.db, request, call.route.pattern.ends_with("-all"))
+}
+
+fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    saved_sessions::read(g.db, call.hash.as_ref(), call.params.get("id"), &call.query)
+        .map(json_response)
+}
+
+fn events(_gateway: &mut Gateway, request: Request, call: &Call) {
+    #[cfg(target_os = "linux")]
+    if _gateway.lifecycle.is_some() {
+        return _gateway
+            .launches
+            .browser_events(_gateway.db, request, _gateway.archive.home);
     }
-    if endpoint == "/api/claim" {
-        return browser_auth::claim::handle(db, request, archive.home, limits);
-    }
-    if !browser_auth::claimed(db)? {
-        return Err((403, "unclaimed"));
-    }
-    match endpoint {
-        "/api/login" => return browser_auth::login(db, request, limits),
-        "/api/logout" | "/api/logout-all" => {
-            return browser_auth::logout(db, request, endpoint.ends_with("-all"));
+    call.finish(request, Err((404, "not found")));
+}
+
+fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
+    let id = call.params.get("id").unwrap();
+    #[cfg(target_os = "linux")]
+    if g.lifecycle.is_some() {
+        if let Ok(id) = call.param("id") {
+            if g.launches.stream(g.db, &id, &request) {
+                return g.launches.follow(g.db, request, g.archive.home, id);
+            }
         }
-        _ => {}
     }
-    let update = write;
-    let hash = browser_auth::cookie_hash(request).ok_or(LOGIN)?;
-    let session = browser_auth::browser_session(db, &hash)?.ok_or(LOGIN)?;
-    if let Some(id) = conversation_id {
-        return conversation::read(db, &hash, id, &query, request, archive);
-    }
-    if saved {
-        let body = saved_sessions::read(db, &hash, detail, &query)?;
-        return Ok(json_response(request, &query, body, false));
-    }
+    let result = conversation::read(
+        g.db,
+        call.hash.as_ref(),
+        id,
+        &call.query,
+        &request,
+        &g.archive,
+    );
+    // Go serves stored pages during session routing, before conditional encoding.
+    http::respond(request, result.unwrap_or_else(|(status, msg)| error(status, msg)));
+}
+
+fn agent_defaults(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    let update = request.method() == &Method::Put;
     let changes = if update {
-        if !session.owner {
-            return Err(OWNER);
-        }
         read_changes(request)?
     } else {
         Vec::new()
     };
-    let body = transaction(db, update, |db| {
-        // Recheck identity, revocation and owner membership in the transaction
-        // that reads or changes defaults, including after a slow request body.
-        let session = browser_auth::authenticate(db, &hash, now_ms()?)
-            .map_err(|_| LOGIN)?
-            .ok_or(LOGIN)?;
-        if update && !session.owner {
+    let body = transaction(g.db, update, |db| {
+        // Recheck identity after reading a potentially slow request body.
+        let account = account(db, call.hash.as_ref())?;
+        if update && !account.owner {
             return Err(OWNER);
         }
         for (index, value) in changes {
@@ -364,56 +260,35 @@ fn route(
         }
         defaults(db)
     })?;
-    Ok(json_response(request, &query, body, update))
+    Ok(json_response(body))
 }
 
-fn json_response(
-    request: &Request,
-    query: &[(String, String)],
-    body: String,
-    update: bool,
-) -> Reply {
-    let mut reply = add(
-        Response::from_data(body.as_bytes()),
+fn account(db: &mut Handle, hash: Option<&[u8; 33]>) -> Result<lifecycle::LocalAccount, Failure> {
+    if let Some(hash) = hash {
+        let browser = browser_auth::authenticate(db, hash, now_ms()?)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        return Ok(lifecycle::LocalAccount {
+            owner: browser.owner,
+            email: browser.email,
+            incarnation: browser.incarnation,
+        });
+    }
+    Ok(
+        lifecycle::local_account(db)?.unwrap_or(lifecycle::LocalAccount {
+            owner: true,
+            email: String::new(),
+            incarnation: String::new(),
+        }),
+    )
+}
+
+fn json_response(body: String) -> Reply {
+    add(
+        Response::from_data(body.into_bytes()),
         "Content-Type",
         "application/json",
-    );
-    if !update
-        && !query
-            .iter()
-            .find(|(key, _)| key == "stream")
-            .is_some_and(|(_, value)| value == "1")
-        && !unique_header(request, "Accept")
-            .ok()
-            .flatten()
-            .is_some_and(|value| value.contains("text/event-stream"))
-    {
-        let hash: String = Sha256::digest(body.as_bytes())[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let tag = format!("\"{hash}\"");
-        let matched = unique_header(request, "If-None-Match")
-            .ok()
-            .flatten()
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .any(|value| value.strip_prefix("W/").unwrap_or(value) == tag)
-            });
-        if matched {
-            reply = Response::from_data(Vec::new()).with_status_code(304);
-        } else {
-            reply = add(reply, "Vary", "Accept-Encoding");
-        }
-        reply = add(
-            add(reply, "ETag", &tag),
-            "Cache-Control",
-            "no-cache, private",
-        );
-    }
-    reply
+    )
 }
 
 fn integer_query(db: &mut Handle, sql: &[u8], params: &[&[u8]]) -> Result<Option<i64>, String> {
@@ -599,7 +474,7 @@ fn add(reply: Reply, name: &str, value: &str) -> Reply {
     reply.with_header(Header::from_bytes(name, value).expect("valid HTTP response header"))
 }
 
-fn secure_headers(mut reply: Reply, api: bool) -> Reply {
+fn private_headers(mut reply: Reply, api: bool) -> Reply {
     if api
         && !reply
             .headers()
@@ -609,10 +484,14 @@ fn secure_headers(mut reply: Reply, api: bool) -> Reply {
         reply = add(reply, "Cache-Control", "no-store");
     }
     let reply = add(reply, "X-Content-Type-Options", "nosniff");
-    let reply = add(reply, "Referrer-Policy", "no-referrer");
+    add(reply, "Referrer-Policy", "no-referrer")
+}
+
+fn secure_headers(reply: Reply, api: bool) -> Reply {
+    let reply = private_headers(reply, api);
     add(
         reply,
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
     )
 }

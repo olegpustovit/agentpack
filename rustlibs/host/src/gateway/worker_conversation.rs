@@ -1,5 +1,4 @@
 use super::*;
-use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use std::fs::{File, Metadata};
 use std::net::Ipv4Addr;
@@ -29,12 +28,10 @@ pub(super) struct DispatchSlots {
 
 enum Action {
     Restart,
-    Cancel,
+    Control(&'static str),
     Dequeue(String),
     Prompt,
     PromptImages,
-    Permission,
-    Elicitation,
 }
 
 impl Action {
@@ -43,180 +40,151 @@ impl Action {
     }
 }
 
-pub(super) struct Route {
-    id: String,
-    action: Action,
+pub(super) fn restart(g: &mut Gateway, request: Request, call: &Call) {
+    dispatch(g, request, call, Action::Restart);
 }
 
-impl Route {
-    pub(super) fn parse(path: &str) -> Option<Self> {
-        let path = path.strip_prefix("/api/sessions/")?;
-        if let Some(id) = path.strip_suffix("/restart") {
-            let id = percent_decode_str(id).decode_utf8().ok()?.into_owned();
-            return Some(Self {
-                id,
-                action: Action::Restart,
-            });
+pub(super) fn prompt(g: &mut Gateway, request: Request, call: &Call) {
+    dispatch(g, request, call, Action::Prompt);
+}
+
+pub(super) fn images(g: &mut Gateway, request: Request, call: &Call) {
+    dispatch(g, request, call, Action::PromptImages);
+}
+
+pub(super) fn control(g: &mut Gateway, request: Request, call: &Call) {
+    #[cfg(target_os = "linux")]
+    let mut request = request;
+    #[cfg(target_os = "linux")]
+    if g.lifecycle.is_some() {
+        if let Some(result) = claude_launch::control(g, &mut request, call) {
+            return call.finish(request, result);
         }
-        let (id, action) = path.split_once("/conversation/")?;
-        let id = percent_decode_str(id).decode_utf8().ok()?.into_owned();
-        let action = match action {
-            "cancel" => Action::Cancel,
-            "prompt" => Action::Prompt,
-            "prompt/images" => Action::PromptImages,
-            "permission" => Action::Permission,
-            "elicitation" => Action::Elicitation,
-            _ => {
-                let id = percent_decode_str(action.strip_prefix("queue/")?)
-                    .decode_utf8()
-                    .ok()?;
-                if id.is_empty()
-                    || id.len() > 128
-                    || !id
+    }
+    let action = if call.route.worker == "/queue/{queueId}" {
+        match call.param("queueId") {
+            Ok(id)
+                if !id.is_empty()
+                    && id.len() <= 128
+                    && id
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                {
-                    return None;
-                }
-                Action::Dequeue(id.into_owned())
-            }
-        };
-        Some(Self { id, action })
-    }
-
-    pub(super) fn respond(
-        self,
-        db: &mut Handle,
-        mut request: Request,
-        lifecycle: Option<&lifecycle::Lifecycle>,
-        same_origin: bool,
-        home: &Path,
-        slots: &DispatchSlots,
-    ) {
-        let method = if matches!(self.action, Action::Dequeue(_)) {
-            Method::Delete
-        } else {
-            Method::Post
-        };
-        if request.method() != &method {
-            let _ = request.respond(secure_headers(
-                add(error(405, "Method Not Allowed"), "Allow", method.as_str()),
-                true,
-            ));
-            return;
-        }
-        let (worker, operation, body) =
-            match self.prepare(db, &mut request, lifecycle, same_origin, home) {
-                Ok(prepared) => prepared,
-                Err((status, message)) => {
-                    let _ = request.respond(secure_headers(error(status, message), true));
-                    return;
-                }
-            };
-        let lane = match self.action {
-            Action::Restart => Some((
-                &slots.restarts,
-                MAX_ACTIVE_RESTARTS,
-                "too many restart requests",
-            )),
-            Action::Prompt | Action::PromptImages => Some((
-                &slots.prompts,
-                MAX_ACTIVE_PROMPTS,
-                "too many prompt requests",
-            )),
-            // An answer may unblock a prompt already using every prompt slot.
-            Action::Permission | Action::Elicitation => Some((
-                &slots.answers,
-                MAX_ACTIVE_ANSWERS,
-                "too many answer requests",
-            )),
-            _ => None,
-        };
-        if let Some((active, limit, busy)) = lane {
-            let Some(slot) = DispatchSlot::take(active, limit) else {
-                let _ = request.respond(secure_headers(error(503, busy), true));
-                return;
-            };
-            if std::thread::Builder::new()
-                .name("worker-conversation".into())
-                .spawn(move || {
-                    let _slot = slot;
-                    worker.forward(request, self.action, operation.as_deref(), &body);
-                })
-                .is_err()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
             {
-                eprintln!("ap-host: could not start worker conversation forwarding");
+                Action::Dequeue(id)
             }
-        } else {
-            worker.forward(request, self.action, operation.as_deref(), &body);
+            _ => return call.finish(request, Err((404, "not found"))),
         }
-    }
+    } else {
+        Action::Control(call.route.worker)
+    };
+    dispatch(g, request, call, action);
+}
 
-    fn prepare(
-        &self,
-        db: &mut Handle,
-        request: &mut Request,
-        lifecycle: Option<&lifecycle::Lifecycle>,
-        same_origin: bool,
-        home: &Path,
-    ) -> Result<(WorkerRecord, Option<String>, Vec<u8>), Failure> {
-        let hash = browser_auth::request_session(db, request, lifecycle, same_origin, true)?;
-        let query = request.url().split_once('?').map_or("", |(_, query)| query);
-        let node = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(k, _)| k == "node")
-            .map(|(_, v)| v.into_owned());
-        let operation = unique_header(request, "Idempotency-Key").map(|key| key.map(str::to_owned));
-        let mut body = Vec::new();
-        let limit = match self.action {
-            Action::Dequeue(_) => 0,
-            Action::Cancel => MAX_CANCEL_BODY,
-            _ => BODY_LIMIT,
+fn dispatch(g: &mut Gateway, mut request: Request, call: &Call, action: Action) {
+    let slots = &g.worker_slots;
+    let (worker, operation, body) = match prepare(g.db, &mut request, call, &action, g.archive.home)
+    {
+        Ok(prepared) => prepared,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let lane = match action {
+        Action::Restart => Some((
+            &slots.restarts,
+            MAX_ACTIVE_RESTARTS,
+            "too many restart requests",
+        )),
+        Action::Prompt | Action::PromptImages => Some((
+            &slots.prompts,
+            MAX_ACTIVE_PROMPTS,
+            "too many prompt requests",
+        )),
+        // An answer may unblock a prompt already using every prompt slot.
+        Action::Control("/permission" | "/elicitation") => Some((
+            &slots.answers,
+            MAX_ACTIVE_ANSWERS,
+            "too many answer requests",
+        )),
+        _ => None,
+    };
+    if let Some((active, limit, busy)) = lane {
+        let Some(slot) = DispatchSlot::take(active, limit) else {
+            let _ = request.respond(secure_headers(error(503, busy), true));
+            return;
         };
-        if limit != 0 {
-            request
-                .as_reader()
-                .take(limit + 1)
-                .read_to_end(&mut body)
-                .map_err(|_| (400, "invalid request"))?;
+        if std::thread::Builder::new()
+            .name("worker-conversation".into())
+            .spawn(move || {
+                let _slot = slot;
+                worker.forward(request, action, operation.as_deref(), &body);
+            })
+            .is_err()
+        {
+            eprintln!("ap-host: could not start worker conversation forwarding");
         }
-        let restart = matches!(self.action, Action::Restart);
-        let restart_id = if restart {
-            if body.len() as u64 > limit {
-                return Err((400, "invalid request"));
-            }
-            Some(restart_operation(&body)?)
-        } else {
-            None
-        };
-        // Recheck account authority after reading the body. Release the database
-        // snapshot before opening the private endpoint or waiting for the worker.
-        transaction(db, false, |db| {
-            authorize(db, &self.id, node.as_deref(), hash.as_ref(), restart)
-        })?;
-        if body.len() as u64 > limit {
-            // Go's worker proxy reports oversized answers as failed forwards.
-            return Err(match self.action {
-                Action::Permission | Action::Elicitation => WORKER_FAILED,
-                _ => (400, "invalid request"),
-            });
-        }
-        // shortcut: controls require a live worker until native stopped-session launch lands.
-        let endpoint = WorkerRecord::load(home, &self.id).map_err(|failure| {
-            if restart {
-                RESTART_UNAVAILABLE
-            } else {
-                failure
-            }
-        })?;
-        let operation = if restart {
-            restart_id
-        } else if self.action.is_prompt() {
-            operation.map_err(|_| (400, "invalid Idempotency-Key"))?
-        } else {
-            operation.ok().flatten()
-        };
-        Ok((endpoint, operation, body))
+    } else {
+        worker.forward(request, action, operation.as_deref(), &body);
     }
+}
+
+fn prepare(
+    db: &mut Handle,
+    request: &mut Request,
+    call: &Call,
+    action: &Action,
+    home: &Path,
+) -> Result<(WorkerRecord, Option<String>, Vec<u8>), Failure> {
+    let id = call.param("id")?;
+    let operation = unique_header(request, "Idempotency-Key").map(|key| key.map(str::to_owned));
+    let mut body = Vec::new();
+    let limit = match action {
+        Action::Dequeue(_) => 0,
+        Action::Control("/cancel") => MAX_CANCEL_BODY,
+        _ => BODY_LIMIT,
+    };
+    if limit != 0 {
+        request
+            .as_reader()
+            .take(limit + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| (400, "invalid request"))?;
+    }
+    let restart = matches!(action, Action::Restart);
+    let restart_id = if restart {
+        if body.len() as u64 > limit {
+            return Err((400, "invalid request"));
+        }
+        Some(restart_operation(&body)?)
+    } else {
+        None
+    };
+    // Recheck account authority after reading the body. Release the database
+    // snapshot before opening the private endpoint or waiting for the worker.
+    transaction(db, false, |db| {
+        authorize(db, &id, call.arg("node"), call.hash.as_ref(), restart)
+    })?;
+    if body.len() as u64 > limit {
+        // Go's worker proxy reports oversized answers as failed forwards.
+        return Err(match action {
+            Action::Control("/permission" | "/elicitation") => WORKER_FAILED,
+            _ => (400, "invalid request"),
+        });
+    }
+    // shortcut: controls require a live worker until native stopped-session launch lands.
+    let endpoint = WorkerRecord::load(home, &id).map_err(|failure| {
+        if restart {
+            RESTART_UNAVAILABLE
+        } else {
+            failure
+        }
+    })?;
+    let operation = if restart {
+        restart_id
+    } else if action.is_prompt() {
+        operation.map_err(|_| (400, "invalid Idempotency-Key"))?
+    } else {
+        operation.ok().flatten()
+    };
+    Ok((endpoint, operation, body))
 }
 
 fn restart_operation(body: &[u8]) -> Result<String, Failure> {
@@ -392,15 +360,13 @@ impl WorkerRecord {
                 .call()
         } else {
             let path = match action {
-                Action::Cancel => "cancel",
-                Action::Prompt => "prompt",
-                Action::PromptImages => "prompt/images",
-                Action::Permission => "permission",
-                Action::Elicitation => "elicitation",
+                Action::Control(path) => path,
+                Action::Prompt => "/prompt",
+                Action::PromptImages => "/prompt/images",
                 Action::Dequeue(_) | Action::Restart => unreachable!(),
             };
             let mut request = client
-                .post(format!("http://{}/conversation/{path}", self.address))
+                .post(format!("http://{}/conversation{path}", self.address))
                 .header("Authorization", &bearer)
                 .header("Content-Type", "application/json");
             if let Some(operation) = operation {

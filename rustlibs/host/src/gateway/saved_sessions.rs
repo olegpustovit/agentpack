@@ -1,30 +1,20 @@
 use super::*;
 use crate::state::take_cell;
-use browser_auth::BrowserSession;
 use serde::{Deserialize, Serialize};
 
-pub(super) const COLLECTION: &str = "/api/sessions";
-const ROW_PREFIX: &str = "/api/sessions/";
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
 const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
 const COLUMN_COUNT: u32 = 36;
 
-pub(super) fn detail_path(path: &str) -> Option<&str> {
-    path.strip_prefix(ROW_PREFIX)
-        .filter(|id| !id.is_empty() && !id.contains('/'))
-}
-
 pub(super) fn read(
     db: &mut Handle,
-    hash: &[u8],
+    hash: Option<&[u8; 33]>,
     id: Option<&str>,
     query: &[(String, String)],
 ) -> Result<String, Failure> {
     transaction(db, false, |db| {
-        let viewer = browser_auth::authenticate(db, hash, now_ms()?)
-            .map_err(|_| LOGIN)?
-            .ok_or(LOGIN)?;
+        let viewer = account(db, hash)?;
         let mut local = None;
         bound_rows(
             db,
@@ -339,7 +329,7 @@ pub(super) struct SessionRow {
 }
 
 impl SessionRow {
-    pub(super) fn readable(&self, viewer: &BrowserSession) -> bool {
+    pub(super) fn readable(&self, viewer: &lifecycle::LocalAccount) -> bool {
         self.readable_by(&viewer.email, &viewer.incarnation)
     }
 

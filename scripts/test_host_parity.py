@@ -27,7 +27,7 @@ class HostParityTest(unittest.TestCase):
         self.assertNotIn("GET /stale", rendered)
         self.assertIn("| routes | 2 | 1 | 0 | 1 | 0 |", rendered)
         self.assertEqual(parity.render(rendered, {"routes": ["GET /kept", "GET /new"]})[0], rendered)
-        self.assertEqual(parity.check(rendered, rows), ["routes GET /new: missing needs a defined work package, got 'TBD'"])
+        self.assertEqual(parity.check(rendered, rows, {"GET /kept"}), ["routes GET /new: missing needs a defined work package, got 'TBD'"])
 
     def test_check_rejects_unproven_done_and_stale_refs(self):
         rows = {"routes": {
@@ -36,8 +36,10 @@ class HostParityTest(unittest.TestCase):
             "c": ["partial", "`scripts/host-parity.py#no such text`", "—", "WP02"],
             "d": ["later", "—", "—", "WP01"],
         }}
-        self.assertEqual(parity.check(DOC, rows), [
+        self.assertEqual(parity.check(DOC, rows, {"c"}), [
+            "routes a: missing from rustlibs/host/tests/routes.txt",
             "routes a: done needs a Rust ref and a proof",
+            "routes b: missing from rustlibs/host/tests/routes.txt",
             "routes b: missing file scripts/nope.rs",
             "routes c: partial needs a defined work package, got 'WP02'",
             "routes c: no such text not found in scripts/host-parity.py",

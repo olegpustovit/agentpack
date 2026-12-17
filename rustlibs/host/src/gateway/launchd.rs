@@ -117,8 +117,10 @@ pub(super) fn stop_installed(home: &Path) -> Result<bool, String> {
     let agent = LaunchAgent::new()?;
     let home = absolute(home)?;
     let _lock = agent.lock()?;
-    let gui = loaded(&agent.domain);
-    let installed = gui && agent.installed_home()?.as_deref() == Some(&home);
+    if !loaded(&agent.domain) {
+        return Ok(false);
+    }
+    let installed = agent.installed_home()?.as_deref() == Some(&home);
     lifecycle::set_enabled(&home, false)?;
     stop_running(&home)?;
     if installed {
@@ -127,8 +129,6 @@ pub(super) fn stop_installed(home: &Path) -> Result<bool, String> {
         }
         launchctl("disable", &[agent.target.as_ref()])?;
         println!("Gateway service stop complete. Existing CLI sessions keep running.");
-    } else if !gui {
-        print!("{}", lifecycle::STOPPING);
     }
     Ok(true)
 }

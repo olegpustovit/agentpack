@@ -44,7 +44,7 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 	}
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	detachedGateway(t, root)
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	binary := installBrowserParity(t, root, host, library)
 	const nodeID = "fixture-stable-node"
@@ -80,7 +80,7 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, binary, arguments...)
-		command.Env = append(os.Environ(), "AGENTPACK_HOME="+home)
+		command.Env = append(os.Environ(), "AGENTPACK_HOME="+home, "HOME="+root)
 		return command.CombinedOutput()
 	}
 	if out, err := run(goHome, "gateway", "serve", "--listen", "127.0.0.1:0"); err == nil || !strings.Contains(string(out), "gateway already running") {
@@ -318,4 +318,16 @@ func startManagedRust(t *testing.T, binary, home string) (network.NodeRecord, *o
 		t.Fatalf("gateway record is not private: %v", err)
 	}
 	return record, command.Process, done
+}
+
+// Exercise detached gateways even on a desktop with a running user service manager.
+func detachedGateway(t *testing.T, root string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	for _, name := range []string{"launchctl", "systemctl"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

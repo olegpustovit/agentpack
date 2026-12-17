@@ -72,12 +72,48 @@ struct Admission {
     replace: bool,
 }
 
-pub(super) fn session_id(path: &str, action: &str) -> Option<String> {
-    let encoded = path.strip_prefix("/api/sessions/")?.strip_suffix(action)?;
-    let id = percent_encoding::percent_decode_str(encoded)
-        .decode_utf8()
-        .ok()?;
-    valid_session_id(&id).then(|| id.into_owned())
+pub(super) fn launch(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    let id = call.param("id")?;
+    if !valid_session_id(&id) || g.lifecycle.is_none() {
+        return Err(MISSING);
+    }
+    g.launches.respond(g.db, request, call, g.archive.home, &id)
+}
+
+pub(super) fn native_prompt(g: &mut Gateway, request: Request, call: &Call) {
+    match call.param("id") {
+        Ok(id) if valid_session_id(&id) && g.lifecycle.is_some() => {
+            g.launches.prompt(g.db, request, call, g.archive.home, &id)
+        }
+        _ => call.finish(request, Err(MISSING)),
+    }
+}
+
+pub(super) fn control(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Option<Result<Reply, Failure>> {
+    let id = call.param("id").ok()?;
+    let home = g.archive.home;
+    // A prepared Stop stays on the native path even after worker takeover.
+    let stop = call.route.worker == "/cancel" && cancel_ids(request).next().is_some();
+    if !valid_session_id(&id)
+        || !(stop || g.launches.running.contains_key(&id) && no_worker_record(home, &id))
+    {
+        return None;
+    }
+    let kind = match call.route.worker {
+        "/permission" => interaction::Kind::Permission,
+        "/elicitation" => interaction::Kind::Elicitation,
+        "/cancel" => return Some(g.launches.cancel(g.db, request, call, home, &id)),
+        _ => return None,
+    };
+    Some(g.launches.answer(g.db, request, call, home, &id, kind))
 }
 
 fn valid_session_id(id: &str) -> bool {
@@ -93,14 +129,11 @@ impl Launches {
         &mut self,
         db: &mut Handle,
         request: &mut Request,
-        same_origin: bool,
+        call: &Call,
         home: &Path,
         id: &str,
     ) -> Result<Reply, Failure> {
-        if request.method() != &Method::Post {
-            return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
-        }
-        let access = Access::from_request(db, request, same_origin, id, home)?;
+        let access = Access::from_request(call, id, home)?;
         let mut admitted = transaction(db, false, |db| access.check(db))?;
         if request
             .as_reader()
@@ -191,53 +224,15 @@ impl Launches {
         );
     }
 
-    pub(super) fn answer_route(
-        &self,
-        home: &Path,
-        path: &str,
-    ) -> Option<(String, interaction::Kind)> {
-        let kind = match path.rsplit_once('/')?.1 {
-            "permission" => interaction::Kind::Permission,
-            "elicitation" => interaction::Kind::Elicitation,
-            _ => return None,
-        };
-        let id = session_id(
-            path,
-            match kind {
-                interaction::Kind::Permission => "/conversation/permission",
-                interaction::Kind::Elicitation => "/conversation/elicitation",
-            },
-        )?;
-        self.handles_control(home, &id).then_some((id, kind))
-    }
-
-    fn handles_control(&self, home: &Path, id: &str) -> bool {
-        self.running.contains_key(id) && no_worker_record(home, id)
-    }
-
-    pub(super) fn cancel_route(
-        &self,
-        home: &Path,
-        path: &str,
-        request: &Request,
-    ) -> Option<String> {
-        let id = session_id(path, "/conversation/cancel")?;
-        // A prepared Stop always stays on the native path, even if a worker took over.
-        (self.handles_control(home, &id) || cancel_ids(request).next().is_some()).then_some(id)
-    }
-
     pub(super) fn cancel(
         &self,
         db: &mut Handle,
         request: &mut Request,
-        same_origin: bool,
+        call: &Call,
         home: &Path,
         id: &str,
     ) -> Result<Reply, Failure> {
-        if request.method() != &Method::Post {
-            return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
-        }
-        let access = Access::from_request(db, request, same_origin, id, home)?;
+        let access = Access::from_request(call, id, home)?;
         let stale = (409, "This turn is no longer running.");
         let entry = self.running.get(id).ok_or(stale)?;
         if transaction(db, false, |db| access.check(db))? != entry.admission {
@@ -267,15 +262,12 @@ impl Launches {
         &self,
         db: &mut Handle,
         request: &mut Request,
-        same_origin: bool,
+        call: &Call,
         home: &Path,
         id: &str,
         kind: interaction::Kind,
     ) -> Result<Reply, Failure> {
-        if request.method() != &Method::Post {
-            return Ok(add(error(405, "Method Not Allowed"), "Allow", "POST"));
-        }
-        let access = Access::from_request(db, request, same_origin, id, home)?;
+        let access = Access::from_request(call, id, home)?;
         let entry = self.running.get(id).ok_or(PREPARE)?;
         if transaction(db, false, |db| access.check(db))? != entry.admission {
             return Err(PREPARE);
@@ -296,17 +288,12 @@ impl Launches {
         &mut self,
         db: &mut Handle,
         mut request: Request,
-        same_origin: bool,
+        call: &Call,
         home: &Path,
         id: &str,
     ) {
-        if request.method() != &Method::Post {
-            let reply = add(error(405, "Method Not Allowed"), "Allow", "POST");
-            let _ = request.respond(secure_headers(reply, true));
-            return;
-        }
         let mut prepare = || {
-            let access = Access::from_request(db, &request, same_origin, id, home)?;
+            let access = Access::from_request(call, id, home)?;
             let admitted = transaction(db, false, |db| access.check(db))?;
             let text = read_prompt(&mut request)?;
             if transaction(db, false, |db| access.check(db))? != admitted {
@@ -424,19 +411,9 @@ struct Access {
 }
 
 impl Access {
-    fn from_request(
-        db: &mut Handle,
-        request: &Request,
-        same_origin: bool,
-        id: &str,
-        home: &Path,
-    ) -> Result<Self, Failure> {
-        let hash =
-            browser_auth::request_session(db, request, None, same_origin, true)?.ok_or(LOGIN)?;
-        let query = request.url().split_once('?').map_or("", |(_, query)| query);
-        let node = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(key, _)| key == "node")
-            .map(|(_, node)| node.into_owned());
+    fn from_request(call: &Call, id: &str, home: &Path) -> Result<Self, Failure> {
+        let hash = call.hash.ok_or(LOGIN)?;
+        let node = call.arg("node").map(str::to_owned);
         Ok(Self {
             hash,
             node,
@@ -665,7 +642,7 @@ fn authorize(
         .map_err(|_| LOGIN)?
         .ok_or(LOGIN)?;
     let row = saved_sessions::lookup(db, id, true, "")?
-        .filter(|row| row.readable(&actor))
+        .filter(|row| row.readable_by(&actor.email, &actor.incarnation))
         .ok_or(MISSING)?;
     if row.archived_at.is_some() {
         return Err((409, "archived"));

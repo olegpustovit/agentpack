@@ -84,7 +84,7 @@ pub(super) fn respond(
         }
         let browser = id.is_none();
         let mut id = id.unwrap_or_default();
-        let hash = browser_auth::request_session(db, &request, None, false, false)?.ok_or(LOGIN)?;
+        let hash = browser_auth::cookie_hash(&request).ok_or(LOGIN)?;
         let mut node = None;
         let mut since = None;
         for (key, value) in arguments(&request) {
@@ -165,7 +165,7 @@ struct Subscription {
 
 impl Subscription {
     fn check(&self, db: &mut Handle) -> Result<(), Failure> {
-        let row = conversation::readable_session(db, &self.hash, &self.id)?;
+        let row = conversation::readable_session(db, Some(&self.hash), &self.id)?;
         if self.node.as_ref().is_some_and(|node| {
             !node.is_empty() && !(self.browser && node == "local") && *node != row.node_id
         }) {

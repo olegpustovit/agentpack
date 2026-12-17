@@ -130,7 +130,7 @@ def ref_errors(cell):
     return errors
 
 
-def check(doc, rows):
+def check(doc, rows, rust_routes):
     packages = set(re.findall(r"^### (WP\d\d)\b", doc, re.M))
     errors = []
     for name, section in rows.items():
@@ -139,6 +139,8 @@ def check(doc, rows):
             if status not in STATUSES:
                 errors.append(f"{where}: unknown status {status!r}")
                 continue
+            if name == "routes" and status in ("done", "partial") and key not in rust_routes:
+                errors.append(f"{where}: missing from rustlibs/host/tests/routes.txt")
             if status == "done" and "—" in (rust, proof):
                 errors.append(f"{where}: done needs a Rust ref and a proof")
             if status == "partial" and rust == "—":
@@ -163,7 +165,7 @@ def main():
         DOC.write_text(rendered)
     elif rendered != doc:
         sys.exit(f"{DOC.relative_to(ROOT)} is out of date with the Go source; run scripts/host-parity.py --write")
-    errors = check(rendered, rows)
+    errors = check(rendered, rows, set(lines("rustlibs/host/tests/routes.txt")))
     for error in errors:
         print(error, file=sys.stderr)
     if errors:
