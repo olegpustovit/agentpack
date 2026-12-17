@@ -769,57 +769,18 @@ pub(crate) fn resolve_git_identity_for_path(
         .unwrap_or_default();
     let remote = git_remote_key(&origin);
     let bindings = load_bindings(db, account)?;
-    if let Some(b) = bindings
-        .iter()
-        .find(|b| b.scope == "folder" && b.target == clean_path && b.node_id == node)
-    {
+    if let Some(b) = binding_for(&bindings, &clean_path, &node, &remote) {
         return Ok(ResolvedGitIdentity {
             identity: b.identity_id.clone(),
             via: if b.identity_id.is_empty() {
                 "machine".into()
             } else {
-                "folder".into()
+                b.scope.clone()
             },
             target: b.target.clone(),
             remote,
             ..Default::default()
         });
-    }
-    if !remote.is_empty() {
-        if let Some(b) = bindings
-            .iter()
-            .find(|b| b.scope == "repo" && b.target == remote)
-        {
-            return Ok(ResolvedGitIdentity {
-                identity: b.identity_id.clone(),
-                via: if b.identity_id.is_empty() {
-                    "machine".into()
-                } else {
-                    "repo".into()
-                },
-                target: b.target.clone(),
-                remote,
-                ..Default::default()
-            });
-        }
-        if let Some((host_owner, _repo)) = remote.rsplit_once('/') {
-            if let Some(b) = bindings
-                .iter()
-                .find(|b| b.scope == "owner" && b.target == host_owner)
-            {
-                return Ok(ResolvedGitIdentity {
-                    identity: b.identity_id.clone(),
-                    via: if b.identity_id.is_empty() {
-                        "machine".into()
-                    } else {
-                        "owner".into()
-                    },
-                    target: b.target.clone(),
-                    remote,
-                    ..Default::default()
-                });
-            }
-        }
     }
     let default_id = load_default_id(db, account)?;
     if !default_id.is_empty() {
