@@ -106,7 +106,7 @@ pub(in crate::gateway) fn resolve(
     }
     let id = call.param("id")?;
     let revision = transaction(g.db, true, |db| {
-        let mut pack = rename::agentpack(db, &id)?;
+        let pack = rename::agentpack(db, &id)?;
         if !pack.heads.contains(a) || !pack.heads.contains(b) {
             return Err(STALE);
         }
@@ -128,17 +128,74 @@ pub(in crate::gateway) fn resolve(
         revision.source_node = normalize::metadata(&node);
         revision.created_at = std::time::SystemTime::now().into();
         revision.label = "Resolved conflict".into();
-        revision.id = capture::store_object(db, json_string(&revision)?)?;
-        bindings(db, &revision)?;
-        pack.revisions.push(revision.id.clone());
-        pack.heads.retain(|head| head != a && head != b);
-        pack.heads.push(revision.id.clone());
-        pack.heads.sort_unstable();
-        rename::write_metadata(db, &pack)?;
+        commit(db, &mut revision)?;
         revision.id.clear();
         Ok(revision)
     })?;
     super::super::json(revision)
+}
+
+fn commit(db: &mut Handle, revision: &mut Revision) -> Result<(), Failure> {
+    revision.id = capture::store_object(db, json_string(&revision)?)?;
+    bindings(db, revision)?;
+    let pack = rename::agentpack(db, &revision.agentpack_id)?;
+    rename::write_metadata(db, &pack)
+}
+
+pub(in crate::gateway) fn reconcile(db: &mut Handle) -> Result<(), Failure> {
+    let mut failure = None;
+    for id in details::ids(db)? {
+        let result = transaction(db, true, |db| {
+            // A linked project has to materialize its local edits before its heads can be merged.
+            if integer_query(
+                db,
+                b"SELECT EXISTS(SELECT 1 FROM project_packs WHERE agentpack_id=?)",
+                &[&text_param(&id)],
+            )
+            .map_err(|_| UNAVAILABLE)?
+                == Some(1)
+            {
+                return Ok(());
+            }
+            while let Some(mut revision) = equivalent_heads(db, &id)? {
+                commit(db, &mut revision)?;
+            }
+            Ok(())
+        });
+        if let Err(reason) = result {
+            failure.get_or_insert(reason);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn equivalent_heads(db: &mut Handle, id: &str) -> Result<Option<Revision>, Failure> {
+    let pack = match rename::agentpack(db, id) {
+        Ok(pack) => pack,
+        Err(MISSING) => return Ok(None),
+        Err(failure) => return Err(failure),
+    };
+    if pack.heads.len() < 2 {
+        return Ok(None);
+    }
+    let heads = pack
+        .heads
+        .iter()
+        .map(|id| capture::revision(db, id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let left = &heads[0];
+    // shortcut: require equivalent heads until both hosts serialize merged TOML identically.
+    if heads[1..].iter().any(|right| !same_snapshot(left, right)) {
+        return Ok(None);
+    }
+    let (revision, fields) = merge(db, left, &heads[1], &BTreeMap::new())?;
+    Ok(fields.is_empty().then_some(revision))
+}
+
+fn same_snapshot(left: &Revision, right: &Revision) -> bool {
+    left.mode == right.mode
+        && capture::same_document(&left.manifest, &right.manifest)
+        && capture::same_document(&left.lock, &right.lock)
 }
 
 fn history(db: &mut Handle, id: &str) -> Result<BTreeMap<String, Revision>, Failure> {
@@ -191,10 +248,7 @@ fn merge(
             None
         }
     });
-    let equal = left.mode == right.mode
-        && capture::same_document(&left.manifest, &right.manifest)
-        && capture::same_document(&left.lock, &right.lock);
-    if let Some(picked) = picked.or(equal.then_some(left)) {
+    if let Some(picked) = picked.or_else(|| same_snapshot(left, right).then_some(left)) {
         result.manifest = picked.manifest.clone();
         result.lock = picked.lock.clone();
         result.mode = picked.mode.clone();

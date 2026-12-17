@@ -11,7 +11,7 @@ fn zero(value: &u8) -> bool {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct PackageRecord {
-    id: String,
+    pub(super) id: String,
     #[serde(skip_serializing_if = "zero")]
     schema: u8,
     pub(super) module: String,
@@ -87,6 +87,10 @@ pub(in crate::gateway) fn library_packages(
     _: &mut Request,
     _: &Call,
 ) -> Result<Reply, Failure> {
+    super::super::json(list(g.db)?)
+}
+
+pub(super) fn list(db: &mut Handle) -> Result<Vec<PackageRecord>, Failure> {
     // Saved packages appear here only when an ordinary Library revision references their pins.
     let mut rows = Vec::new();
     let sql = b"SELECT digest,body FROM registry_objects WHERE json_type(body,'$.module') IS NOT NULL AND json_extract(body,'$.module') NOT GLOB 'library/*'
@@ -96,7 +100,7 @@ pub(in crate::gateway) fn library_packages(
         WHERE json_type(r.body,'$.manifest') IS NOT NULL AND json_type(r.body,'$.saved_package') IS NULL
         AND NOT EXISTS(SELECT 1 FROM registry_tombstones t WHERE json_extract(t.body,'$.agentpack_id')=json_extract(r.body,'$.agentpack_id'))
         ORDER BY digest";
-    bound_rows(g.db, DB_PREPARE, sql, &[], 2, |row| {
+    bound_rows(db, DB_PREPARE, sql, &[], 2, |row| {
         rows.push((db_string(row)?, db_string(row)?));
         Ok(())
     })
@@ -106,10 +110,13 @@ pub(in crate::gateway) fn library_packages(
         .map(|(id, body)| PackageRecord::decode(id, &body))
         .collect::<Result<Vec<_>, _>>()?;
     packages.sort_by(|a, b| (&a.module, &a.commit).cmp(&(&b.module, &b.commit)));
-    super::super::json(packages)
+    Ok(packages)
 }
 
-pub(super) fn decode_lock(pm: &mut Handle, bytes: &[u8]) -> Result<Vec<Value>, Failure> {
+pub(in crate::gateway::projects) fn decode_lock(
+    pm: &mut Handle,
+    bytes: &[u8],
+) -> Result<Vec<Value>, Failure> {
     const INVALID: Failure = (400, "invalid agentpack revision lock");
     #[derive(Deserialize)]
     struct Lock {

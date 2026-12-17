@@ -165,6 +165,7 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
         );
     }
     state.pins = Some(pins);
+    let packages = packages::list(g.db)?;
     let mut needed = Vec::new();
     if !draft.input.pack_id.is_empty() {
         let item = &draft.input.revision;
@@ -177,7 +178,12 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
             }
             Err(failure) => return Err(failure),
         }
-        needed = capture::revision(g.db, item)?.package_ids;
+        let revision = capture::revision(g.db, item)?;
+        needed.extend(
+            packages
+                .into_iter()
+                .filter(|pin| revision.package_ids.contains(&pin.id)),
+        );
     } else {
         let (module, commit) = draft
             .input
@@ -185,9 +191,15 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
             .rsplit_once('@')
             .filter(|(module, commit)| !module.is_empty() && !commit.is_empty())
             .ok_or((400, "draft package requires an exact module@commit"))?;
-        if let Some(record) = scalar(g.db, b"SELECT digest FROM registry_objects WHERE json_extract(body,'$.module')=? AND json_extract(body,'$.commit')=? ORDER BY digest LIMIT 1", &[&text_param(module), &text_param(commit)])? {
-            needed.push(record);
-        } else if !module.starts_with("github.com/") || commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Some(pin) = packages
+            .into_iter()
+            .find(|pin| pin.module == module && pin.commit == commit)
+        {
+            needed.push(pin);
+        } else if !module.starts_with("github.com/")
+            || commit.len() != 40
+            || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             state.needed_holder = draft.input.needed_holder.clone();
             state.missing_objects.push(draft.input.item.clone());
             return Ok(state);
@@ -202,14 +214,7 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
         }
         state.current_diff = Some(diff);
     }
-    for object in needed {
-        let body = scalar(
-            g.db,
-            b"SELECT body FROM registry_objects WHERE digest=?",
-            &[&text_param(&object)],
-        )?
-        .ok_or(MISSING)?;
-        let pin = packages::PackageRecord::decode(object.clone(), &body)?;
+    for pin in needed {
         if pin.url.starts_with("https://github.com/")
             && !pin.owner.is_empty()
             && !pin.repo.is_empty()
@@ -218,7 +223,7 @@ fn local(g: &mut Gateway, draft: &Draft) -> Result<State, Failure> {
         }
         let cache = g.archive.home.join("cache").join(&pin.cache_key);
         if !cache.symlink_metadata().is_ok_and(|info| info.is_dir()) {
-            state.missing_objects.push(object);
+            state.missing_objects.push(pin.id);
             state.needed_holder = if pin.source_node.is_empty() {
                 draft.input.needed_holder.clone()
             } else {

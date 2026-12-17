@@ -4,6 +4,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -39,7 +41,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	for _, key := range []string{
 		"HOME", "USERPROFILE", "AGENTPACK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 		"APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
-		"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "OMP_HOME",
+		"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "OMP_HOME", "CURSOR_HOME", "OPENCODE_HOME", "OPENCODE_STATE_DIR", "AGY_HOME", "GEMINI_HOME", "GH_CONFIG_DIR",
 	} {
 		dir := filepath.Join(isolated, key)
 		if err := os.Mkdir(dir, 0700); err != nil {
@@ -166,6 +168,84 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, false); err != nil {
 		t.Fatalf("removal lost the pinned revision: %v", err)
 	}
+	t.Run("Rust merges equivalent Library heads", func(t *testing.T) {
+		const packID = "mergefixture00000000000000000000"
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		reference, err := registry.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reference.Close() })
+		for _, destination := range []*registry.Store{store, reference} {
+			inputs := registry.CaptureInput{
+				ID: packID, Name: "Merge fixture", Project: "fixture-project", SourceNode: "go-node",
+				Manifest: []byte("name = 'base'\n"), Lock: []byte("lockfile_version = 2\n"), CreatedAt: time.Unix(1, 0).UTC(),
+			}
+			_, parent, err := destination.Capture(inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs.ParentIDs = []string{parent.ID}
+			inputs.Manifest = []byte("name = 'updated'\n")
+			inputs.Label, inputs.CreatedAt = "first", time.Unix(2, 0).UTC()
+			_, sibling, err := destination.Capture(inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Capture deduplicates equivalent heads on one node. Insert the concurrent peer object.
+			sibling.ID, sibling.Label, sibling.SourceNode, sibling.CreatedAt = "", "second", "other-node", time.Unix(3, 0).UTC()
+			data, err := json.Marshal(sibling)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256(data)
+			if _, err := destination.StateStore().DB.ExecContext(ctx, "INSERT INTO registry_objects(digest,body) VALUES(?,?)", hex.EncodeToString(digest[:]), string(data)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if pack, _, err := store.Get(packID); err != nil || len(pack.Heads) != 2 {
+			t.Fatalf("expected two unmerged heads on the peer: %+v, %v", pack, err)
+		}
+		if err := reference.MergeHeads(); err != nil {
+			t.Fatal(err)
+		}
+		want, _, err := reference.Get(packID)
+		if err != nil || len(want.Heads) != 1 || len(want.Revisions) != 4 {
+			t.Fatalf("Go merge: %+v, %v", want, err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/replication/sync", strings.NewReader(`{"peer":"go-node"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		request.Header.Set("Origin", base)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 200 {
+			t.Fatalf("request Library pull: %d", response.StatusCode)
+		}
+		for {
+			var available bool
+			if err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", want.Heads[0]).Scan(&available); err != nil {
+				t.Fatalf("Rust did not publish the same revision as Go: %v", err)
+			}
+			if available {
+				break
+			}
+			runtime.Gosched()
+		}
+		if _, _, err := pullState(ctx, goNode.store, client, peer, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := store.Get(packID)
+		if err != nil || len(got.Heads) != 1 || got.Heads[0] != want.Heads[0] {
+			t.Fatalf("Go rejected Rust merge: %+v, %v", got, err)
+		}
+	})
 	t.Run("Rust authors and Go reads", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
