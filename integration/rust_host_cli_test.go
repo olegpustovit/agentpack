@@ -166,6 +166,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		matrix = append(matrix, []string{"help", "--help"}, []string{"completion", "--help"})
 		for _, shell := range []string{"bash", "fish", "powershell", "zsh"} {
 			matrix = append(matrix, []string{"completion", shell, "--help"})
+			matrix = append(matrix, []string{"completion", shell}, []string{"completion", shell, "--no-descriptions"})
 		}
 		for _, args := range matrix {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
