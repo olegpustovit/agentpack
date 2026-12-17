@@ -181,23 +181,39 @@ func TestRustLogsGoParity(t *testing.T) {
 func TestRustLogsChangeGoParity(t *testing.T) {
 	host, library, root := logsSetup(t)
 	binary := installBrowserParity(t, root, host, library)
-	rustHome, _, fp, _ := seedLogs(t, root)
+	home, _, fp, _ := seedLogs(t, root)
 	run := logsRunner(t, binary)
 	for _, step := range []struct {
 		args   []string
 		status string
 	}{{[]string{"resolve", fp, "--version", "v2.0.0", "--note", "fixed"}, "resolved"}, {[]string{"ignore", fp}, "ignored"}, {[]string{"reopen", fp}, "open"}} {
-		run(rustHome, true, step.args...)
-		if got := run(rustHome, false, "show", fp).(map[string]any)["status"]; got != step.status {
+		run(home, true, step.args...)
+		if got := run(home, false, "show", fp).(map[string]any)["status"]; got != step.status {
 			t.Fatalf("status %v", got)
 		}
 	}
-	dest := filepath.Join(root, "bundle")
-	run(rustHome, true, "bundle", fp, "-o", dest)
+	dest, reference := filepath.Join(root, "bundle"), filepath.Join(root, "go-bundle")
+	run(home, false, "bundle", fp, "--output", reference)
+	run(home, true, "bundle", fp, "-o", dest)
 	for _, name := range []string{"issue.json", "versions.json", "rows.json", "traces.ndjson"} {
 		data, err := os.ReadFile(filepath.Join(dest, name))
 		if err != nil || len(data) == 0 || bytes.Contains(data, []byte("opaque")) || bytes.Contains(data, []byte("/path/name")) {
 			t.Fatalf("invalid %s %v", name, err)
+		}
+		expected, err := os.ReadFile(filepath.Join(reference, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		goFile, rustFile := json.NewDecoder(bytes.NewReader(expected)), json.NewDecoder(bytes.NewReader(data))
+		for {
+			var got, want any
+			goErr, rustErr := goFile.Decode(&want), rustFile.Decode(&got)
+			if goErr == io.EOF && rustErr == io.EOF {
+				break
+			}
+			if goErr != nil || rustErr != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s mismatch got %v (%v), want %v (%v)", name, got, rustErr, want, goErr)
+			}
 		}
 	}
 }
@@ -256,7 +272,7 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 	binary := installBrowserParity(t, root, host, library)
 	home := t.TempDir()
 	seedLifecycleState(t, home, "profile")
-	startManagedRust(t, binary, home)
+	node, _, done := startManagedRust(t, binary, home)
 	for _, path := range []string{"/api/debug/timings", "/api/debug/pprof/profile"} {
 		data, err := gateway.NodeRequest(t.Context(), home, "GET", path)
 		if err != nil || !json.Valid(data) {
@@ -265,6 +281,35 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 		if strings.Contains(path, "pprof") && !bytes.Contains(data, []byte("GET /api/debug/timings")) {
 			t.Fatalf("missing route profile %s", data)
 		}
+	}
+	trace := obs.NewTrace()
+	base := "http://" + node.Address
+	req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/api/node/stop", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", base)
+	req.Header.Set("traceparent", trace.TraceParent())
+	req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("stop %d", res.StatusCode)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway did not stop")
+	}
+	events, err := obs.TraceEvents(t.Context(), home, trace.ID)
+	if err != nil || len(events) != 1 || events[0].Name != "POST /api/node/stop" || events[0].Status != 200 {
+		t.Fatalf("shutdown trace %v: %v", events, err)
 	}
 }
 
