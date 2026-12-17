@@ -260,7 +260,20 @@ fn repair_line(harness: &mut Handle, line: &mut [u8]) -> Result<usize> {
     Ok(changes.len())
 }
 
-fn lock_writers(staged: &Path, native: &Path, id: &str) -> Result<Vec<File>> {
+struct WriterLocks(Vec<File>);
+
+impl Drop for WriterLocks {
+    fn drop(&mut self) {
+        // A fork can keep descriptors alive until exec, even on partial acquisition.
+        for file in self.0.iter().rev() {
+            if file.unlock().is_err() {
+                failure("acp.unlock_rollout", 500, "");
+            }
+        }
+    }
+}
+
+fn lock_writers(staged: &Path, native: &Path, id: &str) -> Result<WriterLocks> {
     const LOCKS: &str = "thread-writer-locks";
     let name = format!("{id}.lock");
     let mut roots = vec![staged.join(LOCKS), native.join(LOCKS)];
@@ -306,15 +319,15 @@ fn lock_writers(staged: &Path, native: &Path, id: &str) -> Result<Vec<File>> {
     }
     roots.sort();
     roots.dedup();
-    let mut held = Vec::new();
+    let mut held = WriterLocks(Vec::new());
     for root in roots {
         let coordination =
             crate::gateway::lifecycle::open_lock(&root.join(".coordination.lock"), true)?;
         coordination.try_lock_shared()?;
-        held.push(coordination);
+        held.0.push(coordination);
         let writer = crate::gateway::lifecycle::open_lock(&root.join(&name), true)?;
         writer.try_lock()?;
-        held.push(writer);
+        held.0.push(writer);
     }
     Ok(held)
 }
@@ -450,7 +463,18 @@ fn enforce_native_root_and_writer_lock() -> Result<()> {
     assert!(native_rollout(root, &outside).is_none());
     let held = lock_writers(root, root, "id")?;
     assert!(lock_writers(root, root, "id").is_err());
+    let inherited = held
+        .0
+        .iter()
+        .map(File::try_clone)
+        .collect::<io::Result<Vec<_>>>()?;
     drop(held);
     lock_writers(root, root, "id")?;
+    let coordination = crate::gateway::lifecycle::open_lock(
+        &root.join("thread-writer-locks/.coordination.lock"),
+        false,
+    )?;
+    coordination.try_lock()?;
+    drop(inherited);
     Ok(())
 }
