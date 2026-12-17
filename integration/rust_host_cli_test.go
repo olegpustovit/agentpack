@@ -22,7 +22,7 @@ var parityHomeDirs = []string{
 	"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "AGENTPACK_HOME", "AGENTPACK_STAGING_ROOT",
 	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_HOME", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
-	"GROK_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "AGY_HOME", "ANTIGRAVITY_HOME",
+	"GROK_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "AGY_HOME", "ANTIGRAVITY_HOME", "GH_CONFIG_DIR",
 }
 
 func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
@@ -48,7 +48,7 @@ func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
 		}
 		t.Setenv(key, path)
 	}
-	for _, key := range []string{"CODEX_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "PI_CONFIG_FILES"} {
+	for _, key := range []string{"CODEX_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "PI_CONFIG_FILES", "PI_PROFILE", "OMP_PROFILE", "GITHUB_TOKEN", "GH_TOKEN"} {
 		t.Setenv(key, "")
 	}
 	return func(t *testing.T) {
