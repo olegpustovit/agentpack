@@ -239,7 +239,7 @@ impl Drop for DispatchSlot {
     }
 }
 
-fn authorize(
+pub(super) fn authorize(
     db: &mut Handle,
     id: &str,
     node: Option<&str>,
