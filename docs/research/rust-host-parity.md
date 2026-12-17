@@ -60,7 +60,7 @@ row; WP15 decides which of them ship.
 | routes | 238 | 137 | 26 | 75 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 35 | 7 | 21 | 0 |
-| tools | 53 | 6 | 0 | 47 | 0 |
+| tools | 53 | 13 | 1 | 39 | 0 |
 | harness | 83 | 21 | 29 | 33 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -868,25 +868,25 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `handoff` | missing | — | — | WP13 |
 | `install_package` | missing | — | — | WP08 |
 | `list_apps` | missing | — | — | WP08 |
-| `list_chat_options` | missing | — | — | WP08 |
+| `list_chat_options` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_chat_options" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_issues` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_issues" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `list_nodes` | missing | — | — | WP08 |
-| `list_packages` | missing | — | — | WP08 |
+| `list_nodes` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_nodes" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `list_packages` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_packages" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_project_artifacts` | missing | — | — | WP08 |
-| `list_recent_folders` | missing | — | — | WP08 |
+| `list_recent_folders` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_recent_folders" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_secrets` | done | `rustlibs/host/src/gateway/mcp/tools.rs#fn list_secrets` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `post_update` | missing | — | — | WP13 |
 | `read_app_logs` | missing | — | — | WP08 |
 | `read_conversation` | missing | — | — | WP08 |
-| `read_terminal` | missing | — | — | WP08 |
+| `read_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `recall` | missing | — | — | WP13 |
 | `remember` | missing | — | — | WP13 |
 | `reply` | missing | — | — | WP08 |
 | `report_progress` | missing | — | — | WP13 |
 | `resolve_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"resolve_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `respond_permission` | missing | — | — | WP08 |
-| `restart_session` | missing | — | — | WP08 |
+| `restart_session` | partial | `rustlibs/host/src/gateway/mcp/tools.rs#"restart_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP07 |
 | `run_helper` | missing | — | — | WP08 |
 | `save_project_package` | missing | — | — | WP08 |
 | `save_skill` | missing | — | — | WP13 |
@@ -897,14 +897,14 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `start_build` | missing | — | — | WP13 |
 | `start_session` | missing | — | — | WP08 |
 | `stop_app` | missing | — | — | WP08 |
-| `stop_session` | missing | — | — | WP08 |
+| `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | missing | — | — | WP08 |
 | `tell_agent` | missing | — | — | WP13 |
 | `tool_search` | missing | — | — | WP08 |
 | `update_charter` | missing | — | — | WP13 |
 | `wait` | missing | — | — | WP08 |
 | `wait_cell` | missing | — | — | WP08 |
-| `write_terminal` | missing | — | — | WP08 |
+| `write_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"write_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 <!-- /inventory:tools -->
 
 ## Harness files

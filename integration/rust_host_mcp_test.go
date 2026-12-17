@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,11 @@ func TestRustMCPGoParity(t *testing.T) {
 		for _, chat := range []struct {
 			id, parent string
 			tools      bool
-		}{{"session-chat", "", true}, {"session-helper", "session-chat", true}, {"session-off", "", false}} {
+		}{{"session-chat", "", true}, {"session-helper", "session-chat", true}, {"session-off", "", false}, {"session-foreign", "", false}} {
 			info := session.SessionInfo{ID: chat.id, Directory: "/fixture", Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, ParentID: chat.parent, Tools: chat.tools, State: session.TerminalState{Running: true}}
+			if chat.id == "session-foreign" {
+				info.StartedBy = &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "previous"}
+			}
 			if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
 				t.Fatal(err)
 			}
@@ -366,13 +370,24 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_issues after resolving", `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"list_issues","arguments":{"status":"resolved"}}}`},
 		{"get_trace seeded", `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"get_trace","arguments":{"trace_id":"` + issue.TraceID + `"}}}`},
 		{"list_secrets", `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
+		{"list_nodes", `{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"list_nodes","arguments":{}}}`},
+		{"list_recent_folders", `{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"list_recent_folders","arguments":{}}}`},
+		{"list_chat_options", `{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"codex"}}}`},
+		{"list_packages missing folder", `{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"list_packages","arguments":{"directory":"/fixture"}}}`},
+		{"read_terminal without worker", `{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"session-chat","limit":10}}}`},
+		{"write_terminal empty", `{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":""}}}`},
+		{"write_terminal without worker", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":"ls\r"}}}`},
+		{"write_terminal read-only", `{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-foreign","input":"ls\r"}}}`},
+		{"stop_session read-only", `{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"session-foreign"}}}`},
+		{"restart_session without worker", `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"session-chat","operation_id":"op-0123456789abcdef"}}}`},
+		{"stop_session unknown", `{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"nope"}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
 		got := rpcEach("oauth "+call.label, oauthToken, call.body)
 		message, _ := got.Body.(map[string]any)
 		result, _ := message["result"].(map[string]any)
-		if (strings.HasSuffix(call.label, "seeded") || call.label == "list_sessions" || call.label == "list_secrets") && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
+		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
 		}
 	}
@@ -385,6 +400,10 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"tools/list", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`},
 		{"list_sessions", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`},
 		{"list_secrets", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
+		{"write_terminal", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-helper","input":"x"}}}`},
+		{"stop_session outside its tree", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"public"}}}`},
+		{"restart_session outside its tree", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"public","operation_id":"op-0123456789abcdef"}}}`},
+		{"list_chat_options", `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"claude"}}}`},
 	} {
 		rpcEach("chat "+call.label, chat("session-chat"), call.body)
 	}

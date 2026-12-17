@@ -6,12 +6,8 @@ use serde_json::json;
 // mcpPageSize keeps list pages far below codemode's 1 MB result limit.
 const PAGE: usize = 50;
 
-pub(super) fn call(
-    g: &mut Gateway,
-    actor: &Actor,
-    name: &str,
-    input: Value,
-) -> Result<Value, String> {
+pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String> {
+    let actor = ctx.actor;
     let field = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
     match name {
         "list_issues" => {
@@ -19,13 +15,12 @@ pub(super) fn call(
             if !field("status").is_empty() {
                 path += &format!("?status={}", query(&field("status")));
             }
-            let issues = get(g, actor, &path)?;
+            let issues = get(ctx, &path)?;
             let (issues, next) = page(issues, &field("cursor"))?;
             Ok(with_cursor(json!({"issues": issues}), next))
         }
         "get_issue" => get(
-            g,
-            actor,
+            ctx,
             &format!("/api/logs/issues/{}", segment(&field("fingerprint"))),
         ),
         "resolve_issue" => {
@@ -35,7 +30,7 @@ pub(super) fn call(
                 segment(&field("fingerprint"))
             );
             decode(
-                api(g, actor, Method::Post, &path, body.to_string().into_bytes())
+                ctx.api(Method::Post, &path, body.to_string().into_bytes())
                     .map_err(|e| e.1)?,
             )
         }
@@ -49,8 +44,7 @@ pub(super) fn call(
                 .map(|(k, v)| format!("{k}={}", query(v)))
                 .collect();
             get(
-                g,
-                actor,
+                ctx,
                 &format!(
                     "/api/logs/traces/{}?{}",
                     segment(&field("trace_id")),
@@ -59,10 +53,7 @@ pub(super) fn call(
             )
         }
         "list_sessions" => {
-            if !field("node").is_empty() {
-                return Err(unserved(name));
-            }
-            let mut sessions = match get(g, actor, "/api/sessions")? {
+            let mut sessions = match get(ctx, &on_node("/api/sessions", &field("node")))? {
                 Value::Array(sessions) => sessions,
                 _ => Vec::new(),
             };
@@ -79,14 +70,134 @@ pub(super) fn call(
                 .collect();
             Ok(with_cursor(json!({"sessions": views}), next))
         }
-        "list_secrets" => list_secrets(g, actor),
+        "list_secrets" => list_secrets(ctx),
+        "list_nodes" => Ok(json!({"nodes": get(ctx, "/api/nodes")?})),
+        "list_recent_folders" => {
+            let folders = get(ctx, &on_node("/api/recent", &field("node")))?;
+            let folders: Vec<Value> = folders
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| {
+                    let mut out = json!({"directory": f["directory"], "agent": f["harness"], "available": f["available"] == true});
+                    for (from, to) in [("project_key", "project_key"), ("node_id", "node_id"), ("mode", "mode"), ("unavailable_reason", "unavailable_reason"), ("last_used", "last_used")] {
+                        if f[from].as_str().is_some_and(|v| !v.is_empty() && v != "0001-01-01T00:00:00Z") {
+                            out[to] = f[from].clone();
+                        }
+                    }
+                    out
+                })
+                .collect();
+            Ok(json!({"folders": if folders.is_empty() { Value::Null } else { folders.into() }}))
+        }
+        "list_packages" => {
+            let path = format!("/api/packages?directory={}", query(&field("directory")));
+            Ok(json!({"packages": get(ctx, &on_node(&path, &field("node")))?}))
+        }
+        "list_chat_options" => {
+            let values = [
+                ("definition_root", field("directory")),
+                ("harness", field("agent")),
+                ("mode", field("mode")),
+                ("model_fallback", "1".to_owned()),
+                ("owner", field("node")),
+            ];
+            let encoded: Vec<String> = values
+                .iter()
+                .map(|(k, v)| format!("{k}={}", query(v)))
+                .collect();
+            let mut out = get(ctx, &format!("/api/agent-snapshot?{}", encoded.join("&")))?;
+            let mut options = json!({});
+            if out.get("config").is_some_and(|c| !c.is_null()) {
+                options["config"] = out["config"].take();
+            }
+            options["identities"] = json!([]);
+            if matches!(actor.kind.as_str(), "browser" | "mcp") && !actor.email.is_empty() {
+                let email = actor.email.clone();
+                let identities = ctx.gateway(move |g| {
+                    let mut options = Vec::new();
+                    bound_rows(g.db, DB_PREPARE, b"SELECT id,label,email FROM git_identities WHERE account=?1 AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id", &[&text_param(&email)], 3, |row| {
+                        options.push(json!({"id": db_string(row)?, "label": db_string(row)?, "email": db_string(row)?}));
+                        Ok(())
+                    })
+                    .inspect_err(|e| g.logs.hook.fail_msg(e))
+                    .map(|_| options)
+                })?;
+                options["identities"] =
+                    identities.map_err(|_| "Git identities unavailable")?.into();
+            }
+            Ok(options)
+        }
+        "read_terminal" => {
+            let limit = input["limit"]
+                .as_i64()
+                .filter(|l| *l != 0)
+                .unwrap_or(32 << 10);
+            let path = format!(
+                "/api/sessions/{}/output?offset={}&limit={limit}",
+                segment(&field("session_id")),
+                input["offset"].as_u64().unwrap_or(0)
+            );
+            get(ctx, &on_node(&path, &field("node")))
+        }
+        "write_terminal" => {
+            if !actor.chat.is_empty() {
+                return Err(AGENT_SCOPE.into());
+            }
+            let text = field("input");
+            if text.is_empty() || text.len() > 32 << 10 {
+                return Err("input must contain 1 to 32768 bytes".into());
+            }
+            let path = format!("/api/sessions/{}/input", segment(&field("session_id")));
+            decode(
+                ctx.api(
+                    Method::Post,
+                    &on_node(&path, &field("node")),
+                    text.into_bytes(),
+                )
+                .map_err(|e| e.1)?,
+            )
+        }
+        "stop_session" => {
+            agent_may_change(ctx, &field("node"), &field("session_id"))?;
+            let path = format!("/api/sessions/{}/stop", segment(&field("session_id")));
+            decode(
+                ctx.api(Method::Post, &on_node(&path, &field("node")), Vec::new())
+                    .map_err(|e| e.1)?,
+            )
+        }
+        "restart_session" => {
+            let id = field("session_id");
+            let path = |action: &str| {
+                on_node(
+                    &format!("/api/sessions/{}/{action}", segment(&id)),
+                    &field("node"),
+                )
+            };
+            // A stopped chat has no worker to restart; resuming it sends nothing to its agent, so any
+            // chat's agent may revive its account's stopped chats. The resume route checks the account.
+            if stored(ctx, &id)?
+                .is_some_and(|info| info["transport"] == "acp" && view_state(&info) == "stopped")
+            {
+                let resumed = ctx.api(Method::Post, &path("resume"), br#"{"text":""}"#.to_vec());
+                return resumed.map(|_| json!({"restarted": true})).map_err(|e| e.1);
+            }
+            agent_may_change(ctx, &field("node"), &id)?;
+            let body = json!({"operation_id": field("operation_id")})
+                .to_string()
+                .into_bytes();
+            decode(
+                ctx.api(Method::Post, &path("restart"), body)
+                    .map_err(|e| e.1)?,
+            )
+        }
         _ => Err(unserved(name)),
     }
 }
 
 // listSecrets: names of the account's sign-ins and connections; no field can carry a value.
-fn list_secrets(g: &mut Gateway, actor: &Actor) -> Result<Value, String> {
-    let agents = match api(g, actor, Method::Get, "/api/agents/shared", Vec::new()) {
+fn list_secrets(ctx: &Ctx) -> Result<Value, String> {
+    let agents = match ctx.api(Method::Get, "/api/agents/shared", Vec::new()) {
         Ok(data) => decode(data)?["agents"].clone(),
         Err((403, _)) => Value::Null,
         Err((_, message)) => return Err(message),
@@ -96,7 +207,7 @@ fn list_secrets(g: &mut Gateway, actor: &Actor) -> Result<Value, String> {
     } else {
         json!([])
     };
-    let list = get(g, actor, "/api/mcp/credentials")?;
+    let list = get(ctx, "/api/mcp/credentials")?;
     let mut connections = Vec::new();
     for credential in list["credentials"].as_array().into_iter().flatten() {
         let env = credential["kind"] == "env";
@@ -116,16 +227,13 @@ fn list_secrets(g: &mut Gateway, actor: &Actor) -> Result<Value, String> {
         connections.push(connection);
     }
     let mut github = Vec::new();
-    if !actor.email.is_empty() {
+    let email = ctx.actor.email.clone();
+    if !email.is_empty() {
         let sealed = "CASE WHEN json_valid(secret) THEN json_type(secret,'$.seal_format') IS NOT NULL ELSE 0 END";
         let sql = format!("SELECT id,label,coalesce(secret->>'gh_login',''),coalesce(secret->'gh_scopes','[]') FROM git_identities WHERE account=?1 AND (CASE WHEN ({sealed}) THEN coalesce(secret->>'gh_connected',0) ELSE coalesce(secret->>'gh_token','')<>'' END) AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id");
-        let read = bound_rows(
-            g.db,
-            DB_PREPARE,
-            sql.as_bytes(),
-            &[&text_param(&actor.email)],
-            4,
-            |row| {
+        let read = ctx.gateway(move |g| {
+            let mut github = Vec::new();
+            bound_rows(g.db, DB_PREPARE, sql.as_bytes(), &[&text_param(&email)], 4, |row| {
                 let mut info = json!({"id": db_string(row)?, "label": db_string(row)?, "login": db_string(row)?});
                 let scopes: Value = serde_json::from_str(&db_string(row)?)
                     .map_err(|_| "unreadable GitHub identity scopes")?;
@@ -134,22 +242,64 @@ fn list_secrets(g: &mut Gateway, actor: &Actor) -> Result<Value, String> {
                 }
                 github.push(info);
                 Ok(())
-            },
-        );
-        if let Err(e) = read {
-            g.logs.hook.fail_msg(&e);
-            return Err("GitHub identities unavailable".into());
-        }
+            })
+            .inspect_err(|e| g.logs.hook.fail_msg(e))
+            .map(|_| github)
+        })?;
+        github = read.map_err(|_| "GitHub identities unavailable")?;
     }
     Ok(json!({"agents": agents, "connections": connections, "github": github}))
+}
+
+const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";
+
+// The stored session as /api/sessions/{id} shows it, or None.
+fn stored(ctx: &Ctx, id: &str) -> Result<Option<Value>, String> {
+    let id = id.to_owned();
+    ctx.gateway(move |g| {
+        let local = mesh::node_id(g.db).ok()?;
+        let row = saved_sessions::lookup(g.db, &id, false, &local).ok()??;
+        serde_json::to_value(row).ok()
+    })
+}
+
+// agentMayChange keeps an in-chat agent to its own tree: it stops, restarts and cancels only itself
+// and its helpers, on any machine.
+fn agent_may_change(ctx: &Ctx, node: &str, id: &str) -> Result<(), String> {
+    let chat = &ctx.actor.chat;
+    if chat.is_empty() || id == chat && node.is_empty() {
+        return Ok(());
+    }
+    let mut id = id.to_owned();
+    for _ in 0..=2 {
+        if id.is_empty() {
+            break;
+        }
+        let Some(info) = stored(ctx, &id)? else { break };
+        let parent = info["parent_id"].as_str().unwrap_or_default();
+        if parent == chat {
+            return Ok(());
+        }
+        id = parent.to_owned();
+    }
+    Err(AGENT_SCOPE.into())
 }
 
 fn unserved(name: &str) -> String {
     format!("{name} is not served by this gateway yet")
 }
 
-fn get(g: &mut Gateway, actor: &Actor, path: &str) -> Result<Value, String> {
-    decode(api(g, actor, Method::Get, path, Vec::new()).map_err(|e| e.1)?)
+fn get(ctx: &Ctx, path: &str) -> Result<Value, String> {
+    decode(ctx.api(Method::Get, path, Vec::new()).map_err(|e| e.1)?)
+}
+
+// ServeAPI routes a call to another machine with ?node=, as the browser does.
+fn on_node(path: &str, node: &str) -> String {
+    if node.is_empty() {
+        return path.to_owned();
+    }
+    let separator = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{separator}node={}", query(node))
 }
 
 fn decode(data: Vec<u8>) -> Result<Value, String> {
@@ -224,6 +374,20 @@ fn segment(text: &str) -> String {
     out
 }
 
+// viewState: a session's chat state.
+fn view_state(info: &Value) -> &str {
+    let conversation = info["conversation_state"].as_str().unwrap_or_default();
+    if conversation == "starting" {
+        "starting"
+    } else if !info["ended_at"].is_null() || info["state"]["running"] != Value::Bool(true) {
+        "stopped"
+    } else if matches!(conversation, "needs_you" | "working") {
+        conversation
+    } else {
+        "idle"
+    }
+}
+
 // sessionView: the compact session every session tool returns.
 fn session_view(info: &Value) -> Value {
     let text = |key: &str| info[key].as_str().unwrap_or_default();
@@ -232,16 +396,7 @@ fn session_view(info: &Value) -> Value {
     } else {
         text("name")
     };
-    let conversation = text("conversation_state");
-    let state = if conversation == "starting" {
-        "starting"
-    } else if !info["ended_at"].is_null() || info["state"]["running"] != Value::Bool(true) {
-        "stopped"
-    } else if matches!(conversation, "needs_you" | "working") {
-        conversation
-    } else {
-        "idle"
-    };
+    let state = view_state(info);
     let mut view = serde_json::Map::new();
     view.insert("id".into(), text("id").into());
     if !text("node_id").is_empty() {

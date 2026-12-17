@@ -6,8 +6,9 @@ pub(super) mod oauth;
 mod tools;
 
 use super::*;
-use routes::{Handler, Policy, Router};
+use routes::{Policy, Router};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 // Base64 plus JSON and message text.
 const MESSAGE_LIMIT: u64 = 12 << 20;
@@ -398,27 +399,23 @@ fn tool_error(message: &str) -> Value {
 
 // guardToolCalls: the chat's tools switch, then the tool, then the result bound.
 fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value) -> Value {
-    let (actor, name) = (actor.clone(), name.to_owned());
-    on_gateway(sender, move |g| {
-        call_on_gateway(g, &actor, &name, arguments)
-    })
-    .unwrap_or_else(|| tool_error("gateway stopping"))
-}
-
-fn call_on_gateway(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value) -> Value {
+    let ctx = Ctx { sender, actor };
     if !actor.chat.is_empty() {
-        let on = integer_query(
-            g.db,
-            b"SELECT tools FROM sessions WHERE id=?",
-            &[&text_param(&actor.chat)],
-        );
+        let chat = actor.chat.clone();
+        let on = ctx.gateway(move |g| {
+            integer_query(
+                g.db,
+                b"SELECT tools FROM sessions WHERE id=?",
+                &[&text_param(&chat)],
+            )
+        });
         match on {
-            Ok(Some(1)) => (),
-            Ok(_) => return tool_error("agentpack tools are off for this chat"),
-            Err(_) => return tool_error("gateway operation failed"),
+            Ok(Ok(Some(1))) => (),
+            Ok(Ok(_)) => return tool_error("agentpack tools are off for this chat"),
+            _ => return tool_error("gateway operation failed"),
         }
     }
-    let result = match tools::call(g, actor, name, arguments) {
+    let result = match tools::call(&ctx, name, arguments) {
         Ok(out) => {
             let text =
                 saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
@@ -432,38 +429,123 @@ fn call_on_gateway(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value)
     result
 }
 
-// do: an in-process REST call through the route table, as the MCP actor, under the route's
-// policy. Returns the body of a 2xx answer, or the answer's text as the tool error.
-fn api(
+// What a tool runs with on its MCP thread: the caller, and steps on the gateway.
+pub(super) struct Ctx<'a> {
+    sender: &'a mesh::Sender,
+    pub actor: &'a Actor,
+}
+
+// mcpResponse is byte-bounded like Go's: a larger answer fails the call.
+const RESPONSE_LIMIT: usize = 4 << 20;
+// Go bounds each in-process call with a two-minute context.
+const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+impl Ctx<'_> {
+    pub(super) fn gateway<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        on_gateway(self.sender, work).ok_or_else(|| "gateway stopping".into())
+    }
+
+    // do: an in-process REST call through the route table as the MCP actor, under the route's
+    // policy and mesh routing, buffered or streamed. Returns the body of a 2xx answer, or the
+    // answer's status and text.
+    pub(super) fn api(
+        &self,
+        method: Method,
+        target: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, (u16, String)> {
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        let capture = Capture {
+            data: Arc::default(),
+            done: Some(done),
+        };
+        let data = Arc::clone(&capture.data);
+        let (actor, target) = (self.actor.clone(), target.to_owned());
+        let refused = self
+            .gateway(move |g| dispatch(g, &actor, method, &target, body, capture))
+            .map_err(|e| (503, e))?;
+        if let Some((status, message)) = refused {
+            return Err(failure(status, &message));
+        }
+        let unavailable = || (502, "gateway response unavailable or too large".to_owned());
+        finished
+            .recv_timeout(CALL_TIMEOUT)
+            .map_err(|_| unavailable())?;
+        let data = std::mem::take(&mut *data.lock().unwrap());
+        let (status, body) = parse(&data.ok_or_else(unavailable)?).ok_or_else(unavailable)?;
+        if !(200..300).contains(&status) {
+            return Err(failure(status, &String::from_utf8_lossy(&body)));
+        }
+        Ok(body)
+    }
+}
+
+// apiError: a gateway answer outside 2xx; its text is the tool's error message.
+fn failure(status: u16, message: &str) -> (u16, String) {
+    let message = message.trim();
+    let message = if message.is_empty() {
+        status_text(status)
+    } else {
+        message.to_owned()
+    };
+    (status, message)
+}
+
+// The in-process response: what the handler writes, until it lets the request go.
+struct Capture {
+    data: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    done: Option<std::sync::mpsc::SyncSender<()>>,
+}
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut data = self.data.lock().unwrap();
+        let out = data.get_or_insert_default();
+        if out.len() + buf.len() > RESPONSE_LIMIT + (64 << 10) {
+            *data = None;
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
+        out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+// Runs on the receiver thread: the route's policy for an MCP caller, then the gateway's own
+// serving path. Returns a refusal that happened before the route ran.
+fn dispatch(
     g: &mut Gateway,
     actor: &Actor,
     method: Method,
     target: &str,
     body: Vec<u8>,
-) -> Result<Vec<u8>, (u16, String)> {
-    // apiError: a gateway answer outside 2xx; its text is the tool's error message.
-    let refused = |status: u16, message: &str| {
-        let message = message.trim();
-        Err((
-            status,
-            if message.is_empty() {
-                status_text(status)
-            } else {
-                message.to_owned()
-            },
-        ))
-    };
+    capture: Capture,
+) -> Option<(u16, String)> {
     let path = target.split('?').next().unwrap_or_default().to_owned();
     let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
-        return refused(404, "404 page not found");
+        return Some((404, "404 page not found".into()));
     };
     if route.mesh_only {
-        return refused(403, "mesh access only");
+        return Some((403, "mesh access only".into()));
     }
     match route.policy {
-        Policy::Cli => return refused(403, "local access only"),
-        Policy::Machine => return refused(403, "machine access only"),
-        Policy::Owner if !actor.owner => return refused(OWNER.0, OWNER.1),
+        Policy::Cli => return Some((403, "local access only".into())),
+        Policy::Machine => return Some((403, "machine access only".into())),
+        Policy::Owner if !actor.owner => return Some((OWNER.0, OWNER.1.into())),
         _ => (),
     }
     let raw: tiny_http::Request = tiny_http::TestRequest::new()
@@ -471,8 +553,9 @@ fn api(
         .with_path(target)
         .with_body_bytes(body)
         .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())
+        .with_writer(Box::new(capture))
         .into();
-    let mut request = Request::start(raw, route.pattern, None);
+    let request = Request::start(raw, route.pattern, None);
     let query = target.split_once('?').map_or(Vec::new(), |(_, q)| {
         url::form_urlencoded::parse(q.as_bytes())
             .into_owned()
@@ -487,23 +570,39 @@ fn api(
         hash: None,
         actor: Some(actor.clone()),
     };
-    // shortcut: stream routes (conversation pages, nodes, worker dispatch) are not called in-process yet.
-    let Handler::Serve(handler) = route.handler else {
-        return refused(502, "gateway response unavailable or too large");
+    g.run(request, &call, &path);
+    None
+}
+
+// The status and decoded body of a response the gateway wrote.
+fn parse(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut response = httparse::Response::new(&mut headers);
+    let httparse::Status::Complete(at) = response.parse(raw).ok()? else {
+        return None;
     };
-    let reply = match handler(g, &mut request, &call) {
-        Ok(reply) => reply,
-        Err((status, message)) => return refused(status, message),
+    let header = |name: &str| {
+        response
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| String::from_utf8_lossy(h.value).to_ascii_lowercase())
     };
-    let status = reply.status_code().0;
-    let mut data = Vec::new();
-    if reply.into_reader().read_to_end(&mut data).is_err() {
-        return refused(502, "gateway response unavailable or too large");
+    let mut body = raw[at..].to_vec();
+    if header("Transfer-Encoding").is_some_and(|v| v.contains("chunked")) {
+        body.clear();
+        chunked_transfer::Decoder::new(&raw[at..])
+            .read_to_end(&mut body)
+            .ok()?;
     }
-    if !(200..300).contains(&status) {
-        return refused(status, &String::from_utf8_lossy(&data));
+    if header("Content-Encoding").is_some_and(|v| v.contains("gzip")) {
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(body.as_slice())
+            .read_to_end(&mut plain)
+            .ok()?;
+        body = plain;
     }
-    Ok(data)
+    (body.len() <= RESPONSE_LIMIT).then_some((response.code?, body))
 }
 
 fn status_text(status: u16) -> String {
