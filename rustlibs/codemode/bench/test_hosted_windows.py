@@ -30,15 +30,16 @@ class WindowsQualificationTests(unittest.TestCase):
     def test_windows_provenance_rejects_compilers_and_unpinned_go(self):
         build = {
             "runtime_build_packages": ["ap_codemode_runtime v0.1.0", "wasmtime v48.0.11", "wasmtime-wasi v48.0.11"],
+            "target": "windows/amd64",
             "cargo": f"cargo {release.TOOLCHAIN}",
             "msvc_toolset": "14.50.0",
             "windows_sdk": "10.0.26100.0",
             "go": "go version go1.27.3 windows/amd64",
         }
-        release.check_windows_build(build)
+        release.check_native_build(build)
         with self.assertRaisesRegex(ValueError, "build dependencies"):
-            release.check_windows_build(build | {"runtime_build_packages": build["runtime_build_packages"] + ["wat v1.0.0"]})
+            release.check_native_build(build | {"runtime_build_packages": build["runtime_build_packages"] + ["wat v1.0.0"]})
         with self.assertRaisesRegex(ValueError, "build provenance"):
-            release.check_windows_build(build | {"windows_sdk": ""})
-        with self.assertRaisesRegex(ValueError, "pinned Go"):
-            release.check_windows_build(build | {"go": "go version go0.0.0 windows/amd64"})
+            release.check_native_build(build | {"windows_sdk": ""})
+        with self.assertRaisesRegex(ValueError, "pinned native Go"):
+            release.check_native_build(build | {"go": "go version go0.0.0 windows/amd64"})

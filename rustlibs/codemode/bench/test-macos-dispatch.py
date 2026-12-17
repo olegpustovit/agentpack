@@ -11,7 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = Path(".github/workflows/release.yml")
-BASE = "3691f0d56f6d78a24d1f306491069a8a2e05d3b8"
+BASE = "5917124b87c98ec78e20e1ae21dc6aa06a77b422"
 
 
 def load(document):
@@ -57,10 +57,11 @@ class MacOSDispatch(unittest.TestCase):
         base = load(subprocess.check_output(["git", "show", f"{BASE}:{WORKFLOW}"], cwd=ROOT, text=True))
         self.assertEqual(list((ROOT / WORKFLOW.parent).iterdir()), [ROOT / WORKFLOW])
         candidate = load((ROOT / WORKFLOW).read_text())
-        candidate["jobs"].pop("codemode-macos")
         inputs = candidate["on"]["workflow_dispatch"]["inputs"]
         inputs.pop("codemode_sha")
-        inputs["mode"]["options"].remove("codemode-macos")
+        for mode in ("codemode-macos", "codemode-windows"):
+            candidate["jobs"].pop(mode)
+            inputs["mode"]["options"].remove(mode)
         self.assertEqual(candidate, base)
 
     def test_matrix_checkout_and_credentials(self):
