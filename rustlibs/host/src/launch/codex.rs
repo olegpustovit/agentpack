@@ -72,7 +72,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err(format!("Codex terminal plan failed: status {status}"));
     }
     let arguments = plan.next().into_iter().flat_map(super::process::arguments);
-    launch_home.credentials.reconcile(&launch_home.home.root)?;
+    launch_home.reconcile()?;
     let login = if mode == b"login" {
         let temp = tempfile::Builder::new()
             .prefix(".codex-login-")
@@ -97,9 +97,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         .env("CODEX_HOME", native_home)
         .spawn()
         .map_err(|error| format!("start Codex: {error}"))?;
-    launch_home
-        .home
-        .reclaim_alongside_launch(launch_home.credentials.clone());
+    launch_home.reclaim_alongside_launch();
     let status = super::presence::wait(child, &workspace, "codex")?;
     if let Err(error) = launch_home.credentials.finish_auth(
         &launch_home.home.root,
@@ -110,7 +108,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         }
         return Err(error);
     }
-    launch_home.credentials.reconcile(&launch_home.home.root)?;
+    launch_home.reconcile()?;
     drop(launch_home);
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
@@ -171,6 +169,14 @@ pub(super) fn setup(
 }
 
 impl LaunchHome {
+    pub(super) fn reconcile(&self) -> Result<(), String> {
+        self.credentials.reconcile(&self.home.root)
+    }
+
+    pub(super) fn reclaim_alongside_launch(&self) {
+        self.home.reclaim_alongside_launch(self.credentials.clone());
+    }
+
     pub(super) fn stage(
         project: &Path,
         mode: &str,

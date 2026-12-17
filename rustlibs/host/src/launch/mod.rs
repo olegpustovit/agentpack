@@ -1,5 +1,6 @@
 pub(crate) mod hook;
 pub(crate) mod mcp;
+mod worker_credentials;
 
 #[cfg(unix)]
 mod agy;
@@ -48,7 +49,11 @@ pub(crate) struct PreparedLaunch {
     #[cfg(unix)]
     _generation: crate::pm::frozen::Prepared,
     #[cfg(unix)]
-    _codex_home: Option<codex::LaunchHome>,
+    codex_home: Option<codex::LaunchHome>,
+    #[cfg(unix)]
+    target: String,
+    #[cfg(unix)]
+    finish: Option<worker_credentials::Finish>,
 }
 
 pub(crate) fn prepare_for_worker(
@@ -158,7 +163,9 @@ pub(crate) fn prepare_for_worker(
             stamp,
             selected,
             _generation: prepared,
-            _codex_home: codex_home,
+            codex_home,
+            target: target.into(),
+            finish: None,
         })
     }
     #[cfg(not(unix))]

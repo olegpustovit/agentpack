@@ -269,7 +269,12 @@ fn parse(data: &[u8]) -> Result<DocumentMut, String> {
         .ok_or("invalid Grok TOML configuration".into())
 }
 
-fn sync_credentials(native: &Path, root: &Path, shared: &Path, after: bool) -> Result<(), String> {
+pub(super) fn sync_credentials(
+    native: &Path,
+    root: &Path,
+    shared: &Path,
+    after: bool,
+) -> Result<(), String> {
     private_dir(shared)?;
     let lock = lock_file(&shared.join(".lock"))?;
     lock.lock()

@@ -5,7 +5,7 @@ use std::{
     fs, io,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
 };
 
 use serde_json::{json, Map, Value};
@@ -31,7 +31,6 @@ const MUTABLE_FILES: [&str; 4] = [
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let home = super::user_home()?;
-    let native = home.join(".cursor");
     let mut library = libraries::load_pinned("harness_cursor")?.allocate()?;
     let prepared = prepare(
         &mut library,
@@ -66,8 +65,13 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     command
         .args(super::process::arguments(plan))
         .envs(environment(&fake, &home));
-    link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
-    file_login(&mut command, &native, &fake.join(".cursor"))?;
+    if prepare_sign_in(
+        &home,
+        &fake,
+        env::var("AGENT_CLI_CREDENTIAL_STORE").as_deref().ok(),
+    )? {
+        command.env("AGENT_CLI_CREDENTIAL_STORE", "file");
+    }
     let _signals = super::process::Signals::install()?;
     let child = command
         .spawn()
@@ -355,25 +359,27 @@ fn storage(home: &Path, fake: &Path, native: &Path, cursor: &Path) -> Result<(),
     Ok(())
 }
 
-fn file_login(command: &mut Command, native: &Path, cursor: &Path) -> Result<(), String> {
-    if !cfg!(target_os = "macos")
-        || env::var("AGENT_CLI_CREDENTIAL_STORE").as_deref() == Ok("memory")
-    {
-        return Ok(());
+pub(super) fn prepare_sign_in(
+    home: &Path,
+    fake: &Path,
+    store: Option<&str>,
+) -> Result<bool, String> {
+    link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
+    if !cfg!(target_os = "macos") || store == Some("memory") {
+        return Ok(false);
     }
-    let source = native.join("auth.json");
+    let source = home.join(".cursor/auth.json");
     let Some(bytes) = read_regular(&source)? else {
-        return Ok(());
+        return Ok(false);
     };
     if !crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes) {
-        return Ok(());
+        return Ok(false);
     }
-    let dest = cursor.join("auth.json");
+    let dest = fake.join(".cursor/auth.json");
     if !dest.symlink_metadata().is_ok_and(|info| info.is_file()) {
         dir_link(&source, &dest)?;
     }
-    command.env("AGENT_CLI_CREDENTIAL_STORE", "file");
-    Ok(())
+    Ok(true)
 }
 
 fn has_overlay(path: &Path) -> Result<bool, String> {
