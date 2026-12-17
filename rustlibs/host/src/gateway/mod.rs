@@ -442,11 +442,31 @@ fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T
         return Err(error);
     }
     let mut decoder = serde_json::Deserializer::from_slice(&bytes);
-    let value = T::deserialize(&mut decoder).map_err(|_| error)?;
+    let value = <Value as serde::Deserialize>::deserialize(&mut decoder).map_err(|_| error)?;
     decoder
         .end()
         .map_err(|_| (400, "expected one JSON object"))?;
-    Ok(value)
+    T::deserialize(fold_keys(value)).map_err(|_| error)
+}
+
+// encoding/json matches object keys to (lowercase) field names case-insensitively, with Unicode
+// simple folding.
+// shortcut: keys that differ only in case resolve in sorted rather than document order; fine
+// until an input sends both spellings on purpose.
+fn fold_keys(value: Value) -> Value {
+    let Value::Object(object) = value else {
+        return value;
+    };
+    let fold = |key: String| -> String {
+        key.chars()
+            .map(|c| match c {
+                'ſ' => 's',
+                '\u{212A}' => 'k',
+                c => c.to_ascii_lowercase(),
+            })
+            .collect()
+    };
+    Value::Object(object.into_iter().map(|(k, v)| (fold(k), v)).collect())
 }
 
 fn read_changes(request: &mut Request) -> Result<Vec<(usize, bool)>, Failure> {

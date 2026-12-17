@@ -9,6 +9,7 @@ use worker_conversation::WorkerRecord;
 
 pub(super) mod agents;
 pub(super) mod folders;
+pub(super) mod follow;
 pub(super) mod paths;
 pub(super) mod recent;
 
@@ -185,7 +186,7 @@ fn close_stop(home: &Path, id: &str, stamp: i64, remove_worktree: bool) -> Resul
     stop_worker(home, id, None)?;
     park_active_goal(&mut db, id)?;
     if remove_worktree {
-        // shortcut: closed-chat worktree removal lands with the Rust worktree routes.
+        worktrees::remove_closed(&mut db, home, &row.directory, &row.worktree_of)?;
     }
     Ok(())
 }
@@ -491,4 +492,32 @@ pub(super) fn stop_agents(g: &mut Gateway, request: Request, call: &Call) {
     if spawned.is_err() {
         eprintln!("ap-host: could not start stopping agents");
     }
+}
+
+// knownDirectory: a local launch folder whose identity still matches its latest launch.
+// shortcut: project checkouts (WP12) and Crew workspaces (WP13) do not count here yet.
+pub(super) fn known_directory(db: &mut Handle, directory: &str) -> bool {
+    if !Path::new(directory).is_absolute() {
+        return false;
+    }
+    let Ok(identity) = presence::folder_id(Path::new(directory)) else {
+        return false;
+    };
+    integer_query(db, b"SELECT EXISTS(SELECT 1 FROM (SELECT folder_id FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1)
+        AND hidden=0 AND transport<>'shell' AND directory=? ORDER BY last_used DESC,id DESC LIMIT 1) WHERE folder_id=?)",
+        &[&text_param(&paths::clean(directory)), &text_param(&identity)])
+        == Ok(Some(1))
+}
+
+// startableDirectory: a known folder, or any existing folder for a person's browser account.
+pub(super) fn startable_directory(g: &mut Gateway, call: &Call, directory: &str) -> bool {
+    if known_directory(g.db, directory) {
+        return true;
+    }
+    let browser = match call.caller {
+        Caller::Browser => true,
+        Caller::Peer { forwarded, account } => forwarded && account,
+        _ => false,
+    };
+    browser && Path::new(directory).is_dir()
 }

@@ -370,7 +370,7 @@ pub(super) struct SessionRow {
     #[serde(skip_serializing_if = "is_false")]
     pub(super) replace_shell: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    worktree_of: String,
+    pub(super) worktree_of: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) git_identity: Option<String>,
 }
