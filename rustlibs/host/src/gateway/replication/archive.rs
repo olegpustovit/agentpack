@@ -37,7 +37,7 @@ fn open(home: &Path, create: bool) -> Result<Handle, String> {
     if strings(&mut archive,"PRAGMA quick_check",&[],1)?!=[["ok"]]||scalar(&mut archive,"SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND (type IN ('table','trigger','view'))",&[])?!=1||scalar(&mut archive,r#"SELECT count(*)=3 AND min("notnull" AND (cid,name,upper(type),pk) IN ((0,'session_id','TEXT',1),(1,'seq','INTEGER',2),(2,'body','TEXT',0))) FROM pragma_table_info('conversation_events')"#,&[])?!=1{return Err("archive schema or integrity check failed".into())}
     Ok(archive)
 }
-fn references(home: &Path, id: &str, body: &str) -> Result<HashSet<String>, String> {
+fn hashes(id: &str, body: &str) -> Result<HashSet<String>, String> {
     if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':']) {
         return Err("invalid archive session".into());
     }
@@ -91,8 +91,16 @@ fn references(home: &Path, id: &str, body: &str) -> Result<HashSet<String>, Stri
         let sha = item["blob"]
             .as_str()
             .and_then(|s| s.strip_prefix("sha256:"))
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|s| cache::digest(s))
             .ok_or("invalid archived blob reference")?;
+        hashes.insert(sha.into());
+    }
+    Ok(hashes)
+}
+fn references(home: &Path, id: &str, body: &str) -> Result<HashSet<String>, String> {
+    let refs = hashes(id, body)?;
+    for hash in &refs {
+        let sha = hash.as_str();
         let mut path = home.to_owned();
         for part in ["network", "sessions", id, "blobs", sha] {
             path.push(part);
@@ -107,9 +115,86 @@ fn references(home: &Path, id: &str, body: &str) -> Result<HashSet<String>, Stri
         {
             return Err("archive attachment checksum mismatch".into());
         }
-        hashes.insert(sha.into());
     }
-    Ok(hashes)
+    Ok(refs)
+}
+fn prepare(db: &mut Handle, home: &Path, id: &str, refs: HashSet<String>) -> Result<(), String> {
+    if refs.is_empty() {
+        return Ok(());
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || matches!(id, "" | "." | "..")
+    {
+        return Err("invalid archive session".into());
+    }
+    let mut path = home.to_owned();
+    for part in ["network", "sessions", id, "blobs"] {
+        path.push(part);
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&path).map_err(|e| e.to_string())?;
+        }
+        if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err("invalid archive directory".into());
+        }
+    }
+    for sha in refs {
+        let dest = path.join(&sha);
+        let hash = text_param(&sha);
+        let session = text_param(id);
+        if !lifecycle::regular(&dest).map_err(|e| e.to_string())? {
+            let holders=strings(db,"SELECT node_id FROM blob_locations WHERE sha=? AND session_id=?2 UNION SELECT node_id FROM sessions WHERE id=?2",&[&hash,&session],1)?;
+            let resolve = mesh::resolve(db);
+            let client = lifecycle::local_client(Duration::from_secs(10));
+            for row in holders {
+                if mesh::enrolled(db, &row[0]) != Ok(true) {
+                    continue;
+                }
+                let Some(addr) = resolve(&row[0]) else {
+                    continue;
+                };
+                let Ok(mut response) = client
+                    .get(format!("http://{addr}/api/sessions/{id}/blobs/{sha}"))
+                    .call()
+                else {
+                    continue;
+                };
+                if response.status().as_u16() != 200 {
+                    continue;
+                }
+                let Ok(data) = response
+                    .body_mut()
+                    .with_config()
+                    .limit(20 << 20)
+                    .read_to_vec()
+                else {
+                    continue;
+                };
+                if hex(&Sha256::digest(&data)) == sha {
+                    lifecycle::publish_private(&dest, &data)?;
+                    break;
+                }
+            }
+        }
+        let meta = dest
+            .symlink_metadata()
+            .map_err(|_| "archive attachment unavailable")?;
+        if !meta.is_file()
+            || meta.len() > 20 << 20
+            || hex(&Sha256::digest(fs::read(&dest).map_err(|e| e.to_string())?)) != sha
+        {
+            return Err("archive attachment checksum mismatch".into());
+        }
+        execute(db,DB_EXEC,&[b"INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES(?,(SELECT node_id FROM local_node),?,?) ON CONFLICT(sha,node_id) DO UPDATE SET session_id=excluded.session_id,size=excluded.size WHERE session_id<>excluded.session_id OR size<>excluded.size",&hash,&session,&integer(meta.len() as i64)])?;
+    }
+    Ok(())
 }
 pub(super) fn validate(db: &mut Handle, home: &Path, empty: bool) -> Result<(), String> {
     let rows = strings(
@@ -137,6 +222,7 @@ pub(super) fn validate(db: &mut Handle, home: &Path, empty: bool) -> Result<(), 
                 "archive history is incomplete for {id} ({have} of {want})"
             ));
         }
+        let mut pending = HashSet::new();
         scan_bound_rows(
             &mut archive,
             DB_PREPARE,
@@ -145,10 +231,12 @@ pub(super) fn validate(db: &mut Handle, home: &Path, empty: bool) -> Result<(), 
             1,
             FRAME,
             |row| {
-                references(home, id, &db_string(row)?)?;
+                pending.extend(hashes(id, &db_string(row)?)?);
                 Ok(true)
             },
         )?;
+        prepare(db, home, id, pending.clone())?;
+        remember(db, id, pending)?;
     }
     Ok(())
 }
@@ -437,6 +525,14 @@ pub(super) fn run(db: &mut Handle, home: &Path) -> Result<(), String> {
         )? == 0,
     )?;
     for edit in edits {
+        for row in strings(
+            db,
+            "SELECT json_extract(edit,'$.session'),body FROM archive_edits WHERE id=? AND body<>''",
+            &[&text_param(&edit[0])],
+            2,
+        )? {
+            prepare(db, home, &row[0], hashes(&row[0], &row[1])?)?;
+        }
         atomic(db, |db| {
             if ready(db)? {
                 drain(db, &mut archive, home, &edit[0])
@@ -446,6 +542,20 @@ pub(super) fn run(db: &mut Handle, home: &Path) -> Result<(), String> {
         })?;
     }
     for session in sessions {
+        let mut pending = HashSet::new();
+        scan_bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT body FROM conversation_events WHERE session_id=?",
+            &[&text_param(&session[0])],
+            1,
+            FRAME,
+            |row| {
+                pending.extend(hashes(&session[0], &db_string(row)?)?);
+                Ok(true)
+            },
+        )?;
+        prepare(db, home, &session[0], pending)?;
         atomic(db, |db| {
             if ready(db)? {
                 move_session(db, &mut archive, home, &session[0], cutoff, now)
@@ -455,4 +565,72 @@ pub(super) fn run(db: &mut Handle, home: &Path) -> Result<(), String> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protects_tail_turns_and_late_edits() -> Result<(), String> {
+        if std::env::var_os("AGENTPACK_RUST_DB").is_none() {
+            return Ok(());
+        }
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let mut db = state::bootstrap::open(home, &libraries::load_pinned("db")?)?;
+        execute(&mut db,DB_EXEC,&[br#"INSERT INTO mesh_settings(key,value) SELECT 'main_node',node_id FROM local_node UNION ALL SELECT 'archive_node',node_id FROM local_node;
+ INSERT INTO sessions(id,node_id,transport,last_seq,last_event_at) SELECT 's',node_id,'acp',2,1 FROM local_node;
+ INSERT INTO conversation_events(session_id,seq,body) VALUES ('s',1,'{"seq":1}')"#])?;
+        for step in ["SELECT 1",r#"INSERT INTO conversation_events(session_id,seq,body) VALUES ('s',2,'{"seq":2}'); UPDATE sessions SET conversation_state='working'"#,"UPDATE sessions SET conversation_state='needs_you'","UPDATE sessions SET conversation_state='idle'; UPDATE mesh_settings SET value='elsewhere' WHERE key='archive_node'"]{
+ execute(&mut db,DB_EXEC,&[step.as_bytes()])?;run(&mut db,home)?;
+ assert_eq!(scalar(&mut db,"SELECT archived_at FROM sessions",&[])?,0);
+ }
+        execute(&mut db,DB_EXEC,&[b"UPDATE mesh_settings SET value=(SELECT node_id FROM local_node) WHERE key='archive_node'"])?;
+        run(&mut db, home)?;
+        validate(&mut db, home, false)?;
+        assert_eq!(
+            scalar(&mut db, "SELECT count(*) FROM conversation_events", &[])?,
+            0
+        );
+        assert_eq!(
+            scalar(&mut db, "SELECT archived_seq FROM sessions", &[])?,
+            2
+        );
+        let pk = br#"["s",1]"#;
+        let first = clock(&mut db, &blob(pk))?.unwrap();
+        let version = first["version"].as_i64().unwrap();
+        for (ver, body) in [
+            (version + 5, r#"{"seq":1,"text":"new"}"#),
+            (version + 2, r#"{"seq":1,"text":"stale"}"#),
+        ] {
+            let edit=json!({"pk":B64.encode(pk),"session":"s","cl":1,"version":ver,"site":first["site"],"node":first["node"],"deleted":false}).to_string();
+            let key = hex(&Sha256::digest(format!("{edit}\0{body}")));
+            execute(
+                &mut db,
+                DB_EXEC,
+                &[
+                    b"INSERT INTO archive_edits(id,edit,body) VALUES(?,?,?)",
+                    &text_param(&key),
+                    &text_param(&edit),
+                    &text_param(body),
+                ],
+            )?;
+            run(&mut db, home)?;
+            assert_eq!(
+                scalar(&mut db, "SELECT count(*) FROM archive_edits", &[])?,
+                0
+            );
+            let mut archive = open(home, false)?;
+            assert_eq!(
+                strings(
+                    &mut archive,
+                    "SELECT json_extract(body,'$.text') FROM conversation_events WHERE seq=1",
+                    &[],
+                    1
+                )?[0][0],
+                "new"
+            );
+        }
+        Ok(())
+    }
 }
