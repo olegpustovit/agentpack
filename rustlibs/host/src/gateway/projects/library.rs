@@ -6,15 +6,20 @@ use std::collections::BTreeMap;
 
 pub(super) mod capture;
 mod delete;
+mod details;
 mod normalize;
 mod packages;
 mod preview;
 mod rename;
+mod restore;
 pub(in crate::gateway) use capture::save_agentpack;
 pub(in crate::gateway) use delete::delete_library_item;
+pub(in crate::gateway) use details::{agentpack, agentpacks};
 pub(in crate::gateway) use packages::library_packages;
 pub(in crate::gateway) use preview::restore_preview;
+pub(super) use rename::agentpack as pack_record;
 pub(in crate::gateway) use rename::rename_agentpack;
+pub(in crate::gateway) use restore::restore;
 
 const MISSING: Failure = (404, "library item not found");
 const INVALID_DRAFT: Failure = (400, "invalid registry draft");

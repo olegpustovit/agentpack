@@ -1,5 +1,5 @@
 use super::*;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 mod apps;
@@ -8,6 +8,8 @@ mod checkout;
 pub(super) use apps::{apps, environment, logs};
 mod command;
 pub(crate) mod pack;
+pub(super) use pack::move_pack;
+pub(super) mod package_edit;
 mod packages;
 mod protected;
 mod remove;
@@ -18,10 +20,13 @@ pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
 mod library;
-pub(super) use library::{delete_library_item, drafts, library_packages, rename_agentpack, restore_preview, save_agentpack};
+pub(super) use library::{
+    agentpack, agentpacks, delete_library_item, drafts, library_packages, rename_agentpack,
+    restore, restore_preview, save_agentpack,
+};
 mod omp;
 pub(super) use files::tracked_files;
-pub(super) use omp::{models, settings, Overlay, Settings};
+pub(super) use omp::{Overlay, Settings, models, settings};
 
 fn json_string(value: impl Serialize) -> Result<String, Failure> {
     Ok(serde_json::to_string(&value)
@@ -86,7 +91,7 @@ fn folder_identity(path: &Path) -> Option<String> {
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
     };
     let dir = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)

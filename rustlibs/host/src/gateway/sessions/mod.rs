@@ -322,7 +322,7 @@ pub(super) fn valid_operation_id(id: &str) -> bool {
 }
 
 // A missing worker record means no worker; any other unreadable record is a failure.
-fn worker_record(home: &Path, id: &str) -> Result<Option<WorkerRecord>, Failure> {
+pub(super) fn worker_record(home: &Path, id: &str) -> Result<Option<WorkerRecord>, Failure> {
     let path = home
         .join("network")
         .join("sessions")

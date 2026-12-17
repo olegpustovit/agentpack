@@ -1,5 +1,5 @@
 use super::{checkout, *};
-use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK, OP_PM_DECODE_PROJECT_MANIFEST};
+use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK};
 use serde::Deserialize;
 use std::{io, path::PathBuf};
 
@@ -99,38 +99,8 @@ pub(super) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
 
 pub(super) fn manifest(pm: &mut Handle, dir: &Path, data: &[u8]) -> Result<Value, Failure> {
     let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    let (status, [decoded]) = pm
-        .invoke(
-            OP_PM_DECODE_PROJECT_MANIFEST,
-            &[data, name.as_bytes()],
-            LIMIT as usize,
-        )
-        .map_err(|_| UNAVAILABLE)?;
-    if status == ERR_OK {
-        return serde_json::from_slice(&decoded).map_err(|_| UNAVAILABLE);
-    }
-    // PM owns the pack schema. Project app tables are host-owned and can be
-    // removed from the manifest view before retrying validation of the pack.
-    let raw = std::str::from_utf8(data).map_err(|_| UNAVAILABLE)?;
-    let mut document = raw
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|_| UNAVAILABLE)?;
-    let has_apps = document.remove("apps").is_some();
-    let has_env = document.remove("env").is_some();
-    if !has_apps && !has_env {
-        return Err(UNAVAILABLE);
-    }
-    let (status, [decoded]) = pm
-        .invoke(
-            OP_PM_DECODE_PROJECT_MANIFEST,
-            &[document.to_string().as_bytes(), name.as_bytes()],
-            LIMIT as usize,
-        )
-        .map_err(|_| UNAVAILABLE)?;
-    if status != ERR_OK {
-        return Err(UNAVAILABLE);
-    }
-    serde_json::from_slice(&decoded).map_err(|_| UNAVAILABLE)
+    let text = std::str::from_utf8(data).map_err(|_| UNAVAILABLE)?;
+    crate::cli::definition::decode_manifest(pm, text, name).map_err(|_| UNAVAILABLE)
 }
 
 #[derive(Default, Deserialize, Serialize)]
