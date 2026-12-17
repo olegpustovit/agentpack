@@ -4,6 +4,7 @@ pub(crate) mod cache;
 mod reduce;
 mod store;
 mod terminal;
+mod usage;
 
 mod agent;
 pub(in crate::gateway) mod controls;
