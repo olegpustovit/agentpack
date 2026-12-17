@@ -168,13 +168,16 @@ impl Change {
 #[derive(Default)]
 pub(super) struct Replication {
     snapshots: log::Snapshots,
+    moves: moves::Moves,
     contacts: Contacts,
     wake: Option<mpsc::SyncSender<String>>,
     streams: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 mod archive;
+pub(super) mod cache;
 pub(crate) mod main;
+pub(super) mod moves;
 
 use crate::state::obs::{self, runtime::Runtime};
 pub(super) use log::restore;
@@ -227,9 +230,16 @@ fn background(home: &Path, rx: mpsc::Receiver<String>, contacts: Contacts, logs:
         )
     }
     let mut next = Instant::now();
+    let mut cache_at = next;
     let mut archive_at = next;
     let mut requested = None;
     loop {
+        if cache_at <= Instant::now() {
+            cache_at = Instant::now() + Duration::from_secs(600);
+            if cache::advertise(&mut db, home).is_err() {
+                failure(&logs, "gateway.content_locations", "verify cache locations")
+            }
+        }
         if archive_at <= Instant::now() {
             archive_at = Instant::now() + Duration::from_secs(3600);
             if archive::run(&mut db, home).is_err() {

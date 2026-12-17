@@ -3,16 +3,19 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/olegpustovit/agentpack/internal/state"
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustReplicationGoParity(t *testing.T) {
@@ -95,4 +98,110 @@ func TestRustReplicationGoParity(t *testing.T) {
 	}
 	_, err = fetchStateTransfer(ctx, client, target, page)
 	check(err)
+	if list := request("GET", "/api/library/replication/peers", "", 200); !strings.Contains(list, "go-node") {
+		t.Fatal(list)
+	}
+	request("DELETE", "/api/library/replication/peers/go-node", "", 200)
+	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`, 400)
+	request("POST", "/api/library/replication/peers", `{"peer":"go-node"}`, 200)
+	rustWrite("INSERT INTO mesh_settings(key,value) SELECT 'main_node',node_id FROM local_node UNION ALL SELECT 'main_epoch','7'")
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{{"{}", 400}, {`{"epoch":6}`, 409}, {`{"epoch":7}`, 200}} {
+		resp, err := client.Post(target.String()+"/api/sync/main/release", "application/json", strings.NewReader(tc.body))
+		check(err)
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		check(err)
+		if resp.StatusCode != tc.status {
+			t.Fatalf("release %d %s", resp.StatusCode, data)
+		}
+	}
+	var released int
+	check(rustNode.store.Reader.QueryRow("SELECT count(*) FROM main_release WHERE epoch=7").Scan(&released))
+	if released != 1 {
+		t.Fatal("wrong epoch released")
+	}
+}
+
+func TestRustMoveGoParity(t *testing.T) {
+	goNode, rustNode, _, _, addr := rustMeshPair(t, false)
+	target, err := url.Parse("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &movePair{a: goNode, b: rustNode, bID: "rust-node"}
+	if err := goNode.options.Library.Store.EnrollPeer(pair.bID); err != nil {
+		t.Fatal(err)
+	}
+	goNode.moveTarget = func(_ context.Context, node string) (*url.URL, error) { return pick(node, pair.bID, target) }
+	const id = "session-move1"
+	repo := gitRepo(t)
+	write(t, filepath.Join(repo, "pending"), "uncommitted")
+	write(t, filepath.Join(repo, ".gitignore"), ".env\n")
+	write(t, filepath.Join(repo, ".env"), "included")
+	pair.chat(t, id, repo, "")
+	if err := goNode.startMove(t.Context(), id, pair.bID, testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		row := pair.row(t, id)
+		if row.NodeID == pair.bID {
+			if row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
+				t.Fatal("incomplete handover")
+			}
+			fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
+			fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+			return
+		}
+		codes, last := pair.notices(t, id)
+		if len(codes) > 1 || time.Now().After(deadline) {
+			t.Fatal(codes, last)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRustMoveSourceGoParity(t *testing.T) {
+	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	target, err := url.Parse("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &movePair{a: rustNode, b: goNode, bID: "go-node"}
+	if err := goNode.options.Library.Store.EnrollPeer("rust-node"); err != nil {
+		t.Fatal(err)
+	}
+	goNode.moveTarget = func(_ context.Context, node string) (*url.URL, error) { return pick(node, "rust-node", target) }
+	const id = "session-move2"
+	repo := gitRepo(t)
+	write(t, filepath.Join(repo, "pending"), "uncommitted")
+	write(t, filepath.Join(repo, ".gitignore"), ".env\n")
+	write(t, filepath.Join(repo, ".env"), "included")
+	pair.chat(t, id, repo, "")
+	req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/api/sessions/"+id+"/move", strings.NewReader(`{"to":"go-node"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+	req.Header.Set("Origin", base)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("start %d %s", resp.StatusCode, data)
+	}
+	goNode.starting.Wait()
+	row := pair.row(t, id)
+	if row.NodeID != pair.bID || row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
+		codes, last := pair.notices(t, id)
+		t.Fatal("incomplete handover", codes, last)
+	}
+	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
+	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
 }

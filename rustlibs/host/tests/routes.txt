@@ -4,6 +4,7 @@ DELETE /api/crew/threads/{id}
 DELETE /api/library/replication/peers/{peer}
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents/defaults
+GET /api/cache/{cache_key}
 GET /api/config
 GET /api/crew/threads
 GET /api/crew/threads/{id}
@@ -19,6 +20,7 @@ GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
 GET /api/logs/traces/{trace}
 GET /api/machine
+GET /api/mesh/moves/{id}/bundle
 GET /api/nodes
 GET /api/sessions
 GET /api/sessions/{id}
@@ -48,6 +50,9 @@ POST /api/logs/ingest
 POST /api/logs/issues/{fingerprint}/ignore
 POST /api/logs/issues/{fingerprint}/reopen
 POST /api/logs/issues/{fingerprint}/resolve
+POST /api/mesh/moves
+POST /api/mesh/moves/{id}/failed
+POST /api/mesh/moves/{id}/ready
 POST /api/node/stop
 POST /api/sessions/{id}/conversation/cancel
 POST /api/sessions/{id}/conversation/elicitation
@@ -56,6 +61,7 @@ POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
 POST /api/sessions/{id}/detach-shell
 POST /api/sessions/{id}/input
+POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
 POST /api/settings/public
 POST /api/settings/sharing
