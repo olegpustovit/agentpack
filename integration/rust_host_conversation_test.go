@@ -1,0 +1,741 @@
+package integration
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+)
+
+func isolatedConversationHome(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Workers and gateways discover native credentials independently of AGENTPACK_HOME.
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENTPACK_HOME", "AGENTPACK_COMPUTER_HOME", "AGENTPACK_STAGING_ROOT", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "CURSOR_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_HOME", "AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME", "GH_CONFIG_DIR"} {
+		dir := filepath.Join(root, key)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(key, dir)
+		resolved, err := filepath.EvalSymlinks(os.Getenv(key))
+		if err != nil || filepath.Dir(resolved) != root {
+			t.Fatalf("unsafe test home for %s", key)
+		}
+	}
+	return root
+}
+
+func conversationCall(t *testing.T, rec network.WorkerRecord, method, path string, body []byte) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+rec.Address+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+rec.Secret)
+	res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, data
+}
+func conversationWorker(t *testing.T, home, binary, root, harness string) network.WorkerRecord {
+	t.Helper()
+	owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+	launch := network.WorkerLaunch{Program: filepath.Join(root, "fixture"), Directory: root, Transport: "acp", Session: session.SessionInfo{Harness: harness, Transport: "acp", Directory: root, StartedBy: &owner}}
+	id := startParityWorker(t, home, binary, launch)
+	t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+	rec, err := network.ReadWorkerRecord(home, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+func TestRustWorkerConversationGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" {
+		t.Skip("set AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	binary := installBrowserParity(t, root, host, lib)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	fixture, err := filepath.Abs("../testdata/acp/full.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	var workers []network.WorkerRecord
+	for _, lane := range []struct{ name, program string }{{"go", ""}, {"rust", binary}} {
+		home := filepath.Join(root, lane.name)
+		seedWorkerCancellation(t, home)
+		workers = append(workers, conversationWorker(t, home, lane.program, root, "opencode"))
+	}
+	image := []byte("\x89PNG\r\n\x1a\n" + "fixture")
+	compare := func(method, path string, data []byte) []byte {
+		t.Helper()
+		wantStatus, want := conversationCall(t, workers[0], method, path, data)
+		status, got := conversationCall(t, workers[1], method, path, data)
+		if status != wantStatus {
+			t.Errorf("%s %s status %d want %d", method, path, status, wantStatus)
+		}
+		if !bytes.Equal(got, want) {
+			a, b := bufio.NewScanner(bytes.NewReader(got)), bufio.NewScanner(bytes.NewReader(want))
+			a.Buffer(nil, 4<<20)
+			b.Buffer(nil, 4<<20)
+			for line := 1; ; line++ {
+				l, r := a.Scan(), b.Scan()
+				if l != r {
+					t.Errorf("%s: rows differ at %d: Rust %.160s Go %.160s", path, line, a.Bytes(), b.Bytes())
+					break
+				}
+				if !l {
+					break
+				}
+				if bytes.Equal(a.Bytes(), b.Bytes()) {
+					continue
+				}
+				var x, y any
+				if json.Unmarshal(a.Bytes(), &x) == nil && json.Unmarshal(b.Bytes(), &y) == nil {
+					if event, ok := x.(map[string]any); ok && event["kind"] == "agent_configuration" {
+						delete(event, "ts")
+						delete(y.(map[string]any), "ts")
+					}
+					if reflect.DeepEqual(x, y) {
+						continue
+					}
+				}
+				t.Errorf("%s line %d: Rust %.300s Go %.300s", path, line, a.Bytes(), b.Bytes())
+				break
+			}
+			if a.Err() != nil || b.Err() != nil {
+				t.Fatal("bad fixture read")
+			}
+		}
+		return want
+	}
+	compare("GET", "/conversation", nil)
+	compare("GET", "/conversation?since=11", nil)
+	var uploaded struct{ Sha string }
+	if err := json.Unmarshal(compare("POST", "/conversation/blobs", image), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(compare("GET", "/blobs/"+uploaded.Sha, nil), image) {
+		t.Fatal("wrong image")
+	}
+	for _, path := range []string{"prompt", "prompt/images", "permission", "elicitation", "revert", "config", "goal", "show"} {
+		compare("POST", "/conversation/"+path, []byte("{}"))
+	}
+	compare("DELETE", "/conversation/queue/unknown", nil)
+	compare("DELETE", "/conversation/crew-attempts/invalid", nil)
+	attempt := "/conversation/crew-attempts/" + network.CrewAttemptID("fixture", 1)
+	compare("DELETE", attempt, nil)
+	compare("DELETE", attempt, nil)
+	compare("PATCH", "/conversation/queue/unknown", []byte(`{"text":"edit"}`))
+	compare("POST", "/conversation/queue/unknown/steer", nil)
+	compare("PATCH", "/conversation/goal", []byte(`{"action":"resume"}`))
+	compare("DELETE", "/conversation/goal", nil)
+	compare("POST", "/conversation/show", []byte(`{"title":"Note","markdown":"body"}`))
+	compare("POST", "/conversation/show", []byte(`{"title":"Note","html":{"title":"Note","height":100,"blob":"bad"}}`))
+	compare("POST", "/conversation/show", []byte(fmt.Sprintf(`{"title":"Note","image":{"blob":%q}}`, uploaded.Sha)))
+	compare("POST", "/conversation/cancel", []byte(`{"subagent":"missing-child"}`))
+	compare("POST", "/conversation/config", []byte(`{"key":"model","value":"one"}`))
+	compare("POST", "/conversation/goal", []byte(`{"objective":"proof","limits":{"turns":1}}`))
+	compare("PATCH", "/conversation/goal", []byte(`{"action":"pause"}`))
+	compare("DELETE", "/conversation/goal", nil)
+
+	// Two entries fall outside the 4 MiB memory tail. A reconnect after the first recovers the second from SQLite.
+	var stream bytes.Buffer
+	payload := strings.Repeat("x", 900<<10)
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&stream, `{"seq":%d,"ts":10,"kind":"notice","payload":{"description":"%s"}}
+`, i, payload)
+	}
+	large := filepath.Join(root, "eviction.jsonl")
+	if err := os.WriteFile(large, stream.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", large)
+	workers[0] = conversationWorker(t, filepath.Join(root, "go"), "", root, "opencode")
+	workers[1] = conversationWorker(t, filepath.Join(root, "rust"), binary, root, "opencode")
+	if got := compare("GET", "/conversation", nil); bytes.Count(got, []byte(`"kind":"notice"`)) != 4 {
+		t.Fatal("wrong tail length")
+	}
+	if got := compare("GET", "/conversation?since=1", nil); bytes.Count(got, []byte(`"kind":"notice"`)) != 5 {
+		t.Fatal("incomplete SQLite replay")
+	}
+}
+
+// Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
+func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires POSIX fake adapter and AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	binary := installBrowserParity(t, root, host, lib)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := filepath.Join(root, "fixture")
+	write(fake, `#!/bin/sh
+while IFS= read -r line; do
+ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ case "$line" in
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ *'"method":"session/new"'*) result='{"sessionId":"01a00000-0000-7000-8000-000000000001"}' ;;
+ *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
+ *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
+ *'"method":"session/prompt"'*'hold this prompt'*) held=$id; continue ;;
+ *'"method":"_session/steering"'*)
+ printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"injected"}}\n' "$id"
+ id=$held
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/cancel"'*) id=$held; result='{"stopReason":"cancelled"}' ;;
+ *'"method":"session/prompt"'*'goal proof'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"GOAL: met"}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/prompt"'*)
+ case "$line" in
+ *'crash this adapter'*) exit 7 ;;
+ *'fixture prompt'*)
+ case "$1" in *codex-acp*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"willRetry":true,"message":"Reconnecting 1/5","codexErrorInfo":"rateLimitExceeded"}}}}}}'
+ ;; esac ;;
+
+ *'cursor form'*)
+ printf '%s\n' '{"jsonrpc":"2.0","id":910,"method":"cursor/ask_question","params":{"toolCallId":"tool-Q","questions":[{"id":"one","prompt":"pick","options":[{"id":"a","label":"A"}]},{"id":"two","prompt":"pick two","allowMultiple":true,"options":[{"id":"b","label":"B"},{"id":"c","label":"C"}]}]}}'
+ IFS= read -r reply
+ case "$reply" in *'"selectedOptionIds":["a"]'*'"selectedOptionIds":["b","c"]'*) ;; *) exit 10 ;; esac
+ printf '%s\n' '{"jsonrpc":"2.0","id":911,"method":"cursor/create_plan","params":{"toolCallId":"tool-P","plan":"A plan","todos":[]}}'
+ IFS= read -r reply
+ case "$reply" in *'"outcome":"accepted"'*) ;; *) exit 11 ;; esac
+ printf '%s\n' '{"jsonrpc":"2.0","id":912,"method":"elicitation/create","params":{"mode":"url","elicitationId":"redirect","url":"https://example.invalid/fixture"}}'
+ IFS= read -r reply
+ case "$reply" in *'"action":"decline"'*) ;; *) exit 12 ;; esac
+ ;;
+ *'ask before acting'*)
+ printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","toolCall":{"toolCallId":"tool-A","kind":"read","title":"check"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
+ IFS= read -r reply
+ case "$line" in
+ *'acting unknown'*) case "$reply" in *'"outcome":"cancelled"'*) ;; *) exit 8 ;; esac ;;
+ *) case "$reply" in *'"optionId":"allow"'*) ;; *) exit 8 ;; esac ;;
+ esac
+ printf '%s\n' '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"message":"choose","requestedSchema":{"type":"object","properties":{"color":{"type":"string"}}}}}'
+ IFS= read -r reply
+ case "$reply" in *'"color":"blue"'*) ;; *) exit 9 ;; esac
+ ;;
+ esac
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture answer"}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *) result='{}' ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	if err := os.Symlink(fake, filepath.Join(root, "node")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
+	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
+		t.Setenv(key, fake)
+	}
+	fixture := filepath.Join(root, "replay.jsonl")
+	write(fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	goHome := filepath.Join(root, "go")
+	seedWorkerCancellation(t, goHome)
+	run := func(t *testing.T, rec network.WorkerRecord, gateway string) []string {
+		t.Helper()
+		prompt := []byte(`{"text":"fixture prompt"}`)
+		if gateway == "" {
+			if status, _ := conversationCall(t, rec, "POST", "/conversation/prompt", prompt); status != 200 {
+				t.Fatalf("Go prompt: %d", status)
+			}
+		} else {
+			req, err := http.NewRequestWithContext(t.Context(), "POST", gateway+"/api/sessions/"+rec.ID+"/conversation/prompt", bytes.NewReader(prompt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+			req.Header.Set("Origin", gateway)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatalf("gateway prompt: %d", res.StatusCode)
+			}
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+			scanner := bufio.NewScanner(bytes.NewReader(history))
+			var steps []string
+			for scanner.Scan() {
+				var e struct {
+					Kind    string
+					Payload struct {
+						Text       struct{ Text string }
+						StopReason string
+					}
+				}
+				if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+					t.Fatal(err)
+				}
+				switch e.Kind {
+				case "prompt", "agent_message_chunk":
+					steps = append(steps, e.Kind+" "+e.Payload.Text.Text)
+				case "turn_end":
+					return append(steps, e.Payload.StopReason)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("no turn end")
+		return nil
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "")
+	home := filepath.Join(root, "rust")
+	seedWorkerCancellation(t, home)
+	for name, version := range map[string]string{"@agentclientprotocol/claude-agent-acp": "0.100.0", "@agentclientprotocol/codex-acp": "2.8.0"} {
+		relative, bin := "node_modules/"+name, "adapter.js"
+		tree := []mcp.NPMTreeEntry{{Path: relative, Version: version, Integrity: "sha512-fixture"}}
+		spec := mcp.TreeSpec{Server: name + "@" + version, Package: name, Version: version, Registry: "https://registry.npmjs.org", Bin: bin, Tree: tree, TreeDigest: mcp.TreeDigest(tree)}
+		slot := filepath.Join(home, "adapters", strings.NewReplacer("/", "_", "@", "_").Replace(name)+"@"+version)
+		key := strings.TrimPrefix(spec.TreeDigest, mcp.TreeDigestPrefix)
+		install := filepath.Join(slot, key)
+		write(filepath.Join(slot, key+".lock"), "")
+		write(filepath.Join(install, relative, bin), "fixture")
+		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s\x00true\x00%x\n", relative, bin, sha256.Sum256([]byte("fixture")))))
+		write(filepath.Join(install, ".agentpack-tree-complete"), fmt.Sprintf("%s\nfiles-sha256:%x\n", spec.TreeDigest, digest))
+		payload, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(slot, "adapter.json"), string(payload))
+	}
+	gateway, _, _ := startManagedRust(t, binary, home)
+	for _, harness := range []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"} {
+		t.Run(harness, func(t *testing.T) {
+			t.Setenv("AGENTPACK_TEST_ACP", "2")
+			want := run(t, conversationWorker(t, goHome, "", root, harness), "")
+			if harness == "opencode" {
+				asks := filepath.Join(root, "requests.jsonl")
+				write(asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
+{"seq":2,"ts":11,"kind":"elicitation","payload":{"elicitationId":"color","prompt":"choose","choices":["blue","green"]}}`)
+				t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", asks)
+				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)
+			}
+			t.Setenv("AGENTPACK_TEST_ACP", "")
+			name := "harness_" + harness
+			file := rustParityLibraryName(name)
+			src := filepath.Join(filepath.Dir(lib), file)
+			data, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checksum := sha256.Sum256(data)
+			write(filepath.Join(home, "libs.lock"), fmt.Sprintf(`{"pins":{%q:{"abi_major":1,"libraries":[{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}}}`, name, name, runtime.GOOS, runtime.GOARCH, checksum))
+			dest := filepath.Join(home, "agentpack-libs", name, "1.2.3", fmt.Sprintf("%x", checksum), file)
+			write(dest, string(data))
+			rec := conversationWorker(t, home, binary, root, harness)
+			got := run(t, rec, "http://"+gateway.Address)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("turn: %q, want %q", got, want)
+			}
+			path := filepath.Join(home, "network", "sessions", rec.ID, "environment")
+			var stamp struct{ Binary, Digest string }
+			data, err = os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &stamp) != nil || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
+				t.Fatalf("invalid launch fingerprint: %v", err)
+			}
+			if harness == "codex" {
+				_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+				if !bytes.Contains(history, []byte(`"kind":"retry_status"`)) || !bytes.Contains(history, []byte(`"title":"Rate limited"`)) {
+					t.Fatal("missing Codex retry status")
+				}
+				checkCodexRecovery(t, root, rec)
+			}
+			if harness == "opencode" || harness == "claude" {
+				checkLiveAgent(t, rec, harness, false)
+			}
+			if harness == "cursor" {
+				checkLiveAgent(t, rec, harness, false)
+				checkDeadWorker(t, home, binary, root, rec)
+			}
+		})
+	}
+}
+
+func TestRustGatewayConversationGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+
+	fixture, err := filepath.Abs("../testdata/acp/full.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedWorkerCancellation(t, goHome)
+	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	gw := conversationWorker(t, goHome, "", root, "opencode")
+	rw := conversationWorker(t, rustHome, filepath.Join(root, filepath.Base(host)), root, "opencode")
+	file := filepath.Join(root, "chat.md")
+	if err := os.WriteFile(file, []byte("fixture file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(node network.NodeRecord, id, who, method, path, body string) (int, string) {
+		t.Helper()
+		origin := "http://" + node.Address
+		req, err := http.NewRequestWithContext(t.Context(), method, origin+"/api/sessions/"+id+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
+		req.Header.Set("Origin", origin)
+		res, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if strings.Contains(path, "stream=1") && res.StatusCode == 200 {
+			if res.Header.Get("Content-Type") != "text/event-stream" {
+				t.Fatal("wrong SSE type")
+			}
+			scanner := bufio.NewScanner(res.Body)
+			if !scanner.Scan() {
+				t.Fatal("missing cursor")
+			}
+			return res.StatusCode, scanner.Text()
+		}
+		data, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(data)
+	}
+	compare := func(who, method, path, body string, status int) string {
+		t.Helper()
+		s, want := call(g, gw.ID, who, method, path, body)
+		code, got := call(r, rw.ID, who, method, path, body)
+		var a, b any
+		if s != status || code != s || got != want && (json.Unmarshal([]byte(got), &a) != nil || json.Unmarshal([]byte(want), &b) != nil || !reflect.DeepEqual(a, b)) {
+			t.Errorf("%s %s: Rust %d %.150s Go %d %.150s", method, path, code, got, s, want)
+		}
+		return want
+	}
+	if compare("owner", "GET", "/conversation?stream=1&since=4", "", 200) != "id: 5" {
+		t.Error("SSE cursor")
+	}
+	if compare("owner", "GET", "/conversation/file?path="+url.QueryEscape(file), "", 200) != "fixture file" {
+		t.Error("file contents")
+	}
+	compare("member", "GET", "/conversation/file?path="+url.QueryEscape(file), "", 403)
+	compare("owner", "GET", "/conversation/file?path="+url.QueryEscape(filepath.Join(root, ".hidden.md")), "", 404)
+	image := "\x89PNG\r\n\x1a\nfixture"
+	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(image)))
+	compare("owner", "GET", "/blobs/"+sha+"/held", "", 200)
+	compare("owner", "POST", "/conversation/blobs", image, 200)
+	compare("owner", "GET", "/blobs/"+sha+"/held", "", 200)
+	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
+		t.Error("image contents")
+	}
+	compare("owner", "PATCH", "/conversation/queue/unknown", `{"text":"edit"}`, 404)
+	compare("owner", "POST", "/conversation/queue/unknown/steer", "", 404)
+	compare("owner", "POST", "/conversation/config", "{}", 400)
+	compare("owner", "POST", "/conversation/message", "{}", 400)
+	compare("owner", "POST", "/conversation/message", `{"kind":"status","task":"t_abcdefgh12345678","from_session":"session-sender"}`, 200)
+	compare("owner", "POST", "/conversation/message", `{"kind":"cancel","task":"t_abcdefgh12345678","from_session":"session-sender"}`, 410)
+	compare("owner", "POST", "/conversation/revert", "{}", 409)
+	compare("owner", "POST", "/conversation/goal", "{}", 400)
+	compare("owner", "PATCH", "/conversation/goal", `{"action":"pause"}`, 404)
+	compare("owner", "DELETE", "/conversation/goal", "", 404)
+}
+
+func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) {
+	t.Helper()
+	const thread = "01a00000-0000-7000-8000-000000000001"
+	dir := filepath.Join(root, "HOME", ".codex", "sessions", "2026", "12", "17")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "rollout-fixture-" + thread + ".jsonl"
+	file := filepath.Join(dir, name)
+	tooLong := strings.Repeat("a", 1<<20+1)
+	original := []byte(fmt.Sprintf(`{"type":"response_item","payload":{"type":"function_call","arguments":%q,"id":"unchanged"}}
+{"type":"compacted","payload":{"replacement_history":[{"type":"custom_tool_call","input":%q},{"type":"function_call_output","output":%q}]}}
+`, tooLong, tooLong, tooLong))
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	index := func(name string, statements []string) *sql.DB {
+		db, err := sql.Open("sqlite3", filepath.Join(root, name+".sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		for _, s := range statements {
+			if _, err := db.ExecContext(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return db
+	}
+	state := index("state_5", []string{"CREATE TABLE threads(id TEXT,rollout_path TEXT)", fmt.Sprintf("INSERT INTO threads VALUES ('%s','/gone/sessions/2026/12/17/%s')", thread, name)})
+	projection := index("thread_history_1", []string{"CREATE TABLE thread_items(thread_id TEXT)", "CREATE TABLE thread_realtime_items(thread_id TEXT)", "CREATE TABLE thread_turns(thread_id TEXT)", "CREATE TABLE thread_history_projection_state(thread_id TEXT,next_rollout_byte_offset INTEGER)", fmt.Sprintf("INSERT INTO thread_history_projection_state VALUES ('%s',1),('other',2)", thread)})
+	if status, _ := conversationCall(t, worker, "POST", "/conversation/prompt", []byte(`{"text":"crash this adapter"}`)); status != 200 {
+		t.Fatal(status)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, events := conversationCall(t, worker, "GET", "/conversation", nil)
+		if bytes.Contains(events, []byte("Recovered Codex conversation history")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing repair notice")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || len(after) != len(original) || bytes.Count(after, []byte("Oversized tool input")) != 2 || bytes.Count(after, []byte(tooLong)) != 1 || bytes.Index(after, []byte("unchanged")) != bytes.Index(original, []byte("unchanged")) {
+		t.Fatal("recovery altered offsets or outputs")
+	}
+	backups, err := filepath.Glob(file + ".*.jsonl-backup")
+	if err != nil || len(backups) != 1 {
+		t.Fatal("missing recovery backup")
+	}
+	if saved, err := os.ReadFile(backups[0]); err != nil || !bytes.Equal(saved, original) {
+		t.Fatal("incomplete backup")
+	}
+	var path, remaining string
+	if err := state.QueryRowContext(t.Context(), "SELECT rollout_path FROM threads").Scan(&path); err != nil || path != file {
+		t.Fatalf("stale path %s: %v", path, err)
+	}
+	if err := projection.QueryRowContext(t.Context(), "SELECT group_concat(thread_id) FROM thread_history_projection_state").Scan(&remaining); err != nil || remaining != "other" {
+		t.Fatal("wrong projection reset")
+	}
+}
+
+func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, replay bool) {
+	t.Helper()
+	send := func(method, path, data string, want int) map[string]any {
+		t.Helper()
+		status, result := conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
+		if status != want {
+			t.Fatalf("%s: %d want %d", path, status, want)
+		}
+		var payload map[string]any
+		if status == 200 {
+			if err := json.Unmarshal(result, &payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return payload
+	}
+	var through int64
+	wait := func(kind string) map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, data := conversationCall(t, rec, "GET", fmt.Sprintf("/conversation?since=%d", through), nil)
+			scan := bufio.NewScanner(bytes.NewReader(data))
+			for scan.Scan() {
+				var e struct {
+					Seq     int64
+					Kind    string
+					Payload map[string]any
+				}
+				if err := json.Unmarshal(scan.Bytes(), &e); err != nil {
+					t.Fatal(err)
+				}
+				through = e.Seq
+				if e.Kind == kind {
+					return e.Payload
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("missing %s after %d", kind, through)
+		return nil
+	}
+	if !replay {
+		wait("turn_end")
+	}
+	if harness == "cursor" {
+		send("POST", "prompt", `{"text":"cursor form"}`, 200)
+		for _, value := range []string{"a", `["b","c"]`, "Accept plan", "decline"} {
+			ask := wait("elicitation")
+			answer, err := json.Marshal(map[string]any{"elicitation_id": ask["elicitationId"], "value": value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send("POST", "elicitation", string(answer), 200)
+		}
+		if wait("turn_end")["stopReason"] != "end_turn" {
+			t.Fatal("Cursor did not receive question and plan responses")
+		}
+		return
+	}
+	if harness == "claude" {
+		send("POST", "prompt", `{"text":"hold this prompt"}`, 200)
+		wait("prompt")
+		id := send("POST", "prompt", `{"text":"steer me"}`, 200)["queued"].(string)
+		send("POST", "queue/"+id+"/steer", "", 200)
+		if wait("prompt")["steered"] != true {
+			t.Fatal("steered prompt was not injected")
+		}
+		wait("turn_end")
+		send("POST", "goal", `{"objective":"goal proof"}`, 200)
+		if wait("goal_update")["state"] != "active" || wait("goal_update")["state"] != "met" {
+			t.Fatal("goal verdict lost")
+		}
+		send("DELETE", "goal", "", 200)
+		wait("goal_update")
+		send("POST", "goal", `{"objective":"hold this prompt"}`, 200)
+		wait("prompt")
+		send("POST", "cancel", "", 200)
+		if wait("goal_update")["state"] != "paused" || wait("turn_end")["stopReason"] != "cancelled" {
+			t.Fatal("goal not paused on cancellation")
+		}
+		return
+	}
+	for _, choice := range []string{"allow", "unknown"} {
+		send("POST", "prompt", fmt.Sprintf(`{"text":"ask before acting %s"}`, choice), 200)
+		permission := wait("permission_request")["requestId"]
+		key := send("POST", "prompt", `{"text":"queue me"}`, 200)["queued"].(string)
+		send("PATCH", "queue/"+key, `{"text":"edited"}`, 200)
+		send("DELETE", "queue/"+key, "", 200)
+		send("POST", "permission", `{"request_id":"stale","option_id":"allow"}`, 409)
+		answer := fmt.Sprintf(`{"request_id":%q,"option_id":%q}`, permission, choice)
+		send("POST", "permission", answer, 200)
+		send("POST", "permission", answer, 409)
+		question := wait("elicitation")["elicitationId"]
+		reply := fmt.Sprintf(`{"elicitation_id":%q,"value":"blue"}`, question)
+		send("POST", "elicitation", reply, 200)
+		send("POST", "elicitation", reply, 409)
+		if wait("turn_end")["stopReason"] != "end_turn" {
+			t.Fatal("wrong permission result")
+		}
+	}
+	if replay {
+		return
+	}
+	send("POST", "config", `{"key":"model","value":"one"}`, 200)
+	send("POST", "prompt", `{"text":"crash this adapter"}`, 200)
+	wait("agent_exit")
+	config := wait("agent_configuration")
+	if config["configOptions"].([]any)[0].(map[string]any)["currentValue"] != "one" {
+		t.Fatal("saved model was lost on reload")
+	}
+	wait("queued_prompt")
+	if wait("turn_end")["stopReason"] != "end_turn" {
+		t.Fatal("lost turn did not resume")
+	}
+}
+
+func checkDeadWorker(t *testing.T, home, binary, root string, worker network.WorkerRecord) {
+	t.Helper()
+	status, _ := conversationCall(t, worker, "POST", "/conversation/prompt", []byte(`{"text":"hold this prompt"}`))
+	if status != 200 {
+		t.Fatal(status)
+	}
+	store := openCrewThreadStore(t, home)
+	info, err := session.StoredSession(t.Context(), store.Reader, worker.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seq int64
+	if err := store.Reader.QueryRowContext(t.Context(), "SELECT last_seq FROM sessions WHERE id=?", worker.ID).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info.AgentSessionID != "01a00000-0000-7000-8000-000000000001" || info.ConversationState != "working" {
+		t.Fatal("missing interrupted session checkpoint")
+	}
+	proc, err := os.FindProcess(worker.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Release()
+	if err := proc.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	info.ConversationState = "starting"
+	launch := network.WorkerLaunch{Session: info, Transport: "acp", Directory: root, Program: filepath.Join(root, "fixture")}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if err := proc.Signal(syscall.Signal(0)); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	id := startParityWorker(t, home, binary, launch)
+	if id != worker.ID {
+		t.Fatal("resume broke session identity")
+	}
+	next, err := network.ReadWorkerRecord(home, id)
+	if err != nil || next.PID == worker.PID {
+		t.Fatal("worker was not replaced")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, page := conversationCall(t, next, "GET", fmt.Sprintf("/conversation?since=%d", seq), nil)
+		if bytes.Contains(page, []byte("Continue where you left off.")) && bytes.Contains(page, []byte("fixture answer")) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the interrupted turn never resumed")
+}

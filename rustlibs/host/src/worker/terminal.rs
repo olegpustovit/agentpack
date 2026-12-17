@@ -269,7 +269,7 @@ impl<'a> Worker<'a> {
         }
         Ok(env)
     }
-    fn env(&self) -> Result<BTreeMap<String, String>> {
+    pub(super) fn env(&self) -> Result<BTreeMap<String, String>> {
         let mut env: BTreeMap<String, String> = match &self.launch.environment {
             None => std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))

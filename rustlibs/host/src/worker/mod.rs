@@ -23,6 +23,7 @@ use subtle::ConstantTimeEq;
 use tiny_http::{Request, Response, Server};
 
 mod app;
+pub(crate) mod conversation;
 pub(super) mod routes;
 use super::worker_conversation::WorkerRecord;
 
@@ -43,6 +44,8 @@ struct Launch {
     app: Option<app::App>,
     session: Value,
     transport: String,
+    stage_in_worker: bool,
+    fork_session_id: String,
     program: PathBuf,
     directory: PathBuf,
     arguments: Option<Vec<String>>,
@@ -79,7 +82,7 @@ fn token() -> Result<String> {
     getrandom::fill(&mut secret).map_err(|_| "randomness unavailable")?;
     Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     id.starts_with("session-")
         && id
             .bytes()
@@ -153,6 +156,7 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
 }
 
 struct Endpoint {
+    _claim: Option<fs::File>,
     dir: PathBuf,
     secret: String,
     server: Server,
@@ -188,7 +192,8 @@ impl Endpoint {
         let mut session = Event::new(&node, "worker", "worker", "session-worker", &parent);
         session.session_id = id.clone();
         SESSION.set(session).map_err(|_| "worker already started")?;
-        let root = private_network(home)?.join(kind);
+        let reuse = kind == "acp";
+        let root = private_network(home)?.join(if reuse { "sessions" } else { kind });
         let dir = root.join(&id);
         #[cfg(unix)]
         {
@@ -198,18 +203,30 @@ impl Endpoint {
                 .recursive(true)
                 .create(&root)?;
             state::bootstrap::ensure_private_home(&root)?;
-            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            if reuse && dir.try_exists()? {
+                state::bootstrap::ensure_private_home(&dir)?;
+            } else {
+                fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            }
         }
         #[cfg(windows)]
         {
             crate::platform::private_directory(&root)?;
-            fs::create_dir(&dir)?;
+            if !reuse || !dir.try_exists()? {
+                fs::create_dir(&dir)?;
+            }
             crate::platform::private_directory(&dir)?;
         }
+        let claim = if reuse {
+            Some(conversation::claim(&dir)?)
+        } else {
+            None
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
         ctrlc::set_handler(move || signal.store(true, Ordering::Release))?;
         Ok(Self {
+            _claim: claim,
             dir,
             secret: token()?,
             server: Server::http("127.0.0.1:0")?,
@@ -245,7 +262,12 @@ fn start(mut launch: Launch, announced: &mut bool) -> Result<i32> {
     if let Some(app) = launch.app {
         return app.run(&home, &mut db, announced);
     }
-    if !launch.program.is_absolute()
+    if launch.transport == "acp" {
+        return conversation::run(&mut db, &home, launch, announced);
+    }
+    if launch.stage_in_worker
+        || !launch.fork_session_id.is_empty()
+        || !launch.program.is_absolute()
         || !launch.directory.is_absolute()
         || !terminal::valid_size(launch.rows, launch.columns)
         || !matches!(launch.transport.as_str(), "" | "shell" | "terminal")
