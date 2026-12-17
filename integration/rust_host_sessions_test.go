@@ -295,11 +295,36 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		startReadyWorker(t, home, live)
 	}
 	const stopKey = "fixture-stop-request-001"
-	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	endpoints := make(map[string][]byte, 2)
 	for _, home := range []string{goHome, rustHome} {
-		waitWorkerGone(t, home, live)
+		path := filepath.Join(home, "network", "sessions", live, "worker.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoints[path] = data
 	}
 	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	// Recreate the window after the listener closes and before worker.json is removed.
+	for path, data := range endpoints {
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("worker kept its endpoint at %s", path)
+			}
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	for path := range endpoints {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Closing a chat with a live worker stops it in the background.
 	const closing = "session-lifecycle-close"

@@ -420,7 +420,7 @@ impl WorkerRecord {
         path: &str,
         key: Option<&str>,
         timeout: Duration,
-    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("http://{}{path}", self.address))
@@ -429,10 +429,7 @@ impl WorkerRecord {
             Some(key) => request.header("Idempotency-Key", key),
             None => request,
         };
-        let request = request.body(()).map_err(|e| e.to_string())?;
-        lifecycle::local_client(timeout)
-            .run(request)
-            .map_err(|e| format!("worker {path}: {e}"))
+        lifecycle::local_client(timeout).run(request.body(()).map_err(ureq::Error::Http)?)
     }
 
     // network.ControlWorkerRecord
@@ -442,7 +439,15 @@ impl WorkerRecord {
         key: Option<&str>,
         timeout: Duration,
     ) -> Result<(), String> {
-        let response = self.request("POST", &format!("/{action}"), key, timeout)?;
+        let response = match self.request("POST", &format!("/{action}"), key, timeout) {
+            // Shutdown can close the listener before removing worker.json.
+            Err(ureq::Error::Io(e))
+                if action == "stop" && e.kind() == std::io::ErrorKind::ConnectionRefused =>
+            {
+                return Ok(());
+            }
+            result => result.map_err(|e| format!("worker /{action}: {e}"))?,
+        };
         if response.status() != 200 {
             return Err(format!(
                 "worker control rejected: {action} returned {}",
@@ -469,14 +474,19 @@ impl WorkerRecord {
                 }
             }
             Ok(_) => reaper::Probe::Dead,
-            Err(e) if e.contains("imeout") || e.contains("timed out") => reaper::Probe::Slow,
+            Err(ureq::Error::Timeout(_)) => reaper::Probe::Slow,
+            Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                reaper::Probe::Slow
+            }
             Err(_) => reaper::Probe::Dead,
         }
     }
 
     // network.SessionState
     pub(super) fn state(&self) -> Result<saved_sessions::Terminal, String> {
-        let mut response = self.request("GET", "/state", None, Duration::from_secs(2))?;
+        let mut response = self
+            .request("GET", "/state", None, Duration::from_secs(2))
+            .map_err(|e| format!("worker /state: {e}"))?;
         if response.status() != 200 {
             return Err("session unavailable".into());
         }
