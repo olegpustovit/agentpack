@@ -100,7 +100,14 @@ fn terminal_fixture(room: bool) {
         )
         .unwrap();
     };
-    let first = Dispatch::admit(&mut db, home, binding(1), receipt.as_object().unwrap()).unwrap();
+    let first = Dispatch::admit(
+        &mut db,
+        home,
+        binding(1),
+        receipt.as_object().unwrap(),
+        None,
+    )
+    .unwrap();
     let first_id = worker_conversation::crew_attempt_id(TURN, 1);
     let second_id = worker_conversation::crew_attempt_id(TURN, 2);
     let auth = format!("Bearer {token}");
@@ -277,7 +284,14 @@ fn terminal_fixture(room: bool) {
         "UPDATE crew_turns SET execution=json_set(execution,'$.status','queued','$.rev',5)",
     );
     sql(&mut db, "DELETE FROM conversation_events WHERE seq=10");
-    let second = Dispatch::admit(&mut db, home, binding(2), receipt.as_object().unwrap()).unwrap();
+    let second = Dispatch::admit(
+        &mut db,
+        home,
+        binding(2),
+        receipt.as_object().unwrap(),
+        None,
+    )
+    .unwrap();
     submit(&second);
     assert_eq!(first.finish(&mut db), Err(NO_ATTEMPT));
     event(
@@ -309,7 +323,14 @@ fn terminal_fixture(room: bool) {
         &mut db,
         "UPDATE crew_turns SET execution=json_set(execution,'$.status','queued','$.rev',9)",
     );
-    let third = Dispatch::admit(&mut db, home, binding(3), receipt.as_object().unwrap()).unwrap();
+    let third = Dispatch::admit(
+        &mut db,
+        home,
+        binding(3),
+        receipt.as_object().unwrap(),
+        None,
+    )
+    .unwrap();
     submit(&third);
     sql(&mut db, "UPDATE sessions SET ended_at=1");
     assert_eq!(third.finish(&mut db), Ok(true));

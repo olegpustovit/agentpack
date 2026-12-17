@@ -323,7 +323,7 @@ fn account(db: &mut Handle, call: &Call) -> Result<Vec<u8>, Failure> {
     Ok(text_param(&actor.incarnation))
 }
 
-fn rows<T>(
+pub(super) fn rows<T>(
     db: &mut Handle,
     sql: &str,
     params: &[&[u8]],

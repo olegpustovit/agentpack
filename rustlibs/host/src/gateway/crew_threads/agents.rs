@@ -416,7 +416,7 @@ fn name_new(db: &mut Handle, account: &[u8], agent: &mut Agent) -> Result<(), Fa
     Ok(())
 }
 
-fn validate(agent: &Agent) -> Result<(), Failure> {
+pub(super) fn validate(agent: &Agent) -> Result<(), Failure> {
     let handles = agent.handles.as_deref().unwrap_or_default();
     let model = &agent.model;
     let size = agent.instructions.len()

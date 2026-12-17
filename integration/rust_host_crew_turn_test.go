@@ -48,6 +48,9 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		`INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('turns','owner-fixture',1700000000123,'','{"lead":"lead","title":"Turns","project_key":"example.com/p","rev":1}')`,
 		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('turns','lead','owner-fixture','{"active":true,"joined_seq":1,"rev":1}')`,
 		`INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,kind,body,targets) VALUES ('turns',1,'fixture-earlier','owner-fixture',1700000000456,'owner','message','{"text":"earlier & <context>"}','[]')`,
+		`INSERT INTO crew_memories(id,account,scope,scope_id,kind,text,author,valid_from,recorded_at,state) VALUES
+			('fixture-memory','owner-fixture','thread','turns','preference','Use a small sketch','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1}'),
+			('private-memory','owner-fixture','agent','other','preference','Other agent private note','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1}')`,
 	} {
 		if _, err := store.DB.Exec(query); err != nil {
 			t.Fatal(err)
@@ -187,6 +190,9 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	}
 	if !strings.Contains(goFirst, "fixture \\u003creply\\u003e") || !strings.Contains(goFirst, `"status": "completed"`) {
 		t.Fatalf("turn did not post the reply: %s", goFirst)
+	}
+	if !strings.Contains(goFirst, "Use a small sketch") || !strings.Contains(goFirst, "fixture-memory") || strings.Contains(goFirst, "Other agent private note") {
+		t.Fatalf("selection did not keep the expected memory audience: %s", goFirst)
 	}
 	image, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aSyQAAAAASUVORK5CYII=")
 	if err != nil {

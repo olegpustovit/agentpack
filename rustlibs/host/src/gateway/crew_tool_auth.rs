@@ -1,7 +1,6 @@
 use super::*;
 use std::path::Path;
-#[cfg(all(test, unix))]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(all(test, unix))]
 use {subtle::ConstantTimeEq, zeroize::Zeroizing};
 
@@ -45,10 +44,15 @@ impl Attempt<'_> {
                 return Err(NO_ATTEMPT);
             }
             match wake::Run::from_turn(self.turn)? {
-                Some(run) => run.finish(db, self, status, false),
+                Some(run) => run.finish(db, self, status, self.visible(db)?),
                 None => Ok(()),
             }
         })
+    }
+
+    fn visible(&self, db: &mut Handle) -> Result<bool, Failure> {
+        integer_query(db, b"SELECT coalesce(json_extract(execution,'$.visible'),0) FROM crew_turns WHERE id=? AND account=? AND thread_id=?", &[&text_param(self.turn), &text_param(self.account), &text_param(self.thread)])
+            .map(|value| value == Some(1)).map_err(|_| UNAVAILABLE)
     }
 
     /// Commits the waiting status in the same transaction as the agent's question.

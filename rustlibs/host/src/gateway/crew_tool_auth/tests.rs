@@ -306,25 +306,25 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
     };
     sql(&mut db, "UPDATE sessions SET node_id='remote'");
     assert!(matches!(
-        Dispatch::admit(&mut db, home, attempt(1), &receipt),
+        Dispatch::admit(&mut db, home, attempt(1), &receipt, None),
         Err(NO_ATTEMPT)
     ));
     assert_eq!(state(&mut db), None);
     sql(&mut db, "UPDATE sessions SET node_id='fixture-node'");
     assert!(matches!(
-        Dispatch::admit(&mut db, home, attempt(2), &receipt),
+        Dispatch::admit(&mut db, home, attempt(2), &receipt, None),
         Err(NO_ATTEMPT)
     ));
     let mut wrong_receipt = receipt.clone();
     wrong_receipt.insert("agent_id".into(), "remote-agent".into());
     assert!(matches!(
-        Dispatch::admit(&mut db, home, attempt(1), &wrong_receipt),
+        Dispatch::admit(&mut db, home, attempt(1), &wrong_receipt, None),
         Err(NO_ATTEMPT)
     ));
-    let first = Dispatch::admit(&mut db, home, attempt(1), &receipt).unwrap();
+    let first = Dispatch::admit(&mut db, home, attempt(1), &receipt, None).unwrap();
     assert_eq!(read(&mut db, &first, &first_headers), Err(NO_ATTEMPT));
     assert!(matches!(
-        Dispatch::admit(&mut db, home, attempt(1), &receipt),
+        Dispatch::admit(&mut db, home, attempt(1), &receipt, None),
         Err(NO_ATTEMPT)
     ));
     assert_eq!(state(&mut db), Some(3));
@@ -414,7 +414,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         &mut db,
         "UPDATE crew_turns SET execution=json_set(execution,'$.status','queued','$.rev',4)",
     );
-    let second = Dispatch::admit(&mut db, home, attempt(2), &receipt).unwrap();
+    let second = Dispatch::admit(&mut db, home, attempt(2), &receipt, None).unwrap();
     std::thread::scope(|scope| {
         let sent = scope.spawn(|| second.submit("fixture prompt", &[]));
         worker_request(Method::Post, SECOND, 200);
@@ -436,7 +436,7 @@ fn dispatch_binds_and_revokes_the_receipted_worker_prompt() {
         &mut db,
         "UPDATE crew_turns SET execution=json_set(execution,'$.status','queued','$.rev',7)",
     );
-    let third = Dispatch::admit(&mut db, home, attempt(3), &receipt).unwrap();
+    let third = Dispatch::admit(&mut db, home, attempt(3), &receipt, None).unwrap();
     std::thread::scope(|scope| {
         let sent = scope.spawn(|| third.submit("fixture prompt", &[]));
         worker_request(Method::Post, THIRD, 503);

@@ -1,7 +1,7 @@
 // The Crew turn dispatcher (Go's crew.Service.Run and execute) and the chat runtime that runs one
 // turn in an owner-bound code-mode chat (Go's ChatRuntime.RunCrewTurn).
-use super::*;
 use super::attempt::{Attempt, NO_ATTEMPT};
+use super::*;
 use crate::gateway::crew_tool_auth::Dispatch;
 use crate::state::obs::runtime::Runtime;
 use std::collections::HashMap;
@@ -349,7 +349,7 @@ fn execute(
             &mut session,
         ) {
             Err(stop) => stop,
-            Ok((prompt, receipt)) => {
+            Ok((prompt, receipt, selection)) => {
                 let attempt = Attempt::new(
                     &session,
                     &p.account,
@@ -359,7 +359,8 @@ fn execute(
                     p.attempt + 1,
                 );
                 let admitted = copy_images(&mut db, home, p, &session).and_then(|images| {
-                    let dispatch = Dispatch::admit(&mut db, home, attempt, &receipt)?;
+                    let dispatch =
+                        Dispatch::admit(&mut db, home, attempt, &receipt, Some(&selection))?;
                     dispatch.submit(&(where_prompt() + &prompt), &images)?;
                     Ok(dispatch)
                 });
@@ -467,14 +468,20 @@ fn prepare(
     (harness, model, reason): (&str, &str, &str),
     cancel: &AtomicBool,
     session: &mut String,
-) -> Result<(String, serde_json::Map<String, Value>), Stop> {
+) -> Result<
+    (
+        String,
+        serde_json::Map<String, Value>,
+        memory::MemorySelection,
+    ),
+    Stop,
+> {
     *session = chat(db, home, logs, sessions, p, &agent.name, harness)?;
     let worker = wait_ready(db, home, session, cancel)?;
     let model = configure_model(db, &worker, session, model)?;
-    let account = text_param(&p.account);
-    let (prompt, mut receipt) = transaction(db, false, |db| {
+    let (prompt, mut receipt, selection) = transaction(db, false, |db| {
         let turn = prompt::Turn {
-            account: &account,
+            account: &p.account,
             id: &p.id,
             thread: &p.thread,
             trigger: p.trigger,
@@ -485,7 +492,7 @@ fn prepare(
     (receipt.harness, receipt.model, receipt.harness_reason) =
         (harness.into(), model, reason.into());
     match serde_json::to_value(&receipt) {
-        Ok(Value::Object(map)) => Ok((prompt, map)),
+        Ok(Value::Object(map)) => Ok((prompt, map, selection)),
         _ => Err(Stop::Failed("encode crew receipt")),
     }
 }

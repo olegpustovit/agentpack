@@ -1,4 +1,5 @@
 use super::*;
+use crate::gateway::crew_threads::memory;
 use std::sync::Mutex;
 use worker_conversation::{crew_attempt_id, WorkerRecord};
 
@@ -16,6 +17,7 @@ impl<'a> Dispatch<'a> {
         home: &Path,
         attempt: Attempt<'a>,
         receipt: &serde_json::Map<String, Value>,
+        selection: Option<&memory::MemorySelection>,
     ) -> Result<Self, Failure> {
         if attempt.attempt <= 0
             || attempt.revoked.load(Ordering::Acquire)
@@ -70,6 +72,15 @@ impl<'a> Dispatch<'a> {
                 return Ok(None);
             }
             attempt.trigger(db, true)?;
+            if let Some(selection) = selection {
+                memory::validate_selection(
+                    db,
+                    attempt.account,
+                    attempt.thread,
+                    attempt.agent,
+                    selection,
+                )?;
+            }
             WorkerRecord::load(home, attempt.session).map(Some)
         })?;
         let worker = worker.ok_or(NO_ATTEMPT)?;
