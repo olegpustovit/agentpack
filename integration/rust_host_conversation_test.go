@@ -130,6 +130,14 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	}
 	compare("DELETE", "/conversation/queue/unknown", nil)
 	compare("DELETE", "/conversation/crew-attempts/invalid", nil)
+	compare("PATCH", "/conversation/queue/unknown", []byte(`{"text":"edit"}`))
+	compare("POST", "/conversation/queue/unknown/steer", nil)
+	compare("PATCH", "/conversation/goal", []byte(`{"action":"resume"}`))
+	compare("DELETE", "/conversation/goal", nil)
+	compare("POST", "/conversation/show", []byte(`{"title":"Note","markdown":"body"}`))
+	compare("POST", "/conversation/show", []byte(`{"title":"Note","html":{"title":"Note","height":100,"blob":"bad"}}`))
+	compare("POST", "/conversation/show", []byte(fmt.Sprintf(`{"title":"Note","image":{"blob":%q}}`, uploaded.Sha)))
+	compare("POST", "/conversation/cancel", []byte(`{"subagent":"missing-child"}`))
 }
 
 // Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.

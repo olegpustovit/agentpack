@@ -524,10 +524,28 @@ fn show(dir: &Path, p: &Value) -> Api<Value> {
     if md.is_empty() && p["table"].is_null() && p["image"].is_null() && p["html"].is_null() {
         return Err((400, "show needs markdown, a table, an image or HTML"));
     }
+    if !p["html"].is_null() {
+        let html = &p["html"];
+        fields(html, &["blob", "title", "height"])?;
+        if field(html, "title").trim() != title {
+            return Err((400, "HTML title must match the card title"));
+        }
+        if !(80..=2000).contains(&html["height"].as_i64().unwrap_or_default()) {
+            return Err((400, "HTML height must be 80 to 2000 CSS pixels"));
+        }
+        block["html"]["title"] = json!(title);
+    }
     if !p["table"].is_null() {
         let table = &p["table"];
-        let cols = table["columns"].as_array().ok_or(BAD)?;
-        let rows = table["rows"].as_array().ok_or(BAD)?;
+        fields(table, &["columns", "rows"])?;
+        let cols = table["columns"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let rows = table["rows"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         if !(1..=12).contains(&cols.len()) || rows.len() > 100 {
             return Err((400, "a table has 1 to 12 columns and at most 100 rows"));
         }
@@ -549,27 +567,31 @@ fn show(dir: &Path, p: &Value) -> Api<Value> {
             continue;
         }
         let reference = field(&p[key], "blob");
-        let data =
-            blobs::load(dir, reference).map_err(|_| (400, "image not found in this chat"))?;
-        if key == "html" {
-            if !reference.starts_with("sha256:")
-                || data.is_empty()
-                || data.len() > 512 << 10
-                || std::str::from_utf8(&data).is_err()
-            {
-                return Err((400, "invalid HTML blob reference"));
-            }
-            if field(&p[key], "title").trim() != title {
-                return Err((400, "HTML title must match the card title"));
-            }
-            if !(80..=2000).contains(&p[key]["height"].as_i64().unwrap_or_default()) {
-                return Err((400, "HTML height must be 80 to 2000 CSS pixels"));
-            }
+        if key == "image" {
+            fields(&p[key], &["blob", "mime"])?;
         }
-        block[key]["blob"] = json!(format!(
-            "sha256:{}",
-            reference.trim_start_matches("sha256:").to_lowercase()
-        ));
+        let invalid = if key == "html" {
+            (400, "invalid HTML blob reference")
+        } else {
+            (400, "image not found in this chat")
+        };
+        let hash = match reference.strip_prefix("sha256:") {
+            Some(v) => v,
+            None if key == "image" => reference,
+            None => return Err(invalid),
+        };
+        let sha = blobs::sha(hash).ok_or(invalid)?;
+        let data = blobs::load(dir, &sha);
+        if key == "html" {
+            if !data.is_ok_and(|v| {
+                !v.is_empty() && v.len() <= 512 << 10 && std::str::from_utf8(&v).is_ok()
+            }) {
+                return Err((400, "invalid HTML blob in this chat"));
+            }
+        } else {
+            data.map_err(|_| invalid)?;
+        }
+        block[key]["blob"] = json!(format!("sha256:{sha}"));
     }
     Ok(block)
 }
