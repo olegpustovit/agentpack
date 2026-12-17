@@ -10,14 +10,14 @@ const DECISIONS: [&str; 4] = ["allow_once", "allow_always", "reject_once", "reje
 const SCRIPT_CALL: &str = "script-cell-";
 
 pub(super) struct Item {
-    seq: i64,
-    kind: &'static str,
-    text: String,
-    id: String,
-    status: String,
-    images: Vec<Value>,
-    options: Vec<Value>,
-    subagent: String,
+    pub seq: i64,
+    pub kind: &'static str,
+    pub text: String,
+    pub id: String,
+    pub status: String,
+    pub images: Vec<Value>,
+    pub options: Vec<Value>,
+    pub subagent: String,
 }
 
 impl Item {
@@ -43,18 +43,6 @@ impl Item {
             out.insert("subagent".into(), self.subagent.as_str().into());
         }
         Value::Object(out)
-    }
-
-    pub(super) fn kind(&self) -> &'static str {
-        self.kind
-    }
-
-    pub(super) fn text(&self) -> &str {
-        &self.text
-    }
-
-    pub(super) fn subagent(&self) -> &str {
-        &self.subagent
     }
 }
 

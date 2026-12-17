@@ -60,7 +60,7 @@ row; WP15 decides which of them ship.
 | routes | 238 | 138 | 26 | 74 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 35 | 7 | 21 | 0 |
-| tools | 53 | 15 | 1 | 37 | 0 |
+| tools | 53 | 17 | 2 | 34 | 0 |
 | harness | 83 | 21 | 29 | 33 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -852,10 +852,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 <!-- inventory:tools -->
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
-| `answer_question` | missing | — | — | WP08 |
+| `answer_question` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"answer_question" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `ask_agent` | missing | — | — | WP13 |
 | `ask_owner` | missing | — | — | WP13 |
-| `cancel` | missing | — | — | WP08 |
+| `cancel` | partial | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
 | `define_app` | missing | — | — | WP08 |
 | `execute` | missing | — | — | WP08 |
 | `forget` | missing | — | — | WP13 |
@@ -885,7 +885,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `reply` | missing | — | — | WP08 |
 | `report_progress` | missing | — | — | WP13 |
 | `resolve_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"resolve_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `respond_permission` | missing | — | — | WP08 |
+| `respond_permission` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"respond_permission" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `restart_session` | partial | `rustlibs/host/src/gateway/mcp/tools.rs#"restart_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP07 |
 | `run_helper` | missing | — | — | WP08 |
 | `save_project_package` | missing | — | — | WP08 |

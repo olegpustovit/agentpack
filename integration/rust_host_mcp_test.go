@@ -403,6 +403,13 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"read_conversation after a cursor", `{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat","cursor":"3"}}}`},
 		{"read_conversation bad cursor", `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat","cursor":"-1"}}}`},
 		{"read_conversation unknown", `{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-nope"}}}`},
+		{"respond_permission by decision", `{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","decision":"allow_once"}}}`},
+		{"respond_permission no such decision", `{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","decision":"reject_once"}}}`},
+		{"respond_permission unknown request", `{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"nope","option_id":"ok"}}}`},
+		{"respond_permission bad decision", `{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","decision":"maybe"}}}`},
+		{"answer_question unknown", `{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"answer_question","arguments":{"session_id":"session-chat","question_id":"q","answer":"yes"}}}`},
+		{"cancel neither", `{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"cancel","arguments":{}}}`},
+		{"cancel without worker", `{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"session-chat","subagent":"s"}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
@@ -446,6 +453,9 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"write_terminal", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-helper","input":"x"}}}`},
 		{"stop_session outside its tree", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"public"}}}`},
 		{"restart_session outside its tree", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"public","operation_id":"op-0123456789abcdef"}}}`},
+		{"respond_permission", `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","option_id":"ok"}}}`},
+		{"cancel outside its tree", `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"public"}}}`},
+		{"cancel its helper", `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"session-helper"}}}`},
 		{"list_chat_options", `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"claude"}}}`},
 	} {
 		rpcEach("chat "+call.label, chat("session-chat"), call.body)

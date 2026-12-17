@@ -72,6 +72,88 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
         }
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
+        "respond_permission" => {
+            refuse_agent(ctx)?;
+            let (node, id, request_id) = (field("node"), field("session_id"), field("request_id"));
+            let (request, _) = find_request(
+                ctx,
+                &node,
+                &id,
+                "permission",
+                "permission_result",
+                &request_id,
+            )?;
+            let mut option = field("option_id");
+            for choice in &request.options {
+                if option.is_empty()
+                    && !field("decision").is_empty()
+                    && choice["decision"] == input["decision"]
+                {
+                    option = choice["id"].as_str().unwrap_or_default().to_owned();
+                }
+            }
+            if option.is_empty() {
+                return Err("this request offers no option of that kind; pass option_id".into());
+            }
+            let body = json!({"option_id": option, "request_id": request_id});
+            let path = on_node(
+                &format!("/api/sessions/{}/conversation/permission", segment(&id)),
+                &node,
+            );
+            answer_once(
+                ctx,
+                &node,
+                &id,
+                "permission",
+                "permission_result",
+                &request_id,
+                &option,
+                || ctx.api(Method::Post, &path, body.to_string().into_bytes()),
+            )
+        }
+        "answer_question" => {
+            refuse_agent(ctx)?;
+            let (node, id, question) = (field("node"), field("session_id"), field("question_id"));
+            let body = json!({"elicitation_id": question, "value": field("answer")});
+            let path = on_node(
+                &format!("/api/sessions/{}/conversation/elicitation", segment(&id)),
+                &node,
+            );
+            answer_once(
+                ctx,
+                &node,
+                &id,
+                "question",
+                "answer",
+                &question,
+                &field("answer"),
+                || ctx.api(Method::Post, &path, body.to_string().into_bytes()),
+            )
+        }
+        "cancel" => {
+            if field("task_id").is_empty() == field("session_id").is_empty() {
+                return Err("pass task_id or session_id".into());
+            }
+            if !field("task_id").is_empty() {
+                return Err(unserved("cancel with task_id")); // agent tasks are not in the Rust gateway yet
+            }
+            agent_may_change(ctx, &field("node"), &field("session_id"))?;
+            let body = if field("subagent").is_empty() {
+                Vec::new()
+            } else {
+                json!({"subagent": field("subagent")})
+                    .to_string()
+                    .into_bytes()
+            };
+            let path = on_node(
+                &format!(
+                    "/api/sessions/{}/conversation/cancel",
+                    segment(&field("session_id"))
+                ),
+                &field("node"),
+            );
+            decode(ctx.api(Method::Post, &path, body).map_err(|e| e.1)?)
+        }
         "read_conversation" => {
             let since = match field("cursor").as_str() {
                 "" => 0,
@@ -380,6 +462,92 @@ fn conversation(ctx: &Ctx, node: &str, id: &str, since: i64) -> Result<(Vec<Valu
         .iter()
         .any(|(k, v)| k.eq_ignore_ascii_case("X-Agentpack-Truncated") && v == "true");
     Ok((entries, truncated))
+}
+
+// refuseAgent: only a person answers prompts and questions.
+fn refuse_agent(ctx: &Ctx) -> Result<(), String> {
+    if ctx.actor.chat.is_empty() {
+        return Ok(());
+    }
+    Err("only a person can answer permission prompts and questions".into())
+}
+
+// findRequest returns a request item and the answer it already has, if any.
+fn find_request(
+    ctx: &Ctx,
+    node: &str,
+    session: &str,
+    kind: &str,
+    result: &str,
+    id: &str,
+) -> Result<(transcript::Item, String), String> {
+    let (entries, _) = conversation(ctx, node, session, 0)?;
+    let mut request = None;
+    let mut answered = String::new();
+    for item in entries
+        .iter()
+        .filter_map(transcript::item)
+        .filter(|item| item.id == id)
+    {
+        if item.kind == kind {
+            request = Some(item);
+        } else if item.kind == result {
+            answered = item.text;
+        }
+    }
+    let request = request.ok_or_else(|| {
+        format!(
+            "no {} {id:?} in this chat's retained history",
+            kind.replace('_', " ")
+        )
+    })?;
+    Ok((request, answered))
+}
+
+// answerOnce makes answers idempotent: repeating an applied answer succeeds without a change.
+#[allow(clippy::too_many_arguments)]
+fn answer_once(
+    ctx: &Ctx,
+    node: &str,
+    session: &str,
+    kind: &str,
+    result: &str,
+    id: &str,
+    value: &str,
+    send: impl FnOnce() -> Result<Vec<u8>, (u16, String)>,
+) -> Result<Value, String> {
+    let mut error = None;
+    let mut answered = match find_request(ctx, node, session, kind, result, id) {
+        Ok((_, answered)) => answered,
+        Err(e) => {
+            error = Some(e);
+            String::new()
+        }
+    };
+    if error.is_none() && answered.is_empty() {
+        if let Err((status, message)) = send() {
+            if status == 409 {
+                answered = find_request(ctx, node, session, kind, result, id)
+                    .map(|(_, a)| a)
+                    .unwrap_or_default();
+            }
+            error = Some(message);
+        }
+    }
+    if answered == value {
+        return Ok(json!({"answered": true, "already": true, "option_id": value}));
+    }
+    if !answered.is_empty() {
+        return Err(format!("already answered: {answered}"));
+    }
+    if let Some(error) = error {
+        return Err(error);
+    }
+    let mut out = json!({"answered": true});
+    if !value.is_empty() {
+        out["option_id"] = value.into();
+    }
+    Ok(out)
 }
 
 const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";

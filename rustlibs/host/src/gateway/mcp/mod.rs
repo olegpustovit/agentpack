@@ -684,6 +684,14 @@ mod schema {
         check(schema, value, "")
     }
 
+    // Go's %v of a decoded JSON value: strings bare, the rest as JSON.
+    fn go_value(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
+
     fn type_name(value: &Value) -> &'static str {
         match value {
             Value::Null => "null",
@@ -727,14 +735,17 @@ mod schema {
                 format!("{types:?}")
             };
             return Err(inner(format!(
-                "type: {value} has type {actual:?}, want {want}"
+                "type: {} has type {actual:?}, want {want}",
+                go_value(value)
             )));
         }
         if let Some(options) = schema["enum"].as_array() {
             if !options.contains(value) {
+                let options: Vec<String> = options.iter().map(go_value).collect();
                 return Err(inner(format!(
-                    "enum: {value} does not equal any of: {}",
-                    Value::Array(options.clone())
+                    "enum: {} does not equal any of: [{}]",
+                    go_value(value),
+                    options.join(" ")
                 )));
             }
         }
