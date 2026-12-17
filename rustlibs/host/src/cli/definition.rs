@@ -1,0 +1,431 @@
+mod document;
+mod environment;
+mod extra;
+mod github;
+mod lock;
+mod mcp;
+mod mode;
+mod package;
+mod receipts;
+
+use super::{parse::Invocation, Failure};
+use crate::libraries::{self, Handle};
+use ap_abi::{ERR_OK, ERR_UNSUPPORTED, OP_PM_DECODE_PROJECT_MANIFEST};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+const MANIFEST: &str = "agentpack.toml";
+const LOCK: &str = "pack.lock";
+
+pub(super) fn owns(path: &str) -> bool {
+    matches!(
+        path,
+        "init"
+            | "lock"
+            | "add"
+            | "remove"
+            | "update"
+            | "list"
+            | "sync"
+            | "mcp add"
+            | "mcp remove"
+            | "mcp list"
+            | "extra sync-claude"
+            | "config compare"
+            | "support export"
+    ) || super::ancestor("mode", path)
+        || super::ancestor("env", path)
+}
+
+pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
+    if inv.command.path == "init" {
+        return init(inv);
+    }
+    let roots = Roots::resolve(inv)?;
+    let action = inv.command.path;
+    let args = inv.args()?;
+    if matches!(action, "config compare" | "support export") {
+        return receipts::run(inv, &args, &roots.workspace);
+    }
+    if super::ancestor("env", action) {
+        return environment::run(inv, &args, roots);
+    }
+    if action == "extra sync-claude" {
+        return extra::run(inv, &args, &roots.workspace);
+    }
+    let mutates = matches!(
+        action,
+        "lock" | "update" | "add" | "remove" | "mcp add" | "mcp remove"
+    ) || super::ancestor("mode", action)
+        && !matches!(action, "mode show" | "mode list");
+    let home = home()?;
+    let _guard = mutates
+        .then(|| mutation(&home, &roots.definition))
+        .transpose()?;
+    match action {
+        "add" | "remove" if args.len() != 1 => {
+            return Err(Failure::command(
+                2,
+                format!("{action} requires exactly one package spec"),
+            ))
+        }
+        "list" | "lock" | "sync" => no_args(&args, 2)?,
+        _ => {}
+    }
+    let mut pm = libraries::load_pinned("pm")?.allocate()?;
+    let root = &roots.definition;
+    let manifest = read(&root.join(MANIFEST))?;
+    let project = manifest
+        .as_deref()
+        .map(|text| decode_manifest(&mut pm, text, base(root)))
+        .transpose()?;
+    let lock = match lock::load(&mut pm, root) {
+        Ok(lock) => lock,
+        Err(error) if action == "lock" && !error.hash => {
+            eprintln!(
+                "warning: {}; regenerating {}",
+                error.message,
+                root.join(LOCK).display()
+            );
+            None
+        }
+        Err(error) => return Err(error.message.into()),
+    };
+    let quiet = inv.global("quiet") == "true";
+    let progress = !quiet && inv.global("no-progress") != "true";
+    match action {
+        "list" => package::list(root, lock.as_ref(), project.as_ref(), quiet),
+        "sync" => package::sync(inv, &mut pm, &home, roots, project, lock),
+        "lock" | "update" | "add" | "remove" => package::run(
+            inv, &args, &mut pm, &home, &roots, manifest, project, lock, progress,
+        ),
+        "mcp add" | "mcp remove" | "mcp list" => {
+            mcp::run(inv, &args, &home, root, &mut pm, manifest, project, lock)
+        }
+        _ => mode::run(inv, &args, &roots, &home, manifest, project, lock.as_ref()),
+    }
+}
+
+pub(super) fn no_args(args: &[&str], code: u8) -> Result<(), Failure> {
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::command(
+            code,
+            format!("unexpected arguments: {}", args.join(" ")),
+        ))
+    }
+}
+
+struct Roots {
+    definition: PathBuf,
+    workspace: PathBuf,
+}
+
+impl Roots {
+    fn resolve(inv: &Invocation) -> Result<Self, Failure> {
+        let explicit = inv.global("definition-root");
+        let workspace = selected_workspace(inv)?;
+        let env = if inv.command.path == "mcp add" {
+            inv.values("env")
+                .filter(|v| !v.contains('='))
+                .last()
+                .unwrap_or(inv.global("env"))
+        } else {
+            inv.global("env")
+        };
+        let definition = if !env.is_empty() {
+            if !explicit.is_empty() {
+                return Err("use either --env or --definition-root, not both".into());
+            }
+            canonical(&environment::resolve_ref(env)?)?
+        } else if !explicit.is_empty() {
+            canonical(Path::new(explicit))?
+        } else {
+            let (checkout, found) = checkout(&workspace);
+            let project = inv.global("project-root");
+            let home = home()?;
+            let mut bound = None;
+            if checkout.is_none() || found.is_none() {
+                for location in std::iter::once(workspace.as_path())
+                    .chain(checkout.filter(|path| *path != workspace))
+                {
+                    bound = environment::bound(&home, location)?;
+                    if bound.is_some() {
+                        break;
+                    }
+                }
+            }
+            if let Some(bound) = bound {
+                canonical(&bound)?
+            } else if checkout.is_some() && found.is_some() {
+                found.unwrap()
+            } else if !project.is_empty() {
+                let root = canonical(Path::new(project))?;
+                if has_definition(&root) {
+                    root
+                } else {
+                    workspace.clone()
+                }
+            } else {
+                found.unwrap_or_else(|| workspace.clone())
+            }
+        };
+        if !has_definition(&definition)
+            && (!(matches!(
+                inv.command.path,
+                "add" | "config compare" | "support export"
+            ) || super::ancestor("env", inv.command.path))
+                || !explicit.is_empty()
+                || !env.is_empty())
+        {
+            return Err(format!(
+                "no agentpack.toml or pack.lock found from {}",
+                definition.display()
+            )
+            .into());
+        }
+        Ok(Self {
+            definition,
+            workspace,
+        })
+    }
+}
+
+fn selected_workspace(inv: &Invocation) -> Result<PathBuf, Failure> {
+    for flag in ["workspace", "project-root"] {
+        let value = inv.global(flag);
+        if !value.is_empty() {
+            return Ok(canonical(Path::new(value))?);
+        }
+    }
+    env::current_dir()
+        .map_err(|error| format!("get current directory: {}", io_detail(&error)).into())
+}
+
+fn checkout(workspace: &Path) -> (Option<&Path>, Option<PathBuf>) {
+    let mut found = None;
+    for path in workspace.ancestors() {
+        if found.is_none() && has_definition(path) {
+            found = Some(path.to_owned());
+        }
+        if path.join(".git").symlink_metadata().is_ok() {
+            return (Some(path), found);
+        }
+    }
+    (None, found)
+}
+
+fn has_definition(path: &Path) -> bool {
+    path.join(MANIFEST).is_file() || path.join(LOCK).is_file()
+}
+
+fn home() -> Result<PathBuf, String> {
+    libraries::agentpack_home().ok_or_else(|| "cannot resolve Agentpack home".to_owned())
+}
+
+fn ensure_home(home: &Path) -> Result<(), String> {
+    for name in ["cache", "local", "projects", "environments"] {
+        let path = home.join(name);
+        fs::create_dir_all(&path)
+            .map_err(|error| format!("create {}: {}", path.display(), io_detail(&error)))?;
+    }
+    Ok(())
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(path)
+        .map_err(|error| format!("resolve {}: {}", path.display(), io_detail(&error)))?;
+    let resolved = fs::canonicalize(&absolute).map_err(|error| {
+        format!(
+            "resolve {}: lstat {}: {}",
+            path.display(),
+            absolute.display(),
+            io_detail(&error)
+        )
+    })?;
+    #[cfg(windows)]
+    if let Some(value) = resolved.to_str() {
+        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!("\\\\{unc}")));
+        }
+        if let Some(disk) = value.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(disk));
+        }
+    }
+    Ok(resolved)
+}
+
+fn io_detail(error: &io::Error) -> String {
+    let message = error.to_string();
+    message
+        .split_once(" (os error ")
+        .map_or(message.as_str(), |(text, _)| text)
+        .to_lowercase()
+}
+
+fn read(path: &Path) -> Result<Option<String>, String> {
+    match fs::metadata(path) {
+        Ok(info) if info.is_file() => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|error| format!("read {}: {}", path.display(), io_detail(&error))),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("inspect {}: {}", path.display(), io_detail(&error))),
+    }
+}
+
+fn base(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("project")
+}
+
+fn state_dir(home: &Path, root: &Path) -> PathBuf {
+    home.join("projects")
+        .join(hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()))[..16].to_owned())
+}
+
+fn mutation(home: &Path, root: &Path) -> Result<File, String> {
+    let directory = state_dir(home, root);
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("create {}: {}", directory.display(), io_detail(&error)))?;
+    let path = directory.join("mutation.lock");
+    if path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("open project mutation lock: {}", io_detail(&error)))?;
+    file.lock()
+        .map_err(|error| format!("wait for project mutation: {}", io_detail(&error)))?;
+    if directory.join("staging-default.publish").exists() {
+        return Err(
+            "recover interrupted staging publication before changing this definition".into(),
+        );
+    }
+    Ok(file)
+}
+
+fn atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let parent = path.parent().ok_or("file has no parent directory")?;
+    let write = || -> io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o644))?;
+        }
+        file.write_all(contents.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    };
+    write().map_err(|error| format!("write {}: {}", path.display(), io_detail(&error)))
+}
+
+fn decode_manifest(pm: &mut Handle, text: &str, directory: &str) -> Result<Value, String> {
+    let (status, [data]) = pm.invoke(
+        OP_PM_DECODE_PROJECT_MANIFEST,
+        &[text.as_bytes(), directory.as_bytes()],
+        16 << 20,
+    )?;
+    if status == ERR_UNSUPPORTED {
+        return document::decode_manifest(text, directory);
+    }
+    let value: Value =
+        serde_json::from_slice(&data).map_err(|error| format!("decode agentpack.toml: {error}"))?;
+    match status {
+        ERR_OK => Ok(value),
+        _ if value["error"] == "invalidModeBase" => Err(format!(
+            "mode: invalid mode base {}: expected all or none",
+            value["value"]
+        )),
+        _ => Err("could not decode agentpack.toml".into()),
+    }
+}
+
+fn quoted(value: &str) -> String {
+    serde_json::to_string(value).expect("serialize string")
+}
+
+fn stub(name: &str, version: &str) -> String {
+    format!("# Agentpack project manifest — direct dependencies only. Run \x60agentpack lock\x60 to refresh pack.lock.\n\nname = {}\nversion = {}\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {{}}\n", quoted(name), quoted(version))
+}
+
+fn init(inv: &Invocation) -> Result<(), Failure> {
+    let project = inv.global("project-root");
+    let root = if project.is_empty() {
+        let cwd = env::current_dir()
+            .map_err(|error| format!("get current directory: {}", io_detail(&error)))?;
+        cwd.ancestors()
+            .find(|p| has_definition(p))
+            .unwrap_or(&cwd)
+            .to_owned()
+    } else {
+        std::path::absolute(project)
+            .map_err(|error| format!("resolve {project}: {}", io_detail(&error)))?
+    };
+    no_args(&inv.args()?, 1)?;
+    let home = home()?;
+    let _guard = mutation(&home, &canonical(&root)?)?;
+    let name = inv.flag("name");
+    let name = if name.is_empty() { base(&root) } else { name };
+    let version = inv.flag("version");
+    let version = if version.is_empty() { "0.0.1" } else { version };
+    let quiet = inv.global("quiet") == "true";
+    if !quiet {
+        println!("Initializing agentpack…");
+    }
+    let manifest = root.join(MANIFEST);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&manifest)
+        .map_err(|error| {
+            format!(
+                "create manifest {}: open {}: {}",
+                manifest.display(),
+                manifest.display(),
+                io_detail(&error)
+            )
+        })?;
+    file.write_all(stub(name, version).as_bytes())
+        .map_err(|error| {
+            format!(
+                "write manifest {}: {}",
+                manifest.display(),
+                io_detail(&error)
+            )
+        })?;
+    let lock_path = root.join(LOCK);
+    if lock_path.exists() {
+        return Err(format!("pack.lock already exists: {}", lock_path.display()).into());
+    }
+    ensure_home(&home)?;
+    lock::empty(name, version).save(&root)?;
+    if !quiet {
+        println!("Created {} and {}", manifest.display(), lock_path.display());
+    }
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut out, "{byte:02x}").unwrap();
+    }
+    out
+}
