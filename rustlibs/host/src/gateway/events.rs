@@ -1,0 +1,509 @@
+// The events hub: /api/events streams of change notifications. Pollers run only while a
+// browser or peer relay watches, and outlast a short gap between streams.
+use super::*;
+use crate::state::obs;
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const BUFFER: usize = 64;
+const IDLE_GRACE: Duration = Duration::from_secs(5);
+const PING: Duration = Duration::from_secs(25);
+const AUTH_CHECK: Duration = Duration::from_secs(30);
+const MAX_STREAMS: usize = 64;
+
+#[derive(Clone, serde::Serialize)]
+pub(super) struct Message {
+    pub topic: String,
+    pub node: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tables: Option<Vec<String>>,
+}
+
+impl Message {
+    pub(super) fn topic(topic: &str) -> Self {
+        Self {
+            topic: topic.into(),
+            node: String::new(),
+            tables: None,
+        }
+    }
+
+    fn auth_changed(&self) -> bool {
+        self.node.is_empty()
+            && (self.topic == "auth"
+                || self.topic == "state"
+                    && self
+                        .tables
+                        .as_ref()
+                        .is_some_and(|t| t.iter().any(|t| t == "users" || t == "auth_sessions")))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Kind {
+    Listen,
+    Peer,
+    Browser,
+}
+
+#[derive(Default)]
+struct Watch {
+    count: usize,
+    stop: Option<Arc<AtomicBool>>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    subs: HashMap<u64, (Kind, SyncSender<Message>)>,
+    next: u64,
+    watchers: Watch,
+    browsers: Watch,
+}
+
+#[derive(Clone)]
+pub(super) struct Hub {
+    inner: Arc<Mutex<Inner>>,
+    home: std::path::PathBuf,
+    logs: Arc<obs::runtime::Runtime>,
+    streams: Arc<AtomicUsize>,
+}
+
+pub(super) struct Subscription {
+    hub: Hub,
+    id: u64,
+    pub messages: Receiver<Message>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.hub.drop_subscriber(self.id);
+    }
+}
+
+impl Hub {
+    pub(super) fn new(home: &std::path::Path, logs: Arc<obs::runtime::Runtime>) -> Self {
+        Self {
+            inner: Arc::default(),
+            home: home.to_owned(),
+            logs,
+            streams: Arc::default(),
+        }
+    }
+
+    // listen hears emitted events without starting the pollers.
+    pub(super) fn listen(&self) -> Subscription {
+        self.subscribe(Kind::Listen)
+    }
+
+    fn subscribe(&self, kind: Kind) -> Subscription {
+        let (send, messages) = mpsc::sync_channel(BUFFER);
+        let mut inner = self.inner.lock().unwrap();
+        let id = inner.next;
+        inner.next += 1;
+        inner.subs.insert(id, (kind, send));
+        if kind >= Kind::Peer {
+            if let Some(stop) = add_watcher(&mut inner.watchers) {
+                self.start_pollers(&stop);
+            }
+        }
+        if kind == Kind::Browser {
+            // shortcut: peer event relays and the nodes topic arrive with the Rust mesh relay (WP09).
+            let _ = add_watcher(&mut inner.browsers);
+        }
+        Subscription {
+            hub: self.clone(),
+            id,
+            messages,
+        }
+    }
+
+    fn drop_subscriber(&self, id: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some((kind, _)) = inner.subs.remove(&id) else {
+            return;
+        };
+        if kind == Kind::Browser {
+            self.drop_watcher(&mut inner, |i| &mut i.browsers);
+        }
+        if kind >= Kind::Peer {
+            self.drop_watcher(&mut inner, |i| &mut i.watchers);
+        }
+    }
+
+    fn drop_watcher(&self, inner: &mut Inner, select: fn(&mut Inner) -> &mut Watch) {
+        let watch = select(inner);
+        watch.count -= 1;
+        if watch.count != 0 {
+            return;
+        }
+        let generation = watch.generation;
+        let hub = self.inner.clone();
+        let _ = std::thread::Builder::new()
+            .name("events-idle".into())
+            .spawn(move || {
+                std::thread::sleep(IDLE_GRACE);
+                let mut inner = hub.lock().unwrap();
+                let watch = select(&mut inner);
+                // A returning watcher supersedes this timer.
+                if watch.count == 0 && watch.generation == generation {
+                    if let Some(stop) = watch.stop.take() {
+                        stop.store(true, Ordering::Release);
+                    }
+                }
+            });
+    }
+
+    pub(super) fn emit(&self, message: Message) {
+        let inner = self.inner.lock().unwrap();
+        let full: Vec<u64> = inner
+            .subs
+            .iter()
+            .filter(|(_, (_, send))| send.try_send(message.clone()).is_err())
+            .map(|(id, _)| *id)
+            .collect();
+        drop(inner);
+        // A subscriber that fell behind is closed, so its client reconnects for a fresh baseline.
+        for id in full {
+            self.drop_subscriber(id);
+        }
+    }
+
+    fn start_pollers(&self, stop: &Arc<AtomicBool>) {
+        for topic in topics::ALL {
+            let hub = self.clone();
+            let stop = Arc::clone(stop);
+            let spawned = std::thread::Builder::new()
+                .name(format!("events-{}", topic.name))
+                .spawn(move || hub.poll(topic, &stop));
+            if spawned.is_err() {
+                self.fail(&format!("gateway.events.{}", topic.name), "start poller");
+            }
+        }
+    }
+
+    fn poll(&self, topic: &topics::Topic, stop: &AtomicBool) {
+        let name = format!("gateway.events.{}", topic.name);
+        let mut db = match sessions::connection() {
+            Ok(db) => db,
+            Err(e) => return self.fail(&name, &e),
+        };
+        let mut last = String::new();
+        let mut failed = false;
+        while !stop.load(Ordering::Acquire) {
+            match (topic.digest)(&mut db, &self.home) {
+                Ok(digest) if digest != last => {
+                    failed = false;
+                    let mut message = Message::topic(topic.name);
+                    if let Some(detail) = topic.detail.filter(|_| !last.is_empty()) {
+                        message.tables = detail(&mut db, &last, &digest);
+                    }
+                    last = digest;
+                    if message.tables.as_ref().is_none_or(|t| !t.is_empty()) {
+                        let sessions = message
+                            .tables
+                            .as_ref()
+                            .is_some_and(|t| t.iter().any(|t| t == "sessions"));
+                        self.emit(message);
+                        if topic.name == "state" && sessions {
+                            self.emit(Message::topic("sessions"));
+                        }
+                    }
+                }
+                Ok(_) => failed = false,
+                // Report a failing poller once, not every interval.
+                Err(e) if !failed => {
+                    failed = true;
+                    self.fail(&name, &e);
+                }
+                Err(_) => {}
+            }
+            let deadline = Instant::now() + topic.interval;
+            while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100).min(topic.interval));
+            }
+        }
+    }
+
+    fn fail(&self, name: &str, message: &str) {
+        let mut event = obs::Event::new(&self.logs.node, "gateway", "background", name, "");
+        event.fail(message);
+        self.logs.record(event);
+    }
+}
+
+// Returns the stop flag of newly started pollers.
+fn add_watcher(watch: &mut Watch) -> Option<Arc<AtomicBool>> {
+    watch.count += 1;
+    watch.generation += 1;
+    if watch.stop.is_some() {
+        return None;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    watch.stop = Some(Arc::clone(&stop));
+    Some(stop)
+}
+
+// GET /api/events serves the hub as a server-sent event stream.
+pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
+    #[cfg(target_os = "linux")]
+    if g.lifecycle.is_some() && call.arg("session").is_some() {
+        return g.launches.browser_events(g.db, request, g.archive.home);
+    }
+    let kind = if call.peer.is_some() {
+        Kind::Peer
+    } else {
+        Kind::Browser
+    };
+    let check = Access {
+        peer: call.peer.as_ref().map(|p| p.node.clone()),
+        hash: call.hash,
+        local: call.caller == Caller::Cli,
+    };
+    let Some(slot) = worker_conversation::DispatchSlot::take(&g.events.streams, MAX_STREAMS) else {
+        return call.finish(request, Err((503, "too many streams")));
+    };
+    let subscription = g.events.subscribe(kind);
+    let logs = g.logs.hook.logs();
+    let spawned = std::thread::Builder::new()
+        .name("events-stream".into())
+        .spawn(move || {
+            let _slot = slot;
+            let mut db = match sessions::connection() {
+                Ok(db) => db,
+                Err(e) => {
+                    let mut event =
+                        obs::Event::new(&logs.node, "gateway", "background", "gateway.events", "");
+                    event.fail(&e);
+                    return logs.record(event);
+                }
+            };
+            stream(request, &subscription, || check.allowed(&mut db));
+        });
+    if spawned.is_err() {
+        eprintln!("ap-host: could not start an event stream");
+    }
+}
+
+struct Access {
+    peer: Option<String>,
+    hash: Option<[u8; 33]>,
+    local: bool,
+}
+
+impl Access {
+    fn allowed(&self, db: &mut Handle) -> bool {
+        if let Some(peer) = &self.peer {
+            return mesh::enrolled(db, peer) == Ok(true);
+        }
+        if self.local {
+            return true;
+        }
+        let Some(hash) = &self.hash else { return false };
+        let Ok(now) = now_ms() else { return false };
+        transaction(db, false, |db| {
+            browser_auth::authenticate(db, hash, now).map_err(|_| UNAVAILABLE)
+        })
+        .is_ok_and(|account| account.is_some())
+    }
+}
+
+fn stream(request: Request, subscription: &Subscription, mut allowed: impl FnMut() -> bool) {
+    let reply = add(
+        add(
+            Response::from_data(Vec::new()).with_chunked_threshold(0),
+            "Content-Type",
+            "text/event-stream",
+        ),
+        "Cache-Control",
+        "no-store",
+    );
+    let version = request.http_version().clone();
+    let (mut trace, raw) = request.into_upgrade();
+    let mut out = raw.into_writer();
+    if trace
+        .prepare(secure_headers(reply, true))
+        .raw_print(&mut out, version, &[], true, None)
+        .and_then(|_| out.flush())
+        .is_err()
+    {
+        return;
+    }
+    let mut ping = Instant::now() + PING;
+    let mut auth = Instant::now() + AUTH_CHECK;
+    loop {
+        let wait = ping.min(auth).saturating_duration_since(Instant::now());
+        let frame = match subscription.messages.recv_timeout(wait) {
+            Ok(message) => {
+                if message.auth_changed() && !allowed() {
+                    break;
+                }
+                if message.topic == "auth" {
+                    continue;
+                }
+                format!(
+                    "data: {}\n\n",
+                    serde_json::to_string(&message).unwrap_or_default()
+                )
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) if Instant::now() >= auth => {
+                if !allowed() {
+                    break;
+                }
+                auth = Instant::now() + AUTH_CHECK;
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                ping = Instant::now() + PING;
+                ": ping\n\n".into()
+            }
+        };
+        if write!(out, "{:x}\r\n{frame}\r\n", frame.len())
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            return;
+        }
+        trace.response_bytes += frame.len() as u64;
+    }
+    let _ = out.write_all(b"0\r\n\r\n").and_then(|_| out.flush());
+}
+
+mod topics {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    pub(super) struct Topic {
+        pub name: &'static str,
+        pub interval: Duration,
+        pub digest: fn(&mut Handle, &std::path::Path) -> Result<String, String>,
+        // None for an unknown change; an empty list for a change to skip.
+        pub detail: Option<fn(&mut Handle, &str, &str) -> Option<Vec<String>>>,
+    }
+
+    pub(super) static ALL: &[Topic] = &[
+        Topic {
+            name: "state",
+            interval: Duration::from_secs(2),
+            digest: state,
+            detail: Some(changed_tables),
+        },
+        // The fallback catches terminal-only state that workers do not persist.
+        Topic {
+            name: "sessions",
+            interval: Duration::from_secs(30),
+            digest: terminals,
+            detail: None,
+        },
+        Topic {
+            name: "projects",
+            interval: Duration::from_secs(10),
+            digest: projects,
+            detail: None,
+        },
+        // shortcut: the library topic arrives with the Rust Library store (WP12).
+    ];
+
+    fn hash(data: &[u8]) -> String {
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn state(db: &mut Handle, _: &std::path::Path) -> Result<String, String> {
+        integer_query(
+            db,
+            b"SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='sync_batches'),0)",
+            &[],
+        )
+        .map(|v| v.unwrap_or_default().to_string())
+    }
+
+    // A streaming chat bumps these on its session row each flush; no list shows them.
+    const STREAMING: [&str; 3] = ["last_seq", "last_event_at", "conversation_truncated"];
+
+    pub(super) fn changed_tables(
+        db: &mut Handle,
+        previous: &str,
+        current: &str,
+    ) -> Option<Vec<String>> {
+        let (from, to) = (previous.parse::<i64>().ok()?, current.parse::<i64>().ok()?);
+        if to <= from {
+            return None;
+        }
+        let mut tables: Vec<String> = Vec::new();
+        let mut seen = false;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            br#"SELECT DISTINCT "table","column" FROM sync_log WHERE batch>?1 AND batch<=?2
+            UNION SELECT "table","column" FROM sync_replayed WHERE batch>?1 AND batch<=?2"#,
+            &[&integer(from), &integer(to)],
+            2,
+            |row| {
+                let (table, column) = (db_string(row)?, db_string(row)?);
+                seen = true;
+                if !(table == "sessions" && STREAMING.contains(&column.as_str())
+                    || tables.contains(&table))
+                {
+                    tables.push(table);
+                }
+                Ok(())
+            },
+        )
+        .ok()?;
+        seen.then_some(tables)
+    }
+
+    fn terminals(db: &mut Handle, home: &std::path::Path) -> Result<String, String> {
+        let mut ids = Vec::new();
+        bound_rows(db, DB_PREPARE, b"SELECT id FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0 AND transport<>'acp' ORDER BY id", &[], 1, |row| {
+            ids.push(db_string(row)?);
+            Ok(())
+        })?;
+        let states: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let state = worker_conversation::WorkerRecord::load(home, id)
+                    .ok()
+                    .and_then(|record| record.state().ok())
+                    .and_then(|state| serde_json::to_string(&state).ok());
+                format!("{id}={}", state.unwrap_or_default())
+            })
+            .collect();
+        Ok(hash(states.join("\n").as_bytes()))
+    }
+
+    fn projects(db: &mut Handle, _: &std::path::Path) -> Result<String, String> {
+        let mut rows = Vec::new();
+        let sql = format!("SELECT {} FROM (
+            SELECT *,row_number() OVER (PARTITION BY directory,harness,mode ORDER BY last_used DESC,id DESC) AS rank
+            FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND hidden=0 AND transport<>'shell' AND directory<>''
+            AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0) WHERE rank=1 ORDER BY last_used DESC,id DESC LIMIT 100", saved_sessions::COLUMNS);
+        saved_sessions::query_rows(db, &sql, &[], "", |row, _| rows.push(row))
+            .map_err(|(_, m)| m.to_owned())?;
+        let mut parts = Vec::new();
+        for mut row in rows {
+            row.id.clear();
+            row.state = Default::default();
+            let folder = sessions::recent::RecentFolder::check(row, false);
+            let lock = std::path::Path::new(&folder.session.directory).join("pack.lock");
+            let stamp = (!folder.details_deferred && !sessions::paths::requires_user_access(&lock))
+                .then(|| lock.metadata().ok())
+                .flatten()
+                .map(|m| format!("{:?}:{}", m.modified().ok(), m.len()))
+                .unwrap_or_default();
+            parts.push(format!(
+                "{}\n{stamp}",
+                serde_json::to_string(&folder).map_err(|e| e.to_string())?
+            ));
+        }
+        Ok(hash(parts.join("\n").as_bytes()))
+    }
+}

@@ -63,6 +63,7 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
             Err(error) => Err(error),
         },
         [command, action] if command == "gateway" && action == "restart" => gateway::entrypoint::schedule_restart(),
+        [command, action] if command == "gateway" && action == "stop-agents" => gateway::lifecycle::stop_agents(),
         [command, action] if command == "gateway" && action == "restart-after-update" => gateway::entrypoint::restart(),
         [command, action] if command == "gateway" && action == "install" => gateway::service::install(),
         [command, action] if command == "gateway" && action == "uninstall" => gateway::service::uninstall(),
@@ -83,7 +84,7 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
             eprintln!("unexpected arguments for gateway {}", action.to_string_lossy());
             return ExitCode::from(2);
         }
-        [command, action, extra @ ..] if command == "gateway" && matches!(action.to_str(), Some("status" | "restart" | "desktop-enable")) => {
+        [command, action, extra @ ..] if command == "gateway" && matches!(action.to_str(), Some("status" | "restart" | "desktop-enable" | "stop-agents")) => {
             let extra = extra.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
             eprintln!("unexpected arguments: {}", extra.join(" "));
             return ExitCode::from(2);
