@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 58 | 1 | 150 | 0 |
-| routes | 238 | 43 | 14 | 181 | 0 |
+| routes | 238 | 50 | 15 | 173 | 0 |
 | side-routes | 47 | 10 | 0 | 37 | 0 |
 | tasks | 63 | 12 | 0 | 51 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
@@ -490,13 +490,13 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `DELETE /api/git-identity-bindings` | missing | — | — | WP11 |
 | `DELETE /api/git-identity-bindings/target` | missing | — | — | WP11 |
 | `DELETE /api/library/agentpacks/{id}` | missing | — | — | WP12 |
-| `DELETE /api/library/drafts/{id}` | missing | — | — | WP12 |
+| `DELETE /api/library/drafts/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/library/drafts/{id}`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `DELETE /api/library/packages/{id}` | missing | — | — | WP12 |
 | `DELETE /api/library/replication/peers/{peer}` | missing | — | — | WP10 |
 | `DELETE /api/local/sessions/{id}/presence` | missing | — | — | WP04 |
 | `DELETE /api/mcp/credentials/{id}` | missing | — | — | WP11 |
 | `DELETE /api/mcp/credentials/{id}/approvals` | missing | — | — | WP11 |
-| `DELETE /api/omp/settings/{key}` | missing | — | — | WP12 |
+| `DELETE /api/omp/settings/{key}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/omp/settings/{key}`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `DELETE /api/packages` | missing | — | — | WP12 |
 | `DELETE /api/projects/checkouts` | missing | — | — | WP12 |
 | `DELETE /api/push/subscription` | missing | — | — | WP14 |
@@ -542,7 +542,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/library/agentpacks/{id}/conflict` | missing | — | — | WP12 |
 | `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | missing | — | — | WP12 |
 | `GET /api/library/catalog` | missing | — | — | WP12 |
-| `GET /api/library/drafts` | missing | — | — | WP12 |
+| `GET /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/packages` | missing | — | — | WP12 |
 | `GET /api/library/replication/peers` | missing | — | — | WP10 |
 | `GET /api/library/replication/vault-readiness` | missing | — | — | WP11 |
@@ -559,15 +559,15 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/mesh/moves/{id}/bundle` | missing | — | — | WP10 |
 | `GET /api/node/update` | missing | — | — | WP14 |
 | `GET /api/nodes` | done | `rustlibs/host/src/gateway/mesh/nodes.rs#fn nodes` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
-| `GET /api/omp/models` | missing | — | — | WP12 |
-| `GET /api/omp/settings` | missing | — | — | WP12 |
+| `GET /api/omp/models` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/omp/models`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
+| `GET /api/omp/settings` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/omp/settings`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/packages` | missing | — | — | WP12 |
 | `GET /api/projects` | missing | — | — | WP12 |
 | `GET /api/projects/apps` | missing | — | — | WP12 |
 | `GET /api/projects/apps/{name}/instance` | missing | — | — | WP12 |
 | `GET /api/projects/apps/{name}/logs` | missing | — | — | WP12 |
 | `GET /api/projects/artifacts` | missing | — | — | WP12 |
-| `GET /api/projects/files` | missing | — | — | WP12 |
+| `GET /api/projects/files` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/files`; `rustlibs/host/src/gateway/projects/files.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/projects/mcp-command` | missing | — | — | WP12 |
 | `GET /api/push/key` | missing | — | — | WP14 |
 | `GET /api/recent` | missing | — | — | WP07 |
@@ -630,7 +630,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/library/agentpacks/{id}/resolve` | missing | — | — | WP12 |
 | `POST /api/library/agentpacks/{id}/revisions/{revision}/restore` | missing | — | — | WP12 |
 | `POST /api/library/draft-state` | missing | — | — | WP12 |
-| `POST /api/library/drafts` | missing | — | — | WP12 |
+| `POST /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/library/drafts/{id}/review` | missing | — | — | WP12 |
 | `POST /api/library/latest` | missing | — | — | WP12 |
 | `POST /api/library/packages` | missing | — | — | WP12 |
@@ -708,7 +708,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `PUT /api/git-identities/{id}/github/aliases` | missing | — | — | WP11 |
 | `PUT /api/git-identity-bindings` | missing | — | — | WP11 |
 | `PUT /api/git-identity-bindings/target` | missing | — | — | WP11 |
-| `PUT /api/omp/settings/{key}` | missing | — | — | WP12 |
+| `PUT /api/omp/settings/{key}` | done | `rustlibs/host/src/gateway/routes.rs#PUT /api/omp/settings/{key}`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `PUT /api/projects/app-env/{name}` | missing | — | — | WP12 |
 | `PUT /api/projects/app-env/{name}/binding` | missing | — | — | WP12 |
 | `PUT /api/projects/apps/{name}` | missing | — | — | WP12 |

@@ -1,6 +1,8 @@
 /
 /api/
 DELETE /api/crew/threads/{id}
+DELETE /api/library/drafts/{id}
+DELETE /api/omp/settings/{key}
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents/defaults
 GET /api/config
@@ -12,12 +14,16 @@ GET /api/debug/pprof/{name...}
 GET /api/debug/timings
 GET /api/events
 GET /api/identity
+GET /api/library/drafts
 GET /api/logs/issues
 GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
 GET /api/logs/traces/{trace}
 GET /api/machine
 GET /api/nodes
+GET /api/omp/models
+GET /api/omp/settings
+GET /api/projects/files
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/conversation
@@ -35,6 +41,7 @@ POST /api/crew/threads
 POST /api/crew/threads/{id}/items
 POST /api/crew/threads/{id}/stop
 POST /api/debug/timings
+POST /api/library/drafts
 POST /api/login
 POST /api/logout
 POST /api/logout-all
@@ -55,3 +62,4 @@ POST /api/settings/public
 POST /api/settings/sharing
 POST /api/telemetry
 PUT /api/agents/defaults
+PUT /api/omp/settings/{key}
