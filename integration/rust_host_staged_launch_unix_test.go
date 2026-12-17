@@ -234,7 +234,11 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		}
 		if claude := os.Getenv("AGENTPACK_RUST_CLAUDE"); claude != "" {
 			appendLaunchLibrary(t, binary, "harness_claude", claude)
-			t.Setenv("CLAUDE_CODE_PATH", fake)
+			stub, err := exec.LookPath("true")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_PATH", stub)
 			command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project)
 			if out, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("switch to Claude: %v: %s", err, out)
