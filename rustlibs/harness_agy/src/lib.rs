@@ -4,6 +4,8 @@ use ap_abi::output::{publish, reclaim, Output};
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod staging;
+
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
@@ -14,6 +16,7 @@ const OP_ACCOUNT_PROBE_STATUS: u32 = 7;
 const OP_LAUNCH: u32 = 8;
 const OP_PROMPT_STEERING: u32 = 9;
 const OP_LOGIN: u32 = 10;
+const OP_STAGE_COMPANION: u32 = 11;
 const CAP_LAUNCH: u64 = 1;
 const CAP_PROMPT_STEERING: u64 = 1 << 1;
 const CAP_LOGIN: u64 = 1 << 2;
@@ -43,8 +46,8 @@ pub unsafe extern "C" fn libap_harness_agy_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
-    info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN;
+    info.abi_minor = 2;
+    info.caps = CAP_LAUNCH | CAP_PROMPT_STEERING | CAP_LOGIN | (1 << (OP_STAGE_COMPANION - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -215,6 +218,12 @@ pub unsafe extern "C" fn libap_harness_agy_call(
             }
         }
         OP_LOGIN if input.is_empty() => b"agentpack-agy-login-\0Select login method\0\r\0url\x0012s\0-p\0/usage\0--output-format\0json",
+        OP_STAGE_COMPANION if input.len() == 1 => {
+            let Some(contents) = staging::companion(unsafe { input_bytes(&input[0]) }) else {
+                return ERR_UNSUPPORTED;
+            };
+            contents
+        }
         _ => return ERR_UNSUPPORTED,
     };
     if op <= 3 && nin != 0 {
@@ -287,6 +296,9 @@ mod tests {
         }
         for (op, input, expected) in [
             (OP_ACP_ARGS, &[][..], b"acp".as_slice()),
+            (OP_STAGE_COMPANION, &[input(b"manifest")], staging::companion(b"manifest").unwrap()),
+            (OP_STAGE_COMPANION, &[input(b"agent")], staging::companion(b"agent").unwrap()),
+            (OP_STAGE_COMPANION, &[input(b"attribution")], staging::companion(b"attribution").unwrap()),
             (
                 OP_CODE_MODE_ACP_ARGS,
                 &[],

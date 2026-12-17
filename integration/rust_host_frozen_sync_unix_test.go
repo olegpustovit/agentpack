@@ -28,6 +28,7 @@ import (
 )
 
 func TestRustFrozenSyncGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_PM")
 	if library == "" {

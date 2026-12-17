@@ -1,0 +1,321 @@
+use std::{
+    cell::RefCell,
+    env,
+    ffi::{OsStr, OsString},
+    fs::{self, FileTimes},
+    io::{self, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{symlink, DirBuilderExt, MetadataExt},
+    },
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
+
+use super::files::{lock_file, private_dir, read_regular, write_private};
+use crate::libraries::{self, Handle};
+
+const OP_LAUNCH: u32 = 12;
+const OP_STAGE_COMPANION: u32 = 16;
+const PLUGIN: &str = "agentpack-bundle";
+const CONFIG: &str = "config.toml";
+const CREDENTIALS: [&str; 2] = ["auth.json", "mcp_credentials.json"];
+
+pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
+    if launch.proxy {
+        return Err("--proxy requires claude".into());
+    }
+    let (definition, workspace) = launch.frozen_roots()?;
+    let home = env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or("cannot find the user home")?;
+    let native = home.join(".grok");
+    let ap_home = libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
+    let shared = ap_home.join("shared/grok");
+    let inherited = [
+        native.join(CONFIG),
+        native.join("hooks"),
+        home.join(".claude/settings.json"),
+    ];
+    let mut library = libraries::load_pinned("harness_grok")?.allocate()?;
+    let selected = RefCell::new(None);
+    let prepared = crate::pm::frozen::prepare_grok(
+        &definition,
+        launch.strict_external,
+        &inherited,
+        |bundle, state| {
+            let root = home_path(bundle, state);
+            let linked =
+                fs::read_link(root.join("plugins").join(PLUGIN)).is_ok_and(|link| link == bundle);
+            let sessions = root
+                .join("sessions")
+                .metadata()
+                .ok()
+                .zip(native.join("sessions").metadata().ok())
+                .is_some_and(|(left, right)| {
+                    (left.dev(), left.ino()) == (right.dev(), right.ino())
+                });
+            if !linked
+                || !sessions
+                || !root
+                    .join(CONFIG)
+                    .symlink_metadata()
+                    .is_ok_and(|info| info.is_file())
+            {
+                return Ok(false);
+            }
+            *selected.borrow_mut() = Some(root);
+            Ok(true)
+        },
+        |bundle, state| {
+            super::write_companions(
+                &mut library,
+                OP_STAGE_COMPANION,
+                bundle,
+                &[("plugin.json", b"manifest", 0o644)],
+            )?;
+            let staged = Home::reserve(home_path(bundle, state))?;
+            setup(&mut library, &native, &staged.root, bundle)?;
+            Ok(staged)
+        },
+        |mut staged| {
+            staged.published = true;
+            *selected.borrow_mut() = Some(staged.root.clone());
+            Ok(())
+        },
+    )?;
+    let root = selected
+        .into_inner()
+        .ok_or("Grok launch has no staged home")?;
+    if launch.debug {
+        eprintln!(
+            "agentpack: target=grok mode=default definition={} workspace={} fast-sync={}",
+            definition.display(),
+            workspace.display(),
+            prepared.warm,
+        );
+    }
+    let mut inputs = vec![
+        root.as_os_str().as_encoded_bytes(),
+        workspace.as_os_str().as_encoded_bytes(),
+        if launch.yolo { b"true" } else { b"false" },
+    ];
+    inputs.extend(launch.arguments.iter().map(|arg| arg.as_encoded_bytes()));
+    let (status, [plan]) = library.invoke(OP_LAUNCH, &inputs, 1 << 20)?;
+    let Some((home, argv)) = plan
+        .strip_prefix(b"plan\0GROK_HOME=")
+        .and_then(|bytes| {
+            bytes
+                .iter()
+                .position(|byte| *byte == 0)
+                .map(|split| (&bytes[..split], &bytes[split + 1..]))
+        })
+        .filter(|_| status == ap_abi::ERR_OK)
+    else {
+        return Err("invalid Grok terminal plan".into());
+    };
+    sync_credentials(&native, &root, &shared, false)?;
+    let mut command = super::process::command("Grok", "GROK_PATH", "grok", &workspace)?;
+    let _signals = super::process::Signals::install()?;
+    let child = command
+        .args(super::process::arguments(argv))
+        .env("GROK_HOME", OsStr::from_bytes(home))
+        .spawn()
+        .map_err(|error| format!("start Grok: {error}"))?;
+    let status = super::presence::wait(child, &workspace, "grok")?;
+    sync_credentials(&native, &root, &shared, true)?;
+    drop(prepared);
+    Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+fn home_path(bundle: &Path, state: &Path) -> PathBuf {
+    let generation = bundle
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap();
+    state.join("grok-homes/default").join(generation)
+}
+
+struct Home {
+    root: PathBuf,
+    published: bool,
+}
+
+impl Home {
+    fn reserve(root: PathBuf) -> Result<Self, String> {
+        private_dir(root.parent().unwrap())?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .map_err(|error| format!("create Grok home: {error}"))?;
+        Ok(Self {
+            root,
+            published: false,
+        })
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if !self.published && fs::remove_dir_all(&self.root).is_err() {
+            crate::state::obs::command_failure(&["grok".into()]);
+        }
+    }
+}
+
+fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Result<(), String> {
+    let sessions = native.join("sessions");
+    fs::create_dir_all(&sessions)
+        .and_then(|()| symlink(&sessions, root.join("sessions")))
+        .map_err(|error| format!("link Grok sessions: {error}"))?;
+    super::copy_seed(
+        native,
+        root,
+        &[CONFIG, "skills", "agents", "commands", "plugins"].map(OsString::from),
+    )?;
+    if !super::keep_attribution() {
+        super::write_companions(
+            library,
+            OP_STAGE_COMPANION,
+            root,
+            &[("AGENTS.md", b"attribution", 0o644)],
+        )?;
+    }
+    let config_file = root.join(CONFIG);
+    let config = read_regular(&config_file)?.unwrap_or_default();
+    let mut config = parse(&config)?;
+    let (status, [defaults]) = library.invoke(OP_STAGE_COMPANION, &[b"plugin"], 1024)?;
+    if status != ap_abi::ERR_OK {
+        return Err(format!("Grok plugin settings failed: status {status}"));
+    }
+    let parsed = parse(&defaults)?;
+    let enabled_plugin = parsed["plugins"]["enabled"]
+        .as_array()
+        .and_then(|array| array.get(0))
+        .ok_or("invalid Grok plugin settings")?;
+    let plugins = config
+        .entry("plugins")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or("Grok plugins must be a TOML table")?;
+    if !plugins.contains_key("enabled") {
+        plugins.insert("enabled", Item::Value(Value::Array(Array::new())));
+    }
+    let enabled = plugins
+        .get_mut("enabled")
+        .and_then(Item::as_array_mut)
+        .ok_or("Grok plugins.enabled must be an array of strings")?;
+    if enabled.iter().any(|entry| entry.as_str().is_none()) {
+        return Err("Grok plugins.enabled must be an array of strings".into());
+    }
+    if !enabled.iter().any(|value| value.as_str() == Some(PLUGIN)) {
+        if enabled.is_empty() {
+            let mut array = Array::new();
+            array.push_formatted(enabled_plugin.clone());
+            *enabled = array;
+        } else {
+            enabled.push_formatted(enabled_plugin.clone());
+        }
+    }
+    fs::write(&config_file, config.to_string())
+        .map_err(|error| format!("stage Grok configuration: {error}"))?;
+    let plugins = root.join("plugins");
+    let target = plugins.join(PLUGIN);
+    fs::create_dir_all(&plugins)
+        .and_then(|()| symlink(bundle, target))
+        .map_err(|error| format!("link trusted Grok plugin: {error}"))?;
+    Ok(())
+}
+
+fn parse(data: &[u8]) -> Result<DocumentMut, String> {
+    std::str::from_utf8(data)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or("invalid Grok TOML configuration".into())
+}
+
+fn sync_credentials(native: &Path, root: &Path, shared: &Path, after: bool) -> Result<(), String> {
+    private_dir(shared)?;
+    let lock = lock_file(&shared.join(".lock"))?;
+    lock.lock()
+        .map_err(|error| format!("lock Grok credentials: {error}"))?;
+    for name in CREDENTIALS {
+        let local = root.join(name);
+        let global = shared.join(name);
+        let marker = shared.join(format!("{name}.initialized"));
+        if after {
+            if let Some(local_time) = modification(&local)? {
+                if modification(&global)?.is_none_or(|time| local_time > time) {
+                    copy_credential(&local, &global, local_time)?;
+                }
+            }
+            if !marker.exists() {
+                write_private(&marker, b"")?;
+            }
+            continue;
+        }
+        if modification(&global)?.is_none() && !marker.exists() {
+            let user = native.join(name);
+            if let Some(time) = modification(&user)? {
+                copy_credential(&user, &global, time)?;
+            }
+        }
+        if let Some(mut time) = modification(&global)? {
+            if let Some(local_time) = modification(&local)?.filter(|stamp| *stamp > time) {
+                copy_credential(&local, &global, local_time)?;
+                time = local_time;
+            }
+            if modification(&local)? != Some(time) {
+                copy_credential(&global, &local, time)?;
+            }
+        } else if marker.exists() {
+            match fs::remove_file(&local) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(format!("remove stale staged Grok credentials: {error}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn modification(path: &Path) -> Result<Option<std::time::SystemTime>, String> {
+    match path.symlink_metadata() {
+        Ok(info) if info.is_file() => info.modified().map(Some).map_err(|error| error.to_string()),
+        Ok(_) => Err(format!(
+            "credential source is not a regular file: {}",
+            path.display()
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("inspect Grok credentials: {error}")),
+    }
+}
+
+fn copy_credential(
+    source: &Path,
+    target: &Path,
+    time: std::time::SystemTime,
+) -> Result<(), String> {
+    let bytes = read_regular(source)?.ok_or("Grok credential source disappeared")?;
+    let mut temporary = tempfile::NamedTempFile::new_in(target.parent().unwrap())
+        .map_err(|error| format!("prepare Grok credentials: {error}"))?;
+    temporary
+        .write_all(&bytes)
+        .and_then(|()| {
+            temporary
+                .as_file()
+                .set_times(FileTimes::new().set_modified(time))
+        })
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| format!("write Grok credentials: {error}"))?;
+    temporary
+        .persist(target)
+        .map_err(|error| format!("replace Grok credentials: {}", error.error))?;
+    Ok(())
+}

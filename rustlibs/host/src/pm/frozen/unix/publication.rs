@@ -280,11 +280,34 @@ pub(super) fn publish_launch(
     commit(&mut Disk, &builder.state, &builder.modes, &journal)
 }
 
-pub(super) fn referenced(builder: &Builder, root: &Path) -> bool {
+pub(super) fn publish_target(
+    builder: &Builder,
+    root: &Path,
+    target: &str,
+    record: &str,
+    materialized: &str,
+    launch: &str,
+) -> Result<(), Error> {
+    let _guard = builder.publication_guard()?;
+    sync_tree(root)?;
+    sync_directory(&builder.modes)?;
+    replace(
+        &mut Disk,
+        &builder.state.join(format!("materialized-default-{target}.json")),
+        materialized.as_bytes(),
+        None,
+    )?;
+    // Put the complete generation in the record before advancing the public pointer.
+    replace(&mut Disk, &builder.state.join(record), launch.as_bytes(), None)?;
+    let next = root.file_name().unwrap().to_str().unwrap();
+    replace(&mut Disk, &builder.modes.join("default.current"), format!("{next}\n").as_bytes(), None)
+}
+
+pub(super) fn referenced(builder: &Builder, root: &Path, record: &str) -> bool {
     if super::exists(&builder.state.join(PUBLICATION_JOURNAL)).unwrap_or(true) {
         return true;
     }
-    match private_record(&builder.state.join(launch_state::RECORD), builder.owner) {
+    match private_record(&builder.state.join(record), builder.owner) {
         Ok(record) => {
             record
                 .and_then(|data| recorded_root(&data, &builder.modes))

@@ -1,8 +1,10 @@
 mod browser_auth;
 pub(crate) mod credentials;
 mod diagnostics;
+mod events;
 mod http;
 mod mcp;
+mod projects;
 pub(crate) mod presence;
 pub(crate) mod replication;
 pub(crate) mod mesh;
@@ -18,6 +20,7 @@ mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
+mod sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 #[cfg(target_os = "macos")]
@@ -30,6 +33,7 @@ mod service_process;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
 mod worker_conversation;
+mod worktrees;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -123,6 +127,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
+    let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
@@ -134,12 +139,14 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         println!("{origin}");
     }
     let router = routes::Router::new();
+    let hub = events::Hub::new(&home, logs.hook.logs());
     let mut gateway = Gateway {
         replication: replication::start(&mut db, &home, managed, &logs)?,
         db: &mut db,
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),
         logs,
+        project_omp: Default::default(),
         host: &host,
         origin: &origin,
         build,
@@ -152,9 +159,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         credentials: credentials::Credentials::default(),
         mcp: mcp::oauth::Limits::default(),
         worker_slots: worker_conversation::DispatchSlots::default(),
+        sessions: sessions::Sessions::default(),
+        events: hub,
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
+    #[cfg(target_os = "linux")]
+    gateway.launches.attach_events(gateway.events.clone());
     if let Some(lc) = lifecycle.as_ref() {
         let stop = lc.stop_signal();
         credentials::agent_sync::spawn_agent_credentials_loop(
@@ -201,6 +212,7 @@ struct Gateway<'a> {
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
     logs: diagnostics::Logs,
+    project_omp: projects::Settings,
     host: &'a str,
     origin: &'a str,
     build: ui::Build,
@@ -210,6 +222,8 @@ struct Gateway<'a> {
     credentials: credentials::Credentials,
     mcp: mcp::oauth::Limits,
     worker_slots: worker_conversation::DispatchSlots,
+    sessions: sessions::Sessions,
+    events: events::Hub,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }
@@ -246,21 +260,17 @@ fn login(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Fail
 }
 
 fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    browser_auth::logout(g.db, request, call.route.pattern.ends_with("-all"))
+    let all = call.route.pattern.ends_with("-all");
+    let reply = browser_auth::logout(g.db, request, all)?;
+    if !all {
+        // Revoking every login changes users, which the state topic reports.
+        g.events.emit(events::Message::topic("auth"));
+    }
+    Ok(reply)
 }
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     saved_sessions::read(g.db, call, call.params.get("id"), &call.query).map(json_response)
-}
-
-fn events(_gateway: &mut Gateway, request: Request, call: &Call) {
-    #[cfg(target_os = "linux")]
-    if _gateway.lifecycle.is_some() {
-        return _gateway
-            .launches
-            .browser_events(_gateway.db, request, _gateway.archive.home);
-    }
-    call.finish(request, Err((404, "not found")));
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
@@ -430,6 +440,26 @@ fn sqlite_bool(row: &mut &[u8]) -> Result<bool, String> {
         b"0" | b"f" | b"F" | b"false" | b"FALSE" | b"False" => Ok(false),
         _ => Err("invalid stored boolean".into()),
     }
+}
+
+// network.ReadJSON: one JSON value of at most 1 MiB, with Go's error texts.
+fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, Failure> {
+    let error = (400, "invalid request");
+    let mut bytes = Vec::new();
+    request
+        .as_reader()
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error)?;
+    if bytes.len() as u64 > BODY_LIMIT {
+        return Err(error);
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(&bytes);
+    let value = T::deserialize(&mut decoder).map_err(|_| error)?;
+    decoder
+        .end()
+        .map_err(|_| (400, "expected one JSON object"))?;
+    Ok(value)
 }
 
 fn read_changes(request: &mut Request) -> Result<Vec<(usize, bool)>, Failure> {

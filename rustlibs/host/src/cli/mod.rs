@@ -1,6 +1,6 @@
 mod catalog;
 mod completion;
-mod definition;
+pub(crate) mod definition;
 mod help;
 mod parse;
 
@@ -240,10 +240,25 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
                 Failure::command(2, "--proxy is only supported with \x60agentpack claude\x60"),
             ));
         }
-        if command.path == "claude" {
-            if let Some(code) = crate::launch::dispatch(args) {
-                return Ok(code);
-            }
+        let option = |name| {
+            let value = invoke.global(name);
+            (!value.is_empty()).then(|| value.into())
+        };
+        let launch = crate::launch::Invocation {
+            target: command.path,
+            project_root: option("project-root"),
+            definition: option("definition-root"),
+            workspace: option("workspace"),
+            mode: option("mode"),
+            environment: option("env"),
+            yolo: invoke.global("yolo") == "true",
+            debug: invoke.global("debug") == "true",
+            proxy: invoke.global("proxy") == "true",
+            strict_external: invoke.global("strict-external") == "true",
+            arguments: invoke.positionals,
+        };
+        if let Some(code) = crate::launch::dispatch(launch) {
+            return Ok(code);
         }
         return Err((command.path, unsupported()));
     }
@@ -327,6 +342,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             | "gateway stop"
             | "gateway serve"
             | "gateway status"
+            | "gateway stop-agents"
             | "gateway restart"
             | "gateway restart-after-update"
             | "gateway install"

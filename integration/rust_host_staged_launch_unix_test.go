@@ -1,0 +1,270 @@
+//go:build linux || darwin
+
+package integration
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/paths"
+)
+
+func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, harness := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv(envKey)
+	if pm == "" || harness == "" {
+		t.Skipf("set AGENTPACK_RUST_PM and %s to the candidate libraries", envKey)
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_"+target, harness)
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, contents string, permissions os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), permissions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apHome := os.Getenv("AGENTPACK_HOME")
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	for _, key := range []string{"AGENTPACK_KEEP_ATTRIBUTION", "OMP_PROFILE", "PI_CONFIG_FILES", "AGENTPACK_SESSION_WORKER"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	fake := filepath.Join(t.TempDir(), target)
+	if target == "cursor" {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n", 0700)
+	} else if target == "opencode" {
+		write(fake, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\nprintf '%s\\0' \"$PWD\" \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\" \"$@\"\n", 0700)
+	} else if target == "grok" {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n", 0700)
+	} else {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	}
+	t.Setenv(binaryKey, fake)
+	overlay := filepath.Join(apHome, "omp", "settings.yml")
+	write(overlay, "theme: fixture\n", 0600)
+	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	lock := lockfile.EmptyForProject(project)
+	source := t.TempDir()
+	kind := lockfile.PackageSkill
+	skill := filepath.Join(source, "SKILL.md")
+	if target == "cursor" {
+		kind = lockfile.PackagePlugin
+		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
+		write(filepath.Join(source, ".cursor-plugin", "plugin.json"), "{\"name\":\"fixture\"}\n", 0644)
+		write(filepath.Join(source, "agents", "fixture.md"), "---\nname: Fixture\ndescription: Tests the overlay\n---\nAgent body\n", 0644)
+	}
+	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
+	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:"+target+"-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: kind, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	lockData, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(paths.LockPath(project), string(lockData), 0644)
+
+	launcher := target
+	if target == "cursor" {
+		launcher = "cursor-agent"
+	}
+	args := []string{"--debug", launcher, "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	var goOut, goErr bytes.Buffer
+	runner := cli.NewRunner()
+	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
+	if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+		t.Fatalf("Go launch status %d, %v: %s", code, err, goErr.Bytes())
+	}
+	goStage, _, err := paths.StagingProjectDir(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(goStage) })
+	wantArgs := bytes.Split(goOut.Bytes(), []byte{0})
+	overlayRoot := filepath.Join(project, ".agents", "plugins", "agentpack-bundle")
+	marker := filepath.Join(overlayRoot, ".agentpack-overlay")
+	getBundle := func(args [][]byte) string {
+		t.Helper()
+		if target == "omp" {
+			return string(args[2])
+		}
+		if target == "opencode" {
+			return string(args[1])
+		}
+		if target == "cursor" {
+			return filepath.Join(filepath.Dir(string(args[1])), "cursor", "agentpack-bundle")
+		}
+		if target == "grok" {
+			path, err := os.Readlink(filepath.Join(string(args[1]), "plugins", "agentpack-bundle"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	goBundle := getBundle(wantArgs)
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	run := func(warm bool) string {
+		t.Helper()
+		var diagnostics bytes.Buffer
+		command := exec.CommandContext(t.Context(), binary, args...)
+		command.Stderr = &diagnostics
+		out, err := command.Output()
+		if err != nil {
+			t.Fatalf("Rust launch: %v: %s", err, diagnostics.Bytes())
+		}
+		if !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
+			t.Fatalf("launch diagnostics: %s", diagnostics.Bytes())
+		}
+		gotArgs := bytes.Split(out, []byte{0})
+		if len(gotArgs) != len(wantArgs) {
+			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
+		}
+		bundle := getBundle(gotArgs)
+		if target == "omp" {
+			gotArgs[2] = wantArgs[2]
+		} else if target == "grok" || target == "opencode" || target == "cursor" {
+			gotArgs[1] = wantArgs[1]
+		} else {
+			root := filepath.Dir(filepath.Dir(bundle))
+			pointer, err := os.ReadFile(filepath.Join(filepath.Dir(root), "default.current"))
+			if err != nil || strings.TrimSpace(string(pointer)) != filepath.Base(root) {
+				t.Fatalf("Antigravity overlay points outside the current generation: %q, %v", pointer, err)
+			}
+		}
+		if !reflect.DeepEqual(gotArgs, wantArgs) {
+			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
+		}
+		return bundle
+	}
+	rustBundle := run(false)
+	if warm := run(true); warm != rustBundle {
+		t.Fatalf("warm launch used %q, want %q", warm, rustBundle)
+	}
+	wantDigest, err := cache.TreeDigest(goBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cache.TreeDigest(rustBundle); err != nil || got != wantDigest {
+		t.Errorf("Rust bundle digest %s (%v), Go digest %s", got, err, wantDigest)
+		for _, bundle := range []string{goBundle, rustBundle} {
+			_ = filepath.Walk(bundle, func(path string, info os.FileInfo, err error) error {
+				if err == nil && info.Mode().IsRegular() {
+					rel, _ := filepath.Rel(bundle, path)
+					data, _ := os.ReadFile(path)
+					t.Logf("%s %s: %q", filepath.Base(filepath.Dir(bundle)), rel, data)
+				}
+				return err
+			})
+		}
+	}
+	inventory := func(bundle string) map[string]map[string]map[string]any {
+		t.Helper()
+		stage := filepath.Dir(bundle)
+		if target == "agy" || target == "grok" || target == "cursor" {
+			stage = filepath.Dir(stage)
+		}
+		data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries map[string]map[string]map[string]any
+		if err := json.Unmarshal(data, &entries); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range entries {
+			for _, fields := range target {
+				delete(fields, "mtime")
+			}
+		}
+		return entries
+	}
+	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	}
+	if target == "omp" {
+		write(filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "config.yml"), "theme: changed\n", 0600)
+		if rebuilt := run(false); rebuilt == rustBundle {
+			t.Fatal("edited OMP configuration reused the previous generation")
+		}
+		return
+	}
+	if target == "cursor" {
+		stage := filepath.Dir(filepath.Dir(rustBundle))
+		fake := filepath.Join(stage, "cursor-home", ".cursor")
+		pointer, err := os.ReadFile(filepath.Join(filepath.Dir(stage), "default.current"))
+		if err != nil || strings.TrimSpace(string(pointer)) != filepath.Base(stage) {
+			t.Fatalf("Cursor overlay points outside the current generation: %q, %v", pointer, err)
+		}
+		if link, err := os.Readlink(filepath.Join(project, ".cursor", "agents")); err != nil || link != filepath.Join(rustBundle, "agents") {
+			t.Fatalf("Cursor workspace agents link %q: %v", link, err)
+		}
+		if link, err := os.Readlink(filepath.Join(fake, "skills")); err != nil || link != filepath.Join(rustBundle, "skills") {
+			t.Fatalf("Cursor fake home skills link %q: %v", link, err)
+		}
+		if link, err := os.Readlink(filepath.Join(fake, "agent-cli-state.json")); err != nil || link != filepath.Join(os.Getenv("HOME"), ".cursor", "agent-cli-state.json") {
+			t.Fatalf("Cursor fake home state link %q: %v", link, err)
+		}
+		if claude := os.Getenv("AGENTPACK_RUST_CLAUDE"); claude != "" {
+			appendLaunchLibrary(t, binary, "harness_claude", claude)
+			stub, err := exec.LookPath("true")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_PATH", stub)
+			command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project)
+			if out, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("switch to Claude: %v: %s", err, out)
+			}
+			if _, err := os.Lstat(filepath.Join(project, ".cursor", "agents")); !os.IsNotExist(err) {
+				t.Fatalf("switch away from Cursor left an owned workspace link: %v", err)
+			}
+			if rebuilt := run(false); rebuilt == rustBundle {
+				t.Fatal("Cursor reused a generation that was no longer published")
+			}
+		}
+	}
+	if target != "agy" {
+		return
+	}
+	wantSkill, err := os.ReadFile(filepath.Join(rustBundle, "skills", "fixture", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlaySkill := filepath.Join(overlayRoot, "skills", "fixture", "SKILL.md")
+	gotSkill, err := os.ReadFile(overlaySkill)
+	if err != nil || !bytes.Equal(gotSkill, wantSkill) {
+		t.Fatalf("Antigravity workspace copy differs from staged skill: %v", err)
+	}
+	info, err := os.Lstat(overlayRoot)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatalf("workspace overlay must be a private, discoverable directory: %v, %v", info, err)
+	}
+}

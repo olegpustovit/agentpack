@@ -23,6 +23,7 @@ import (
 )
 
 func TestRustLaunchPresenceGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	db, pm, claude := os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
 	if db == "" || pm == "" || claude == "" {
@@ -43,7 +44,7 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 	server := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
-	server.Env = append(os.Environ(), lifecycleGoFixture+"="+goHome)
+	server.Env = append(os.Environ(), lifecycleGoFixture+"="+goHome, "AGENTPACK_HOME="+goHome)
 	server.Stderr = os.Stderr
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
