@@ -687,6 +687,85 @@ fn append_starting(
     })
 }
 
+// Only a browser prompt authenticated for the chat owner may select connections or agents.
+fn prompt_metadata(
+    g: &mut Gateway,
+    call: &Call,
+    id: &str,
+    item: &mut Value,
+) -> Result<(), Failure> {
+    let browser = call.caller == Caller::Browser
+        || call
+            .peer
+            .as_ref()
+            .is_some_and(|p| p.browser && p.agent.is_empty() && !p.email.is_empty());
+    let text = item["text"]["text"].as_str().unwrap_or_default();
+    if !browser
+        || text.is_empty()
+        || item["queueId"]
+            .as_str()
+            .is_some_and(|k| k.starts_with("crew-"))
+    {
+        return Ok(());
+    }
+    let viewer = account(g.db, call)?;
+    let info = saved_sessions::lookup(g.db, id, false, "")?.ok_or(UNAVAILABLE)?;
+    if info.transport != "acp"
+        || !info.writable_by_account(&viewer.email, &viewer.incarnation, true)
+    {
+        return Ok(());
+    }
+    credentials::mcp::note_named_secrets(g, id, &viewer.email, text)?;
+    if info.crew() || !viewer.owner || !text.contains('@') {
+        return Ok(());
+    }
+    let mut agents = Vec::new();
+    bound_rows(g.db,DB_PREPARE,b"SELECT id,coalesce(json_extract(spec,'$.name'),'') FROM crew_agents WHERE account=? AND coalesce(json_extract(spec,'$.retired_at'),0)=0 ORDER BY id", &[&text_param(&viewer.incarnation)],2,|row| {
+        agents.push((db_string(row)?,db_string(row)?)); Ok(())
+    }).map_err(|_|HISTORY_ERROR)?;
+    agents.sort_by_key(|(_, name)| std::cmp::Reverse(name.len()));
+    let mut mentions = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (at, _) in text.match_indices('@') {
+        if at > 0 && !text[..at].ends_with(char::is_whitespace) {
+            continue;
+        }
+        let tail = &text[at + 1..];
+        let found = agents.iter().find(|(_, name)| {
+            !name.is_empty()
+                && tail
+                    .get(..name.len())
+                    .is_some_and(|s| s.to_lowercase() == name.to_lowercase())
+                && !tail
+                    .as_bytes()
+                    .get(name.len())
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        });
+        if let Some((id, name)) = found {
+            if seen.insert(id) {
+                mentions.push(serde_json::json!({"id":id,"name":name}));
+            }
+        }
+    }
+    if !mentions.is_empty() {
+        item["mentions"] = Value::Array(mentions);
+    }
+    Ok(())
+}
+
+pub(super) fn live_prompt_metadata(
+    g: &mut Gateway,
+    call: &Call,
+    id: &str,
+    body: &[u8],
+    key: &str,
+) -> Result<Option<String>, Failure> {
+    let input = serde_json::from_slice(body).map_err(|_| (400, "invalid request"))?;
+    let mut item = prompts::parse(&input, call.route.pattern.ends_with("/images"), key)?;
+    prompt_metadata(g, call, id, &mut item)?;
+    Ok(item.get("mentions").map(Value::to_string))
+}
+
 pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
     let images = call.route.pattern.ends_with("/images");
     let result = (|| -> Result<Option<Reply>, Failure> {
@@ -710,6 +789,7 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             .map_err(|_| (400, "invalid Idempotency-Key"))?
             .unwrap_or_default();
         let mut item = prompts::parse(&input, images, raw)?;
+        prompt_metadata(g, call, &id, &mut item)?;
         let key = if raw.is_empty() {
             let mut id = [0; 16];
             getrandom::fill(&mut id).map_err(|_| HISTORY_ERROR)?;
