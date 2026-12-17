@@ -1,7 +1,8 @@
 // The Crew turn dispatcher (Go's crew.Service.Run and execute) and the chat runtime that runs one
 // turn in an owner-bound code-mode chat (Go's ChatRuntime.RunCrewTurn).
 use super::*;
-use crate::gateway::crew_tool_auth::{Attempt, Dispatch, NO_ATTEMPT};
+use super::attempt::{Attempt, NO_ATTEMPT};
+use crate::gateway::crew_tool_auth::Dispatch;
 use crate::state::obs::runtime::Runtime;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::gateway::crew_tool_auth::Attempt;
+use super::attempt::Attempt;
 use crate::state::obs::runtime::Runtime;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

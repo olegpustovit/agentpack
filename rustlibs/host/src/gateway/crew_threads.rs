@@ -1,4 +1,6 @@
 mod agents;
+pub(in crate::gateway) mod attempt;
+pub(in crate::gateway) mod memory;
 mod builds;
 mod prompt;
 mod relay;

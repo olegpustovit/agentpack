@@ -1,5 +1,5 @@
 use super::*;
-use crate::gateway::crew_tool_auth::{Attempt, NO_ATTEMPT};
+use super::attempt::{Attempt, NO_ATTEMPT};
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use worker_conversation::{crew_attempt_id, WorkerRecord};

@@ -51,7 +51,7 @@ fn warm_advertised_operations_do_not_allocate() {
     let static_mcp = br#"{"client":{},"state":{"generation":7,"status":"connected","headers":{"X-A":"1"},"env":{"K":"V"}}}"#;
     let static_mcp = seal(3, static_mcp, 9);
     let mut covered = 0;
-    let cases: &[(u32, u32, &[&[u8]])] = &[
+    let case_ops: &[(u32, u32, &[&[u8]])] = &[
         (0, 1, &[b"sample".as_slice(), &key, &[5; 24]]),
         (0, 2, &[&plain, &key]),
         (0, 3, &[b"record", &key, &[7; 24], aad]),
@@ -66,8 +66,14 @@ fn warm_advertised_operations_do_not_allocate() {
         (8, 12, &[&git, &key, aad, &generation]),
         (9, 13, &[&oauth, &key, aad, &generation]),
         (10, 14, &[&static_mcp, &key, aad, &generation]),
+        (
+            11,
+            15,
+            &[b"notes for the next release
+636c65616e206465636f6465642074657874"],
+        ),
     ];
-    for &(bit, op, args) in cases {
+    for &(bit, op, args) in case_ops {
         let first = call(handle, op, args);
         assert_ne!(first.len, 0, "op {op} returned no output");
         unsafe { libap_secrets_free(first) };
@@ -87,6 +93,30 @@ fn warm_advertised_operations_do_not_allocate() {
         );
         covered |= 1 << bit;
     }
+    let token = [b"ghp_".as_slice(), b"aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW3xY5zA7"].concat();
+    let encoded = token
+        .iter()
+        .map(|b| format!("%{b:02X}"))
+        .collect::<String>();
+    let cases: &[(&[u8], bool)] = &[
+        (b"", false),
+        (&token, true),
+        (encoded.as_bytes(), true),
+        (b"curl --user \"xxx:yyy\"", false),
+        (b"key: 'AbCdE54321zYXw7654'", true),
+    ];
+    for (input, expected) in cases {
+        let before = (libap_secrets_alloc_count(), ap_mem::alloc_bytes());
+        let result = call(handle, 15, &[input]);
+        let actual = unsafe { *result.ptr } != 0;
+        unsafe { libap_secrets_free(result) };
+        assert_eq!(actual, *expected);
+        assert_eq!(
+            (libap_secrets_alloc_count(), ap_mem::alloc_bytes()),
+            before,
+            "warm screening allocated on a new input"
+        );
+    }
     assert_eq!(abi.caps, covered, "missing fixtures for capability bits");
     for op in 1..=u8::MAX as u32 {
         let known =
@@ -94,7 +124,7 @@ fn warm_advertised_operations_do_not_allocate() {
                 != ERR_UNSUPPORTED;
         assert_eq!(
             known,
-            cases.iter().any(|case| case.1 == op),
+            case_ops.iter().any(|case| case.1 == op),
             "missing or obsolete fixture for op {op}"
         );
     }
