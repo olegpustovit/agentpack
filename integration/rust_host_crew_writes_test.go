@@ -73,16 +73,10 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 	}
 	replay := func(id string, hasRoster bool) {
 		t.Helper()
-		changes, next, err := rustStore.Replicator().Changes(ctx, cursor, nil, 1<<20)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if next != cursor+1 {
-			t.Fatalf("expected one native capture batch after %d, got %d", cursor, next)
-		}
+		changes, batch, next := crewBatch(t, rustStore, cursor)
 		var thread, roster bool
 		for _, change := range changes {
-			if change.DBVersion != next || change.Node != "fixture-writer" {
+			if change.DBVersion != batch || change.Node != "fixture-writer" {
 				t.Fatalf("unexpected capture position or caller: %+v", change)
 			}
 			thread = thread || change.Table == "crew_threads"
@@ -93,7 +87,7 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 		}
 		rejects, err := replica.Replicator().ApplyPage(ctx, changes, site, next)
 		if err != nil || len(rejects) != 0 {
-			t.Fatalf("Go rejected capture batch %d: %+v (%v)", next, rejects, err)
+			t.Fatalf("Go rejected capture batch %d: %+v (%v)", batch, rejects, err)
 		}
 		want, err := rustStore.CrewThread(ctx, "owner-fixture", id)
 		got, gotErr := replica.CrewThread(ctx, "owner-fixture", id)
