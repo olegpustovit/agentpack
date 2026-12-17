@@ -1154,13 +1154,16 @@ func (g *Gateway) runMCPCredentials(ctx context.Context, interval time.Duration)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	wake := g.mcpBroker.wakeChannel()
+	renew := g.ownsAgentCredentials(ctx, "mcp_credentials")
 	for {
 		if err := g.writeMCPIndex(ctx); err != nil && ctx.Err() == nil {
 			_, event := obs.Start(ctx, "mcp.credentials", "write index")
 			event.Fail(err)
 			event.End()
 		}
-		g.renewMCPTokens(ctx)
+		if renew {
+			g.renewMCPTokens(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
