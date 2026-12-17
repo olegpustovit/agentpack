@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/manifest"
@@ -58,6 +60,21 @@ func startParityWorker(t *testing.T, home, binary string, launch network.WorkerL
 		t.Fatal("worker startup timed out")
 	}
 	return ""
+}
+
+func TestRustWorkerSignalGoParity(t *testing.T) {
+	host := rustHost(t)
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	runner := cli.NewRunner()
+	runner.Stdout, runner.Stderr = io.Discard, io.Discard
+	for _, pid := range []string{"0", "+1", "4294967296", "4294967294"} {
+		args := []string{"session-signal", pid}
+		want, _ := runner.Execute(t.Context(), args)
+		cmd := exec.CommandContext(t.Context(), host, args...)
+		if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want || want == 0 {
+			t.Fatalf("pid %s: Rust %v, Go status %d", pid, err, want)
+		}
+	}
 }
 
 func TestRustWorkerTerminalGoParity(t *testing.T) {
@@ -193,7 +210,7 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 					}
 					if typ == websocket.BinaryMessage {
 						seen += string(body)
-						if kind == "data" && strings.Contains(seen, "marker") {
+						if kind == "data" && strings.Contains(seen, "marker") || kind == "binary" && strings.Contains(seen, "key-press") {
 							return network.TerminalNotice{}
 						}
 						continue
@@ -214,6 +231,10 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 			}
 			for notice("state").State.Rows != 40 {
 			}
+			if err := ws.WriteMessage(websocket.BinaryMessage, []byte("key-press\n")); err != nil {
+				t.Fatal(err)
+			}
+			notice("binary")
 			if !strings.Contains(call("owner", "POST", id+"/input", "marker\n", 200), "accepted") {
 				t.Fatal("input rejected")
 			}
@@ -339,6 +360,17 @@ func TestRustWorkerAppGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		stopped := false
+		defer func() {
+			if stopped {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if resp, err := network.WorkerRequest(ctx, rec, "POST", "/stop", ""); err == nil {
+				resp.Body.Close()
+			}
+		}()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		call := func(method, path string, status int) io.ReadCloser {
@@ -372,6 +404,7 @@ func TestRustWorkerAppGoParity(t *testing.T) {
 			t.Fatal(tail, err)
 		}
 		call("POST", "/stop", 204).Close()
+		stopped = true
 		run, err := db.LocalAppRun(ctx, id)
 		if err != nil || run.State != "stopped" || run.Port == 0 {
 			t.Fatal(run, err)
