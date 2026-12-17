@@ -45,16 +45,8 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(manifest) = manifest {
-                if manifest
-                    .modes
-                    .get(mode)
-                    .is_none_or(|definition| definition.base == "all")
-                {
-                    if let Some(mcp) = &manifest.mcp {
-                        render_mcp(bundle, mcp)?;
-                    }
-                }
+            if let Some(mcp) = direct_mcp(manifest, mode) {
+                render_mcp(bundle, mcp)?;
             }
             Ok((bundle.to_owned(), ()))
         },
@@ -102,7 +94,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -115,7 +107,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, _| {
+        |root, state, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -123,10 +115,18 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state)?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
         },
         finish,
     )
+}
+
+fn direct_mcp<'a>(manifest: Option<&'a super::Manifest>, mode: &str) -> Option<&'a serde_json::Value> {
+    let manifest = manifest?;
+    if manifest.modes.get(mode).is_some_and(|definition| definition.base != "all") {
+        return None;
+    }
+    manifest.mcp.as_ref()
 }
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
@@ -388,7 +388,8 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, target == "claude")?;
+    let supports_mcp = matches!(target, "claude" | "agy");
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -403,7 +404,7 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, target == "claude")?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;

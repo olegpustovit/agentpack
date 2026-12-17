@@ -25,20 +25,29 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
 	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false) })
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true) })
+	t.Run("agy_direct_mcp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true)
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false) })
 	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
 	t.Run("cursor", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
+		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false)
 	})
 	t.Run("opencode", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH")
+		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false)
 	})
-	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
-	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
-	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
+	t.Run("grok", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false)
+	})
+	t.Run("omp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false)
+	})
+	t.Run("agy", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false)
+	})
 }
 
 func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external bool) {

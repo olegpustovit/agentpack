@@ -170,7 +170,7 @@ fn sync_with_pm(
         manifest.as_ref(),
         &lock,
         mode,
-        matches!(output, Output::ClaudeLaunch(_, _)),
+        matches!(output, Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_, "agy")),
     )?;
     let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
     if matches!(output, Output::LaunchOverlay(_, _))

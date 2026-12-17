@@ -20,7 +20,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey string) {
+func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey string, withMCP bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, harness := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv(envKey)
@@ -65,6 +65,16 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		t.Fatal(err)
 	}
 	writeLaunchMode(t, project, mode)
+	if withMCP {
+		path := paths.ManifestPath(project)
+		manifest, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const mcp = "\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
+			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.enabled]\ndisabled = false\n"
+		write(path, string(manifest)+mcp, 0644)
+	}
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
 	kind := lockfile.PackageSkill
@@ -209,6 +219,25 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	}
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	}
+	if withMCP {
+		read := func(path string) []byte {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		if got, want := read(filepath.Join(overlayRoot, "mcp_config.json")), read(filepath.Join(goBundle, "mcp_config.json")); !bytes.Equal(got, want) {
+			t.Fatal("Antigravity workspace MCP config differs from Go")
+		}
+		codeServers := func(bundle string) []byte {
+			return read(filepath.Join(filepath.Dir(filepath.Dir(bundle)), "plugins", "agentpack-bundle", "mcp-code-servers.json"))
+		}
+		if got, want := codeServers(rustBundle), codeServers(goBundle); !bytes.Equal(got, want) {
+			t.Fatal("Antigravity code-mode MCP config differs from Go")
+		}
 	}
 	if target == "omp" {
 		write(filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "config.yml"), "theme: changed\n", 0600)
