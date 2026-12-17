@@ -1,6 +1,6 @@
 use super::{
-    check_pins, decode_manifest, document, generation::Builder, io_error, launch_state, libraries,
-    provenance, publication, rejected, Error,
+    Error, check_pins, decode_manifest, document, generation::Builder, io_error, launch_state,
+    libraries, provenance, publication, rejected,
 };
 use ap_abi::{ERR_OK, OP_PM_STAGED_MANIFEST};
 use std::{
@@ -22,6 +22,7 @@ pub(in crate::pm::frozen) fn prepare(
     project: &Path,
     strict_external: bool,
     companions: &[u8],
+    render_mcp: impl FnOnce(&Path, &serde_json::Value) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -32,12 +33,23 @@ pub(in crate::pm::frozen) fn prepare(
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
         |_, _| Ok(true),
-        |bundle, _, pm| {
+        |bundle, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
+            if let Some(manifest) = manifest {
+                if manifest
+                    .modes
+                    .get("default")
+                    .is_none_or(|mode| mode.base == "all")
+                {
+                    if let Some(mcp) = &manifest.mcp {
+                        render_mcp(bundle, mcp)?;
+                    }
+                }
+            }
             Ok((bundle.to_owned(), ()))
         },
         |()| Ok(()),
@@ -59,7 +71,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
         inherited,
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
-        |root, _, pm| {
+        |root, _, pm, _| {
             super::sync_with_pm(
                 project,
                 super::super::Output::LaunchOverlay(root, "omp"),
@@ -89,7 +101,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm| {
+        |root, state, pm, _| {
             super::sync_with_pm(
                 project,
                 super::super::Output::LaunchOverlay(root, "agy"),
@@ -118,7 +130,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         inherited,
         &[],
         verify,
-        |root, state, pm| {
+        |root, state, pm, _| {
             super::sync_with_pm(
                 project,
                 super::super::Output::LaunchOverlay(root, "codex"),
@@ -147,7 +159,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm| {
+        |root, state, pm, _| {
             super::sync_with_pm(
                 project,
                 super::super::Output::LaunchOverlay(root, "grok"),
@@ -175,7 +187,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, state, pm| {
+        |root, state, pm, _| {
             super::sync_with_pm(
                 project,
                 super::super::Output::LaunchOverlay(root, "cursor"),
@@ -203,7 +215,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         inherited,
         &[],
         |root, _| Ok(verify(root)),
-        |root, _, pm| {
+        |root, _, pm, _| {
             super::sync_with_pm(
                 project,
                 super::super::Output::LaunchOverlay(root, "opencode"),
@@ -225,7 +237,12 @@ fn prepare_target<T>(
     inherited: &[PathBuf],
     required: &[&str],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    stage: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<(PathBuf, T), Error>,
+    stage: impl FnOnce(
+        &Path,
+        &Path,
+        &mut crate::libraries::Handle,
+        Option<&super::Manifest>,
+    ) -> Result<(PathBuf, T), Error>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     let builder = Builder::open_launch(project)?;
@@ -234,7 +251,7 @@ fn prepare_target<T>(
         Ok(info) if !info.is_file() => return Err(rejected("invalid Cursor overlay manifest")),
         Ok(info) => info.len() != 0,
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(io_error(&cursor, error))
+            return Err(io_error(&cursor, error));
         }
         _ => false,
     };
@@ -334,7 +351,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    super::staging_profile(project, manifest.as_ref(), &lock)?;
+    super::staging_profile(project, manifest.as_ref(), &lock, target == "claude")?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -348,7 +365,7 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(project, manifest.as_ref(), &lock)?;
+        super::staging_profile(project, manifest.as_ref(), &lock, target == "claude")?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
@@ -357,7 +374,7 @@ fn prepare_target<T>(
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
+        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
         let mut roots = target.as_bytes().to_vec();
         roots.push(0);
         roots.extend(bundle.as_os_str().as_encoded_bytes());

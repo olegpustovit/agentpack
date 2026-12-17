@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 24 | 7 | 16 | 0 |
 | tasks | 63 | 26 | 14 | 23 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
-| harness | 83 | 15 | 34 | 34 | 0 |
+| harness | 83 | 15 | 35 | 33 | 0 |
 | packages | 45 | 6 | 29 | 6 | 4 |
 <!-- /inventory:summary -->
 
@@ -927,7 +927,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `claude/limits.go` | missing | — | — | WP14 |
 | `claude/login.go` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#claude_shell_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `claude/lsp.go` | missing | — | — | WP04 |
-| `claude/mcp.go` | missing | — | — | WP04 |
+| `claude/mcp.go` | partial | `rustlibs/harness_claude/src/staging.rs#mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/native.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP04 |
 | `claude/probe.go` | missing | — | — | WP03 |
 | `claude/settings.go` | partial | `rustlibs/harness_claude/src/staging.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
