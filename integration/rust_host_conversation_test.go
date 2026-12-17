@@ -1202,7 +1202,7 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 	const phrase = "Use my personal fixture key for wp06-unique-purpose @Taylor Swift"
 	seed := openCrewThreadStore(t, goHome)
 	for _, stmt := range []string{
-
+		`UPDATE local_node SET account_email='owner@example.com' WHERE id=1`,
 		`INSERT INTO crew_agents(id,account,spec) VALUES ('short','owner-fixture','{"name":"Taylor"}'),('long','owner-fixture','{"name":"Taylor Swift"}'),('hidden','member-fixture','{"name":"Taylor Swift"}')`,
 		`INSERT INTO mcp_credentials(id,kind,label,account,state) VALUES ('mine','env','Fixture Key (personal)','owner@example.com','{"env":{"FIXTURE_KEY":"` + secret + `"}}'),('theirs','env','Other key','member@example.com','{"env":{"FOREIGN_KEY":"synthetic-foreign"}}')`,
 	} {
@@ -1236,6 +1236,9 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				}
 				if user == "" {
 					req.Header.Set("Authorization", "Bearer "+tc.node.Secret)
+					if data != "" {
+						req.Header.Set("Idempotency-Key", "crew-synthetic-prompt-attempt")
+					}
 				} else {
 					req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: user})
 					req.Header.Set("Origin", base)
@@ -1249,8 +1252,10 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				defer resp.Body.Close()
 				b, err := io.ReadAll(resp.Body)
 				if err != nil || resp.StatusCode != want {
-
 					t.Fatalf("%s: %d want %d", path, resp.StatusCode, want)
+				}
+				if want == 200 && strings.HasPrefix(path, "/agent-env?git=1") && resp.Header.Get("X-Agentpack-Agent-Env") != "git" {
+					t.Fatal("worker would discard the command environment")
 				}
 				return b
 			}
@@ -1258,23 +1263,39 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				t.Helper()
 				var result network.AgentSecrets
 				data := call(id, "/agent-env"+query, "", "", 200)
-				if json.Unmarshal(data, &result) != nil || (result.Env["FIXTURE_KEY"] == secret) != want || result.Env["FOREIGN_KEY"] != "" || want && !reflect.DeepEqual(result.Masked, []string{"FIXTURE_KEY"}) || !want && bytes.Contains(data, []byte(secret)) {
-					t.Fatalf("unexpected command environment or mask for %s %s", id, query)
+				if json.Unmarshal(data, &result) != nil || result.Env["FOREIGN_KEY"] != "" {
+					t.Fatalf("invalid or foreign command environment for %s %s", id, query)
+				}
+				if !want {
+					if _, present := result.Env["FIXTURE_KEY"]; present || bytes.Contains(data, []byte(secret)) {
+						t.Fatalf("unexpected chat grant for %s %s", id, query)
+					}
+				} else if result.Env["FIXTURE_KEY"] != secret || !reflect.DeepEqual(result.Masked, []string{"FIXTURE_KEY"}) || !reflect.DeepEqual(result.Credentials, []string{"mine"}) {
+					t.Fatalf("masked delivery failed for %s %s", id, query)
 				}
 				return result
 			}
 			const command = "?git=1&masked=1"
 			const prompt = "/conversation/prompt"
 			body := fmt.Sprintf(`{"text":%q}`, phrase)
-			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"ask","task":"t_abcdefgh12345678","from_session":"session-sender","operation":"wp06-starting-task","text":%q}`, phrase), 200)
+			call(chat, prompt, "member", body, 403)
+			call(chat, prompt, "", body, 200)
+			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"ask","task":"t_abcdefgh12345678","from_session":"session-sender","from_agent":"claude","operation":"wp06-starting-task","text":%q}`, phrase), 200)
+			if _, err := db.DB.Exec(`INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06helper123456','out',?,'session-helper','submitted',1,1)`, chat); err != nil {
+				t.Fatal(err)
+			}
+			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"reply","task":"t_wp06helper123456","from_session":"session-helper","operation":"wp06-helper-reply","state":"completed","text":%q}`, phrase), 200)
 			env(chat, command, false)
 			call(chat, prompt, "owner", `{"text":"Use the other key"}`, 200)
-			call(chat, prompt, "owner", `{"text":"Use FIXTURE_KEY but never actually use the value"}`, 200)
+			call(chat, prompt, "owner", `{"text":"Use FIXTURE_KEY for this but never actually use the value"}`, 200)
 			env(chat, command, false)
 			call(chat, prompt, "owner", body, 200)
 			env(other, command, false)
 			env(chat, "", false)
 			env(chat, "?git=1", false)
+			if tc.name == "Rust" { // A restart is an agent launch, never a code-mode command.
+				env(chat, "?masked=1", false)
+			}
 			call(chat, "/agent-env"+command, "owner", "", 403)
 			delivery := env(chat, command, true)
 			runEnv := []string{"PATH=" + os.Getenv("PATH"), "FIXTURE_KEY=" + delivery.Env["FIXTURE_KEY"], "AGENTPACK_MASKED_ENV=" + strings.Join(delivery.Masked, ",")}
@@ -1287,17 +1308,38 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 			if err != nil || mentions != 1 || forged != 1 {
 				t.Fatalf("owner mentions %d of %d: %v", mentions, forged, err)
 			}
+			fixture := filepath.Join(root, "direct.jsonl")
+			writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`)
+			t.Setenv("AGENTPACK_TEST_ACP", "2")
+			t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+			var binary string
+			if tc.name == "Rust" {
+				binary = filepath.Join(root, filepath.Base(host))
+			}
+			live := conversationWorker(t, tc.home, binary, root, "opencode")
+			env(live.ID, command, false)
+			call(live.ID, prompt, "owner", body, 200)
+			env(live.ID, command, true)
+			var mention string
+			if err := db.Reader.QueryRow(`SELECT json_extract(body,'$.payload.mentions[0].id') FROM conversation_events WHERE session_id=? AND kind='prompt'`, live.ID).Scan(&mention); err != nil || mention != "long" {
+				t.Fatalf("live prompt mention %q: %v", mention, err)
+			}
 			logs, err := filepath.Glob(filepath.Join(tc.home, "logs", "*"))
 			if err != nil {
 				t.Fatal(err)
 			}
+			checked := 0
 			for _, p := range logs {
 				if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+					checked++
 					b, err := os.ReadFile(p)
 					if err != nil || bytes.Contains(b, []byte(secret)) || bytes.Contains(b, []byte("wp06-unique-purpose")) {
 						t.Fatal("diagnostic content check failed")
 					}
 				}
+			}
+			if checked == 0 {
+				t.Fatal("no diagnostics to inspect")
 			}
 		})
 	}
