@@ -612,12 +612,12 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 		compare("owner", "POST", "/conversation/prompt", `{"text":" first   prompt "}`, 200)
 	}
 	compare("owner", "POST", "/conversation/prompt/images", fmt.Sprintf(`{"text":"look","images":[{"sha":%q,"name":"photo.png"}]}`, sha), 200)
-	compare("owner", "DELETE", "/conversation/queue/wp06-prompt-operation", "", 200)
+	compare("owner", "DELETE", "/conversation/queue/wp06-prompt-operation", "", 404)
 	for _, home := range []string{goHome, rustHome} {
 		var title, model string
 		var seq, spoof int
 		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_type(body,'$.payload.from') IS NOT NULL) FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof)
-		if err != nil || title != "first prompt" || model != "one" || seq != 3 || spoof != 0 {
+		if err != nil || title != "first prompt" || model != "one" || seq != 2 || spoof != 0 {
 			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", filepath.Base(home), seq, spoof, title == "first prompt", model == "one", err)
 		}
 	}

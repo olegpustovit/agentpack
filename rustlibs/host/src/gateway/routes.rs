@@ -250,7 +250,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/sessions/{id}/conversation/cancel", Stream(worker_conversation::control), peer: Write, session: true, worker: "/cancel"),
     route!("POST /api/sessions/{id}/conversation/permission", Stream(worker_conversation::control), peer: Write, session: true, worker: "/permission"),
     route!("POST /api/sessions/{id}/conversation/elicitation", Stream(worker_conversation::control), peer: Write, session: true, worker: "/elicitation"),
-    route!("DELETE /api/sessions/{id}/conversation/queue/{queueId}", Stream(conversation::prompt), peer: Write, session: true, worker: "/queue/{queueId}"),
+    route!("DELETE /api/sessions/{id}/conversation/queue/{queueId}", Stream(worker_conversation::control), peer: Write, session: true, worker: "/queue/{queueId}"),
     #[cfg(target_os = "linux")]
     route!("POST /api/sessions/{id}/conversation/launch", Serve(claude_launch::launch), session: true),
     #[cfg(target_os = "linux")]

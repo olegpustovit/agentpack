@@ -650,27 +650,18 @@ fn append_starting(
     id: &str,
     key: &str,
     payload: Value,
-    remove: bool,
 ) -> Result<Reply, Failure> {
     use serde_json::json;
     let session = text_param(id);
     let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
     transaction(db, true, |db| {
-        let seen=integer_query(db,b"SELECT kind='queued_prompt' FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') ORDER BY seq DESC LIMIT 1",&[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
-        if !remove && seen.is_some() {
+        let seen=integer_query(db,b"SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') ORDER BY seq DESC LIMIT 1",&[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
+        if seen.is_some() {
             return Ok(queued);
-        }
-        if remove && seen != Some(1) {
-            return Err((404, "prompt is not queued"));
         }
         let now = now_ms()?;
         let seq=integer_query(db,b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq",&[&integer(now*1_000_000),&text_param(&prompts::title(&payload)),&session]).map_err(|_|HISTORY_ERROR)?.ok_or((409,"session unavailable"))?;
-        let kind = if remove {
-            "dequeued_prompt"
-        } else {
-            "queued_prompt"
-        };
-        let event = json!({"seq":seq,"ts":now,"kind":kind,"payload":payload});
+        let event = json!({"seq":seq,"ts":now,"kind":"queued_prompt","payload":payload});
         exec(
             db,
             &[
@@ -680,17 +671,12 @@ fn append_starting(
                 &text_param(&event.to_string()),
             ],
         )?;
-        Ok(if remove {
-            json_response(format!("{}\n", json!({"accepted":true})))
-        } else {
-            queued
-        })
+        Ok(queued)
     })
 }
 
 pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
     let images = call.route.pattern.ends_with("/images");
-    let remove = req.method() == &Method::Delete;
     let result = (|| -> Result<Option<Reply>, Failure> {
         let id = session_id(call)?;
         let starting = integer_query(
@@ -705,17 +691,6 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
         let Some(_lock) = handoff(g, &id)? else {
             return Ok(None);
         };
-        if remove {
-            let key = call.param("queueId")?;
-            return append_starting(
-                g.db,
-                &id,
-                &key,
-                serde_json::json!({"queueId":key,"reason":"removed"}),
-                true,
-            )
-            .map(Some);
-        }
         let input: Value =
             serde_json::from_slice(&body(&mut req)?).map_err(|_| (400, "invalid request"))?;
         writable(g, call, &id)?;
@@ -731,12 +706,11 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             raw.to_owned()
         };
         item["queueId"] = Value::String(key.clone());
-        append_starting(g.db, &id, &key, item, false).map(Some)
+        append_starting(g.db, &id, &key, item).map(Some)
     })();
     match result {
         Err(e) => call.finish(req, Err(e)),
         Ok(Some(reply)) => call.finish(req, Ok(reply)),
-        Ok(None) if remove => worker_conversation::control(g, req, call),
         Ok(None) if images => worker_conversation::images(g, req, call),
         Ok(None) => worker_conversation::prompt(g, req, call),
     }
@@ -1178,7 +1152,7 @@ impl Message {
         if let Some(_lock) = handoff(g, id)? {
             let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
             item["from"] = from;
-            return append_starting(g.db, id, &self.operation, item, false);
+            return append_starting(g.db, id, &self.operation, item);
         }
         let record = WorkerRecord::load(g.archive.home, id)?;
         let mut response = lifecycle::local_client(Duration::from_secs(30))
