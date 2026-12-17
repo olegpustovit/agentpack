@@ -48,68 +48,17 @@ pub(super) fn complete(args: &[OsString]) {
 }
 
 pub(super) fn script(shell: &str, descriptions: bool) {
-    let action = if descriptions {
-        "__complete"
-    } else {
-        "__completeNoDesc"
-    };
+    // Regenerate each template with the pinned Go CLI's 'ap completion SHELL'.
     let template = match shell {
-        "bash" => {
-            r#"_ap_complete() {
-    local line result
-    COMPREPLY=()
-    result=$("${COMP_WORDS[0]}" @ACTION@ "${COMP_WORDS[@]:1:COMP_CWORD-1}" "${COMP_WORDS[COMP_CWORD]}" 2>/dev/null)
-    while IFS= read -r line; do
-        [[ $line == :4 ]] && compopt +o default
-        [[ $line == :* || -z $line ]] || COMPREPLY+=("${line%%$'\t'*}")
-    done <<< "$result"
-}
-complete -o default -F _ap_complete ap agentpack
-"#
-        }
-        "zsh" => {
-            r#"#compdef ap agentpack
-_ap_complete() {
-    local -a candidates
-    local line value description no_files
-    for line in ${(f)"$("$words[1]" @ACTION@ "${(@)words[2,CURRENT-1]}" "$PREFIX" 2>/dev/null)"}; do
-        case "$line" in
-            :4) no_files=1 ;;
-            :*) ;;
-            *) value=${line%%$'\t'*}; description=${line#*$'\t'}
-               if [[ $description != $value ]]; then candidates+=("${value//:/\\:}:$description");
-               else candidates+=("${value//:/\\:}"); fi ;;
-        esac
-    done
-    _describe 'ap' candidates || [[ -n $no_files ]] || _files
-}
-compdef _ap_complete ap agentpack
-"#
-        }
-        "fish" => {
-            r#"function __ap_candidates
-    set -l words (commandline -opc)
-    command $words[1] @ACTION@ $words[2..-1] (commandline -ct) 2>/dev/null | string match -rv '^:[0-9]+$'
-end
-complete -c ap -c agentpack -a '(__ap_candidates)'
-"#
-        }
-        "powershell" => {
-            r#"Register-ArgumentCompleter -Native -CommandName ap, agentpack -ScriptBlock {
-    param($wordToComplete, $commandAst, $cursorPosition)
-    $elements = @($commandAst.CommandElements | Where-Object { $_.Extent.EndOffset -le ($cursorPosition - $wordToComplete.Length) } | ForEach-Object { $_.Value })
-    $before = @($elements | Select-Object -Skip 1)
-    & $elements[0] @ACTION@ @before $wordToComplete 2>$null | ForEach-Object {
-        if ($_ -notmatch '^:\d+$') {
-            $value, $description = $_ -split '\t', 2
-            if (!$description) { $description = $value }
-            [System.Management.Automation.CompletionResult]::new($value, $value, 'ParameterValue', $description)
-        }
-    }
-}
-"#
-        }
+        "bash" => include_str!("completion/bash.txt"),
+        "zsh" => include_str!("completion/zsh.txt"),
+        "fish" => include_str!("completion/fish.txt"),
+        "powershell" => include_str!("completion/powershell.txt"),
         _ => unreachable!("unknown completion shell"),
     };
-    print!("{}", template.replace("@ACTION@", action));
+    if descriptions {
+        print!("{template}");
+    } else {
+        print!("{}", template.replacen(" __complete ", " __completeNoDesc ", 1));
+    }
 }
