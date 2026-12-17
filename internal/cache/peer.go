@@ -15,6 +15,7 @@ import (
 
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -112,7 +113,11 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 			return err
 		}
 		name := strings.TrimSuffix(header.Name, "/")
-		if !fs.ValidPath(name) || name == "." || strings.ContainsRune(name, '\\') || !filepath.IsLocal(filepath.FromSlash(name)) || seen[name] {
+		action, handled := native.PeerArchiveEntry(header.Typeflag, name, header.Linkname)
+		if !handled {
+			action = peerArchiveEntry(header, name)
+		}
+		if action == native.PeerArchiveInvalidPath || seen[name] {
 			return errors.New("invalid or duplicate peer archive path")
 		}
 		seen[name] = true
@@ -123,19 +128,18 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 		if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
 			return err
 		}
-		switch header.Typeflag {
-		case tar.TypeDir:
+		switch action {
+		case native.PeerArchiveDirectory:
 			if err := root.MkdirAll(name, 0755); err != nil {
 				return err
 			}
-		case tar.TypeSymlink:
-			if !githubsource.LinkStaysInside(name, header.Linkname) {
-				return errors.New("peer archive link leaves its package")
-			}
+		case native.PeerArchiveInvalidLink:
+			return errors.New("peer archive link leaves its package")
+		case native.PeerArchiveSymlink:
 			if err := root.Symlink(header.Linkname, name); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case native.PeerArchiveFile:
 			mode := os.FileMode(0644)
 			if header.Mode&0111 != 0 {
 				mode = 0755
@@ -154,5 +158,24 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 		default:
 			return errors.New("unsupported peer archive entry")
 		}
+	}
+}
+
+func peerArchiveEntry(header *tar.Header, name string) native.PeerArchiveAction {
+	if !fs.ValidPath(name) || name == "." || strings.ContainsRune(name, '\\') || !filepath.IsLocal(filepath.FromSlash(name)) {
+		return native.PeerArchiveInvalidPath
+	}
+	switch header.Typeflag {
+	case tar.TypeDir:
+		return native.PeerArchiveDirectory
+	case tar.TypeReg, tar.TypeRegA:
+		return native.PeerArchiveFile
+	case tar.TypeSymlink:
+		if githubsource.LinkStaysInside(name, header.Linkname) {
+			return native.PeerArchiveSymlink
+		}
+		return native.PeerArchiveInvalidLink
+	default:
+		return native.PeerArchiveUnsupported
 	}
 }

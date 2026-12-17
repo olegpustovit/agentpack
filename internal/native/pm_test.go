@@ -108,7 +108,7 @@ func TestPMCargoLibrary(t *testing.T) {
 	if got := pm.info.major; got != 1 {
 		t.Fatalf("ABI major = %d, want 1", got)
 	}
-	caps := uint64(1<<pmOpDecodeProjectManifest) - 1
+	caps := uint64(1<<pmOpPeerArchiveEntry) - 1
 	if runtime.GOOS != "linux" {
 		caps &^= 1 << (pmOpStageSnapshot - 1)
 	}
@@ -118,7 +118,7 @@ func TestPMCargoLibrary(t *testing.T) {
 	} else {
 		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmOpDecodeProjectManifest-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmOpPeerArchiveEntry-pmOpVerify || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -241,6 +241,9 @@ content_hash = "` + emptyTree + `"
 	})
 
 	checkArchiveEntry(t)
+	if action, ok := PeerArchiveEntry('2', "tools/run", "../README.md"); ok != (runtime.GOOS != "windows") || ok && action != PeerArchiveSymlink {
+		t.Fatalf("peer archive entry = %d, %t", action, ok)
+	}
 	for _, tc := range []struct {
 		name, prefix, target, relative string
 		flags                          byte
@@ -446,6 +449,9 @@ func TestPMRelease011(t *testing.T) {
 	processPM = func() *pmLibrary { return pm }
 	t.Setenv("AGENTPACK_IMPL_PM", "")
 	checkArchiveEntry(t)
+	if _, ok := PeerArchiveEntry('0', "README.md", ""); ok {
+		t.Fatal("older PM library unexpectedly handled peer archive headers")
+	}
 	if index, checked := ResolveCandidate(1, slices.Values([]ResolveVersion{{Index: 0, Major: 2}})); !checked || index != 0 {
 		t.Fatalf("PM 0.1.1 candidate selection = %d, %t; want 0, true", index, checked)
 	}

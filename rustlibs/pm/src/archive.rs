@@ -44,6 +44,34 @@ pub(crate) fn entry(flags: u8, parent: &[u8], target: &[u8]) -> u8 {
     action | ((flags & 8) >> 1)
 }
 
+// Peer archives contain root-relative names and reject links that leave the tree.
+pub(crate) fn peer_entry(kind: u8, name: &[u8], target: &[u8]) -> u8 {
+    if std::str::from_utf8(name).is_err()
+        || name.contains(&b'\\')
+        || name
+            .split(|&byte| byte == b'/')
+            .any(|part| matches!(part, b"" | b"." | b".."))
+    {
+        return 0;
+    }
+    match kind {
+        b'5' => 1,
+        b'0' | 0 => 2,
+        b'2' => {
+            let parent = name
+                .iter()
+                .rposition(|&byte| byte == b'/')
+                .map_or(&b""[..], |end| &name[..end]);
+            if link_stays_inside(parent, target) {
+                3
+            } else {
+                4
+            }
+        }
+        _ => 5,
+    }
+}
+
 // Select a canonical tar member and classify it relative to the extracted root.
 // The host handles unusual path spellings and validates destinations before I/O.
 pub(crate) fn header(flags: u8, name: &[u8], prefix: &[u8], target: &[u8]) -> Option<(usize, u8)> {

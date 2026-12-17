@@ -12,7 +12,11 @@ import (
 )
 
 func prepareFetchedTree(root, expected string) (native.PreparedCacheTree, bool, error) {
-	return native.PrepareCacheTree(root, expected, func() (string, string, string, error) {
+	return native.PrepareCacheTree(root, expected, loadProjectMetadata(root))
+}
+
+func loadProjectMetadata(root string) func() (string, string, string, error) {
+	return func() (string, string, string, error) {
 		project, err := manifest.Load(root)
 		if err != nil {
 			return "", "", "", err
@@ -21,10 +25,17 @@ func prepareFetchedTree(root, expected string) (native.PreparedCacheTree, bool, 
 			return "", "", "", fmt.Errorf("manifest missing: %s", paths.ManifestPath(root))
 		}
 		return project.Name, project.Version, project.Description, nil
-	})
+	}
 }
 
 func NormalizePluginLayout(root string) error {
+	if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root)); handled || err != nil {
+		return err
+	}
+	return normalizePluginLayoutGo(root)
+}
+
+func normalizePluginLayoutGo(root string) error {
 	if !HasPluginManifest(root) && !paths.IsRegularFile(filepath.Join(root, "SKILL.md")) && !paths.IsRegularFile(filepath.Join(root, paths.ManifestName)) {
 		if _, err := materializeSinglePluginMarketplace(root); err != nil {
 			return err

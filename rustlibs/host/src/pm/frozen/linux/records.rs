@@ -2,7 +2,7 @@ use super::{
     check_pins, decode, decode_manifest, digest, document, exists, io_error, libraries, overlay,
     plan_inputs, rejected, required_document, staging_profile, unsupported, Lock,
 };
-use super::{claude, generation::Builder, launch_state, provenance, Error};
+use super::{claude, generation::Builder, launch_state, provenance, publication, Error};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use std::{
     ffi::OsStr,
@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const RECORD: &str = "materialized-default-claude.json";
+pub(super) const RECORD: &str = "materialized-default-claude.json";
 const BUNDLE: &str = "plugins/agentpack-bundle";
 
 pub(in crate::pm::frozen) fn stage(
@@ -20,6 +20,7 @@ pub(in crate::pm::frozen) fn stage(
     workspace: &Path,
     name: &OsStr,
     executable: Option<&Path>,
+    publish: bool,
 ) -> Result<(), Error> {
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
     let workspace = fs::canonicalize(workspace).map_err(|error| io_error(workspace, error))?;
@@ -27,7 +28,7 @@ pub(in crate::pm::frozen) fn stage(
         return Err(rejected("workspace must be a directory"));
     }
     let builder = Builder::open(&project)?;
-    let pair = builder.lease_pair(name)?;
+    let pair = builder.lease_pair(name, publish)?;
     let dest = pair.candidate.join(RECORD);
     if executable.is_none() && exists(&dest)? {
         return Err(rejected("candidate materialization already exists"));
@@ -83,7 +84,7 @@ pub(in crate::pm::frozen) fn stage(
         ));
     }
 
-    let active = verify_bundle(&pair.active, builder.owner, false)?;
+    let active = verify_bundle(&pair.active, builder.owner, true)?;
     let candidate = verify_bundle(&pair.candidate, builder.owner, executable.is_some())?;
     if digest(&mut pm, active.as_os_str().as_encoded_bytes())?
         != digest(&mut pm, candidate.as_os_str().as_encoded_bytes())?
@@ -103,8 +104,9 @@ pub(in crate::pm::frozen) fn stage(
     .map_err(rejected)?;
     let record = provenance::Materialized { digest };
     if let Some((executable, (cache_stamp, binary_stamp))) = executable.zip(before) {
-        let expected = serde_json::to_vec(&record).map_err(|error| rejected(error.to_string()))?;
-        if !exists(&dest)? || required_document(&dest)? != expected {
+        let expected =
+            serde_json::to_string(&record).map_err(|error| rejected(error.to_string()))?;
+        if !exists(&dest)? || required_document(&dest)? != expected.as_bytes() {
             return Err(rejected(
                 "candidate requires current private materialization",
             ));
@@ -126,9 +128,15 @@ pub(in crate::pm::frozen) fn stage(
                     "candidate launch record already exists with different bytes or permissions",
                 ));
             }
+            if publish {
+                return publication::publish(&builder, &pair, &expected, &bytes);
+            }
             return File::open(&pair.candidate)
                 .and_then(|directory| directory.sync_all())
                 .map_err(|error| io_error(&pair.candidate, error));
+        }
+        if publish {
+            return Err(rejected("candidate requires current private launch state"));
         }
         return launch_state::write(&pair.candidate, bytes.as_bytes());
     }

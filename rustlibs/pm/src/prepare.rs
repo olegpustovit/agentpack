@@ -1,8 +1,10 @@
 use crate::{
+    Digest,
     normalize::{manifest_stubs, project_manifest_stubs},
-    tree, Digest,
+    tree,
 };
 use std::{
+    cell::RefCell,
     fs::{self, DirBuilder, File, Metadata, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -15,6 +17,26 @@ const MARKETPLACES: [&str; 4] = [
     ".agents/plugins/marketplace.json",
     ".omp-plugin/marketplace.json",
 ];
+
+#[derive(Default)]
+struct LayoutPaths {
+    parents: [PathBuf; 3],
+    manifests: [PathBuf; 3],
+    probe: PathBuf,
+    legacy_mcp: PathBuf,
+    canonical_mcp: PathBuf,
+}
+
+thread_local! {
+    static PATHS: RefCell<LayoutPaths> = RefCell::default();
+}
+
+fn join<'a>(path: &'a mut PathBuf, root: &Path, relative: &str) -> &'a Path {
+    path.clear();
+    path.push(root);
+    path.push(relative);
+    path
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,21 +85,59 @@ pub fn prepare_tree_with_project(
     expected: &[u8],
     project: Option<ProjectMetadata<'_>>,
 ) -> Result<PreparedTree, PrepareTreeError> {
+    let kind = normalize_tree(root, project)?;
+    let digest = io_at(
+        "hash package tree",
+        root,
+        tree::with_scratch(|scratch| scratch.digest(root)),
+    )?;
+    let tree = PreparedTree { kind, digest };
+    if !expected.is_empty() && expected != tree.digest {
+        return Err(PrepareTreeError::Mismatch(tree));
+    }
+    Ok(tree)
+}
+
+pub(crate) fn normalize_tree(
+    root: &Path,
+    project: Option<ProjectMetadata<'_>>,
+) -> Result<PreparedKind, PrepareTreeError> {
+    PATHS.with_borrow_mut(|paths| {
+        let result = normalize_layout(root, project, paths);
+        if root.as_os_str().len() > 8192 {
+            *paths = LayoutPaths::default();
+        }
+        result
+    })
+}
+
+fn normalize_layout(
+    root: &Path,
+    project: Option<ProjectMetadata<'_>>,
+    paths: &mut LayoutPaths,
+) -> Result<PreparedKind, PrepareTreeError> {
     use PrepareTreeError::{InvalidLayout, NeedsProjectManifest, Unsupported};
     if metadata(root, true)?.is_none() {
         return Err(Unsupported);
     }
-    let parents = VENDOR_DIRS.map(|dir| root.join(dir));
-    let manifests = parents.each_ref().map(|dir| dir.join("plugin.json"));
+    let LayoutPaths {
+        parents,
+        manifests,
+        probe,
+        legacy_mcp,
+        canonical_mcp,
+    } = paths;
     let mut directories = [false; 3];
     let mut present = [false; 3];
-    for i in 0..manifests.len() {
-        directories[i] = metadata(&parents[i], true)?.is_some();
-        present[i] = directories[i] && metadata(&manifests[i], false)?.is_some();
+    for (i, vendor) in VENDOR_DIRS.into_iter().enumerate() {
+        let parent = join(&mut parents[i], root, vendor);
+        let manifest = join(&mut manifests[i], parent, "plugin.json");
+        directories[i] = metadata(parent, true)?.is_some();
+        present[i] = directories[i] && metadata(manifest, false)?.is_some();
     }
 
     let source = present.iter().position(|&exists| exists);
-    let kind = if source.is_some() || metadata(&root.join("agentpack.toml"), false)?.is_some() {
+    if source.is_some() || metadata(join(probe, root, "agentpack.toml"), false)?.is_some() {
         let stubs = match source {
             Some(_) if present.iter().all(|&exists| exists) => None,
             Some(source) => {
@@ -97,49 +157,47 @@ pub fn prepare_tree_with_project(
                 )
             }
         };
-        apply_plugin_layout(root, &parents, &manifests, directories, present, stubs)?;
-        PreparedKind::Plugin
+        apply_plugin_layout(
+            parents,
+            manifests,
+            directories,
+            present,
+            stubs,
+            join(legacy_mcp, root, ".mcp.json"),
+            join(canonical_mcp, root, "mcp.json"),
+        )?;
+        Ok(PreparedKind::Plugin)
+    } else if metadata(join(probe, root, ".omp-plugin"), true)?.is_some()
+        && metadata(join(probe, root, ".omp-plugin/plugin.json"), false)?.is_some()
+    {
+        Ok(PreparedKind::Plugin)
+    } else if metadata(join(probe, root, "SKILL.md"), false)?.is_some() {
+        Ok(PreparedKind::Skill)
+    } else if MARKETPLACES
+        .iter()
+        .any(|name| join(probe, root, name).is_file())
+    {
+        Err(Unsupported)
     } else {
-        let omp = root.join(".omp-plugin");
-        if metadata(&omp, true)?.is_some() && metadata(&omp.join("plugin.json"), false)?.is_some() {
-            PreparedKind::Plugin
-        } else if metadata(&root.join("SKILL.md"), false)?.is_some() {
-            PreparedKind::Skill
-        } else if MARKETPLACES.iter().any(|name| root.join(name).is_file()) {
-            return Err(Unsupported);
-        } else {
-            return Err(InvalidLayout);
-        }
-    };
-
-    let digest = io_at(
-        "hash package tree",
-        root,
-        tree::with_scratch(|scratch| scratch.digest(root)),
-    )?;
-    let tree = PreparedTree { kind, digest };
-    if !expected.is_empty() && expected != tree.digest {
-        return Err(PrepareTreeError::Mismatch(tree));
+        Err(InvalidLayout)
     }
-    Ok(tree)
 }
 
 fn apply_plugin_layout(
-    root: &Path,
     parents: &[PathBuf; 3],
     manifests: &[PathBuf; 3],
     directories: [bool; 3],
     present: [bool; 3],
     stubs: Option<Vec<u8>>,
+    legacy_mcp: &Path,
+    canonical_mcp: &Path,
 ) -> Result<(), PrepareTreeError> {
     // Work out all fallback cases before writing either manifests or MCP config.
-    let legacy_mcp = root.join(".mcp.json");
-    let canonical_mcp = root.join("mcp.json");
-    let copy_mcp = match metadata(&legacy_mcp, false)? {
-        Some(meta) if metadata(&canonical_mcp, false)?.is_none() => Some(io_at(
+    let copy_mcp = match metadata(legacy_mcp, false)? {
+        Some(meta) if metadata(canonical_mcp, false)?.is_none() => Some(io_at(
             "inspect executable mode",
-            &legacy_mcp,
-            copy_mode(&legacy_mcp, &meta),
+            legacy_mcp,
+            copy_mode(legacy_mcp, &meta),
         )?),
         _ => None,
     };
@@ -172,8 +230,8 @@ fn apply_plugin_layout(
     if let Some(mode) = copy_mcp {
         io_at(
             "copy MCP configuration to",
-            &canonical_mcp,
-            copy_package_file(&legacy_mcp, &canonical_mcp, mode, false),
+            canonical_mcp,
+            copy_package_file(legacy_mcp, canonical_mcp, mode, false),
         )?;
     }
     Ok(())

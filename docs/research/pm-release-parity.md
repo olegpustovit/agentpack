@@ -1,5 +1,35 @@
 # Package manager release parity
 
+## Phase 1 ownership after Claude publication recovery
+
+PM ABI 1.23 adds standalone vendor normalization and peer archive entry
+validation. Normalization uses the same Claude, Cursor and Codex source
+precedence and generated manifest bytes as fetched-tree preparation. The Go
+facade supplies validated project manifest metadata when requested. A plain
+package directory needs no digest for standalone normalization. The peer
+extractor asks PM to classify decoded members and reject unsafe relative
+paths and links. Go supplies the tar stream, enforces duplicate and size
+limits, and confines writes with `os.Root`. Windows uses Go path and volume
+checks for peer archives.
+
+| Go package | PM coverage | Work remaining before deleting the Go implementation |
+| --- | --- | --- |
+| `internal/sync` | PM verifies pinned bytes, decodes supported definitions and provides staging decisions. The Rust host can recover a verified Linux Claude publication. | Port definition selection and orchestration for all modes, frozen restore and repair, startup fingerprint and preflight evidence parity, and multi-harness generation publication. Keep transaction and network coordination in the host. |
+| `internal/staging` | PM inventories and classifies package files and decides lock overlays. | Port the package plan, provider roots, collision and shadow rules, and common component layering. Cursor and Codex package metadata now normalize in PM. Their complete staged generations still depend on Go for seeding, runtime settings, project writes and hooks. Keep per-harness rendering in harness libraries. |
+| `internal/cache` | PM hashes, verifies, validates pin identities, normalizes regular vendor trees and handles supported marketplace overlays and decoded archive entries. | Port unsupported marketplace and linked vendor shapes, source filtering and copy, verification stamps and promotion. Missing remote packages still require Go to fetch Library or peer bytes, fall back to GitHub and decode tar or gzip. Preserve the verified temporary-tree boundary in each host. |
+| `internal/resolve` | PM selects candidates, orders waves and makes per-edge decisions. | Port source and constraint parsing, candidate eligibility, graph ownership and transitive lock assembly. The host still obtains GitHub refs, tags, and archives and handles authentication, retries and caching. |
+| `internal/lockfile` | PM checks pins and decodes canonical writer forms. | Cover TOML syntax routed to fallback, stable error messages, and canonical sparse v2/v3 encoding. Keep guarded replacement and platform file ownership at the host boundary. |
+
+The new warm ABI fixtures assert zero bytes for peer header validation and
+Cursor and Codex layout normalization. The Linux fixture also checks the
+combined prepare-and-digest operation on normalized vendor trees. Variable
+length outputs and parser scratch, including the raw project lock and
+manifest decoders, still require allocation work. The native fallback and
+existing ABI's independently owned output buffers remain available for older
+artifacts and larger inputs.
+
+## Archive header parity baseline
+
 The Phase 1 candidate based on `3f8ffb21` adds PM ABI 1.10, op 13. Rust selects
 canonical tar headers within a package prefix and returns the position and action.
 Go streams payloads, validates paths for the host OS, applies files and modes in

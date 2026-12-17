@@ -106,7 +106,7 @@ func stage(pkg lockfile.Package, fill func(string) error) (temporary, digest str
 		}
 		return directory, prepared.Digest, nil
 	}
-	if err = NormalizePluginLayout(directory); err != nil {
+	if err = normalizePluginLayoutGo(directory); err != nil {
 		return "", "", err
 	}
 	if !HasPluginManifest(directory) && !paths.IsRegularFile(filepath.Join(directory, "SKILL.md")) {

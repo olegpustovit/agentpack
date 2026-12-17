@@ -1,15 +1,15 @@
-use crate::{Digest, ARCHIVE_HEADER_BYTES};
+use crate::Digest;
 use ap_abi::ApBuf;
 use std::{
     cell::UnsafeCell,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const DIGEST_BYTES: usize = size_of::<Digest>();
+const SLOT_BYTES: usize = 1 + size_of::<Digest>();
 
 struct Slot {
     in_use: AtomicBool,
-    bytes: UnsafeCell<Digest>,
+    bytes: UnsafeCell<[u8; SLOT_BYTES]>,
 }
 
 // A successful acquire grants exclusive access until the owner returns the buffer.
@@ -18,12 +18,12 @@ unsafe impl Sync for Slot {}
 static SLOTS: [Slot; 8] = [const {
     Slot {
         in_use: AtomicBool::new(false),
-        bytes: UnsafeCell::new([0; size_of::<Digest>()]),
+        bytes: UnsafeCell::new([0; SLOT_BYTES]),
     }
 }; 8];
 
 pub(crate) fn take(bytes: &[u8]) -> Option<ApBuf> {
-    if !matches!(bytes.len(), ARCHIVE_HEADER_BYTES | DIGEST_BYTES) {
+    if bytes.len() > SLOT_BYTES {
         return None;
     }
     for slot in &SLOTS {
@@ -47,7 +47,7 @@ pub(crate) fn take(bytes: &[u8]) -> Option<ApBuf> {
 
 // The caller owns the buffer and must have finished all accesses before freeing it.
 pub(crate) unsafe fn release(buf: &ApBuf) -> bool {
-    if !matches!(buf.len, ARCHIVE_HEADER_BYTES | DIGEST_BYTES) {
+    if buf.len > SLOT_BYTES {
         return false;
     }
     for slot in &SLOTS {
