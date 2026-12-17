@@ -88,7 +88,7 @@ func TestPMCargoLibrary(t *testing.T) {
 				findInstalledLibrary(filepath.Join(root, "agentpack"), "pm", pmABIMajor, func(path string) bool {
 					pm, _ = loadPM(path)
 					return pm != nil
-				})
+				}, func(error) {})
 				if pm != nil {
 					pm.unload()
 				}
