@@ -23,6 +23,8 @@ mod presence;
 mod process;
 #[cfg(unix)]
 pub(crate) mod staging;
+#[cfg(all(unix, test))]
+mod worker_test;
 
 use std::{
     collections::BTreeMap,
@@ -45,6 +47,8 @@ pub(crate) struct PreparedLaunch {
     pub(crate) selected: SelectedEnvironment,
     #[cfg(unix)]
     _generation: crate::pm::frozen::Prepared,
+    #[cfg(unix)]
+    _codex_home: Option<codex::LaunchHome>,
 }
 
 pub(crate) fn prepare_for_worker(
@@ -53,7 +57,7 @@ pub(crate) fn prepare_for_worker(
     mode: &str,
     target: &str,
 ) -> Result<PreparedLaunch, String> {
-    worker_target(target)?;
+    let target = worker_target(target)?;
     #[cfg(unix)]
     {
         let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
@@ -61,26 +65,105 @@ pub(crate) fn prepare_for_worker(
         if strict && definition.join("contract.json").symlink_metadata().is_ok() {
             return Err("frozen staging cannot check environment contracts".into());
         }
-        let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
-        let prepared = claude::prepare(&mut library, &definition, &workspace, mode, strict)?;
-        let selected = crate::pm::frozen::selected_environment(&definition, &workspace, mode)?;
-        let stamp = crate::pm::frozen::launch_stamp(&definition, &workspace, mode)?;
+        let mut library =
+            crate::libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+        let mut codex_home = None;
+        let mut harness_home = None;
+        let mut environment = BTreeMap::new();
+        let (prepared, plugin_dir) = match target {
+            "agy" => {
+                let prepared = agy::prepare(&mut library, &definition, &workspace, mode, strict)?;
+                let path = prepared.root.join("agy/agentpack-bundle");
+                (prepared, path)
+            }
+            "claude" => {
+                let prepared =
+                    claude::prepare(&mut library, &definition, &workspace, mode, strict)?;
+                let path = prepared.root.join("plugins/agentpack-bundle");
+                (prepared, path)
+            }
+            "codex" => {
+                let native = user_home()?.join(".codex");
+                let agentpack =
+                    crate::libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
+                let (prepared, home) = codex::setup(
+                    &definition,
+                    &workspace,
+                    mode,
+                    strict,
+                    &native,
+                    &agentpack,
+                    &mut library,
+                )?;
+                let path = home.root().to_owned();
+                environment.insert("CODEX_HOME".into(), path.as_os_str().to_owned());
+                harness_home = Some(path.clone());
+                codex_home = Some(home);
+                (prepared, path)
+            }
+            "cursor" => {
+                let native = user_home()?;
+                let prepared =
+                    cursor::prepare(&mut library, &definition, &workspace, mode, strict, &native)?;
+                let path = prepared.root.join("cursor/agentpack-bundle");
+                let fake = prepared.root.join("cursor-home");
+                environment = cursor::environment(&fake, &native);
+                harness_home = Some(fake);
+                (prepared, path)
+            }
+            "grok" => {
+                let (prepared, home) = grok::prepare(
+                    &mut library,
+                    &definition,
+                    &workspace,
+                    mode,
+                    strict,
+                    &user_home()?,
+                )?;
+                let path = prepared.root.join("grok/agentpack-bundle");
+                environment.insert("GROK_HOME".into(), home.as_os_str().to_owned());
+                harness_home = Some(home);
+                (prepared, path)
+            }
+            "omp" => {
+                let prepared = omp::prepare(&mut library, &definition, &workspace, mode, strict)?;
+                let path = prepared.root.join("omp");
+                (prepared, path)
+            }
+            "opencode" => {
+                let command =
+                    process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
+                let version = opencode::major(command.get_program(), &workspace)?;
+                let profile = opencode::Profile::read(&workspace, version)?;
+                let prepared =
+                    profile.prepare(&mut library, &definition, &workspace, mode, strict)?;
+                let path = prepared.root.join("opencode");
+                environment = profile.environment(&mut library, &path, false)?;
+                harness_home = Some(path.clone());
+                (prepared, path)
+            }
+            _ => unreachable!("worker target was validated"),
+        };
+        let selected =
+            crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)?;
+        let stamp = worker_stamp(&definition, &workspace, mode, target)?;
         if stamp != prepared.stamp {
             return Err("launch inputs changed while preparing the worker".into());
         }
         Ok(PreparedLaunch {
             staged: prepared.root.clone(),
-            plugin_dir: prepared.root.join("plugins/agentpack-bundle"),
-            harness_home: None,
-            environment: BTreeMap::new(),
+            plugin_dir,
+            harness_home,
+            environment,
             stamp,
             selected,
             _generation: prepared,
+            _codex_home: codex_home,
         })
     }
     #[cfg(not(unix))]
     {
-        let _ = (definition, workspace, mode);
+        let _ = (definition, workspace, mode, target);
         Err("worker staging is unavailable on this platform".into())
     }
 }
@@ -91,17 +174,35 @@ pub(crate) fn current_launch_stamp(
     mode: &str,
     target: &str,
 ) -> Result<String, String> {
-    worker_target(target)?;
+    let target = worker_target(target)?;
     #[cfg(unix)]
     {
         let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
-        crate::pm::frozen::launch_stamp(&definition, &workspace, mode)
+        worker_stamp(&definition, &workspace, mode, target)
     }
     #[cfg(not(unix))]
     {
-        let _ = (definition, workspace, mode);
+        let _ = (definition, workspace, mode, target);
         Err("worker launch fingerprints are unavailable on this platform".into())
     }
+}
+
+#[cfg(unix)]
+fn worker_stamp(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<String, String> {
+    let inherited = match target {
+        "codex" => codex::config_inputs(&user_home()?.join(".codex")).to_vec(),
+        "cursor" => cursor::config_inputs(&user_home()?),
+        "grok" => grok::config_inputs(&user_home()?),
+        "omp" => omp::config_inputs(workspace)?,
+        "opencode" => opencode::config_inputs(workspace)?,
+        _ => Vec::new(),
+    };
+    crate::pm::frozen::launch_stamp(definition, workspace, mode, target, &inherited)
 }
 
 pub(crate) fn selected_environment(
@@ -110,25 +211,33 @@ pub(crate) fn selected_environment(
     mode: &str,
     target: &str,
 ) -> Result<SelectedEnvironment, String> {
-    worker_target(target)?;
+    let target = worker_target(target)?;
     #[cfg(unix)]
     {
         let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
-        crate::pm::frozen::selected_environment(&definition, &workspace, mode)
+        crate::pm::frozen::selected_environment(&definition, &workspace, mode, target)
     }
     #[cfg(not(unix))]
     {
-        let _ = (definition, workspace, mode);
+        let _ = (definition, workspace, mode, target);
         Err("selected worker environments are unavailable on this platform".into())
     }
 }
 
-fn worker_target(target: &str) -> Result<(), String> {
-    if target == "claude" {
-        Ok(())
-    } else {
-        Err(format!("worker staging for {target} is unavailable"))
+fn worker_target(target: &str) -> Result<&str, String> {
+    match target {
+        "agent" | "cursor-agent" => Ok("cursor"),
+        "agy" | "claude" | "codex" | "cursor" | "grok" | "omp" | "opencode" => Ok(target),
+        _ => Err(format!("unknown worker target {target}")),
     }
+}
+
+#[cfg(unix)]
+fn user_home() -> Result<PathBuf, String> {
+    env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "cannot find the user home".into())
 }
 
 #[cfg(unix)]

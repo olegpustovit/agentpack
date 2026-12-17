@@ -5,7 +5,6 @@ mod startup;
 
 use std::{
     cell::RefCell,
-    env,
     ffi::OsString,
     fs::{self, OpenOptions},
     os::unix::fs::{symlink, MetadataExt, OpenOptionsExt},
@@ -36,14 +35,12 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err("--proxy requires claude".into());
     }
     let (definition, workspace, mode) = launch.frozen_roots()?;
-    let native = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".codex"))
-        .ok_or("cannot find the user home")?;
+    let native = super::user_home()?.join(".codex");
     let ap_home = libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
     let mut library = libraries::load_pinned("harness_codex")?.allocate()?;
     let (prepared, launch_home) = setup(
         &definition,
+        &workspace,
         mode,
         launch.strict_external,
         &native,
@@ -119,19 +116,24 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-fn setup(
+pub(super) fn config_inputs(native: &Path) -> [PathBuf; 5] {
+    [CONFIG, "AGENTS.md", "hooks.json", "skills", "themes"].map(|name| native.join(name))
+}
+
+pub(super) fn setup(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     native: &Path,
     ap_home: &Path,
     library: &mut Handle,
 ) -> Result<(crate::pm::frozen::Prepared, LaunchHome), String> {
-    let inherited =
-        [CONFIG, "AGENTS.md", "hooks.json", "skills", "themes"].map(|name| native.join(name));
+    let inherited = config_inputs(native);
     let selected = RefCell::new(None);
     let prepared = crate::pm::frozen::prepare_codex(
         project,
+        workspace,
         mode,
         strict_external,
         &inherited,
@@ -147,7 +149,8 @@ fn setup(
             Ok(true)
         },
         |bundle, state, pm| {
-            let staged = LaunchHome::stage(project, mode, state, native, ap_home, bundle, library, pm)?;
+            let staged =
+                LaunchHome::stage(project, mode, state, native, ap_home, bundle, library, pm)?;
             Ok((
                 staged.root().to_owned(),
                 (bundle.parent().unwrap().to_owned(), staged),

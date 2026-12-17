@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs,
@@ -29,19 +30,12 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let version = major(command.get_program(), &workspace)?;
     let profile = Profile::read(&workspace, version)?;
     let mut library = libraries::load_pinned("harness_opencode")?.allocate()?;
-    let prepared = crate::pm::frozen::prepare_opencode(
+    let prepared = profile.prepare(
+        &mut library,
         &definition,
+        &workspace,
         mode,
         launch.strict_external,
-        &profile.inherited,
-        |root| {
-            let requires_plugin = version == 1 && root.join("skills").is_dir();
-            root.join(profile.config_file)
-                .symlink_metadata()
-                .is_ok_and(|info| info.is_file())
-                && root.join(PLUGIN).is_file() == requires_plugin
-        },
-        |root| profile.setup(&mut library, root),
     )?;
     if launch.debug {
         eprintln!(
@@ -52,14 +46,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         );
     }
     let root = prepared.root.join("opencode");
-    configure(
-        &mut command,
-        &mut library,
-        &root,
-        profile.config_file,
-        version,
-        launch.yolo,
-    )?;
+    command.envs(profile.environment(&mut library, &root, launch.yolo)?);
     let _signals = super::process::Signals::install()?;
     let child = command
         .args(launch.arguments)
@@ -74,22 +61,11 @@ pub(super) struct Profile {
     native: PathBuf,
     config_file: &'static str,
     version: u32,
-    inherited: Vec<PathBuf>,
 }
 
 impl Profile {
     pub(super) fn read(workspace: &Path, version: u32) -> Result<Self, String> {
-        let home = env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .ok_or("cannot find the user home")?;
-        let global = env::var_os("XDG_CONFIG_HOME")
-            .filter(|root| !root.is_empty())
-            .map_or_else(|| home.join(".config"), PathBuf::from)
-            .join("opencode");
-        let custom = env::var_os("OPENCODE_CONFIG_DIR")
-            .filter(|root| !root.is_empty())
-            .map(|root| workspace.join(root));
+        let (_, global, custom) = config_paths(workspace)?;
         let config_file = if version == 2
             || version == 1
                 && custom.as_ref().is_some_and(|root| {
@@ -109,30 +85,94 @@ impl Profile {
         } else {
             &global
         };
-        let mut inherited = vec![native.join(CLASSIC_CONFIG), native.join("opencode.jsonc")];
-        if version != 2 {
-            inherited.extend([
-                home.join(".opencode/opencode.json"),
-                home.join(".opencode/opencode.jsonc"),
-            ]);
-            if let Some(custom) = &custom {
-                inherited.extend([custom.join(CLASSIC_CONFIG), custom.join("opencode.jsonc")]);
-            }
-        }
-        if let Some(path) = env::var_os("OPENCODE_CONFIG").filter(|path| !path.is_empty()) {
-            inherited.push(workspace.join(path));
-        }
-        if version == 0 {
-            inherited.extend(
-                ["agents", "commands", "modes", "plugins", "skills"].map(|path| native.join(path)),
-            );
-        }
-        Ok(Self { native: native.to_owned(), config_file, version, inherited })
+        Ok(Self {
+            native: native.to_owned(),
+            config_file,
+            version,
+        })
+    }
+
+    pub(super) fn prepare(
+        &self,
+        library: &mut Handle,
+        definition: &Path,
+        workspace: &Path,
+        mode: &str,
+        strict_external: bool,
+    ) -> Result<crate::pm::frozen::Prepared, String> {
+        crate::pm::frozen::prepare_opencode(
+            definition,
+            workspace,
+            mode,
+            strict_external,
+            &config_inputs(workspace)?,
+            |root| {
+                let requires_plugin = self.version == 1 && root.join("skills").is_dir();
+                root.join(self.config_file)
+                    .symlink_metadata()
+                    .is_ok_and(|info| info.is_file())
+                    && root.join(PLUGIN).is_file() == requires_plugin
+            },
+            |root| self.setup(library, root),
+        )
+    }
+
+    pub(super) fn environment(
+        &self,
+        library: &mut Handle,
+        root: &Path,
+        yolo: bool,
+    ) -> Result<BTreeMap<OsString, OsString>, String> {
+        configure(library, root, self.config_file, self.version, yolo)
     }
 
     pub(super) fn setup(&self, library: &mut Handle, root: &Path) -> Result<(), String> {
         setup(library, root, &self.native, self.config_file, self.version)
     }
+}
+
+fn config_paths(workspace: &Path) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
+    let home = env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or("cannot find the user home")?;
+    let global = env::var_os("XDG_CONFIG_HOME")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from)
+        .join("opencode");
+    let custom = env::var_os("OPENCODE_CONFIG_DIR")
+        .filter(|root| !root.is_empty())
+        .map(|root| workspace.join(root));
+    Ok((home, global, custom))
+}
+
+pub(super) fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
+    let (home, global, custom) = config_paths(workspace)?;
+    let mut files = vec![
+        home.join(".opencode/opencode.json"),
+        home.join(".opencode/opencode.jsonc"),
+    ];
+    files.extend(
+        [
+            CLASSIC_CONFIG,
+            "opencode.jsonc",
+            "agents",
+            "commands",
+            "modes",
+            "plugins",
+            "skills",
+        ]
+        .map(|name| global.join(name)),
+    );
+    if let Some(custom) = custom {
+        if custom != global {
+            files.extend([CLASSIC_CONFIG, "opencode.jsonc"].map(|name| custom.join(name)));
+        }
+    }
+    if let Some(path) = env::var_os("OPENCODE_CONFIG").filter(|path| !path.is_empty()) {
+        files.push(workspace.join(path));
+    }
+    Ok(files)
 }
 
 pub(super) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
@@ -272,13 +312,12 @@ fn setup(
 }
 
 fn configure(
-    command: &mut Command,
     library: &mut Handle,
     root: &Path,
     config_file: &str,
     version: u32,
     yolo: bool,
-) -> Result<(), String> {
+) -> Result<BTreeMap<OsString, OsString>, String> {
     let (status, [policy]) = library.invoke(
         OP_LAUNCH,
         &[
@@ -294,8 +333,9 @@ fn configure(
         .and_then(|digits| u8::from_str_radix(digits, 16).ok())
         .filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid OpenCode launch policy")?;
+    let mut environment = BTreeMap::new();
     if policy & 1 != 0 {
-        command.env("OPENCODE_CONFIG_DIR", root);
+        environment.insert("OPENCODE_CONFIG_DIR".into(), root.as_os_str().to_owned());
     }
     let config = read_config(&root.join(config_file))?;
     if env::var_os("OPENCODE_EXPERIMENTAL_LSP_TOOL").is_none()
@@ -304,10 +344,10 @@ fn configure(
             .and_then(Value::as_object)
             .is_some_and(|servers| !servers.is_empty())
     {
-        command.env("OPENCODE_EXPERIMENTAL_LSP_TOOL", "true");
+        environment.insert("OPENCODE_EXPERIMENTAL_LSP_TOOL".into(), "true".into());
     }
     if policy & 4 == 0 {
-        return Ok(());
+        return Ok(environment);
     }
     let mut value = if policy & 2 != 0 { config } else { Map::new() };
     for key in ["plugin", "instructions"] {
@@ -366,11 +406,11 @@ fn configure(
     }
     let bytes =
         serde_json::to_string(&value).map_err(|_| "encode OpenCode inline configuration")?;
-    command.env(
-        "OPENCODE_CONFIG_CONTENT",
-        crate::pm::go_json_escapes(&bytes),
+    environment.insert(
+        "OPENCODE_CONFIG_CONTENT".into(),
+        crate::pm::go_json_escapes(&bytes).into(),
     );
-    Ok(())
+    Ok(environment)
 }
 
 fn boolean(value: bool) -> &'static [u8] {

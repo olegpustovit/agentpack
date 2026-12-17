@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs, io,
@@ -28,28 +29,17 @@ const MUTABLE_FILES: [&str; 4] = [
 ];
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
-    if launch.strict_external {
-        return Err("cursor requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)".into());
-    }
     let (definition, workspace, mode) = launch.frozen_roots()?;
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let native = home.join(".cursor");
-    let seeds =
-        ["cli-config.json", "mcp.json", "skills", "hooks.json"].map(|name| native.join(name));
     let mut library = libraries::load_pinned("harness_cursor")?.allocate()?;
-    let prepared = crate::pm::frozen::prepare_cursor(
+    let prepared = prepare(
+        &mut library,
         &definition,
+        &workspace,
         mode,
-        &seeds,
-        |bundle, state| verify(bundle, state, &workspace),
-        |bundle, state, pm| {
-            stage(&mut library, pm, bundle, &home, &native)?;
-            Ok((bundle.to_owned(), state.to_owned()))
-        },
-        |(bundle, state)| install_overlay(&bundle, &state, &workspace),
+        launch.strict_external,
+        &home,
     )?;
     if launch.debug {
         eprintln!(
@@ -75,23 +65,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         super::process::command("Cursor", "CURSOR_AGENT_PATH", "cursor-agent", &workspace)?;
     command
         .args(super::process::arguments(plan))
-        .env("HOME", &fake)
-        .env("CURSOR_CONFIG_DIR", fake.join(".cursor"));
-    if cfg!(target_os = "linux") {
-        command
-            .env("XDG_CONFIG_HOME", fake.join(".config"))
-            .env("XDG_DATA_HOME", fake.join(".local/share"));
-    }
-    for (key, path) in [
-        ("CARGO_HOME", ".cargo"),
-        ("RUSTUP_HOME", ".rustup"),
-        ("DOCKER_CONFIG", ".docker"),
-        ("CURSOR_DATA_DIR", ".cursor"),
-    ] {
-        if env::var_os(key).is_none() {
-            command.env(key, home.join(path));
-        }
-    }
+        .envs(environment(&fake, &home));
     link_present(&home.join(".artifacts"), &fake.join(".artifacts"))?;
     file_login(&mut command, &native, &fake.join(".cursor"))?;
     let _signals = super::process::Signals::install()?;
@@ -101,6 +75,69 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let status = super::presence::wait(child, &workspace, "cursor")?;
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+pub(super) fn config_inputs(home: &Path) -> Vec<PathBuf> {
+    ["cli-config.json", "mcp.json", "skills", "hooks.json"]
+        .map(|name| home.join(".cursor").join(name))
+        .to_vec()
+}
+
+pub(super) fn prepare(
+    library: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    strict_external: bool,
+    home: &Path,
+) -> Result<crate::pm::frozen::Prepared, String> {
+    if strict_external {
+        return Err("cursor requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)".into());
+    }
+    let native = home.join(".cursor");
+    crate::pm::frozen::prepare_cursor(
+        definition,
+        workspace,
+        mode,
+        &config_inputs(home),
+        |bundle, state| verify(bundle, state, workspace),
+        |bundle, state, pm| {
+            stage(library, pm, bundle, home, &native)?;
+            Ok((bundle.to_owned(), state.to_owned()))
+        },
+        |(bundle, state)| install_overlay(&bundle, &state, workspace),
+    )
+}
+
+pub(super) fn environment(fake: &Path, home: &Path) -> BTreeMap<OsString, OsString> {
+    let mut variables = BTreeMap::from([
+        ("HOME".into(), fake.as_os_str().to_owned()),
+        (
+            "CURSOR_CONFIG_DIR".into(),
+            fake.join(".cursor").into_os_string(),
+        ),
+    ]);
+    if cfg!(target_os = "linux") {
+        variables.insert(
+            "XDG_CONFIG_HOME".into(),
+            fake.join(".config").into_os_string(),
+        );
+        variables.insert(
+            "XDG_DATA_HOME".into(),
+            fake.join(".local/share").into_os_string(),
+        );
+    }
+    for (key, path) in [
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+        ("DOCKER_CONFIG", ".docker"),
+        ("CURSOR_DATA_DIR", ".cursor"),
+    ] {
+        if env::var_os(key).is_none() {
+            variables.insert(key.into(), home.join(path).into_os_string());
+        }
+    }
+    variables
 }
 
 pub(super) fn stage(

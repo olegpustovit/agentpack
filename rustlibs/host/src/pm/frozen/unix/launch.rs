@@ -64,6 +64,7 @@ pub(in crate::pm::frozen) fn prepare(
 
 pub(in crate::pm::frozen) fn prepare_omp(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
@@ -71,7 +72,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
-        project,
+        workspace,
         mode,
         strict_external,
         "omp",
@@ -82,7 +83,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
         |root, _, pm, _| {
             super::sync_with_pm(
                 project,
-                project,
+                workspace,
                 mode,
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
@@ -96,6 +97,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
 
 pub(in crate::pm::frozen) fn prepare_agy<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
@@ -105,7 +107,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
-        project,
+        workspace,
         mode,
         strict_external,
         "agy",
@@ -116,7 +118,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
-                project,
+                workspace,
                 mode,
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
@@ -129,6 +131,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
@@ -138,7 +141,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
-        project,
+        workspace,
         mode,
         strict_external,
         "codex",
@@ -149,7 +152,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
-                project,
+                workspace,
                 mode,
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
@@ -162,6 +165,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 
 pub(in crate::pm::frozen) fn prepare_grok<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
@@ -171,7 +175,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
-        project,
+        workspace,
         mode,
         strict_external,
         "grok",
@@ -182,7 +186,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
-                project,
+                workspace,
                 mode,
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
@@ -195,6 +199,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
 
 pub(in crate::pm::frozen) fn prepare_cursor<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
@@ -203,7 +208,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
-        project,
+        workspace,
         mode,
         false,
         "cursor",
@@ -214,7 +219,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
         |root, state, pm, _| {
             super::sync_with_pm(
                 project,
-                project,
+                workspace,
                 mode,
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
@@ -227,6 +232,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 
 pub(in crate::pm::frozen) fn prepare_opencode(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
@@ -235,7 +241,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
-        project,
+        workspace,
         mode,
         strict_external,
         "opencode",
@@ -246,7 +252,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         |root, _, pm, _| {
             super::sync_with_pm(
                 project,
-                project,
+                workspace,
                 mode,
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,

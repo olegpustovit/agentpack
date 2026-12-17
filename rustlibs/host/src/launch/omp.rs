@@ -14,12 +14,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err("--proxy requires claude".into());
     }
     let (definition, workspace, mode) = launch.frozen_roots()?;
-    let inherited = config_inputs(&workspace)?;
     let mut library = libraries::load_pinned("harness_omp")?.allocate()?;
-    let prepared =
-        crate::pm::frozen::prepare_omp(&definition, mode, launch.strict_external, &inherited, |root| {
-            write_companions(&mut library, root)
-        })?;
+    let prepared = prepare(
+        &mut library,
+        &definition,
+        &workspace,
+        mode,
+        launch.strict_external,
+    )?;
     if launch.debug {
         eprintln!(
             "agentpack: target=omp mode={mode} definition={} workspace={} fast-sync={}",
@@ -56,6 +58,24 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
+pub(super) fn prepare(
+    library: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    strict_external: bool,
+) -> Result<crate::pm::frozen::Prepared, String> {
+    let inherited = config_inputs(workspace)?;
+    crate::pm::frozen::prepare_omp(
+        definition,
+        workspace,
+        mode,
+        strict_external,
+        &inherited,
+        |root| write_companions(library, root),
+    )
+}
+
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {
     let mut files = vec![
         (".claude-plugin/plugin.json", b"manifest".as_slice(), 0o644),
@@ -67,7 +87,7 @@ pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), 
     super::write_companions(library, OP_STAGE_COMPANION, root, &files)
 }
 
-fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn config_inputs(workspace: &Path) -> Result<Vec<PathBuf>, String> {
     let home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
