@@ -339,8 +339,11 @@ fn list_secrets(ctx: &Ctx) -> Result<Value, String> {
             let mut github = Vec::new();
             bound_rows(g.db, DB_PREPARE, sql.as_bytes(), &[&text_param(&email)], 4, |row| {
                 let mut info = json!({"id": db_string(row)?, "label": db_string(row)?, "login": db_string(row)?});
+                // Go decodes them into []string: null or a list of strings.
                 let scopes: Value = serde_json::from_str(&db_string(row)?)
-                    .map_err(|_| "unreadable GitHub identity scopes")?;
+                    .ok()
+                    .filter(|v: &Value| v.is_null() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+                    .ok_or("unreadable GitHub identity scopes")?;
                 if scopes.as_array().is_some_and(|s| !s.is_empty()) {
                     info["scopes"] = scopes;
                 }

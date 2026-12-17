@@ -106,12 +106,16 @@ fn start(
     let Some(slot) = worker_conversation::DispatchSlot::take(&g.mcp.active, MAX_ACTIVE) else {
         return respond(request, text(503, "too many MCP requests"));
     };
-    let sender = g.mesh.sender.clone();
+    // The request's own obs event: obs.From(ctx) of the Go handler.
+    let link = Link {
+        sender: g.mesh.sender.clone(),
+        event: g.logs.hook.current.borrow().clone(),
+    };
     let spawned = std::thread::Builder::new()
         .name("mcp".into())
         .spawn(move || {
             let _slot = slot;
-            let reply = transport(&sender, &mut request, &actor, flavour);
+            let reply = transport(&link, &mut request, &actor, flavour);
             respond(request, reply);
         });
     if spawned.is_err() {
@@ -119,15 +123,34 @@ fn start(
     }
 }
 
+// Link is how an MCP thread reaches the gateway: the event channel, and the obs event of the
+// request it serves, so a step's failures land on that request's trace and no other.
+pub(super) struct Link {
+    sender: mesh::Sender,
+    event: Arc<std::sync::Mutex<crate::state::obs::Event>>,
+}
+
+impl Link {
+    // The W3C traceparent of the request, for the calls it makes in-process.
+    fn traceparent(&self) -> String {
+        let event = self.event.lock().unwrap();
+        format!("00-{}-{}-01", event.trace_id, event.span_id)
+    }
+}
+
 // on_gateway runs one step of an MCP request on the receiver thread, which owns the database
 // and the route table, and waits for its result. Never call it on the receiver thread.
 fn on_gateway<T: Send + 'static>(
-    sender: &mesh::Sender,
+    link: &Link,
     work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
 ) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    sender.post(Box::new(move |g, _| {
-        let _ = tx.send(work(g));
+    let event = Arc::clone(&link.event);
+    link.sender.post(Box::new(move |g, _| {
+        let previous = g.logs.hook.current.replace(event);
+        let out = work(g);
+        g.logs.hook.current.replace(previous);
+        let _ = tx.send(out);
     }));
     rx.recv().ok()
 }
@@ -202,7 +225,7 @@ fn text(status: u16, message: &str) -> Reply {
 }
 
 // The stateless streamable HTTP transport with JSON responses.
-fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
+fn transport(sender: &Link, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
     let version = unique_header(request, "Mcp-Protocol-Version")
         .ok()
         .flatten()
@@ -362,13 +385,7 @@ const CALLS: [&str; 7] = [
 ];
 
 // answer is one call's result or error object.
-fn answer(
-    sender: &mesh::Sender,
-    actor: &Actor,
-    flavour: &str,
-    method: &str,
-    params: &Value,
-) -> Value {
+fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Value) -> Value {
     let server = &SERVERS[flavour];
     let error =
         |code: i64, message: &str| serde_json::json!({"error": {"code": code, "message": message}});
@@ -433,7 +450,7 @@ fn tool_error(message: &str) -> Value {
 }
 
 // guardToolCalls: the chat's tools switch, then the tool, then the result bound.
-fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value) -> Value {
+fn call_tool(sender: &Link, actor: &Actor, name: &str, arguments: Value) -> Value {
     let ctx = Ctx { sender, actor };
     if !actor.chat.is_empty() {
         let chat = actor.chat.clone();
@@ -466,7 +483,7 @@ fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value)
 
 // What a tool runs with on its MCP thread: the caller, and steps on the gateway.
 pub(super) struct Ctx<'a> {
-    sender: &'a mesh::Sender,
+    sender: &'a Link,
     pub actor: &'a Actor,
 }
 
@@ -509,8 +526,9 @@ impl Ctx<'_> {
         };
         let data = Arc::clone(&capture.data);
         let (actor, target) = (self.actor.clone(), target.to_owned());
+        let parent = self.sender.traceparent();
         let refused = self
-            .gateway(move |g| dispatch(g, &actor, method, &target, body, capture))
+            .gateway(move |g| dispatch(g, &actor, method, &target, body, capture, &parent))
             .map_err(|e| (503, e))?;
         if let Some((status, message)) = refused {
             return Err(failure(status, &message));
@@ -580,6 +598,7 @@ fn dispatch(
     target: &str,
     body: Vec<u8>,
     capture: Capture,
+    parent: &str,
 ) -> Option<(u16, String)> {
     let path = target.split('?').next().unwrap_or_default().to_owned();
     let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
@@ -599,9 +618,11 @@ fn dispatch(
         .with_path(target)
         .with_body_bytes(body)
         .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())
+        .with_header(tiny_http::Header::from_bytes("traceparent", parent).unwrap())
         .with_writer(Box::new(capture))
         .into();
-    let request = Request::start(raw, route.pattern, None);
+    // Observed like any request, as a child of the MCP request's trace (Go's do and ServeAPI).
+    let request = Request::start(raw, route.pattern, g.diagnostics.as_deref());
     let query = target.split_once('?').map_or(Vec::new(), |(_, q)| {
         url::form_urlencoded::parse(q.as_bytes())
             .into_owned()

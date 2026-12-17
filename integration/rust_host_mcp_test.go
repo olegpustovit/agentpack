@@ -392,9 +392,11 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_recent_folders", `{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"list_recent_folders","arguments":{}}}`},
 		{"list_chat_options", `{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"codex"}}}`},
 		{"list_packages missing folder", `{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"list_packages","arguments":{"directory":"/fixture"}}}`},
-		{"read_terminal without worker", `{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"session-chat","limit":10}}}`},
-		{"write_terminal empty", `{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":""}}}`},
-		{"write_terminal without worker", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":"ls\r"}}}`},
+		{"read_terminal without worker", `{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"public","limit":10}}}`},
+		{"write_terminal empty", `{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"public","input":""}}}`},
+		{"write_terminal without worker", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"public","input":"ls\r"}}}`},
+		{"read_terminal of a chat without worker", `{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"session-chat","limit":10}}}`},
+		{"write_terminal to a chat without worker", `{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":"ls\r"}}}`},
 		{"write_terminal read-only", `{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-foreign","input":"ls\r"}}}`},
 		{"stop_session read-only", `{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"session-foreign"}}}`},
 		{"restart_session without worker", `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"session-chat","operation_id":"op-0123456789abcdef"}}}`},
@@ -546,6 +548,56 @@ func TestRustMCPGoParity(t *testing.T) {
 	rpcEach("chat tools off", chat("session-off"), `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_issues","arguments":{}}}`)
 	rpcEach("chat wrong secret", chat("session-chat.wrong"), `{"jsonrpc":"2.0","id":5,"method":"ping"}`)
 	each("chat bearer elsewhere", "GET", func(string) string { return "/api/sessions" }, map[string]string{"Authorization": "Bearer session-chat.secret"}, none)
+
+	// A tool's failure is recorded on its own MCP request's trace, never on another request's.
+	for _, home := range []string{goHome, rustHome} {
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE git_identities SET secret=json_set(secret,'$.gh_scopes','unreadable') WHERE id='gh-1'"); err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+	}
+	traced := func(base, method, path string, header map[string]string, body string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		trace := res.Header.Get("X-Agentpack-Trace")
+		if trace == "" {
+			t.Fatalf("%s %s: no trace", base, path)
+		}
+		return trace
+	}
+	failedIn := func(base, trace string) bool {
+		_, events := send(base, "GET", "/api/logs/traces/"+trace, map[string]string{"Cookie": "agentpack_session=owner"}, "")
+		return bytes.Contains(events, []byte(`"level":"error"`))
+	}
+	for _, base := range []string{goURL, rustURL} {
+		before := traced(base, "GET", "/api/agents/defaults", map[string]string{"Cookie": "agentpack_session=owner"}, "")
+		failing := traced(base, "POST", "/mcp", mcpHeader(oauthToken(base)), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`)
+		for deadline := time.Now().Add(5 * time.Second); !failedIn(base, failing); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the tool failure is missing from its MCP request's trace", base)
+			}
+		}
+		if failedIn(base, before) {
+			t.Errorf("%s: the tool failure landed on an earlier request's trace", base)
+		}
+	}
+	rpcEach("list_secrets with unreadable scopes", oauthToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`)
 
 	// Rotation: replaying a spent refresh token revokes its whole family.
 	each("refresh replay", "POST", tokenPath, form, refresh(first))
