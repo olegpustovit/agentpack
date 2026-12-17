@@ -114,6 +114,22 @@ impl Pty {
             reader.into(),
         ))
     }
+    pub fn record_listening_ports(&self, dir: &Path) {
+        let pid = self.pid.to_string();
+        let Some(output) = crate::gateway::service_process::probe(
+            "lsof",
+            &["-nP", "-a", "-g", &pid, "-iTCP", "-sTCP:LISTEN", "-Fn"],
+            Instant::now() + Duration::from_millis(750),
+            true,
+        ) else {
+            return;
+        };
+        let ports = listening_ports(&output);
+        if publish_private(&dir.join("ports.json"), json!(ports).to_string().as_bytes()).is_err() {
+            failure("app.listening_ports", 1, "");
+        }
+    }
+
     pub fn record_app(&self, dir: &Path) -> Result<()> {
         let pid = self.pid.as_raw();
         #[cfg(target_os = "linux")]
@@ -238,6 +254,22 @@ pub fn read(reader: &mut File, buf: &mut [u8], finished: &AtomicBool) -> io::Res
             other => return other,
         }
     }
+}
+
+fn listening_ports(output: &str) -> std::collections::BTreeSet<u16> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (_, port) = line.strip_prefix('n')?.rsplit_once(':')?;
+            port.parse().ok()
+        })
+        .collect()
+}
+
+#[test]
+fn listening_ports_include_ipv6_and_collapse_duplicates() {
+    let ports = listening_ports("p123\nn[::1]:8000\nn127.0.0.1:8000\nn*:3000\nn*:invalid");
+    assert_eq!(ports.into_iter().collect::<Vec<_>>(), [3000, 8000]);
 }
 
 #[test]

@@ -359,6 +359,10 @@ impl Runtime<'_> {
             } else {
                 Ok(("process_identity", None))
             };
+            #[cfg(unix)]
+            if run && matches!(result, Ok(("timeout", _))) {
+                pty.record_listening_ports(&self.endpoint.dir);
+            }
             let cleanup = (|| -> Result<()> {
                 if recorded && child.status()?.is_none() {
                     pty.stop(false, false)?;
