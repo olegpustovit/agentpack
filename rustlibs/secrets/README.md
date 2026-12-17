@@ -106,9 +106,18 @@ Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
 authorization, tracking across credential rotation, and the separate masking of
 staged values and echoed arguments. There are no storage or wire changes.
 
-The Secrets source-build release gate requires ops 6 through 13. It checks both the
+ABI 1.2 adds sealed static MCP delivery as operation 14 (capability bit 10).
+Rust authenticates the ciphertext against the record AAD, checks the expected
+generation (returning status 5 on mismatch), validates the empty client and
+static state fields, and returns four length-prefixed fields: status, updated_at
+JSON, headers map, and env map (each map empty for null/absent or 0x01 followed
+by framed UTF-8 key/value pairs). Rust wipes the decrypted record before
+returning the projection. Records outside the bounded native JSON reader return
+status 3 for the compatibility reader, as do older pins and forced Go.
+
+The Secrets source-build release gate requires ops 6 through 14. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP13 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP14 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 

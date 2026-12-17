@@ -1,6 +1,6 @@
 use super::{
     buffer,
-    json_cell::{fields, frame, nullable_string, object, whitespace, JsonString},
+    json_cell::{fields, frame, nullable_string, object, whitespace},
     PROJECTION_COMPAT,
 };
 use ap_abi::ERR_FAILED;
@@ -48,52 +48,59 @@ pub(super) fn project(body: &[u8], expected: i64) -> Result<Box<[u8]>, i32> {
     let status = nullable_string(status).ok_or(PROJECTION_COMPAT)?;
     nullable_string(renewer).ok_or(PROJECTION_COMPAT)?;
     nullable_string(updated_by).ok_or(PROJECTION_COMPAT)?;
-    let maps = [
-        string_map(headers).ok_or(PROJECTION_COMPAT)?,
-        string_map(env).ok_or(PROJECTION_COMPAT)?,
+    nullable_string(updated_at).ok_or(PROJECTION_COMPAT)?;
+    let maps = [headers, env];
+    let sizes = [
+        map_size(headers).ok_or(PROJECTION_COMPAT)?,
+        map_size(env).ok_or(PROJECTION_COMPAT)?,
     ];
     if generation != expected {
         return Err(INVALID_GENERATION);
     }
     let updated = updated_at.unwrap_or_default();
-    let size = 4 * 4 + status.len + updated.len() + maps.iter().map(map_size).sum::<usize>();
+    let size = (4usize * 4)
+        .checked_add(status.len)
+        .and_then(|n| n.checked_add(updated.len()))
+        .and_then(|n| n.checked_add(sizes[0]))
+        .and_then(|n| n.checked_add(sizes[1]))
+        .ok_or(ERR_FAILED)?;
     let mut output = buffer(size).ok_or(ERR_FAILED)?;
     let mut next = output.as_mut();
     status.write(frame(&mut next, status.len));
     frame(&mut next, updated.len()).copy_from_slice(updated);
-    for map in &maps {
-        let entry = frame(&mut next, map_size(map));
-        if let Some(pairs) = map {
-            let (marker, mut next) = entry.split_at_mut(1);
-            marker[0] = 1;
-            for (key, value) in pairs {
-                key.write(frame(&mut next, key.len));
-                value.write(frame(&mut next, value.len));
-            }
-        }
+    for (map, map_len) in maps.into_iter().zip(sizes) {
+        write_map(map, frame(&mut next, map_len));
     }
     Ok(output)
 }
 
-type StringMap<'a> = Option<Vec<(JsonString<'a>, JsonString<'a>)>>;
-
-fn string_map(input: Option<&[u8]>) -> Option<StringMap<'_>> {
+fn map_size(input: Option<&[u8]>) -> Option<usize> {
     let Some(mut map) = input.filter(|value| *value != b"null") else {
-        return Some(None);
+        return Some(0);
     };
-    let mut entries = Vec::new();
+    let mut size = 1usize;
     object(&mut map, 0, |key, value| {
-        entries.push((key, nullable_string(Some(value))?));
+        let value = nullable_string(Some(value))?;
+        size = size
+            .checked_add(8)?
+            .checked_add(key.len)?
+            .checked_add(value.len)?;
         Some(())
     })?;
-    whitespace(map).is_empty().then_some(Some(entries))
+    whitespace(map).is_empty().then_some(size)
 }
 
-fn map_size(map: &StringMap<'_>) -> usize {
-    map.as_ref().map_or(0, |pairs| {
-        1 + pairs
-            .iter()
-            .map(|(key, value)| 8 + key.len + value.len)
-            .sum::<usize>()
+fn write_map(input: Option<&[u8]>, entry: &mut [u8]) {
+    let Some(mut map) = input.filter(|value| *value != b"null") else {
+        return;
+    };
+    let (marker, mut next) = entry.split_at_mut(1);
+    marker[0] = 1;
+    object(&mut map, 0, |key, value| {
+        let value = nullable_string(Some(value)).expect("validated string value");
+        key.write(frame(&mut next, key.len));
+        value.write(frame(&mut next, value.len));
+        Some(())
     })
+    .expect("validated string map");
 }

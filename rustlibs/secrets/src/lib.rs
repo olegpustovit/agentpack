@@ -23,6 +23,8 @@
 //! fields are returned. Status 3 requests the established cell reader.
 //! OAuth delivery (op 13) uses the same encrypted inputs and returns the
 //! finished Authorization value, delivery metadata and selected static values.
+//! Static MCP delivery (op 14) uses the same encrypted inputs and returns the
+//! projected status, updated_at JSON and static header/env maps.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -35,6 +37,7 @@ mod json_cell;
 mod mcp_headers;
 mod oauth_delivery;
 mod redact;
+mod static_delivery;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -42,13 +45,15 @@ const TAG_LEN: usize = 16;
 const MAX_MESSAGE: u64 = u32::MAX as u64 * 64;
 const MAX_PROJECTED_RECORD: usize = 64 * 1024;
 const PROJECTION_COMPAT: i32 = 3;
+const SCRATCH_SLOTS: usize = 4;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 thread_local! {
-    // Free returns a wiped buffer to the calling thread for the next operation.
-    static SCRATCH: RefCell<Option<Box<[u8]>>> = const { RefCell::new(None) };
+    // Free and internal helpers return wiped buffers to the calling thread for reuse.
+    static SCRATCH: RefCell<[Option<Box<[u8]>>; SCRATCH_SLOTS]> =
+        const { RefCell::new([const { None }; SCRATCH_SLOTS]) };
 }
 
 /// # Safety
@@ -59,8 +64,8 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 1;
-    info.caps = 0x3ff; // Adds sealed OAuth delivery to the ABI 1.0 capabilities.
+    info.abi_minor = 2;
+    info.caps = 0x7ff; // Adds sealed static MCP delivery to ABI 1.1 capabilities.
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -92,7 +97,7 @@ pub unsafe extern "C" fn libap_secrets_call(
     let input_count = match op {
         1 => 3,
         2 | 6 | 7 | 8 => 2,
-        3 | 12 | 13 => 4,
+        3 | 12 | 13 | 14 => 4,
         4 => 3,
         5 | 11 => 1,
         9 | 10 => nin,
@@ -173,13 +178,13 @@ pub unsafe extern "C" fn libap_secrets_call(
     };
     let key = key.try_into().unwrap();
     let aad = match op {
-        3 | 4 | 12 | 13 => match unsafe { bytes(&inputs[if op == 3 { 3 } else { 2 }]) } {
+        3 | 4 | 12 | 13 | 14 => match unsafe { bytes(&inputs[if op == 3 { 3 } else { 2 }]) } {
             Some(aad) if !aad.is_empty() => aad,
             _ => return ERR_FAILED,
         },
         _ => &[],
     };
-    if matches!(op, 12 | 13) {
+    if matches!(op, 12 | 13 | 14) {
         let Some(generation) = (unsafe { bytes(&inputs[3]) }).and_then(|b| b.try_into().ok())
         else {
             return ERR_FAILED;
@@ -187,16 +192,16 @@ pub unsafe extern "C" fn libap_secrets_call(
         if payload.len() > MAX_PROJECTED_RECORD + NONCE_LEN + TAG_LEN {
             return PROJECTION_COMPAT;
         }
-        let Some(mut body) = open(key, payload, aad) else {
+        let Some(body) = open(key, payload, aad) else {
             return ERR_FAILED;
         };
         let expected = i64::from_le_bytes(generation);
-        let projected = if op == 12 {
-            git_identity::project(&body, expected)
-        } else {
-            oauth_delivery::project(&body, expected)
+        let projected = match op {
+            12 => git_identity::project(&body, expected),
+            13 => oauth_delivery::project(&body, expected),
+            _ => static_delivery::project(&body, expected),
         };
-        wipe(&mut body);
+        recycle(body);
         return match projected {
             Ok(output) => write_output(out, output),
             Err(status) => status,
@@ -290,7 +295,7 @@ fn seal(
     ciphertext.copy_from_slice(plaintext);
     let aead = XChaCha20Poly1305::new(key.into());
     let Ok(mac) = aead.encrypt_inout_detached(&XNonce::from(*nonce), aad, ciphertext.into()) else {
-        wipe(&mut output);
+        recycle(output);
         return None;
     };
     tag.copy_from_slice(&mac);
@@ -312,7 +317,7 @@ fn open(key: &[u8; KEY_LEN], sealed: &[u8], aad: &[u8]) -> Option<Box<[u8]>> {
         .decrypt_inout_detached(&nonce, aad, output.as_mut().into(), &tag)
         .is_err()
     {
-        wipe(&mut output);
+        recycle(output);
         return None;
     }
     Some(output)
@@ -322,13 +327,33 @@ fn buffer(len: usize) -> Option<Box<[u8]>> {
     if len == 0 {
         return Some(Box::default());
     }
-    if let Some(buf) = SCRATCH.with(|slot| slot.borrow_mut().take_if(|buf| buf.len() == len)) {
+    if let Some(buf) = SCRATCH.with(|pool| {
+        pool.borrow_mut()
+            .iter_mut()
+            .find_map(|slot| slot.take_if(|buf| buf.len() == len))
+    }) {
         return Some(buf);
     }
     let mut vec = Vec::new();
     vec.try_reserve_exact(len).ok()?;
     vec.resize(len, 0);
     Some(vec.into_boxed_slice())
+}
+
+fn recycle(mut buf: Box<[u8]>) {
+    if buf.is_empty() {
+        return;
+    }
+    wipe(&mut buf);
+    SCRATCH.with(|pool| {
+        let mut slots = pool.borrow_mut();
+        if let Some(empty) = slots.iter_mut().find(|slot| slot.is_none()) {
+            *empty = Some(buf);
+            return;
+        }
+        slots.rotate_left(1);
+        slots[SCRATCH_SLOTS - 1] = Some(buf);
+    });
 }
 
 unsafe fn bytes(buf: &ApBuf) -> Option<&[u8]> {
@@ -348,9 +373,8 @@ pub unsafe extern "C" fn libap_secrets_free(buf: ApBuf) {
     if buf.ptr.is_null() || buf.len == 0 {
         return;
     }
-    let mut output = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) };
-    wipe(&mut output);
-    SCRATCH.with(|slot| *slot.borrow_mut() = Some(output));
+    let output = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) };
+    recycle(output);
 }
 
 fn wipe(bytes: &mut [u8]) {
@@ -361,7 +385,7 @@ fn wipe(bytes: &mut [u8]) {
 
 #[no_mangle]
 pub extern "C" fn libap_secrets_close(_h: *mut c_void) {
-    SCRATCH.with(|slot| *slot.borrow_mut() = None);
+    SCRATCH.with(|pool| *pool.borrow_mut() = [const { None }; SCRATCH_SLOTS]);
 }
 
 #[no_mangle]

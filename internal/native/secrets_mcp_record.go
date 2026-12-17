@@ -45,26 +45,40 @@ type MCPRecord struct {
 }
 
 func (c SecretCodec) OpenMCPRecord(record SecretRecord, key *[32]byte, envelope []byte) (MCPRecord, error) {
-	data, err := c.Open(record, key, envelope)
+	var payload MCPRecord
+	_, err := c.openRecord(record, key, envelope, func(data []byte) error {
+		if json.Unmarshal(data, &payload) != nil {
+			return errSealedStaticMCPPayload
+		}
+		return nil
+	})
 	if err != nil {
 		return MCPRecord{}, err
-	}
-	defer clear(data)
-	var payload MCPRecord
-	if json.Unmarshal(data, &payload) != nil {
-		return MCPRecord{}, errors.New("invalid sealed credential payload")
 	}
 	return payload, nil
 }
 
 // SealedMCPStatus validates the stored record and returns its display status.
 func (c SecretCodec) SealedMCPStatus(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (string, error) {
+	if c.staticMCPDelivery != nil {
+		body, aad, err := sealedRecordInput(record, key, envelope)
+		if err != nil {
+			return "", err
+		}
+		view, projected, err := c.staticMCPDelivery(body, key[:], aad, generation)
+		if err != nil {
+			return "", err
+		}
+		if projected {
+			return view.Status, nil
+		}
+	}
 	payload, err := c.OpenMCPRecord(record, key, envelope)
 	if err != nil {
 		return "", err
 	}
 	if payload.State.Generation != generation {
-		return "", errors.New("invalid sealed MCP credential generation")
+		return "", errSealedStaticMCPGeneration
 	}
 	return payload.State.Status, nil
 }
