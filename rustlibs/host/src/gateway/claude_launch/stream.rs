@@ -165,7 +165,15 @@ struct Subscription {
 
 impl Subscription {
     fn check(&self, db: &mut Handle) -> Result<(), Failure> {
-        let row = conversation::readable_session(db, Some(&self.hash), &self.id)?;
+        let session = browser_auth::authenticate(db, &self.hash, now_ms()?)
+            .map_err(|_| LOGIN)?
+            .ok_or(LOGIN)?;
+        let viewer = lifecycle::LocalAccount {
+            owner: session.owner,
+            email: session.email,
+            incarnation: session.incarnation,
+        };
+        let row = conversation::readable_session(db, &viewer, &self.id)?;
         if self.node.as_ref().is_some_and(|node| {
             !node.is_empty() && !(self.browser && node == "local") && *node != row.node_id
         }) {
@@ -227,8 +235,8 @@ impl Subscription {
 fn follow(mut access: Subscription, mut since: i64, request: Request, events: &Events) {
     let initialized = (|| {
         let library = libraries::load_pinned("db").map_err(|_| stream_failure())?;
-        let mut db = crate::state::bootstrap::open(&access.home, &library)
-            .map_err(|_| stream_failure())?;
+        let mut db =
+            crate::state::bootstrap::open(&access.home, &library).map_err(|_| stream_failure())?;
         let seen = events.snapshot();
         let page = access.page(&mut db, since)?;
         Ok::<_, Failure>((db, seen, page))

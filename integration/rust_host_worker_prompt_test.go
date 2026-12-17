@@ -126,9 +126,7 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 	compare(base+"session-cancel-private/conversation/prompt", body, "member", "", 404, "session not found\n")
 	compare(base+"session-cancel-archived/conversation/prompt", body, "owner", "", 409, "archived\n")
 	compare(base+"session-cancel-missing/conversation/prompt", body, "owner", "", 404, "session unavailable\n")
-	if got := mustCall(rustLane, "POST", base+remote.ID+"/conversation/prompt?node=foreign-fixture", body, "owner", ""); got.status != 404 {
-		t.Fatalf("remote session was dispatchable: %+v", got)
-	}
+	compare(base+remote.ID+"/conversation/prompt?node=foreign-fixture", body, "owner", "", 502, "The machine is unavailable. Try again when it reconnects.\n")
 	if goLane.worker.requests.Load() != 0 || rustLane.worker.requests.Load() != 0 {
 		t.Fatal("an unauthorized or unavailable prompt reached the worker")
 	}

@@ -112,13 +112,13 @@ func TestRustWorkerCancellationGoParity(t *testing.T) {
 	wrong = goWorker.record
 	putFixtureWorker(t, goHome, "session-cancel-wrong-record", wrong)
 	compare("POST", base+"session-cancel-wrong-record/conversation/cancel", "", "owner", 404, "session unavailable\n")
+	compare("POST", base+"session-cancel-remote/conversation/cancel", "", "owner", 502, "The machine is unavailable. Try again when it reconnects.\n")
 	for _, tc := range []struct {
 		path, who string
 		status    int
 	}{
 		{cancel, "spoof-worker", 401},
 		{cancel, "forwarded", 403},
-		{base + "session-cancel-remote/conversation/cancel", "owner", 404},
 		{base + "session-%2Fcancel/conversation/cancel", "owner", 404},
 	} {
 		if got := call(rustRecord, "POST", tc.path, "", tc.who); got.status != tc.status {

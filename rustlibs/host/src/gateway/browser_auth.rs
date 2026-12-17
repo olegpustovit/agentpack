@@ -209,7 +209,7 @@ pub(super) fn login(
     }
     let email = email.ok_or(INVALID_LOGIN)?;
     let (_, _, epoch) = account.ok_or(INVALID_LOGIN)?;
-    issue_session(db, limits, &email, epoch)
+    issue_session(db, limits, &email, epoch, request.secure)
 }
 
 fn issue_session(
@@ -217,6 +217,7 @@ fn issue_session(
     limits: &mut LoginLimits,
     email: &str,
     epoch: i64,
+    secure: bool,
 ) -> Result<Reply, Failure> {
     let now = now_ms()?;
     let expires = now + SESSION_LIFETIME_MS;
@@ -253,6 +254,11 @@ fn issue_session(
     let date = httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_millis(expires as u64));
     let cookie =
         format!("agentpack_session={token}; Path=/; Expires={date}; HttpOnly; SameSite=Strict");
+    let cookie = if secure {
+        format!("__Host-{cookie}; Secure")
+    } else {
+        cookie
+    };
     let response = json_reply(&serde_json::json!({"authenticated":true,"email":email}));
     Ok(add(response, "Set-Cookie", &cookie))
 }
@@ -290,7 +296,11 @@ pub(super) fn logout(db: &mut Handle, request: &Request, all: bool) -> Result<Re
     Ok(add(
         Response::from_data(Vec::new()).with_status_code(204),
         "Set-Cookie",
-        "agentpack_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+        if request.secure {
+            "__Host-agentpack_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+        } else {
+            "agentpack_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+        },
     ))
 }
 
@@ -378,8 +388,12 @@ impl<'de> serde_core::Deserialize<'de> for Credentials {
 
 fn client_address(request: &Request) -> (IpAddr, bool) {
     let ip = request
-        .remote_addr()
-        .map(|address| address.ip().to_canonical())
+        .client
+        .or_else(|| {
+            request
+                .remote_addr()
+                .map(|address| address.ip().to_canonical())
+        })
         .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     // The Go gateway groups IPv6 sources by /64 before applying its limiter.
     if let IpAddr::V6(ip) = ip {
