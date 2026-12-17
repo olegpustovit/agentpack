@@ -126,16 +126,24 @@ pub(crate) fn fingerprints_for(
     target: &str,
     inherited: &[PathBuf],
 ) -> Result<(String, String), &'static str> {
-    let staged = staged_for(
-        home, state, definition, workspace, stage, mode, target, inherited,
-    )?;
+    let base = staged_base(home, state, definition, workspace, stage, mode, target)?;
+    let staged = launch_digest(base.clone(), target, inherited)?;
+    let (portable_staged, inherited) = match target {
+        "codex" => (hex(&base.finalize()), inherited.get(..2).ok_or("missing Codex inputs")?),
+        "grok" => (hex(&base.finalize()), inherited),
+        "cursor" => (
+            target_digest(base, target, inherited.get(2..3).ok_or("missing Cursor inputs")?)?,
+            inherited.get(..3).ok_or("missing Cursor inputs")?,
+        ),
+        _ => (staged.clone(), inherited),
+    };
     let ambient = ambient(workspace, target, inherited)
         .map_err(|_| "cannot fingerprint workspace configuration")?;
     let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
     let materialized = format!(
         "sha256:{}",
         hex(&Sha256::digest(format!(
-            "{staged}\0ambient\0{ambient}\0attribution\0{attribution}"
+            "{portable_staged}\0ambient\0{ambient}\0attribution\0{attribution}"
         )))
     );
     Ok((staged, materialized))
@@ -151,24 +159,25 @@ pub(super) fn staged_for(
     target: &str,
     inherited: &[PathBuf],
 ) -> Result<String, &'static str> {
-    let per_target = matches!(target, "omp" | "codex" | "cursor" | "grok" | "opencode")
-        .then(|| {
-            fingerprint_files(inherited).map_err(|_| "cannot fingerprint harness configuration")
-        })
-        .transpose()?;
-    staged_digest(
-        home,
-        state,
-        definition,
-        workspace,
-        stage,
-        mode,
-        target,
-        per_target.as_deref(),
-    )
+    let base = staged_base(home, state, definition, workspace, stage, mode, target)?;
+    launch_digest(base, target, inherited)
 }
 
-fn staged_digest(
+fn launch_digest(base: Sha256, target: &str, inherited: &[PathBuf]) -> Result<String, &'static str> {
+    if matches!(target, "omp" | "codex" | "cursor" | "grok" | "opencode") {
+        target_digest(base, target, inherited)
+    } else {
+        Ok(hex(&base.finalize()))
+    }
+}
+
+fn target_digest(mut base: Sha256, target: &str, files: &[PathBuf]) -> Result<String, &'static str> {
+    let digest = fingerprint_files(files).map_err(|_| "cannot fingerprint harness configuration")?;
+    base.update(format!("\0{target}\0{digest}"));
+    Ok(hex(&base.finalize()))
+}
+
+fn staged_base(
     home: &Path,
     state: &Path,
     definition: &Path,
@@ -176,8 +185,7 @@ fn staged_digest(
     stage: &Path,
     mode: &str,
     target: &str,
-    per_target: Option<&str>,
-) -> Result<String, &'static str> {
+) -> Result<Sha256, &'static str> {
     let lock = document(&definition.join("pack.lock")).map_err(|_| "cannot read pack.lock")?;
     let manifest =
         document(&definition.join("agentpack.toml")).map_err(|_| "cannot read agentpack.toml")?;
@@ -217,10 +225,7 @@ fn staged_digest(
         digest(manifest.as_deref()),
         hex(&context.finalize())
     ));
-    if let Some(input) = per_target {
-        staged.update(format!("\0{target}\0{input}"));
-    }
-    Ok(hex(&staged.finalize()))
+    Ok(staged)
 }
 
 fn env_string(name: &str) -> Result<String, &'static str> {

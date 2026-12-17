@@ -214,6 +214,9 @@ disabled = false
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
 	}
+	if mode != "default" && !external {
+		assertRustPreflightMaterialization(t, binary, project, mode, "claude")
+	}
 	manifestPath := paths.ManifestPath(project)
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {

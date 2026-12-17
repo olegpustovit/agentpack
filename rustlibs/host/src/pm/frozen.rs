@@ -188,16 +188,15 @@ pub(crate) fn prepare_grok<T>(
 }
 
 #[cfg(unix)]
-pub(crate) fn prepare_cursor<T>(
+pub(crate) fn prepare_cursor(
     project: &Path,
     workspace: &Path,
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render, finish).map_err(launch_error)
+    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }
 
 #[cfg(unix)]

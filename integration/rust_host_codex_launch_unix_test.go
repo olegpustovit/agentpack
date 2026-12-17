@@ -177,4 +177,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string) {
 	if want, got := inventory(goStage), inventory(stageRoot); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust Codex inventory %v, Go inventory %v", got, want)
 	}
+	if mode != "default" {
+		assertRustPreflightMaterialization(t, binary, project, mode, "codex")
+	}
 }

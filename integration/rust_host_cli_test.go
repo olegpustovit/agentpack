@@ -383,6 +383,50 @@ func TestRustCLIGoParity(t *testing.T) {
 		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("probe executed native CLI without staging: %v", err)
 		}
+		contractPath := filepath.Join(definition, "requirements.json")
+		contract := `{
+  "schema_version": 1, "unknown_required": "allow",
+  "requirements": [
+    {"id":"prevent-write","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
+    {"id":"specific-allowance","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
+    {"id":"claude-only","target":"claude","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
+    {"id":"skill-observed","selector":{"category":"skill"},"predicate":"present","minimum_evidence":"observed"}
+  ],
+  "allowances": [{"requirement_id":"specific-allowance","rationale":"workspace overlay is approved for the fixture"}]
+}`
+		if err := os.WriteFile(contractPath, []byte(contract), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGY_PATH", fake)
+		command := append(slices.Clone(roots), "preflight", "--target", "agy", "--contract", contractPath, "--json")
+		results := func(host string) []map[string]string {
+			t.Helper()
+			actual := run(t, host, command)
+			var report struct {
+				ContractResults []map[string]string `json:"contract_results"`
+			}
+			if err := json.Unmarshal([]byte(actual.stdout), &report); err != nil {
+				t.Fatalf("decode contract results: %v: %+v", err, actual)
+			}
+			return report.ContractResults
+		}
+		left, right := results(rust), results(goHost)
+		if len(right) != 4 || !reflect.DeepEqual(left, right) {
+			t.Fatalf("Rust contract results %v; Go %v", left, right)
+		}
+		invalid := strings.Replace(contract, `"id":"specific-allowance"`, `"id":"prevent-write"`, 1)
+		if err := os.WriteFile(contractPath, []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range []string{goHost, rust} {
+			actual := run(t, candidate, command)
+			if actual.code != 2 || !strings.Contains(actual.stdout+actual.stderr, "duplicate requirement id") {
+				t.Fatalf("invalid contract was accepted: %+v", actual)
+			}
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("contract evaluation started a native CLI: %v", err)
+		}
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return
 		}

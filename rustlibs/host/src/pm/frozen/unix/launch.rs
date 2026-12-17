@@ -197,14 +197,13 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
     )
 }
 
-pub(in crate::pm::frozen) fn prepare_cursor<T>(
+pub(in crate::pm::frozen) fn prepare_cursor(
     project: &Path,
     workspace: &Path,
     mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -216,7 +215,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, state, pm, _| {
+        |root, _, pm, _| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -224,9 +223,10 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, pm)?))
+            render(root, pm)?;
+            Ok((root.to_owned(), ()))
         },
-        finish,
+        |()| Ok(()),
     )
 }
 
@@ -424,6 +424,13 @@ fn prepare_target<T>(
                 "project definition or cache changed during staging",
             ));
         }
+        let cursor_overlay = if target == "cursor" {
+            Some(crate::launch::cursor::Overlay::install(Some(&bundle), &builder.state, workspace)?)
+        } else if active_cursor && !strict_external {
+            Some(crate::launch::cursor::Overlay::install(None, &builder.state, workspace)?)
+        } else {
+            None
+        };
         let (materialized, launch, stamp) = records_for(root, &stamp)?;
         if target == "codex" {
             finish(staged)?;
@@ -443,8 +450,8 @@ fn prepare_target<T>(
             }
             finish(staged)?;
         }
-        if active_cursor && target != "cursor" && !strict_external {
-            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
+        if let Some(overlay) = cursor_overlay {
+            overlay.commit()?;
         }
         Ok(stamp)
     })();
