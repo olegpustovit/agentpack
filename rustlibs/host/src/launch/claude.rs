@@ -11,7 +11,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("Claude proxy is unavailable in the Rust host".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
     let keep_attribution = matches!(
         env::var("AGENTPACK_KEEP_ATTRIBUTION")
@@ -30,13 +30,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     }
     let prepared = crate::pm::frozen::prepare_claude(
         &definition,
+        mode,
         launch.strict_external,
         &companions,
         |bundle, mcp| stage_direct_mcp(&mut library, bundle, keep_attribution, mcp),
     )?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=claude mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=claude mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm

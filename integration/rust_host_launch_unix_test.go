@@ -23,21 +23,26 @@ import (
 )
 
 func TestRustLaunchGoParity(t *testing.T) {
-	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, false) })
-	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, true) })
-	t.Run("codex", testRustCodexLaunchGoParity)
-	t.Run("cursor", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
-	})
-	t.Run("opencode", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH")
-	})
-	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
-	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
-	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
+	testRustLaunchModeGoParity(t, "default")
+	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
+	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true) })
 }
 
-func testRustClaudeLaunchGoParity(t *testing.T, directMCP bool) {
+func testRustLaunchModeGoParity(t *testing.T, mode string) {
+	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false) })
+	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
+	t.Run("cursor", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
+	})
+	t.Run("opencode", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH")
+	})
+	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
+	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
+	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
+}
+
+func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
@@ -70,6 +75,7 @@ func testRustClaudeLaunchGoParity(t *testing.T, directMCP bool) {
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
+	writeLaunchMode(t, project, mode)
 	if directMCP {
 		path := paths.ManifestPath(project)
 		data, err := os.ReadFile(path)
@@ -104,14 +110,14 @@ disabled = false
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
-	args := []string{"--debug", "claude", "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	args := []string{"--debug", "claude", "--workspace", project, "--mode", mode, "--yolo", "fixture", "--", "--mode=child"}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
 	if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
 		t.Fatalf("Go launch status %d, %v: %s", code, err, goErr.Bytes())
 	}
-	goBundle, err := paths.StagingBundleDir(project, "default", "plugins")
+	goBundle, err := paths.StagingBundleDir(project, mode, "plugins")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +130,11 @@ disabled = false
 
 	// The same pinned inputs feed two independently published generations.
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
-	state, err := paths.LaunchSyncStatePath(project, "default", "claude")
+	state, err := paths.LaunchSyncStatePath(project, mode, "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{state, filepath.Join(filepath.Dir(state), "materialized-default-claude.json")} {
+	for _, suffix := range []string{state, filepath.Join(filepath.Dir(state), "materialized-"+paths.ModePathComponent(mode)+"-claude.json")} {
 		if err := os.Remove(suffix); err != nil {
 			t.Fatal(err)
 		}
@@ -211,6 +217,25 @@ disabled = false
 	}
 	if warm := run(true); warm != replacement {
 		t.Fatal("resolved manifest did not reuse the new generation")
+	}
+}
+
+func writeLaunchMode(t *testing.T, project, mode string) {
+	t.Helper()
+	if mode == "default" {
+		return
+	}
+	path := paths.ManifestPath(project)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := fmt.Sprintf(`[modes.%s]
+base = "all"
+
+[dependencies]`, mode)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "[dependencies]", definition, 1)), 0644); err != nil {
+		t.Fatal(err)
 	}
 }
 

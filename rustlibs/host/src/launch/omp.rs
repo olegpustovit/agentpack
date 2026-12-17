@@ -13,16 +13,16 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("--proxy requires claude".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
     let inherited = config_inputs(&workspace)?;
     let mut library = libraries::load_pinned("harness_omp")?.allocate()?;
     let prepared =
-        crate::pm::frozen::prepare_omp(&definition, launch.strict_external, &inherited, |root| {
+        crate::pm::frozen::prepare_omp(&definition, mode, launch.strict_external, &inherited, |root| {
             write_companions(&mut library, root)
         })?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=omp mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=omp mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm,

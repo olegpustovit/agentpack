@@ -35,7 +35,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("--proxy requires claude".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
     let native = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(|home| PathBuf::from(home).join(".codex"))
@@ -44,6 +44,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let mut library = libraries::load_pinned("harness_codex")?.allocate()?;
     let (prepared, launch_home) = setup(
         &definition,
+        mode,
         launch.strict_external,
         &native,
         &ap_home,
@@ -51,7 +52,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     )?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=codex mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=codex mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm,
@@ -120,6 +121,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
 
 fn setup(
     project: &Path,
+    mode: &str,
     strict_external: bool,
     native: &Path,
     ap_home: &Path,
@@ -130,11 +132,12 @@ fn setup(
     let selected = RefCell::new(None);
     let prepared = crate::pm::frozen::prepare_codex(
         project,
+        mode,
         strict_external,
         &inherited,
         |bundle, state| {
             let credentials = Credentials::new(native, ap_home, state);
-            let Some(home) = Home::current(project, bundle.parent().unwrap(), state)? else {
+            let Some(home) = Home::current(project, bundle.parent().unwrap(), state, mode)? else {
                 return Ok(false);
             };
             if !verify_history(&home.root, native) || !credentials.verify(&home.root)? {
@@ -144,7 +147,7 @@ fn setup(
             Ok(true)
         },
         |bundle, state, pm| {
-            let home = Home::reserve(project, state)?;
+            let home = Home::reserve(project, state, mode)?;
             let credentials = Credentials::new(native, ap_home, state);
             prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
             Ok((

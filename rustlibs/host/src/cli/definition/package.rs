@@ -789,14 +789,6 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
     ))
 }
 
-pub(super) fn mode_component(mode: &str) -> String {
-    if mode == "default" {
-        return mode.into();
-    }
-    let name = super::environment::slug(mode);
-    format!("{}-{}", if name.is_empty() { "mode" } else { &name }, &hex(&Sha256::digest(mode))[..8])
-}
-
 pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str, selected_target: &str) -> Result<Option<Vec<String>>, String> {
     let state = super::state_dir(home, root);
     let hash = state.file_name().unwrap().to_string_lossy();
@@ -804,7 +796,7 @@ pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace:
         || env::temp_dir().join(format!("agentpack-{hash}")),
         |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
     );
-    let component = mode_component(mode);
+    let component = super::mode_component(mode);
     let modes = stage.join("modes");
     #[cfg(unix)]
     let published = crate::pm::frozen::lease_published(&modes, &state, &component)?;

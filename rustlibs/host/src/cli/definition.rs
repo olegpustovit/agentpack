@@ -22,6 +22,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) fn mode_component(mode: &str) -> String {
+    if mode == "default" {
+        return mode.into();
+    }
+    let name = environment::slug(mode);
+    format!("{}-{}", if name.is_empty() { "mode" } else { &name }, &hex(&Sha256::digest(mode))[..8])
+}
+
 const MANIFEST: &str = "agentpack.toml";
 const LOCK: &str = "pack.lock";
 

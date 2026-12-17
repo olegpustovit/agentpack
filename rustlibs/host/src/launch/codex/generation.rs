@@ -28,9 +28,9 @@ pub(super) struct Home {
 }
 
 impl Home {
-    pub fn reserve(project: &Path, state: &Path) -> Result<Self, String> {
-        let dir = homes(project)?;
-        let pointer = pointer(state);
+    pub fn reserve(project: &Path, state: &Path, mode: &str) -> Result<Self, String> {
+        let dir = homes(project, mode)?;
+        let pointer = pointer(state, mode);
         for path in [pointer.parent().unwrap(), dir.parent().unwrap(), &dir] {
             private_dir(path)?;
         }
@@ -70,8 +70,8 @@ impl Home {
         Err("could not reserve a unique Codex home".into())
     }
 
-    pub fn current(project: &Path, stage: &Path, state: &Path) -> Result<Option<Self>, String> {
-        let pointer = pointer(state);
+    pub fn current(project: &Path, stage: &Path, state: &Path, mode: &str) -> Result<Option<Self>, String> {
+        let pointer = pointer(state, mode);
         if !pointer.parent().unwrap().exists() {
             return Ok(None);
         }
@@ -82,7 +82,7 @@ impl Home {
         };
         let data = std::str::from_utf8(&data).map_err(|_| "invalid Codex home pointer")?;
         let root = PathBuf::from(data.trim());
-        if root.parent() != Some(&homes(project)?) || !generation_name(&root) {
+        if root.parent() != Some(&homes(project, mode)?) || !generation_name(&root) {
             return Err("Codex home pointer points outside its mode".into());
         }
         if !root.exists() {
@@ -198,8 +198,9 @@ fn reclaim(pointer: &Path, directory: &Path, credentials: &Credentials) -> Resul
     Ok(())
 }
 
-fn pointer(state: &Path) -> PathBuf {
-    state.join("codex-generations/default.current")
+fn pointer(state: &Path, mode: &str) -> PathBuf {
+    let component = crate::cli::definition::mode_component(mode);
+    state.join("codex-generations").join(format!("{component}.current"))
 }
 
 fn binding(pointer: &Path) -> PathBuf {
@@ -215,7 +216,7 @@ fn generation_name(root: &Path) -> bool {
         })
 }
 
-fn homes(project: &Path) -> Result<PathBuf, String> {
+fn homes(project: &Path, mode: &str) -> Result<PathBuf, String> {
     let candidate = env::var_os("AGENTPACK_STAGING_ROOT")
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
@@ -245,5 +246,9 @@ fn homes(project: &Path) -> Result<PathBuf, String> {
     }
     let hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
     let hash: String = hash[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(base.join(hash).join("default"))
+    let mut component = crate::cli::definition::mode_component(mode);
+    if component.len() > 10 {
+        component = component.rsplit_once('-').unwrap().1.to_owned();
+    }
+    Ok(base.join(hash).join(component))
 }

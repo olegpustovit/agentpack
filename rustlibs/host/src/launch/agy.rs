@@ -22,7 +22,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.strict_external {
         return Err("agy workspace overlay refused under --strict-external".into());
     }
-    let (definition, workspace) = launch.frozen_roots()?;
+    let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = libraries::load_pinned("harness_agy")?.allocate()?;
     let home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
@@ -35,6 +35,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let overlay = workspace.join(WORKSPACE_BUNDLE);
     let prepared = crate::pm::frozen::prepare_agy(
         &definition,
+        mode,
         launch.strict_external,
         &inherited,
         |bundle, state| verify_overlay(bundle, &overlay, state),
@@ -46,7 +47,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     )?;
     if launch.debug {
         eprintln!(
-            "agentpack: target=agy mode=default definition={} workspace={} fast-sync={}",
+            "agentpack: target=agy mode={mode} definition={} workspace={} fast-sync={}",
             definition.display(),
             workspace.display(),
             prepared.warm,

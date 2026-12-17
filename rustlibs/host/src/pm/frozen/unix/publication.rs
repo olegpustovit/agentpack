@@ -205,7 +205,7 @@ fn current_name(modes: &Path, owner: u32) -> Result<String, Error> {
     }
 }
 
-pub(super) fn recorded_root(data: &str, modes: &Path) -> Option<PathBuf> {
+pub(super) fn recorded_root(data: &str, modes: &Path, component: &str) -> Option<PathBuf> {
     #[derive(Deserialize)]
     struct Record {
         root: PathBuf,
@@ -213,7 +213,7 @@ pub(super) fn recorded_root(data: &str, modes: &Path) -> Option<PathBuf> {
     let root = serde_json::from_str::<Record>(data).ok()?.root;
     let name = root.file_name()?.to_str()?;
     (root.as_os_str() == modes.join(name).as_os_str()
-        && generation::generation_name(name)
+        && generation::matches_generation(name, component)
         && valid_record(data, Some(&root)))
     .then_some(root)
 }
@@ -293,24 +293,24 @@ pub(super) fn publish_target(
     sync_directory(&builder.modes)?;
     replace(
         &mut Disk,
-        &builder.state.join(format!("materialized-default-{target}.json")),
+        &builder.state.join(format!("materialized-{}-{target}.json", builder.component)),
         materialized.as_bytes(),
         None,
     )?;
     // Put the complete generation in the record before advancing the public pointer.
     replace(&mut Disk, &builder.state.join(record), launch.as_bytes(), None)?;
     let next = root.file_name().unwrap().to_str().unwrap();
-    replace(&mut Disk, &builder.modes.join("default.current"), format!("{next}\n").as_bytes(), None)
+    replace(&mut Disk, &builder.pointer(), format!("{next}\n").as_bytes(), None)
 }
 
 pub(super) fn referenced(builder: &Builder, root: &Path, record: &str) -> bool {
-    if super::exists(&builder.state.join(PUBLICATION_JOURNAL)).unwrap_or(true) {
+    if builder.component == "default" && super::exists(&builder.state.join(PUBLICATION_JOURNAL)).unwrap_or(true) {
         return true;
     }
     match private_record(&builder.state.join(record), builder.owner) {
         Ok(record) => {
             record
-                .and_then(|data| recorded_root(&data, &builder.modes))
+                .and_then(|data| recorded_root(&data, &builder.modes, &builder.component))
                 .as_deref()
                 == Some(root)
         }

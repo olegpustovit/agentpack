@@ -394,7 +394,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
         item["target"] = json!(target.name);
         findings.push(item);
     }
-    let component = package::mode_component(mode);
+    let component = super::mode_component(mode);
     let identity = if options.target.is_empty() {
         Ok(None)
     } else {
