@@ -1,6 +1,7 @@
 /
 /api/
 DELETE /api/crew/threads/{id}
+DELETE /api/local/sessions/{id}/presence
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents/defaults
 GET /api/config
@@ -35,6 +36,7 @@ POST /api/crew/threads
 POST /api/crew/threads/{id}/items
 POST /api/crew/threads/{id}/stop
 POST /api/debug/timings
+POST /api/local/sessions/{id}/presence
 POST /api/login
 POST /api/logout
 POST /api/logout-all

@@ -1,4 +1,4 @@
-use super::{io_error, Error};
+use super::{io_error, rejected, Error};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -11,11 +11,22 @@ use std::{
 pub(super) const MANIFEST: &str = r#"{"name":"agentpack-bundle","version":"1.0.0","description":"Merged pack.lock plugins/skills; optional user settings.json and .claude.json"}"#;
 
 // The frozen profile has no MCP sources. Match Go's finalized empty allowlist.
-pub(super) fn write_companions(bundle: &Path) -> Result<(), Error> {
+pub(super) fn write_companions(bundle: &Path, companions: Option<&[u8]>) -> Result<(), Error> {
+    let settings;
+    let (manifest_bytes, settings_bytes) = if let Some(companions) = companions {
+        let split = companions
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or_else(|| rejected("invalid Claude staging companions"))?;
+        (&companions[..split], &companions[split + 1..])
+    } else {
+        settings = settings_bytes();
+        (MANIFEST.as_bytes(), settings.as_slice())
+    };
     let manifest = bundle.join(".claude-plugin");
     fs::create_dir(&manifest).map_err(|error| io_error(&manifest, error))?;
-    write(&manifest.join("plugin.json"), MANIFEST.as_bytes())?;
-    write(&bundle.join("agentpack-settings.json"), &settings_bytes())
+    write(&manifest.join("plugin.json"), manifest_bytes)?;
+    write(&bundle.join("agentpack-settings.json"), settings_bytes)
 }
 
 pub(super) fn settings_bytes() -> Vec<u8> {

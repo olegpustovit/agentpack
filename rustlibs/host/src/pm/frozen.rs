@@ -1,37 +1,39 @@
+#[cfg(unix)]
+mod unix;
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) use unix::lock_publication_reader;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::provenance;
-#[cfg(target_os = "linux")]
-pub(crate) use linux::lock_publication_reader;
+pub(crate) use unix::provenance;
 
 use std::{path::Path, process::ExitCode};
 
 pub(crate) enum Output<'a> {
     Overlay(&'a Path),
     ClaudeBundle(&'a Path),
+    #[cfg(unix)]
+    ClaudeLaunch(&'a Path, &'a [u8]),
     CheckGeneration,
 }
 
 pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        match linux::sync(project, output) {
+        match unix::sync(project, output) {
             Ok(receipt) => {
                 println!("{receipt}");
                 ExitCode::SUCCESS
             }
-            Err(linux::Error::Unsupported(reason)) => {
+            Err(unix::Error::Unsupported(reason)) => {
                 eprintln!("ap-host: frozen sync unsupported: {reason}");
                 ExitCode::from(2)
             }
-            Err(linux::Error::Refused(reason)) => {
+            Err(unix::Error::Refused(reason)) => {
                 eprintln!("ap-host: frozen sync: {reason}");
                 ExitCode::FAILURE
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
         let _ = (project, output);
         eprintln!("ap-host: frozen sync unsupported on this platform");
@@ -53,24 +55,40 @@ pub(crate) fn stage_record(
     } else {
         "stage materialization"
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        match linux::records::stage(project, workspace, generation, executable, publish) {
+        match unix::records::stage(project, workspace, generation, executable, publish) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(linux::Error::Unsupported(reason)) => {
+            Err(unix::Error::Unsupported(reason)) => {
                 eprintln!("ap-host: {label} unsupported: {reason}");
                 ExitCode::from(2)
             }
-            Err(linux::Error::Refused(reason)) => {
+            Err(unix::Error::Refused(reason)) => {
                 eprintln!("ap-host: {label}: {reason}");
                 ExitCode::FAILURE
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
         let _ = (project, workspace, generation);
         eprintln!("{label} is unsupported on this platform");
         ExitCode::from(2)
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_claude(
+    project: &Path,
+    companions: &[u8],
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare(project, companions).map_err(|error| match error {
+        unix::Error::Unsupported(reason) => format!("frozen staging unsupported: {reason}"),
+        unix::Error::Refused(reason) => reason,
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn claude_settings(bundle: &Path) -> Result<String, String> {
+    unix::claude_settings(bundle)
 }

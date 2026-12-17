@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 58 | 1 | 150 | 0 |
-| routes | 238 | 43 | 14 | 181 | 0 |
-| side-routes | 47 | 10 | 0 | 37 | 0 |
+| commands | 209 | 66 | 2 | 141 | 0 |
+| routes | 238 | 43 | 16 | 179 | 0 |
+| side-routes | 47 | 13 | 0 | 34 | 0 |
 | tasks | 63 | 12 | 0 | 51 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
-| harness | 83 | 0 | 9 | 74 | 0 |
-| packages | 45 | 4 | 20 | 17 | 4 |
+| harness | 83 | 0 | 10 | 73 | 0 |
+| packages | 45 | 4 | 21 | 16 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -279,7 +279,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap agent` | missing | — | — | WP04 |
 | `ap agy` | missing | — | — | WP04 |
 | `ap ap` | partial | `rustlibs/host/src/main.rs#command == "ap"` | — | WP03 |
-| `ap claude` | missing | — | — | WP04 |
+| `ap claude` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap codex` | missing | — | — | WP04 |
 | `ap config` | missing | — | — | WP03 |
 | `ap config compare` | missing | — | — | WP03 |
@@ -361,14 +361,14 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap git unbind` | missing | — | — | WP11 |
 | `ap git which` | missing | — | — | WP11 |
 | `ap grok` | missing | — | — | WP04 |
-| `ap hook-exec` | missing | — | — | WP04 |
-| `ap hook-exec --event` | missing | — | — | WP04 |
-| `ap hook-exec --file` | missing | — | — | WP04 |
-| `ap hook-exec --session` | missing | — | — | WP04 |
-| `ap hook-exec --spec` | missing | — | — | WP04 |
-| `ap hook-exec --specs-dir` | missing | — | — | WP04 |
-| `ap hook-exec --state` | missing | — | — | WP04 |
-| `ap hook-exec --target` | missing | — | — | WP04 |
+| `ap hook-exec` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
+| `ap hook-exec --event` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
+| `ap hook-exec --file` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
+| `ap hook-exec --session` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookSessionStateGoParity` | — |
+| `ap hook-exec --spec` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
+| `ap hook-exec --specs-dir` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
+| `ap hook-exec --state` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookSessionStateGoParity` | — |
+| `ap hook-exec --target` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
 | `ap init` | missing | — | — | WP03 |
 | `ap init --name` | missing | — | — | WP03 |
 | `ap init --version` | missing | — | — | WP03 |
@@ -493,7 +493,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `DELETE /api/library/drafts/{id}` | missing | — | — | WP12 |
 | `DELETE /api/library/packages/{id}` | missing | — | — | WP12 |
 | `DELETE /api/library/replication/peers/{peer}` | missing | — | — | WP10 |
-| `DELETE /api/local/sessions/{id}/presence` | missing | — | — | WP04 |
+| `DELETE /api/local/sessions/{id}/presence` | partial | `rustlibs/host/src/gateway/presence.rs#fn set` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | WP04 |
 | `DELETE /api/mcp/credentials/{id}` | missing | — | — | WP11 |
 | `DELETE /api/mcp/credentials/{id}/approvals` | missing | — | — | WP11 |
 | `DELETE /api/omp/settings/{key}` | missing | — | — | WP12 |
@@ -637,7 +637,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/library/replication/peers` | missing | — | — | WP10 |
 | `POST /api/library/replication/sync` | missing | — | — | WP10 |
 | `POST /api/limits/refresh` | missing | — | — | WP14 |
-| `POST /api/local/sessions/{id}/presence` | missing | — | — | WP04 |
+| `POST /api/local/sessions/{id}/presence` | partial | `rustlibs/host/src/gateway/presence.rs#fn set` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | WP04 |
 | `POST /api/login` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn login` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
 | `POST /api/logout` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
 | `POST /api/logout-all` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
@@ -735,9 +735,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `mcp: POST /oauth/register` | missing | — | — | WP08 |
 | `mcp: POST /oauth/revoke` | missing | — | — | WP08 |
 | `mcp: POST /oauth/token` | missing | — | — | WP08 |
-| `presence: GET /attach` | missing | — | — | WP04 |
-| `presence: GET /state` | missing | — | — | WP04 |
-| `presence: POST /stop` | missing | — | — | WP04 |
+| `presence: GET /attach` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
+| `presence: GET /state` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
+| `presence: POST /stop` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
 | `proxy: /` | missing | — | — | WP04 |
 | `worker: DELETE /conversation/crew-attempts/{attempt}` | missing | — | — | WP06 |
 | `worker: DELETE /conversation/goal` | missing | — | — | WP06 |
@@ -916,7 +916,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `agy/native.go` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]`; `internal/harness/agy/native_test.go` | WP04 |
 | `claude/acp.go` | partial | `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter` | WP06 |
 | `claude/guidance.go` | missing | — | — | WP04 |
-| `claude/harness.go` | missing | — | — | WP04 |
+| `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/hooks.go` | missing | — | — | WP04 |
 | `claude/limits.go` | missing | — | — | WP14 |
 | `claude/login.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP11 |
@@ -1022,8 +1022,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/harness/omp` | partial | `rustlibs/harness_omp/src/lib.rs` | `rustlibs/harness_omp/src/lib.rs#[test]` | WP04 |
 | `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
 | `internal/harness/registry` | missing | — | — | WP04 |
-| `internal/hooks` | missing | — | — | WP04 |
-| `internal/lockfile` | partial | `rustlibs/pm/src/lock.rs`; `rustlibs/pm/src/project_lock.rs` | `integration/rust_host_frozen_sync_linux_test.go#TestRustFrozenSyncGoParity` | WP03 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | WP04 |
+| `internal/lockfile` | partial | `rustlibs/pm/src/lock.rs`; `rustlibs/pm/src/project_lock.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity` | WP03 |
 | `internal/manifest` | partial | `rustlibs/pm/src/project_manifest.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP03 |
 | `internal/mcp` | missing | — | — | WP03 |
 | `internal/mode` | missing | — | — | WP03 |
@@ -1036,9 +1036,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/resolve` | partial | `rustlibs/pm/src/resolve.rs` | `integration/rust_host_test.go#TestRustPMGoParity` | WP03 |
 | `internal/session` | partial | `rustlibs/host/src/gateway/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `internal/sqlite` | drop | — | — | WP15 |
-| `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/linux.rs` | `integration/rust_host_frozen_sync_linux_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_linux_test.go#TestRustStageInventoryGoParity` | WP04 |
+| `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity` | WP04 |
 | `internal/state` | partial | `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
 | `internal/state/statetest` | drop | — | — | WP15 |
-| `internal/sync` | partial | `rustlibs/host/src/pm/frozen/linux.rs` | `integration/rust_host_frozen_sync_linux_test.go#TestRustFrozenSyncGoParity` | WP04 |
+| `internal/sync` | partial | `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity` | WP04 |
 | `internal/vaultfence` | missing | — | — | WP11 |
 <!-- /inventory:packages -->

@@ -116,6 +116,8 @@ static ROUTES: &[Route] = &[
     route!("POST /api/logs/issues/{fingerprint}/resolve", Serve(diagnostics::issues)),
     route!("POST /api/logs/issues/{fingerprint}/reopen", Serve(diagnostics::issues)),
     route!("POST /api/logs/issues/{fingerprint}/ignore", Serve(diagnostics::issues)),
+    route!("POST /api/local/sessions/{id}/presence", Serve(presence::set), policy: Policy::Cli),
+    route!("DELETE /api/local/sessions/{id}/presence", Serve(presence::set), policy: Policy::Cli),
     route!("GET /api/events", Stream(events), peer: Read, no_etag: true),
     route!("GET /api/identity", Serve(lifecycle::identity), peer: Read),
     route!("POST /api/node/stop", Serve(lifecycle::stop_node), policy: Owner, timeout: Long),

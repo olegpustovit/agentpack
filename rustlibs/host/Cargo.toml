@@ -41,10 +41,9 @@ vte = { version = "0.15", default-features = false }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }
 

@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package integration
 
 import (
@@ -39,7 +41,11 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
 	goHome := os.Getenv("AGENTPACK_HOME")
-	project, rustHome := t.TempDir(), t.TempDir()
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rustHome := t.TempDir()
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
@@ -295,6 +301,14 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		if err := os.CopyFS(candidate, os.DirFS(root)); err != nil {
 			t.Fatal(err)
 		}
+		if err := filepath.WalkDir(candidate, func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				return os.Chmod(path, 0700)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 		leasePath := candidate + ".lease"
 		write(leasePath, "", 0600)
 		recordName := "materialized-default-claude.json"
@@ -460,7 +474,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		if output, err := runLaunch(executable); err != nil || !bytes.Equal(read(privateLaunch), launchData) {
 			t.Fatalf("retry after the launch record was committed: %s (%v)", output, err)
 		}
-		if output, err := runLaunch("/bin/true"); err == nil || !bytes.Contains(output, []byte("already exists")) || !bytes.Equal(read(privateLaunch), launchData) {
+		if output, err := runLaunch("/usr/bin/true"); err == nil || !bytes.Contains(output, []byte("already exists")) || !bytes.Equal(read(privateLaunch), launchData) {
 			t.Fatalf("launch record was replaced for a different executable: %s (%v)", output, err)
 		}
 		if entries, err := os.ReadDir(candidate); err != nil || len(entries) != 4 {
@@ -540,7 +554,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 
 	t.Run("Claude bundle producer and launch reader", func(t *testing.T) {
 		t.Setenv("AGENTPACK_HOME", goHome)
-		t.Setenv("CLAUDE_CODE_PATH", "/bin/true")
+		t.Setenv("CLAUDE_CODE_PATH", "/usr/bin/true")
 		for _, sample := range []struct{ name, keep string }{{"strip attribution", ""}, {"keep attribution", "YeS"}} {
 			t.Run(sample.name, func(t *testing.T) {
 				t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", sample.keep)
@@ -740,7 +754,7 @@ func installFrozenHost(t *testing.T, host, library string) string {
 		t.Fatal(err)
 	}
 	data := copyParityFile(t, library, filepath.Join(libraryDir, rustParityLibraryName("pm")), 0700)
-	pin := fmt.Sprintf("{\"abi_major\":1,\"libraries\":[{\"name\":\"pm\",\"version\":\"0.1.0\",\"sha256\":{\"linux/%s\":\"%x\"}}]}", runtime.GOARCH, sha256.Sum256(data))
+	pin := fmt.Sprintf("{\"abi_major\":1,\"libraries\":[{\"name\":\"pm\",\"version\":\"0.1.0\",\"sha256\":{\"%s/%s\":\"%x\"}}]}", runtime.GOOS, runtime.GOARCH, sha256.Sum256(data))
 	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
 		t.Fatal(err)
 	}

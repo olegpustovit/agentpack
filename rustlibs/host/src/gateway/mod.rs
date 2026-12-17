@@ -1,6 +1,7 @@
 mod browser_auth;
 mod diagnostics;
 mod http;
+pub(crate) mod presence;
 pub(crate) mod mesh;
 mod routes;
 use http::{Call, Caller, Request};

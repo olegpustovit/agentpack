@@ -1,10 +1,12 @@
 mod claude;
 mod generation;
+#[cfg(target_os = "linux")]
 pub(crate) use generation::lock_publication_reader;
+pub(super) mod launch;
 mod launch_state;
-mod publication;
 mod plugin;
 pub(crate) mod provenance;
+mod publication;
 pub(super) mod records;
 
 use super::super::{digest, valid_digest, verify};
@@ -112,7 +114,9 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
     use super::Output;
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
     let destination = match output {
-        Output::Overlay(path) | Output::ClaudeBundle(path) => Some(path),
+        Output::Overlay(path) | Output::ClaudeBundle(path) | Output::ClaudeLaunch(path, _) => {
+            Some(path)
+        }
         Output::CheckGeneration => None,
     };
     let builder = if matches!(output, Output::CheckGeneration) {
@@ -239,7 +243,11 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
         let bundle_digest = if matches!(output, Output::Overlay(_)) {
             None
         } else {
-            claude::write_companions(&stage)?;
+            let companions = match output {
+                Output::ClaudeLaunch(_, bytes) => Some(bytes),
+                _ => None,
+            };
+            claude::write_companions(&stage, companions)?;
             Some(digest(&mut pm, stage.as_os_str().as_encoded_bytes())?)
         };
         renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
@@ -574,7 +582,10 @@ fn plan_inputs<'a>(
 
 fn validate_cache_key(entry: &Package) -> Result<(), Error> {
     if entry.cache_key.len() != 64
-        || !entry.cache_key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || !entry
+            .cache_key
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return Err(rejected(format!("invalid cache_key for {}", entry.module)));
     }
@@ -883,4 +894,12 @@ fn exists(path: &Path) -> Result<bool, Error> {
 
 fn io_error(path: &Path, error: io::Error) -> Error {
     rejected(format!("{}: {error}", path.display()))
+}
+
+pub(super) fn claude_settings(bundle: &Path) -> Result<String, String> {
+    required_document(&bundle.join("agentpack-settings.json"))
+        .map_err(|error| match error {
+            Error::Unsupported(reason) | Error::Refused(reason) => reason,
+        })
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
 }

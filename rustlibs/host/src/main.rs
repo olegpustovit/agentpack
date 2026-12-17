@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     use std::path::Path;
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = launch::dispatch(&args) { return code; }
     let result = match args.as_slice() {
         [command, rest @ ..] if command == "session-worker" || command == "session-signal" => {
             return gateway::worker::run(command, rest)
