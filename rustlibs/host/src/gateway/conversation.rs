@@ -714,10 +714,10 @@ fn append_starting(
 }
 
 // Only a browser prompt authenticated for the chat owner may select connections or agents.
-fn prompt_metadata(
+pub(in crate::gateway) fn prompt_metadata(
     g: &mut Gateway,
     call: &Call,
-    id: &str,
+    id: Option<&str>,
     item: &mut Value,
 ) -> Result<(), Failure> {
     let browser = call.caller == Caller::Browser
@@ -735,14 +735,20 @@ fn prompt_metadata(
         return Ok(());
     }
     let viewer = account(g.db, call)?;
-    let info = saved_sessions::lookup(g.db, id, false, "")?.ok_or(UNAVAILABLE)?;
-    if info.transport != "acp"
-        || !info.writable_by_account(&viewer.email, &viewer.incarnation, true)
-    {
-        return Ok(());
+    // First-message mentions precede the claim. Its grant waits for the committed session.
+    if let Some(id) = id {
+        let info = saved_sessions::lookup(g.db, id, false, "")?.ok_or(UNAVAILABLE)?;
+        if info.transport != "acp"
+            || !info.writable_by_account(&viewer.email, &viewer.incarnation, true)
+        {
+            return Ok(());
+        }
+        credentials::mcp::note_named_secrets(g, id, &viewer.email, text)?;
+        if info.crew() {
+            return Ok(());
+        }
     }
-    credentials::mcp::note_named_secrets(g, id, &viewer.email, text)?;
-    if info.crew() || !viewer.owner || !text.contains('@') {
+    if !viewer.owner || !text.contains('@') {
         return Ok(());
     }
     let mut agents = Vec::new();
@@ -788,7 +794,7 @@ pub(super) fn live_prompt_metadata(
 ) -> Result<Option<String>, Failure> {
     let input = serde_json::from_slice(body).map_err(|_| (400, "invalid request"))?;
     let mut item = prompts::parse(&input, call.route.pattern.ends_with("/images"), key)?;
-    prompt_metadata(g, call, id, &mut item)?;
+    prompt_metadata(g, call, Some(id), &mut item)?;
     Ok(item.get("mentions").map(Value::to_string))
 }
 
@@ -815,7 +821,7 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             .map_err(|_| (400, "invalid Idempotency-Key"))?
             .unwrap_or_default();
         let mut item = prompts::parse(&input, images, raw)?;
-        prompt_metadata(g, call, &id, &mut item)?;
+        prompt_metadata(g, call, Some(&id), &mut item)?;
         let key = if raw.is_empty() {
             let mut id = [0; 16];
             getrandom::fill(&mut id).map_err(|_| HISTORY_ERROR)?;
