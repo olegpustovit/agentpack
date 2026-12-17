@@ -1,5 +1,40 @@
 # Home-workspace startup performance
 
+## Claude publication recovery and vendor normalization (2026-12-17)
+
+Five alternating pairs of 40 iterations on the shared Apple M1 Mac mini
+compare `5917124b` with the branch containing Claude publication recovery and
+PM ABI 1.23. Both use Go 1.27.3, the 32 MiB history fixture, release PM
+libraries and `GOMAXPROCS=2`. The macOS run used its ordinary temporary filesystem.
+The Linux arm64 run used Colima on the same Mac with a tmpfs temporary directory.
+Other work ran on the host. The Linux VM passed all three thresholds. The
+physical Linux ARM64 reference host was outside this run.
+
+| Benchmark | macOS before | macOS after | Linux VM before | Linux VM after | Linux budget |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.403 ms | 1.572 ms | 0.438 ms | 0.431 ms | <1 ms |
+| `BenchmarkCodexSetup/cold` | 72.658 ms | 91.494 ms | 6.004 ms | 5.847 ms | <20 ms |
+| `BenchmarkCodexSetup/warm` | 0.950 ms | 1.253 ms | 0.340 ms | 0.329 ms | <1 ms |
+| `BenchmarkCodexSetup/warm-packages` | 29.090 ms | 51.826 ms | 11.415 ms | 11.210 ms | |
+
+The macOS candidate exceeded all three numeric thresholds. The macOS
+materialization sample ranged from 1.102 to 14.351 ms after the change. Cold
+setup ranged from 59.525 to 100.888 ms after the change and from 69.085 to
+128.754 ms on the baseline. The Linux VM medians reflect a different temporary
+filesystem, so compare revisions within each platform.
+
+Build PM release libraries with `cargo build --locked --offline --release -p ap_pm`
+and the Go binaries with `go test -c ./internal/sync` at each revision. For this
+Linux VM replay, build the test binaries with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`
+and cross-build PM with `cargo zigbuild --target aarch64-unknown-linux-gnu`.
+Run the matching test binary and library in each arm, with the absolute library
+path in `AGENTPACK_LIB_PM`. Use the same settings for each pair.
+
+```sh
+GOMAXPROCS=2 "$bench_binary" -test.run='^$' -test.cpu=2 -test.benchtime=40x \
+  -test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'
+```
+
 ## Group missing configuration inputs on Linux (2026-12-14)
 
 Configuration fingerprinting now checks a missing parent once for groups of
