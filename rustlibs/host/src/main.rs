@@ -56,6 +56,15 @@ fn main() -> ExitCode {
         }
         [command, action, email] if command == "gateway" && action == "whoami" => account_email(email, state::accounts::Command::Bind),
         [command, action] if command == "gateway" && action == "reset-owner" => state::accounts::run(state::accounts::Command::ResetOwner),
+        [command, action, ..] if command == "gateway" && (action == "whoami" || action == "reset-owner") => {
+            eprintln!("unexpected arguments for gateway {}", action.to_string_lossy());
+            return ExitCode::from(2);
+        }
+        [command, action, extra @ ..] if command == "gateway" && matches!(action.to_str(), Some("status" | "restart" | "desktop-enable")) => {
+            let extra = extra.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
+            eprintln!("unexpected arguments: {}", extra.join(" "));
+            return ExitCode::from(2);
+        }
         [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
