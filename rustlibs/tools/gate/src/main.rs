@@ -2,7 +2,15 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const LIBRARIES: &[&str] = &["pm", "db", "secrets", "codemode", "ap_abi", "ap_mem"];
+const LIBRARIES: &[&str] = &[
+    "pm",
+    "db",
+    "secrets",
+    "codemode",
+    "codemode/runtime",
+    "ap_abi",
+    "ap_mem",
+];
 
 fn fields(input: &str, delimiter: char) -> impl Iterator<Item = &str> {
     let mut quote = None;
@@ -60,6 +68,14 @@ fn dependency_table(name: &str) -> bool {
 const SECRETS_AEAD: &str =
     r#"{ version = "=0.11.0", default-features = false, features = ["zeroize"] }"#;
 
+// Wasmtime AOT exception, confined to the locked runtime. See codemode/README.md.
+const CODEMODE_RUNTIME: &[&str] = &[
+    r#"wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "runtime"] }"#,
+    r#"wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p1"] }"#,
+    r#"wiggle = { version = "=48.0.11", default-features = false }"#,
+    r#"tokio = { version = "=1.54.2", default-features = false, features = ["sync"] }"#,
+];
+
 fn check_dependency(root: &Path, directory: &Path, table: &str, line: &str) -> Result<(), String> {
     let (name, spec) = line
         .split_once('=')
@@ -69,6 +85,12 @@ fn check_dependency(root: &Path, directory: &Path, table: &str, line: &str) -> R
         && directory == root.join("secrets")
         && table == "[dependencies]"
         && spec.trim() == SECRETS_AEAD
+    {
+        return Ok(());
+    }
+    if table == "[dependencies]"
+        && directory == root.join("codemode/runtime")
+        && CODEMODE_RUNTIME.contains(&line)
     {
         return Ok(());
     }
@@ -208,6 +230,21 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_wasmtime_exception_to_runtime() {
+        let root = Path::new("rustlibs");
+        let dir = root.join("codemode/runtime");
+        for dependency in CODEMODE_RUNTIME {
+            let approved = format!("[dependencies]\n{dependency}");
+            assert!(check_manifest(root, &dir, &approved).is_ok());
+            assert!(check_manifest(root, &root.join("pm"), &approved).is_err());
+            assert!(check_manifest(root, &dir, &approved.replace("false", "true")).is_err());
+            assert!(
+                check_manifest(root, &dir, &format!("[dev-dependencies]\n{dependency}")).is_err()
+            );
+        }
+    }
 
     #[test]
     fn limits_crypto_exception_to_secrets_runtime() {

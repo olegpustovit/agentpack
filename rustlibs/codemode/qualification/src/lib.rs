@@ -1,5 +1,7 @@
-//! Fixed fixtures for measuring a native build of the bounded QuickJS guest.
+//! Bounded QuickJS guest and native qualification fixtures.
 
+#[cfg(target_os = "macos")]
+mod apple;
 mod bridge;
 mod engine_config;
 mod ffi;
@@ -7,7 +9,7 @@ mod wasi_wait;
 
 use std::sync::{Arc, OnceLock};
 use wasmtime::{
-    ensure, format_err, Engine, Instance, InstancePre, Linker, Memory, Module, Store, StoreLimits,
+    ensure, format_err, Engine, Instance, InstancePre, Linker, Memory, Store, StoreLimits,
     StoreLimitsBuilder, UpdateDeadline,
 };
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
@@ -39,11 +41,22 @@ struct Candidate {
 
 impl Candidate {
     fn load() -> wasmtime::Result<Self> {
-        let engine = Engine::new(&engine_config())?;
-        let artifact = include_bytes!(concat!(env!("OUT_DIR"), "/qjs.cwasm"));
-        // SAFETY: build.rs generated these embedded bytes from the checked-in
-        // image with the same pinned compiler and configuration.
-        let module = unsafe { Module::deserialize(&engine, artifact)? };
+        let config = engine_config();
+        #[cfg(target_os = "macos")]
+        let config = {
+            let mut config = config;
+            config.with_custom_code_memory(Some(Arc::new(apple::SignedCode)));
+            config
+        };
+        let engine = Engine::new(&config)?;
+        #[cfg(target_os = "macos")]
+        let module = apple::guest(&engine)?;
+        #[cfg(not(target_os = "macos"))]
+        let module = {
+            let artifact = include_bytes!(concat!(env!("OUT_DIR"), "/qjs.cwasm"));
+            // SAFETY: the pinned producer generated these bytes from the checked-in image.
+            unsafe { wasmtime::Module::deserialize(&engine, artifact)? }
+        };
         let guest = guest_linker(&engine)?.instantiate_pre(&module)?;
         Ok(Self { engine, guest })
     }
@@ -217,7 +230,7 @@ fn candidate() -> Option<&'static Candidate> {
     CANDIDATE.get_or_init(Candidate::load).as_ref().ok()
 }
 
-/// Reports the shared ABI header for the qualification library.
+/// Bit zero advertises the cell-local guest and cancellation ABI.
 ///
 /// # Safety
 /// `out` must be null or point to a writable ABI header.
@@ -227,6 +240,7 @@ pub unsafe extern "C" fn libap_codemode_abi(out: *mut ap_abi::AbiInfo) -> i32 {
         return ap_abi::ERR_FAILED;
     };
     *out = ap_abi::info();
+    out.caps = 1;
     ap_abi::ERR_OK
 }
 
@@ -264,7 +278,7 @@ mod tests {
 
     #[test]
     fn fresh_guest_and_memory_cap() -> wasmtime::Result<()> {
-        let candidate = Candidate::load()?;
+        let candidate = candidate().expect("Code Mode engine");
         assert_eq!(candidate.run("globalThis.sentinel = 1; 42")?, 42);
         assert_eq!(candidate.run("Number(typeof sentinel === 'undefined')")?, 1);
         assert_eq!(
@@ -284,7 +298,7 @@ mod tests {
 
     #[test]
     fn store_limit_applies_without_module_maximum() -> wasmtime::Result<()> {
-        let candidate = Candidate::load()?;
+        let candidate = candidate().expect("Code Mode engine");
         let mut store = candidate.new_store();
         let memory = Memory::new(&mut store, wasmtime::MemoryType::new(1, None))?;
         assert_eq!(memory.ty(&store).maximum(), None);
@@ -296,7 +310,7 @@ mod tests {
 
     #[test]
     fn cancellation_is_cell_local() -> wasmtime::Result<()> {
-        let candidate = Candidate::load()?;
+        let candidate = candidate().expect("Code Mode engine");
         let (mut cancelled, first) = candidate.instantiate()?;
         let (mut surviving, second) = candidate.instantiate()?;
         cancelled.data().cancelled.cancel();
