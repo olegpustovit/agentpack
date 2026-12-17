@@ -258,6 +258,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/sessions/{id}/restart", Stream(worker_conversation::restart), peer: Write, session: true, timeout: Long),
     route!("POST /api/sessions/{id}/conversation/prompt", Stream(conversation::prompt), peer: Write, session: true, timeout: Long),
     route!("POST /api/sessions/{id}/conversation/prompt/images", Stream(conversation::prompt), peer: Write, session: true),
+    route!("POST /api/sessions/{id}/conversation/show", Stream(worker_conversation::control), session: true, worker: "/show"),
     route!("POST /api/sessions/{id}/conversation/cancel", Stream(worker_conversation::control), peer: Write, session: true, worker: "/cancel"),
     route!("POST /api/sessions/{id}/conversation/permission", Stream(worker_conversation::control), peer: Write, session: true, worker: "/permission"),
     route!("POST /api/sessions/{id}/conversation/elicitation", Stream(worker_conversation::control), peer: Write, session: true, worker: "/elicitation"),

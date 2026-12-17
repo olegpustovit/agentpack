@@ -57,10 +57,10 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 50 | 10 | 0 |
-| routes | 238 | 137 | 26 | 75 | 0 |
+| routes | 238 | 138 | 26 | 74 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 35 | 7 | 21 | 0 |
-| tools | 53 | 13 | 1 | 39 | 0 |
+| tools | 53 | 14 | 1 | 38 | 0 |
 | harness | 83 | 21 | 29 | 33 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -687,7 +687,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/sessions/{id}/conversation/prompt/images` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/revert` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/revert` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
-| `POST /api/sessions/{id}/conversation/show` | missing | — | — | WP08 |
+| `POST /api/sessions/{id}/conversation/show` | done | `rustlibs/host/src/gateway/routes.rs#conversation/show` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `POST /api/sessions/{id}/detach-shell` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `POST /api/sessions/{id}/fork` | missing | — | — | WP07 |
 | `POST /api/sessions/{id}/git/commit` | missing | — | — | WP07 |
@@ -892,7 +892,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `save_skill` | missing | — | — | WP13 |
 | `send_message` | missing | — | — | WP08 |
 | `set_project_env` | missing | — | — | WP08 |
-| `show` | missing | — | — | WP08 |
+| `show` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"show" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_app` | missing | — | — | WP08 |
 | `start_build` | missing | — | — | WP13 |
 | `start_session` | missing | — | — | WP08 |

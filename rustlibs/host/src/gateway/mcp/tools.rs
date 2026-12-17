@@ -71,6 +71,7 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
             Ok(with_cursor(json!({"sessions": views}), next))
         }
         "list_secrets" => list_secrets(ctx),
+        "show" => show(ctx, &input),
         "list_nodes" => Ok(json!({"nodes": get(ctx, "/api/nodes")?})),
         "list_recent_folders" => {
             let folders = get(ctx, &on_node("/api/recent", &field("node")))?;
@@ -249,6 +250,99 @@ fn list_secrets(ctx: &Ctx) -> Result<Value, String> {
         github = read.map_err(|_| "GitHub identities unavailable")?;
     }
     Ok(json!({"agents": agents, "connections": connections, "github": github}))
+}
+
+// show adds a card to the calling chat: uploads its image and HTML to the chat, then the card.
+fn show(ctx: &Ctx, input: &Value) -> Result<Value, String> {
+    use crate::gateway::worker::conversation::{blobs, controls};
+    use base64::Engine;
+    if ctx.actor.chat.is_empty() {
+        return Err("show is for a chat's agent: it adds a card to that chat".into());
+    }
+    let chat = stored(ctx, &ctx.actor.chat)?.ok_or("session not found")?;
+    let title = input["title"].as_str().unwrap_or_default();
+    let mut block = json!({"title": title});
+    if input["markdown"].as_str().is_some_and(|m| !m.is_empty()) {
+        block["markdown"] = input["markdown"].clone();
+    }
+    if input["table"].is_object() {
+        block["table"] =
+            json!({"columns": input["table"]["columns"], "rows": input["table"]["rows"]});
+    }
+    let html = input["html"].as_str().map(str::as_bytes);
+    if let Some(html) = html {
+        if html.is_empty() || html.len() > 512 << 10 {
+            return Err("HTML must be 1 to 524288 bytes of UTF-8".into());
+        }
+        let height = input["height"].as_i64().unwrap_or(320).clamp(80, 2000);
+        block["html"] = json!({"title": title, "height": height});
+    } else if !input["height"].is_null() {
+        return Err("height requires HTML".into());
+    }
+    const MAX_BLOB: usize = 20 << 20;
+    let mut image = None;
+    if input["image_path"].as_str().is_some_and(|p| !p.is_empty()) || input["image"].is_object() {
+        let data = if input["image"].is_object() {
+            let encoded = input["image"]["data"].as_str().unwrap_or_default();
+            if encoded.len() / 4 * 3 > MAX_BLOB {
+                return Err("an image holds at most 20 MiB".into());
+            }
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| "image data is not base64")?
+        } else {
+            let name = std::path::Path::new(chat["directory"].as_str().unwrap_or_default())
+                .join(input["image_path"].as_str().unwrap_or_default());
+            let file = std::fs::File::open(&name)
+                .map_err(|e| format!("image_path: open {}: {}", name.display(), go_error(&e)))?;
+            let mut data = Vec::new();
+            file.take(MAX_BLOB as u64 + 1)
+                .read_to_end(&mut data)
+                .map_err(|e| format!("image_path: read {}: {}", name.display(), go_error(&e)))?;
+            data
+        };
+        if data.is_empty() || data.len() > MAX_BLOB {
+            return Err("an image holds 1 byte to 20 MiB".into());
+        }
+        let mime = blobs::mime(&data);
+        if !mime.starts_with("image/") {
+            return Err("only PNG, JPEG, GIF and WebP images can be shown".into());
+        }
+        block["image"] = json!({"mime": mime});
+        image = Some(data);
+    }
+    controls::valid_block(&block).map_err(|(_, message)| message.to_owned())?;
+    let path = format!("/api/sessions/{}/conversation/", segment(&ctx.actor.chat));
+    let upload = |data: Vec<u8>, what: &str| -> Result<Value, String> {
+        let stored = decode(
+            ctx.api(Method::Post, &format!("{path}blobs"), data)
+                .map_err(|e| format!("{what}: {}", e.1))?,
+        )?;
+        Ok(format!("sha256:{}", stored["sha"].as_str().unwrap_or_default()).into())
+    };
+    if let Some(data) = image {
+        block["image"]["blob"] = upload(data, "image")?;
+    }
+    if let Some(html) = html {
+        block["html"]["blob"] = upload(html.to_vec(), "HTML")?;
+    }
+    ctx.api(
+        Method::Post,
+        &format!("{path}show"),
+        block.to_string().into_bytes(),
+    )
+    .map_err(|e| e.1)?;
+    Ok(json!({"shown": true}))
+}
+
+// Go's text for the common file errors, as os.PathError reports them.
+fn go_error(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "no such file or directory".into(),
+        std::io::ErrorKind::PermissionDenied => "permission denied".into(),
+        std::io::ErrorKind::IsADirectory => "is a directory".into(),
+        _ => error.to_string(),
+    }
 }
 
 const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";

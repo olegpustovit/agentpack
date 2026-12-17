@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -427,6 +428,72 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_chat_options", `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"claude"}}}`},
 	} {
 		rpcEach("chat "+call.label, chat("session-chat"), call.body)
+	}
+	// show: a chat's agent adds cards to its own chat, through each gateway to a live worker.
+	rpcEach("show from an OAuth client", oauthToken, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"show","arguments":{"title":"T","markdown":"m"}}}`)
+	for _, call := range []struct{ label, args string }{
+		{"no body", `{"title":"T"}`},
+		{"height without HTML", `{"title":"T","markdown":"m","height":100}`},
+		{"long title", `{"title":"` + strings.Repeat("t", 201) + `","markdown":"m"}`},
+		{"image not base64", `{"title":"T","image":{"data":"%%%"}}`},
+		{"image not an image", `{"title":"T","image":{"data":"aGVsbG8="}}`},
+		{"missing image file", `{"title":"T","image_path":"missing.png"}`},
+		{"wide table", `{"title":"T","table":{"columns":["a"],"rows":[["1","2"]]}}`},
+		{"no worker", `{"title":"T","markdown":"m"}`},
+	} {
+		rpcEach("chat show "+call.label, chat("session-chat"), `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"show","arguments":`+call.args+`}}`)
+	}
+	acpFixture := filepath.Join(t.TempDir(), "chat.jsonl")
+	if err := os.WriteFile(acpFixture, []byte(`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"show me"}}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", acpFixture)
+	workers := map[string]network.WorkerRecord{}
+	for _, base := range []string{goURL, rustURL} {
+		home := map[string]string{goURL: goHome, rustURL: rustHome}[base]
+		worker := conversationWorker(t, home, "", t.TempDir(), "opencode")
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET tools=1 WHERE id=?", worker.ID); err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+		if err := os.WriteFile(filepath.Join(home, "network", "sessions", worker.ID, "tools.token"), []byte(worker.ID+".secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		workers[base] = worker
+	}
+	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfixture"))
+	for _, args := range []string{
+		`{"title":" Card ","markdown":"**m**","table":{"columns":["a","b"],"rows":[["1"]]}}`,
+		`{"title":"Chart","html":"<p>x</p>","height":5000}`,
+		`{"title":"Shot","image":{"data":"` + png + `"}}`,
+	} {
+		got := rpcEach("chat show "+args, func(base string) string { return workers[base].ID + ".secret" }, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"show","arguments":`+args+`}}`)
+		if result, _ := got.Body.(map[string]any)["result"].(map[string]any); result == nil || result["isError"] == true {
+			t.Errorf("show %s failed: %+v", args, got.Body)
+		}
+	}
+	var cards [2]string
+	for i, base := range []string{goURL, rustURL} {
+		_, history := conversationCall(t, workers[base], "GET", "/conversation", nil)
+		var blocks []string
+		for _, line := range strings.Split(string(history), "\n") {
+			var entry struct {
+				Kind    string          `json:"kind"`
+				Payload json.RawMessage `json:"payload"`
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Kind == "rich_block" {
+				blocks = append(blocks, string(entry.Payload))
+			}
+		}
+		cards[i] = strings.Join(blocks, "\n")
+	}
+	if cards[0] != cards[1] || strings.Count(cards[1], "\n") != 2 {
+		t.Errorf("cards differ:\nGo   %s\nRust %s", cards[0], cards[1])
 	}
 	rpcEach("chat tools off", chat("session-off"), `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_issues","arguments":{}}}`)
 	rpcEach("chat wrong secret", chat("session-chat.wrong"), `{"jsonrpc":"2.0","id":5,"method":"ping"}`)

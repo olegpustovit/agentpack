@@ -150,16 +150,21 @@ pub(in crate::gateway) fn advertise(
 
 pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
     let _guard = UPLOAD.lock().unwrap();
-    let socket = req
-        .upgrade_socket()
-        .map_err(|_| (500, "could not set blob upload deadline"))?;
+    // An in-process request (an MCP tool's upload) has no socket: its body is already in memory.
+    let socket = match req.upgrade_socket() {
+        Ok(socket) => Some(socket),
+        Err(e) if e.kind() == std::io::ErrorKind::NotConnected => None,
+        Err(_) => return Err((500, "could not set blob upload deadline")),
+    };
     let (sent, done) = std::sync::mpsc::channel();
     let deadline = thread::spawn(move || {
         if matches!(
             done.recv_timeout(Duration::from_secs(30)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
-            let _ = socket.shutdown(std::net::Shutdown::Read);
+            if let Some(socket) = socket {
+                let _ = socket.shutdown(std::net::Shutdown::Read);
+            }
         }
     });
     let mut body = Vec::new();

@@ -146,6 +146,7 @@ POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
 POST /api/sessions/{id}/conversation/queue/{queueId}/steer
 POST /api/sessions/{id}/conversation/revert
+POST /api/sessions/{id}/conversation/show
 POST /api/sessions/{id}/detach-shell
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/move
