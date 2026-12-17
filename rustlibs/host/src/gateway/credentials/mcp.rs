@@ -1779,7 +1779,7 @@ pub(in crate::gateway) fn note_named_secrets(
     Ok(())
 }
 
-/// The session owner's agent approvals and per-command, mask-aware chat grants.
+/// The session owner's agent approvals and masked chat grants for startup and commands.
 pub(in crate::gateway) fn serve_session_agent_env(
     g: &mut Gateway,
     _request: &mut Request,
@@ -1809,8 +1809,7 @@ pub(in crate::gateway) fn serve_session_agent_env(
         )
         .map_err(|_| gateway::UNAVAILABLE)?;
     }
-    let named = if git_only
-        && call.arg("masked") == Some("1")
+    let named = if call.arg("masked") == Some("1")
         && info.transport == "acp"
         && info.writable_by_account(&account, &incarnation, true)
     {
