@@ -316,6 +316,9 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
         command.path,
         "gateway start"
             | "gateway join"
+            | "gateway main"
+            | "gateway main set"
+            | "gateway main archive-ready"
             | "gateway sharing on"
             | "gateway sharing off"
             | "gateway sharing status"
@@ -336,15 +339,24 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             | "gateway user add"
             | "gateway user disable"
             | "gateway passwd"
+            | "gateway vault-init"
+            | "gateway vault-finish-login"
+            | "gateway vault-finish-rotation"
+            | "gateway vault-seal-mcp"
             | "service run"
             | "session-worker"
             | "session-signal"
             | "hook-exec"
             | "mcp-exec"
+            | "mcp-bridge"
+            | "mcp approve"
+            | "mcp connections"
+            | "mcp login"
+            | "mcp logout"
             | "lib upgrade"
             | "state-selfcheck"
             | "state-cutover-status"
-    ) || ancestor("logs", command.path);
+    ) || ancestor("logs", command.path) || ancestor("git", command.path);
     if legacy {
         return Ok(crate::legacy(&invoke.legacy_args()));
     }

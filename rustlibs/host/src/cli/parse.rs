@@ -61,11 +61,18 @@ impl Invocation {
             .map(Into::into)
             .collect();
         for (flag, value) in self.values.iter().filter(|(flag, _)| !is_global(flag)) {
-            args.push(format!("--{}={value}", flag.name).into());
+            if flag.kind == FlagKind::Bool && !self.command.path.starts_with("logs ") {
+                let argument: OsString = format!("--{}", flag.name).into();
+                if self.flag(flag.name) == "true" && !args.contains(&argument) {
+                    args.push(argument);
+                }
+            } else {
+                args.push(format!("--{}={value}", flag.name).into());
+            }
         }
         let dash = if self.command.path.starts_with("logs ") && !self.positionals.is_empty() {
             Some(0)
-        } else if matches!(self.command.path, "hook-exec" | "mcp-exec") {
+        } else if matches!(self.command.path, "hook-exec" | "mcp-exec" | "mcp-bridge") {
             self.dash
         } else {
             None

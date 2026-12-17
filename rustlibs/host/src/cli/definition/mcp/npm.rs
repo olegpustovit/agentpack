@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn lock_tree(record: &mut Value, server: &Value, quiet: bool) {
+pub(super) fn lock_tree(record: &mut Value, server: &Value) {
     let command = string(server, "command");
     let name = command
         .rsplit(['/', '\\'])
@@ -31,8 +31,7 @@ pub(super) fn lock_tree(record: &mut Value, server: &Value, quiet: bool) {
             record["bin"] = json!(bin);
             record["treeDigest"] = json!(digest);
         }
-        Err(error) if !quiet => println!("MCP server {:?}: pinned to {name}@{version}, but its dependency tree is not locked ({error}); its dependencies resolve when it starts", string(record, "name")),
-        Err(_) => {}
+        Err(error) => eprintln!("warning: MCP server {:?}: pinned to {name}@{version}, but its dependency tree is not locked ({error}); its dependencies resolve when it starts", string(record, "name")),
     }
 }
 

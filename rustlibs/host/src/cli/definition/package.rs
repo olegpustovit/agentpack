@@ -195,7 +195,6 @@ pub(super) fn run(
             allow_unpinned: inv.flag("allow-unpinned-mcp") == "true",
             refresh,
             soft: action == "add",
-            quiet,
         },
     )?;
     if let Some(proposed) = proposed {
@@ -215,10 +214,10 @@ pub(super) fn run(
     } else {
         lock.save(root)?;
     }
+    if matches!(action, "lock" | "add") {
+        super::mcp::report_unpinned(&lock);
+    }
     if !quiet {
-        if matches!(action, "lock" | "add") {
-            super::mcp::report_unpinned(&lock);
-        }
         let path = root.join(LOCK);
         match action {
             "lock" => println!(
@@ -772,12 +771,13 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
     let expected: Value = read(&record)?.and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     let mut roots = Vec::new();
     let mut paths = Vec::new();
+    let mut changes = Vec::new();
     for (target, dir) in [
         ("agy", "agy/agentpack-bundle"),
         ("claude", "plugins/agentpack-bundle"),
         ("codex", "codex-home"),
         ("cursor", "cursor/agentpack-bundle"),
-        ("grok", "grok"),
+        ("grok", "grok/agentpack-bundle"),
         ("omp", "omp"),
         ("opencode", "opencode"),
     ] {
@@ -810,16 +810,10 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
                 }
             }
         }
-        if !path.is_dir()
-            && expected[target]
-                .as_object()
-                .is_some_and(|files| !files.is_empty())
-        {
-            return Err(format!(
-                "staged tree does not match the last sync: missing the staged {target} root"
-            ));
-        }
         if !path.is_dir() {
+            if expected[target].as_object().is_some_and(|files| !files.is_empty()) {
+                changes.push(format!("missing   the staged {target} root"));
+            }
             continue;
         }
         roots.extend_from_slice(target.as_bytes());
@@ -839,7 +833,6 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
     }
     let actual: Value =
         serde_json::from_slice(&actual).map_err(|e| format!("decode staged inventory: {e}"))?;
-    let mut changes = Vec::new();
     for (target, path) in paths {
         for (relative, before) in document::table(&expected[target]) {
             let after = &actual[target][relative];

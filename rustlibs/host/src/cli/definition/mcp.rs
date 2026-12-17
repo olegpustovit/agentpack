@@ -115,12 +115,11 @@ pub(super) fn run(
             Pin {
                 resolve: action == "add",
                 allow_unpinned: inv.flag("allow-unpinned") == "true",
-                quiet,
                 ..Pin::default()
             },
         )?;
         lock.save(root)?;
-        if action == "add" && !quiet {
+        if action == "add" {
             report_unpinned(&lock);
         }
     }
@@ -348,7 +347,6 @@ pub(super) struct Pin {
     pub allow_unpinned: bool,
     pub refresh: bool,
     pub soft: bool,
-    pub quiet: bool,
 }
 
 pub(super) fn records(
@@ -372,7 +370,7 @@ pub(super) fn records(
             record = kept.clone();
             record["source"] = json!(entry.source);
             if flags.resolve {
-                npm::lock_tree(&mut record, &entry.server, flags.quiet);
+                npm::lock_tree(&mut record, &entry.server);
             }
             result.push(record);
             continue;
@@ -394,27 +392,27 @@ pub(super) fn records(
                     record["integrity"] = json!(integrity);
                 }
                 Err(error) if kept.is_some_and(|old| old["status"] == "pinned" || old["allowUnpinned"] == true) => {
-                    if !flags.quiet { println!("MCP server {name:?}: kept its existing pack.lock record ({error})"); }
+                    eprintln!("warning: MCP server {name:?}: kept its existing pack.lock record ({error})");
                     record = kept.unwrap().clone();
                     record["source"] = json!(entry.source);
                     result.push(record);
                     continue;
                 }
                 Err(error) if flags.allow_unpinned => {
-                    if !flags.quiet { println!("MCP server {name:?} recorded as unpinned ({error})"); }
+                    eprintln!("warning: MCP server {name:?} recorded as unpinned ({error})");
                     record["status"] = json!("unpinned");
                     record["allowUnpinned"] = json!(true);
                     record["reason"] = json!("the registry could not be asked at lock time");
                 }
                 Err(error) if flags.soft => {
-                    if !flags.quiet { println!("MCP server {name:?} (npm package {requested}) could not be pinned and has no record in pack.lock: {error}; it runs as written until \x60agentpack lock\x60 reaches the registry"); }
+                    eprintln!("warning: MCP server {name:?} (npm package {requested}) could not be pinned and has no record in pack.lock: {error}; it runs as written until \x60agentpack lock\x60 reaches the registry");
                     continue;
                 }
                 Err(error) => return Err(format!("cannot pin MCP server {name:?} (npm package {requested}): {error}; nothing was written to pack.lock; retry when the registry is reachable, or run \x60agentpack lock --allow-unpinned-mcp\x60 to record this server as unpinned")),
             }
             record["registry"] = json!(registry);
         }
-        npm::lock_tree(&mut record, &entry.server, flags.quiet);
+        npm::lock_tree(&mut record, &entry.server);
         result.push(record);
     }
     Ok(result)
@@ -428,7 +426,7 @@ pub(super) fn report_unpinned(lock: &Lock) {
         .map(|server| string(server, "name"))
         .collect::<Vec<_>>();
     if !names.is_empty() {
-        println!("MCP server(s) {} are recorded as unpinned in pack.lock: what they run can change between launches", names.join(", "));
+        eprintln!("warning: MCP server(s) {} are recorded as unpinned in pack.lock: what they run can change between launches", names.join(", "));
     }
 }
 
