@@ -35,7 +35,7 @@ struct Spec {
 
 fn phase(db: &mut Handle, id: &str, state: &str, code: &str, exit: Option<i32>) -> Result<()> {
     let exit = exit.map(|n| integer(n.into()));
-    execute(db,DB_EXEC,&[b"UPDATE app_instances SET state=?2,error_code=?3,exit_code=?4,updated_at=?5,ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?5 ELSE 0 END WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND run_id=?1 AND state IN ('preparing','starting','running','stopping') AND (state<>'stopping' OR ?2 NOT IN ('preparing','starting','running'))",&text_param(id),&text_param(state),&text_param(code),exit.as_ref().map_or(&[0][..],|x|x.as_slice()),&integer(now()/1_000_000)])?;
+    execute(db,DB_EXEC,&[b"UPDATE app_instances SET state=?2,error_code=?3,exit_code=?4,updated_at=?5,ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?5 ELSE 0 END WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND run_id=?1 AND state IN ('preparing','starting','running','stopping') AND (state<>'stopping' OR ?2 NOT IN ('preparing','starting','running'))",&text_param(id),&text_param(state),&text_param(code),exit.as_ref().map_or(&[5][..],|x|x.as_slice()),&integer(now()/1_000_000)])?;
     Ok(())
 }
 impl App {
