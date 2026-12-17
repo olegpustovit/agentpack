@@ -53,6 +53,9 @@ func conversationCall(t *testing.T, rec network.WorkerRecord, method, path strin
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+rec.Secret)
+	if path == "/restart" {
+		req.Header.Set("Idempotency-Key", "wp06-renew-agent-operation")
+	}
 	res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -281,6 +284,12 @@ while IFS= read -r line; do
  *'"method":"session/new"'*) result='{"sessionId":"01a00000-0000-7000-8000-000000000001"}' ;;
  *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
  *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
+ *'"method":"session/prompt"'*'renewal fixture'*)
+ printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+ continue ;;
+ *'"method":"session/prompt"'*'lost session fixture'*)
+ printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"Session not found"}}\n' "$id"
+ continue ;;
  *'"method":"session/prompt"'*'network failure fixture'*)
  printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"API Error: Connection error."}}}}'
  result='{"stopReason":"end_turn"}' ;;
@@ -757,6 +766,24 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 			t.Fatal("agent did not confirm pause")
 		}
 		send("DELETE", "goal", "", 200)
+		send("POST", "prompt", `{"text":"renewal fixture"}`, 200)
+		if notice := wait("notice"); notice["code"] != "auth_required" || notice["harness"] != "agy" {
+			t.Fatal("missing actionable sign-in notice")
+		}
+		wait("turn_end")
+		if status, _ := conversationCall(t, rec, "POST", "/restart", nil); status != 200 {
+			t.Fatalf("restart: %d", status)
+		}
+		if text := wait("prompt")["text"].(map[string]any)["text"]; text != "Your sign-in stopped working during your last turn and has been renewed. Continue where you left off." {
+			t.Fatal("renewed sign-in did not continue the failed turn")
+		}
+		wait("turn_end")
+		send("POST", "prompt", `{"text":"lost session fixture"}`, 200)
+		wait("turn_end")
+		if wait("notice")["title"] != "The agent stopped unexpectedly" {
+			t.Fatal("missing lost-session restart")
+		}
+		wait("agent_configuration")
 		return
 	}
 	if harness == "cursor" {
