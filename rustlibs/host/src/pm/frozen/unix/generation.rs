@@ -138,7 +138,7 @@ impl Builder {
         let result = std::thread::Builder::new()
             .name("launch-staging-cleanup".into())
             .spawn(move || {
-                if reclaim_claude(&modes, &state, owner).is_err() {
+                if reclaim(&modes, &state, owner).is_err() {
                     crate::state::obs::command_failure(&[background_command]);
                 }
             });
@@ -273,7 +273,7 @@ pub(crate) fn lock_publication_reader(
     })
 }
 
-fn reclaim_claude(modes: &Path, state: &Path, owner: u32) -> Result<(), Error> {
+fn reclaim(modes: &Path, state: &Path, owner: u32) -> Result<(), Error> {
     let guard_path = modes.join("default.current.lock");
     for entry in fs::read_dir(modes).map_err(|error| io_error(modes, error))? {
         let entry = entry.map_err(|error| io_error(modes, error))?;
@@ -312,7 +312,6 @@ fn reclaim_claude(modes: &Path, state: &Path, owner: u32) -> Result<(), Error> {
 }
 
 fn can_reclaim(root: &Path) -> bool {
-    // Other harnesses can have homes outside the generation with their own retirement rules.
     let path = root.join(".staged.json");
     let Ok(data) = super::document(&path) else {
         return false;
@@ -323,7 +322,12 @@ fn can_reclaim(root: &Path) -> bool {
     else {
         return false;
     };
-    roots.len() == 1 && ["claude", "omp", "agy"].iter().any(|target| roots.contains_key(*target))
+    roots.len() == 1
+        && [
+            "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
+        ]
+        .iter()
+        .any(|target| roots.contains_key(*target))
 }
 
 fn named_by_record(state: &Path, root: &Path) -> Result<bool, Error> {

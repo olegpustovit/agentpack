@@ -210,7 +210,7 @@ fn stage(
         .ok_or("invalid UTF-8 Agentpack executable path")?;
     let word = if executable
         .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"_/.-".contains(&byte))
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
     {
         executable.to_owned()
     } else {
@@ -327,12 +327,7 @@ fn file_login(command: &mut Command, native: &Path, cursor: &Path) -> Result<(),
     let Some(bytes) = read_regular(&source)? else {
         return Ok(());
     };
-    let auth: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    if !["apiKey", "accessToken"].iter().any(|key| {
-        auth.get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.is_empty())
-    }) {
+    if !crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes) {
         return Ok(());
     }
     let dest = cursor.join("auth.json");

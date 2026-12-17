@@ -1,7 +1,6 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::{symlink, MetadataExt, OpenOptionsExt},
+    fs, io,
+    os::unix::fs::{symlink, MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -15,6 +14,7 @@ const CREDENTIALS: &str = ".credentials.json";
 const BASELINE: &str = ".agentpack-mcp-credentials-baseline.json";
 const OAUTH_LOCKS: &str = "mcp-oauth-locks";
 
+#[derive(Clone)]
 pub(super) struct Credentials {
     native: PathBuf,
     shared: PathBuf,
@@ -120,11 +120,7 @@ impl Credentials {
                 }
             }
             if latest != previous {
-                // Existing generations may share the durable inode.
-                let mut file = OpenOptions::new().write(true).truncate(true).create(true).mode(0o600)
-                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(&durable)
-                    .map_err(|error| format!("write Codex MCP credentials: {error}"))?;
-                file.write_all(&encode_store(&latest)?).map_err(|error| format!("write Codex MCP credentials: {error}"))?;
+                write_store(&durable, &latest)?;
             }
             if latest != current {
                 write_store(&staged, &latest)?;
@@ -158,19 +154,7 @@ impl Credentials {
             };
             data
         };
-        let holds_auth = serde_json::from_slice::<Value>(&acquired).is_ok_and(|data| {
-            [
-                "OPENAI_API_KEY",
-                "tokens",
-                "agent_identity",
-                "personal_access_token",
-                "bedrock_api_key",
-                "bedrock_access_keys",
-            ]
-            .iter()
-            .any(|key| !data[key].is_null())
-        });
-        if !holds_auth {
+        if !crate::gateway::credentials::harnesses::HarnessKind::Codex.valid_credential(&acquired) {
             return Err(
                 "Codex produced invalid credentials; left the staged file for recovery".into(),
             );

@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::launch::files::{lock_file, private_dir, read_regular, validate_dir, write_private};
 
+use super::Credentials;
+
 const MAX_SOCKET: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
 const SOCKET: &str = "/app-server-control/app-server-control.sock";
 const LEASE: &str = "lease";
@@ -105,6 +107,26 @@ impl Home {
         }
     }
 
+    pub fn reclaim_alongside_launch(
+        &self,
+        credentials: Credentials,
+        can_retire: fn(&Path) -> bool,
+    ) {
+        let pointer = self.pointer.clone();
+        let directory = self.root.parent().unwrap().to_owned();
+        if std::thread::Builder::new()
+            .name("codex-home-cleanup".into())
+            .spawn(move || {
+                if reclaim(&pointer, &directory, &credentials, can_retire).is_err() {
+                    crate::state::obs::command_failure(&["codex".into()]);
+                }
+            })
+            .is_err()
+        {
+            crate::state::obs::command_failure(&["codex".into()]);
+        }
+    }
+
     pub fn publish(&mut self, stage: &Path) -> Result<(), String> {
         let guard = lock_file(&self.pointer.with_extension("current.lock"))?;
         guard.lock().map_err(|error| error.to_string())?;
@@ -130,6 +152,61 @@ impl Drop for Home {
             }
         }
     }
+}
+
+fn reclaim(
+    pointer: &Path,
+    directory: &Path,
+    credentials: &Credentials,
+    can_retire: fn(&Path) -> bool,
+) -> Result<(), String> {
+    validate_dir(directory)?;
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let root = entry.path();
+        if !generation_name(&root) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let guard = lock_file(&pointer.with_extension("current.lock"))?;
+        if guard.try_lock().is_err() {
+            continue;
+        }
+        let Some(current) = read_regular(pointer)? else {
+            return Ok(());
+        };
+        let current = Path::new(
+            std::str::from_utf8(&current)
+                .map_err(|_| "invalid Codex home pointer")?
+                .trim(),
+        );
+        if current.parent() != Some(directory) || !generation_name(current) {
+            return Err("Codex home pointer points outside its mode".into());
+        }
+        if current == root {
+            continue;
+        }
+        let lease = root.with_extension(LEASE);
+        let file = lock_file(&lease)?;
+        if file.try_lock().is_err() {
+            continue;
+        }
+        drop(guard);
+        validate_dir(&root)?;
+        if !can_retire(&root) {
+            continue;
+        }
+        credentials.reconcile(&root)?;
+        fs::remove_dir_all(&root)
+            .and_then(|()| fs::remove_file(lease))
+            .map_err(|error| format!("remove retired Codex home: {error}"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn daemon_absent(root: &Path) -> bool {
+    root.join(SOCKET.trim_start_matches('/'))
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 fn pointer(state: &Path) -> PathBuf {
