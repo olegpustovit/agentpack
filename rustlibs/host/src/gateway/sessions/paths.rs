@@ -1,14 +1,53 @@
 // Path rules shared by folder routes: Go's filepath.Clean and the macOS privacy check.
 use std::path::Path;
 
-// Go's filepath.Clean for slash-separated paths.
+// Go's filepath.Clean: slashes on Unix; on Windows either separator, a drive or UNC volume kept.
 pub(in crate::gateway) fn clean(path: &str) -> String {
+    clean_with(path, cfg!(windows))
+}
+
+fn clean_with(path: &str, windows: bool) -> String {
+    if !windows {
+        return clean_parts(path, '/');
+    }
+    let path = path.replace('/', "\\");
+    let (volume, rest) = path.split_at(volume_len(&path));
+    if rest.is_empty() {
+        return if volume.starts_with("\\\\") {
+            volume.to_owned()
+        } else {
+            format!("{volume}.")
+        };
+    }
+    format!("{volume}{}", clean_parts(rest, '\\'))
+}
+
+// A drive letter or \\host\share.
+// shortcut: \\?\ and \\.\ device paths are not recognized; no folder route accepts them yet.
+fn volume_len(path: &str) -> usize {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return 2;
+    }
+    if let Some(rest) = path.strip_prefix("\\\\").filter(|r| !r.starts_with('\\')) {
+        if let Some(host) = rest.find('\\').filter(|h| *h > 0) {
+            let after = &rest[host + 1..];
+            let share = after.find('\\').unwrap_or(after.len());
+            if share > 0 {
+                return 2 + host + 1 + share;
+            }
+        }
+    }
+    0
+}
+
+fn clean_parts(path: &str, sep: char) -> String {
     if path.is_empty() {
         return ".".into();
     }
-    let rooted = path.starts_with('/');
+    let rooted = path.starts_with(sep);
     let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
+    for part in path.split(sep) {
         match part {
             "" | "." => {}
             ".." if parts.last().is_some_and(|last| *last != "..") => {
@@ -18,9 +57,9 @@ pub(in crate::gateway) fn clean(path: &str) -> String {
             part => parts.push(part),
         }
     }
-    let joined = parts.join("/");
+    let joined = parts.join(&sep.to_string());
     match (rooted, joined.is_empty()) {
-        (true, _) => format!("/{joined}"),
+        (true, _) => format!("{sep}{joined}"),
         (false, true) => ".".into(),
         (false, false) => joined,
     }
@@ -209,7 +248,18 @@ mod tests {
             ("a/b/../../c", "c"),
             ("../../x", "../../x"),
         ] {
-            assert_eq!(clean(input), want, "{input}");
+            assert_eq!(clean_with(input, false), want, "{input}");
+        }
+        for (input, want) in [
+            ("C:/a/../b/", "C:\\b"),
+            ("c:", "c:."),
+            ("C:..\\x", "C:..\\x"),
+            ("\\\\host\\share\\a\\..\\b", "\\\\host\\share\\b"),
+            ("\\\\host\\share", "\\\\host\\share"),
+            ("/x/./y", "\\x\\y"),
+            ("", "."),
+        ] {
+            assert_eq!(clean_with(input, true), want, "{input}");
         }
     }
 
