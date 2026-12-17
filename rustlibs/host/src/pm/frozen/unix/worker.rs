@@ -107,7 +107,7 @@ fn selected(
         manifest.as_ref(),
         &lock,
         mode,
-        target == "claude",
+        super::supports_direct_mcp(target),
     )?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
@@ -223,7 +223,7 @@ fn selected(
     })
 }
 
-// shortcut: the frozen Claude staging profile accepts only regular package files and direct local MCP.
+// shortcut: store the full portable server identity when staging supports remote MCP.
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]

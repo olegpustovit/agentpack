@@ -388,7 +388,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    let supports_mcp = matches!(target, "claude" | "agy");
+    let supports_mcp = super::supports_direct_mcp(target);
     super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     if manifest
         .as_ref()

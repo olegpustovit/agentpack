@@ -165,12 +165,17 @@ fn sync_with_pm(
         .as_deref()
         .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
+    let supports_mcp = match output {
+        Output::ClaudeLaunch(_, _) => true,
+        Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
+        _ => false,
+    };
     let mode_all = staging_profile(
         workspace,
         manifest.as_ref(),
         &lock,
         mode,
-        matches!(output, Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_, "agy")),
+        supports_mcp,
     )?;
     let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
     if matches!(output, Output::LaunchOverlay(_, _))
@@ -458,6 +463,10 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
         }
         _ => Err(rejected("invalid native pin decision")),
     }
+}
+
+fn supports_direct_mcp(target: &str) -> bool {
+    matches!(target, "claude" | "agy")
 }
 
 fn staging_profile(

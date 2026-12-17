@@ -168,9 +168,11 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
                 let hook =
                     url::Url::from_file_path(prepared.plugin_dir.join("agentpack-hooks/index.js"))
                         .unwrap();
-                assert!(hooks
-                    .iter()
-                    .any(|value| value.as_str() == Some(hook.as_str())));
+                assert!(
+                    hooks
+                        .iter()
+                        .any(|value| value.as_str() == Some(hook.as_str()))
+                );
                 assert_eq!(prepared.harness_home.as_ref(), Some(&prepared.plugin_dir));
             }
             _ => assert!(prepared.environment.is_empty()),
@@ -181,6 +183,27 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
             fs::remove_dir_all(directory).unwrap();
         }
     }
+    fs::write(
+        project.join("agentpack.toml"),
+        "name = 'fixture'\n[modes.review]\nbase = 'all'\n[mcp.servers.fixture]\ncommand = 'tool'\n",
+    )
+    .unwrap();
+    let prepared = prepare_for_worker(project, project, "review", "agy").unwrap();
+    assert_eq!(
+        prepared.selected.items,
+        ["MCP fixture", "skill Fixture <review>"]
+    );
+    assert_eq!(
+        prepared.selected.digest,
+        selected_environment(project, project, "review", "agy")
+            .unwrap()
+            .digest
+    );
+    let mcp = prepared.plugin_dir.join("mcp_config.json");
+    assert_eq!(
+        fs::read(&mcp).unwrap(),
+        fs::read(project.join(".agents/plugins/agentpack-bundle/mcp_config.json")).unwrap()
+    );
 }
 
 fn verify_credential_lifecycle(
