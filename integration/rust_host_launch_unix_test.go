@@ -23,7 +23,8 @@ import (
 )
 
 func TestRustLaunchGoParity(t *testing.T) {
-	t.Run("claude", testRustClaudeLaunchGoParity)
+	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, false) })
+	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, true) })
 	t.Run("codex", testRustCodexLaunchGoParity)
 	t.Run("cursor", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
@@ -36,7 +37,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
 }
 
-func testRustClaudeLaunchGoParity(t *testing.T) {
+func testRustClaudeLaunchGoParity(t *testing.T, directMCP bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
@@ -68,6 +69,27 @@ func testRustClaudeLaunchGoParity(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_PATH", fake)
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
+	}
+	if directMCP {
+		path := paths.ManifestPath(project)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(path, strings.Replace(string(data), "[dependencies]", `
+[mcp.servers.fixture]
+command = "fixture-server"
+args = ["fixture", "<argument>"]
+env = { EXAMPLE = "<fixture>" }
+cwd = "/fixture"
+
+[mcp.servers.disabled]
+command = "disabled-server"
+
+[mcp.enabled]
+disabled = false
+
+[dependencies]`, 1), 0644)
 	}
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()

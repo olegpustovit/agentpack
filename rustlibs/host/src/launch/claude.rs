@@ -1,7 +1,11 @@
-use std::{env, process::ExitCode};
+use std::{env, path::Path, process::ExitCode};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 const OP_TERMINAL_PLAN: u32 = 4;
 const OP_FROZEN_COMPANIONS: u32 = 12;
+const OP_STAGE_MCP: u32 = 13;
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
@@ -24,8 +28,12 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if status != ap_abi::ERR_OK {
         return Err(format!("Claude staging companions failed: status {status}"));
     }
-    let prepared =
-        crate::pm::frozen::prepare_claude(&definition, launch.strict_external, &companions)?;
+    let prepared = crate::pm::frozen::prepare_claude(
+        &definition,
+        launch.strict_external,
+        &companions,
+        |bundle, mcp| stage_direct_mcp(&mut library, bundle, keep_attribution, mcp),
+    )?;
     if launch.debug {
         eprintln!(
             "agentpack: target=claude mode=default definition={} workspace={} fast-sync={}",
@@ -64,4 +72,106 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let status = super::presence::wait(child, &workspace, "claude")?;
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+#[derive(Deserialize, Serialize)]
+struct LocalServer {
+    command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    env: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+}
+
+fn stage_direct_mcp(
+    library: &mut crate::libraries::Handle,
+    bundle: &Path,
+    attribution: bool,
+    mcp: &Value,
+) -> Result<(), String> {
+    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut servers = Map::new();
+    let mut local = std::collections::BTreeMap::new();
+    for (name, server) in entries {
+        let disabled = mcp["enabled"]
+            .get(name)
+            .and_then(Value::as_bool)
+            .map_or_else(
+                || server["disabled"].as_bool().unwrap_or(false),
+                |enabled| !enabled,
+            );
+        if disabled {
+            continue;
+        }
+        if server.get("url").is_some()
+            || server.get("oauth").is_some()
+            || server["credential"]
+                .as_str()
+                .is_some_and(|credential| !credential.is_empty())
+            || server.get("type").is_some_and(|kind| kind != "stdio")
+        {
+            return Err(format!(
+                "Claude MCP server {name:?} requires an unsupported connection or transport"
+            ));
+        }
+        let config: LocalServer = serde_json::from_value(server.clone())
+            .map_err(|_| format!("invalid MCP command configuration for {name:?}"))?;
+        if config.command.is_empty() {
+            return Err(format!("MCP server {name:?} requires a command"));
+        }
+        let mut projection =
+            serde_json::to_value(&config).map_err(|_| "encode Claude MCP config")?;
+        let object = projection.as_object_mut().unwrap();
+        if object.remove("cwd").is_some() {
+            eprintln!(
+                "agentpack: MCP server {name}: Claude Code has no setting for a working directory (cwd); the server is staged for it without it"
+            );
+        }
+        if server.get("type").is_some() {
+            object.insert("type".into(), "stdio".into());
+        }
+        local.insert(name, config);
+        servers.insert(name.clone(), projection);
+    }
+    let names = serde_json::to_string_pretty(&servers.keys().collect::<Vec<_>>())
+        .map_err(|_| "encode Claude MCP allowlist")?;
+    let servers = serde_json::to_string_pretty(&servers).map_err(|_| "encode Claude MCP config")?;
+    let names = crate::pm::go_json_escapes(&names);
+    let servers = crate::pm::go_json_escapes(&servers);
+    let (status, [data]) = library.invoke(
+        OP_STAGE_MCP,
+        &[
+            if attribution { b"true" } else { b"false" },
+            names.as_bytes(),
+            servers.as_bytes(),
+        ],
+        1 << 20,
+    )?;
+    let invalid_response = || "invalid Claude MCP staging response".to_owned();
+    let mut files = data
+        .strip_prefix(b"mcp\0")
+        .filter(|_| status == ap_abi::ERR_OK)
+        .ok_or_else(invalid_response)?
+        .splitn(2, |byte| *byte == 0);
+    let settings = files.next().unwrap();
+    let config = files.next().ok_or_else(invalid_response)?;
+    std::fs::write(bundle.join("agentpack-settings.json"), settings)
+        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
+        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
+    if !local.is_empty() {
+        let value = serde_json::to_string(&std::collections::BTreeMap::from([("claude", local)]))
+            .map_err(|_| "encode Claude code-mode MCP config")?;
+        super::files::write_private(
+            &bundle.join("mcp-code-servers.json"),
+            crate::pm::go_json_escapes(&value).as_bytes(),
+        )?;
+    }
+    Ok(())
 }

@@ -86,8 +86,9 @@ pub(crate) fn prepare_claude(
     project: &Path,
     strict_external: bool,
     companions: &[u8],
+    render_mcp: impl FnOnce(&Path, &serde_json::Value) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare(project, strict_external, companions).map_err(launch_error)
+    unix::launch::prepare(project, strict_external, companions, render_mcp).map_err(launch_error)
 }
 
 #[cfg(unix)]

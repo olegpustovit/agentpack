@@ -16,7 +16,7 @@ use ap_abi::{
     OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_PINS, OP_PM_PREPARE_PROJECT_TREE,
     OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
 };
-use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags, CWD};
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags, openat, renameat_with};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -91,7 +91,7 @@ struct Manifest {
     #[serde(default)]
     dependencies: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
     #[serde(default)]
-    mcp: Option<serde::de::IgnoredAny>,
+    mcp: Option<serde_json::Value>,
     #[serde(default)]
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
@@ -173,7 +173,12 @@ fn sync_with_pm(
         .as_deref()
         .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
-    let mode_all = staging_profile(&project, manifest.as_ref(), &lock)?;
+    let mode_all = staging_profile(
+        &project,
+        manifest.as_ref(),
+        &lock,
+        matches!(output, Output::ClaudeLaunch(_, _)),
+    )?;
     let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
     if matches!(output, Output::LaunchOverlay(_, _))
         && !cursor
@@ -466,9 +471,12 @@ fn staging_profile(
     project: &Path,
     manifest: Option<&Manifest>,
     lock: &Lock,
+    direct_mcp: bool,
 ) -> Result<bool, Error> {
     check_dot_agents(project)?;
-    if !lock.mcp_servers.is_empty() || manifest.is_some_and(|manifest| manifest.mcp.is_some()) {
+    if !lock.mcp_servers.is_empty()
+        || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
+    {
         return Err(unsupported("MCP staging"));
     }
     if lock.legacy_content_hashes != 0 {
@@ -578,7 +586,7 @@ fn plan_inputs<'a>(
                 return Err(rejected(format!(
                     "cache entry {} is not a directory",
                     cached.display()
-                )))
+                )));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
             Err(error) => return Err(io_error(&cached, error)),
