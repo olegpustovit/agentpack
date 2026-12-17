@@ -7,10 +7,12 @@ DELETE /api/git-identities/{id}
 DELETE /api/git-identities/{id}/github
 DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
+DELETE /api/library/drafts/{id}
 DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
+DELETE /api/omp/settings/{key}
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents
@@ -33,8 +35,10 @@ GET /api/git-identities/scan
 GET /api/git-identities/scan/key
 GET /api/git-identity
 GET /api/identity
+GET /api/library/drafts
 GET /api/library/replication/peers
 GET /api/library/replication/vault-readiness
+GET /api/local/app-runs/{run}/env
 GET /api/logs/issues
 GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
@@ -45,6 +49,14 @@ GET /api/mcp/credentials/{id}/secret
 GET /api/mcp/logins/{login}
 GET /api/mesh/moves/{id}/bundle
 GET /api/nodes
+GET /api/omp/models
+GET /api/omp/settings
+GET /api/packages
+GET /api/projects/apps
+GET /api/projects/apps/{name}/instance
+GET /api/projects/apps/{name}/logs
+GET /api/projects/files
+GET /api/projects/mcp-command
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/agent-env
@@ -81,6 +93,7 @@ POST /api/git-identities/github/login
 POST /api/git-identities/import
 POST /api/git-identities/{id}/github/keys
 POST /api/git-identities/{id}/key
+POST /api/library/drafts
 POST /api/library/replication/peers
 POST /api/library/replication/sync
 POST /api/local/sessions/{id}/presence
@@ -104,6 +117,8 @@ POST /api/mesh/moves
 POST /api/mesh/moves/{id}/failed
 POST /api/mesh/moves/{id}/ready
 POST /api/node/stop
+POST /api/projects/apps/{name}/start
+POST /api/projects/apps/{name}/stop
 POST /api/sessions/{id}/conversation/blobs
 POST /api/sessions/{id}/conversation/cancel
 POST /api/sessions/{id}/conversation/config
@@ -130,4 +145,8 @@ PUT /api/git-identities/{id}/github
 PUT /api/git-identities/{id}/github/aliases
 PUT /api/git-identity-bindings
 PUT /api/git-identity-bindings/target
+PUT /api/omp/settings/{key}
+PUT /api/projects/app-env/{name}
+PUT /api/projects/app-env/{name}/binding
+PUT /api/projects/apps/{name}
 PUT /api/projects/mcp-login
