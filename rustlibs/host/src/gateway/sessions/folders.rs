@@ -1,6 +1,10 @@
 // Folder routes for the New session sheet.
 use super::*;
 use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 // POST /api/folders creates one folder under an absolute parent.
 pub(in crate::gateway) fn create(
@@ -72,4 +76,374 @@ fn create_folder(request: &mut Request, call: &Call) -> Result<Reply, Failure> {
             _ => (500, "Couldn't create the folder."),
         }),
     }
+}
+
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_ENTRIES: usize = 1000;
+
+#[derive(serde::Serialize)]
+struct Entry {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    git: String,
+    pack: bool,
+    hidden: bool,
+}
+
+// readFolders: the read runs off the handler, bounded by a timeout and a few slots, because the
+// OS cannot cancel a directory read on a slow mount.
+fn read_off_handler(
+    g: &mut Gateway,
+    request: Request,
+    call: &Call,
+    timeout: Duration,
+    slots: &'static std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>>,
+    limit: usize,
+    read: impl FnOnce(&mut Handle, &Path, &mut crate::state::obs::Event) -> Result<Value, Failure>
+        + Send
+        + 'static,
+) {
+    let Some(slot) = worker_conversation::DispatchSlot::take(slots, limit) else {
+        g.logs.hook.fail_msg("Folder read timed out.");
+        return call.finish(request, Err((504, "Folder read timed out.")));
+    };
+    let home = g.archive.home.to_owned();
+    let logs = g.logs.hook.logs();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name("folders".into())
+        .spawn(move || {
+            let _slot = slot;
+            let mut event = crate::state::obs::Event::new(
+                &logs.node,
+                "gateway",
+                "background",
+                "gateway.folders",
+                "",
+            );
+            let result = connection()
+                .map_err(|_| UNAVAILABLE)
+                .and_then(|mut db| read(&mut db, &home, &mut event));
+            if event.level == "error" {
+                logs.record(event);
+            }
+            let _ = send.send(result);
+        });
+    if spawned.is_err() {
+        return call.finish(request, Err(UNAVAILABLE));
+    }
+    let route = call.route;
+    // The handler waits off the receiver thread, so a slow mount never blocks the gateway.
+    let _ = std::thread::Builder::new()
+        .name("folders-wait".into())
+        .spawn(move || {
+            let reply = match receive.recv_timeout(timeout) {
+                Ok(Ok(value)) => {
+                    json_response(saved_sessions::escape_json(&value.to_string()) + "\n")
+                }
+                Ok(Err((status, message))) => error(status, message),
+                Err(_) => error(504, "Folder read timed out."),
+            };
+            let _ = route;
+            http::respond(request, reply);
+        });
+}
+
+fn folder_failure(e: &std::io::Error) -> Failure {
+    match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            (404, "Folder not found.")
+        }
+        std::io::ErrorKind::PermissionDenied => (403, "Folder is inaccessible."),
+        _ => (500, "Couldn't read folders."),
+    }
+}
+
+// GET /api/folders?path= lists a folder's subfolders (at most 1,000) and its project row.
+pub(in crate::gateway) fn list(g: &mut Gateway, request: Request, call: &Call) {
+    static SLOTS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
+        std::sync::LazyLock::new(Default::default);
+    let path = call.arg("path").unwrap_or_default().to_owned();
+    read_off_handler(
+        g,
+        request,
+        call,
+        READ_TIMEOUT,
+        &SLOTS,
+        4,
+        move |db, home, event| list_folder(db, home, &path, event),
+    );
+}
+
+fn list_folder(
+    db: &mut Handle,
+    home: &Path,
+    path: &str,
+    event: &mut crate::state::obs::Event,
+) -> Result<Value, Failure> {
+    let path = if path == "~" || path.starts_with("~/") {
+        let user = std::env::var("HOME").map_err(|_| (500, "Couldn't read folders."))?;
+        format!("{user}{}", &path[1..])
+    } else {
+        path.to_owned()
+    };
+    if !Path::new(&path).is_absolute() {
+        return Err((400, "folder path must be absolute"));
+    }
+    // shortcut: a Windows drive list for an empty path arrives with the Windows folder sheet.
+    let path = paths::clean(&path);
+    let meta = std::fs::metadata(&path).map_err(|e| folder_failure(&e))?;
+    if !meta.is_dir() {
+        return Err((404, "Folder not found."));
+    }
+    let mut names: Vec<std::fs::DirEntry> = std::fs::read_dir(&path)
+        .map_err(|e| folder_failure(&e))?
+        .flatten()
+        .collect();
+    names.sort_by_key(|e| e.file_name());
+    let identity = presence::folder_id(Path::new(&path)).map_err(|e| folder_failure(&e))?;
+    let node = mesh::node_id(db)?;
+    // The browsed folder's own launches, when its identity still matches; else the folder itself.
+    let mut folders = recent_launches(db, &node, Some(&path))?;
+    folders.retain(|f| f.folder_id() == identity);
+    if folders.is_empty() {
+        folders.push(projects::rows::Recent::folder(
+            path.clone().into(),
+            identity,
+        ));
+    }
+    let forgotten = projects::rows::forgotten(db, &node)?;
+    let rows = projects::rows::rows_for(
+        db,
+        home,
+        &node,
+        &folders,
+        &forgotten,
+        Some(path.clone().into()),
+        false,
+        event,
+    )?;
+    let mut row = rows.into_iter().next().unwrap_or(Value::Null);
+    if row["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        event.fail("couldn't read folder package contents");
+        row["error"] = "Folder package contents are unavailable.".into();
+    }
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for entry in names {
+        let child = Path::new(&path).join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|_| (500, "Couldn't read folders."))?;
+        let deferred = paths::requires_user_access(&child);
+        if !kind.is_dir() && !(kind.is_symlink() && (deferred || child.is_dir())) {
+            continue;
+        }
+        if entries.len() == MAX_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let mut item = Entry {
+            hidden: name.starts_with('.'),
+            name,
+            git: String::new(),
+            pack: false,
+        };
+        if !deferred {
+            item.pack = marker(&child, "agentpack.toml");
+            if marker(&child, ".git") && worktrees::git::available() {
+                item.git =
+                    worktrees::git::line(&child, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+                        .unwrap_or_default();
+            }
+        }
+        entries.push(item);
+    }
+    let parent = Path::new(&path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| *p != path)
+        .unwrap_or_default();
+    Ok(
+        serde_json::json!({ "path": path, "parent": parent, "row": row, "entries": entries, "truncated": truncated }),
+    )
+}
+
+// backgroundFolderMarker: never stat inside a privacy-protected folder unasked.
+fn marker(dir: &Path, name: &str) -> bool {
+    let path = dir.join(name);
+    !paths::requires_user_access(&path) && path.symlink_metadata().is_ok()
+}
+
+// The node's latest launch per folder, harness and mode (network.RecentIn), as project-row inputs.
+fn recent_launches(
+    db: &mut Handle,
+    node: &str,
+    directory: Option<&str>,
+) -> Result<Vec<projects::rows::Recent>, Failure> {
+    let mut recent = Vec::new();
+    let sql = b"SELECT json_object('directory',directory,'harness',harness,'mode',mode,'last_used',last_used,'folder_id',folder_id,'project_key',project_key,'project_origin',project_origin,'worktree_of',worktree_of) FROM (SELECT *,row_number() OVER (PARTITION BY directory,harness,mode ORDER BY last_used DESC,id DESC) AS rank FROM sessions WHERE node_id=? AND hidden=0 AND transport<>'shell' AND directory<>'' AND coalesce(json_extract(nullif(crew_link,''),'$.turn_chat'),0)=0) WHERE rank=1 AND (?2 IS NULL OR directory=?2) ORDER BY last_used DESC,id DESC LIMIT 100";
+    let filter = directory.map_or(vec![5], text_param);
+    bound_rows(
+        db,
+        DB_PREPARE,
+        sql,
+        &[&text_param(node), &filter],
+        1,
+        |row| {
+            recent
+                .push(serde_json::from_str(&db_string(row)?).map_err(|_| "invalid recent folder")?);
+            Ok(())
+        },
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    Ok(recent)
+}
+
+// GET /api/folders/found: projects discovered under the home folder that no recent launch covers.
+pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) {
+    static SLOTS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
+        std::sync::LazyLock::new(Default::default);
+    read_off_handler(
+        g,
+        request,
+        call,
+        SCAN_TIMEOUT,
+        &SLOTS,
+        1,
+        |db, home, event| {
+            let user = std::env::var("HOME").map_err(|_| UNAVAILABLE)?;
+            let node = mesh::node_id(db)?;
+            let forgotten = projects::rows::forgotten(db, &node)?;
+            // Discovery is cached for ten minutes, or until a checkout is forgotten or restored.
+            static FOUND: Mutex<Option<(Instant, BTreeSet<PathBuf>, Vec<Value>)>> =
+                Mutex::new(None);
+            let mut found = FOUND.lock().unwrap_or_else(|poison| poison.into_inner());
+            let rows = match &*found {
+                Some((at, seen, rows))
+                    if at.elapsed() < Duration::from_secs(600) && *seen == forgotten =>
+                {
+                    rows.clone()
+                }
+                _ => {
+                    let discovered = discover(Path::new(&user), home);
+                    let rows = projects::rows::rows_for(
+                        db,
+                        home,
+                        &node,
+                        &discovered,
+                        &forgotten,
+                        None,
+                        false,
+                        event,
+                    )?;
+                    *found = Some((Instant::now(), forgotten.clone(), rows.clone()));
+                    rows
+                }
+            };
+            drop(found);
+            let recent = recent_launches(db, &node, None)?;
+            let used =
+                projects::rows::rows_for(db, home, &node, &recent, &forgotten, None, false, event)?;
+            let taken = |row: &Value| {
+                used.iter().any(|u| {
+                    u["directory"] == row["directory"]
+                        || (!u["key"].as_str().unwrap_or_default().is_empty()
+                            && u["key"] == row["key"])
+                })
+            };
+            let mut rows: Vec<Value> = rows.into_iter().filter(|row| !taken(row)).collect();
+            rows.sort_by(|a, b| {
+                (a["name"].as_str(), a["directory"].as_str())
+                    .cmp(&(b["name"].as_str(), b["directory"].as_str()))
+            });
+            Ok(Value::Array(rows))
+        },
+    );
+}
+
+// discoverFolders: Git checkouts and agentpack projects up to three levels below likely roots.
+fn discover(user: &Path, home: &Path) -> Vec<projects::rows::Recent> {
+    const BUDGET: usize = 5000;
+    let mut found = Vec::new();
+    let mut visited = std::collections::HashMap::<std::path::PathBuf, i32>::new();
+    let workspace = home.to_string_lossy().into_owned();
+    fn scan(
+        dir: &Path,
+        remaining: i32,
+        workspace: &str,
+        visited: &mut std::collections::HashMap<std::path::PathBuf, i32>,
+        found: &mut Vec<projects::rows::Recent>,
+    ) {
+        if visited.len() >= BUDGET
+            || worktrees::git::inside_worktrees(workspace, &dir.to_string_lossy())
+            || paths::requires_user_access(dir)
+        {
+            return;
+        }
+        let seen = visited.get(dir).copied();
+        if seen.is_some_and(|prev| prev >= remaining) {
+            return;
+        }
+        visited.insert(dir.to_owned(), remaining);
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return;
+        }
+        let repo = marker(dir, ".git");
+        if (repo || marker(dir, "agentpack.toml")) && seen.is_none() {
+            if let Ok(id) = presence::folder_id(dir) {
+                found.push(projects::rows::Recent::folder(dir.to_owned(), id));
+            }
+        }
+        if repo || remaining == 0 {
+            return;
+        }
+        let Ok(children) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for child in children.flatten() {
+            if visited.len() >= BUDGET {
+                break;
+            }
+            let name = child.file_name().to_string_lossy().into_owned();
+            if !child.file_type().is_ok_and(|t| t.is_dir())
+                || name.starts_with('.')
+                || matches!(
+                    name.as_str(),
+                    "node_modules" | "vendor" | "Library" | "AppData"
+                )
+            {
+                continue;
+            }
+            scan(&dir.join(&name), remaining - 1, workspace, visited, found);
+        }
+    }
+    if paths::requires_user_access(user) {
+        return found;
+    }
+    if !marker(user, ".git") {
+        for root in [
+            "projects",
+            "src",
+            "code",
+            "dev",
+            "work",
+            "repos",
+            "git",
+            "Developer",
+        ] {
+            scan(&user.join(root), 3, &workspace, &mut visited, &mut found);
+        }
+        let go = user.join("go");
+        if !paths::requires_user_access(&go)
+            && go.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && !marker(&go, ".git")
+        {
+            scan(&go.join("src"), 3, &workspace, &mut visited, &mut found);
+        }
+    }
+    scan(user, 3, &workspace, &mut visited, &mut found);
+    found
 }

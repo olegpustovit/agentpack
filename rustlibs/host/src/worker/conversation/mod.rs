@@ -205,7 +205,11 @@ pub(super) fn run(
         Ok(())
     })();
     // session.EndSession: the row ends idle, with the worker's exit code, as Go's worker records it.
-    crate::gateway::sessions::reaper::end_worker_session(db, &endpoint.id, if result.is_ok() { 0 } else { 1 })?;
+    crate::gateway::sessions::reaper::end_worker_session(
+        db,
+        &endpoint.id,
+        if result.is_ok() { 0 } else { 1 },
+    )?;
     result?;
     Ok(0)
 }

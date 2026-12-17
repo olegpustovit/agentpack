@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -95,6 +96,7 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","name":"`+strings.Repeat("x", 81)+`"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","model":" padded"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","unknown":1}`, 400)
+	stopAtCleanup(t, []string{goHome, rustHome}, id)
 	compare(start, 200)
 	compare(strings.Replace(start, "hello", "other", 1), 409)
 	// Both workers start from the queued first message.
@@ -107,7 +109,8 @@ func TestRustSessionStartGoParity(t *testing.T) {
 			if err := db.Reader.QueryRow("SELECT conversation_state,ended_at,agent_session_id FROM sessions WHERE id=?", id).Scan(&state, &ended, &native); err != nil && err != sql.ErrNoRows {
 				t.Fatal(err)
 			}
-			if state != "" && state != "starting" {
+			// The fixture agent ends its first turn at once: compare settled chats, never a working one.
+			if state == "idle" {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -129,6 +132,7 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	// Every chat agent starts the same way on both gateways.
 	for i, harness := range []string{"claude", "codex", "opencode", "cursor", "grok", "omp", "agy"} {
 		chat := fmt.Sprintf("session-%032x", i+1)
+		stopAtCleanup(t, []string{goHome, rustHome}, chat)
 		compare(`{"id":"`+chat+`","directory":"`+project+`","harness":"`+harness+`","mode":"default","transport":"acp"}`, 200)
 	}
 
@@ -164,4 +168,23 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	compare(`{"harness":"nobody"}`, 400)
 	path = "/api/sessions/session-unknown/resume"
 	compare(`{}`, 404)
+}
+
+// stopAtCleanup stops a started chat's worker before its home is removed, so no ap-host outlives the test.
+func stopAtCleanup(t *testing.T, homes []string, id string) {
+	t.Cleanup(func() {
+		for _, home := range homes {
+			// A worker refuses to stop while its agent starts, so ask until it has gone.
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+				_ = network.StopWorker(context.Background(), home, id)
+				if _, err := network.ReadWorkerRecord(home, id); err != nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("worker %s in %s did not stop", id, home)
+					break
+				}
+			}
+		}
+	})
 }

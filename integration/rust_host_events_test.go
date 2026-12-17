@@ -105,6 +105,7 @@ func TestRustEventsGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_STATE_POLL", "50ms")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)

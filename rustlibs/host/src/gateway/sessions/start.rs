@@ -408,6 +408,10 @@ fn claim_chat(
     }
     let has_first = first != serde_json::json!({});
     first["queueId"] = token.clone().into();
+    // A person's own first message names the Crew agents it mentions (FirstQueuedPrompt's mentions).
+    if has_first && fork.is_none() {
+        conversation::prompt_metadata(g, call, None, &mut first)?;
+    }
     let mut wanted = input.config.clone().unwrap_or_default();
     if !input.model.is_empty() || !input.effort.is_empty() {
         let mut options = serde_json::Map::new();
@@ -483,6 +487,15 @@ fn claim_chat(
                 ));
             }
         }
+    }
+    // noteNamedSecrets: only a person's own message (a browser, directly or forwarded) shares them.
+    let person = call.caller == Caller::Browser
+        || call
+            .peer
+            .as_ref()
+            .is_some_and(|p| p.browser && p.agent.is_empty() && !p.email.is_empty());
+    if person && !input.first_message.is_empty() {
+        credentials::mcp::note_named_secrets(g, &id, &account.email, &input.first_message)?;
     }
     Ok(Some((
         reply,

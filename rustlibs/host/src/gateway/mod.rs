@@ -4,10 +4,10 @@ mod diagnostics;
 mod events;
 mod http;
 mod mcp;
-pub(crate) mod projects;
-pub(crate) mod presence;
-pub(crate) mod replication;
 pub(crate) mod mesh;
+pub(crate) mod presence;
+pub(crate) mod projects;
+pub(crate) mod replication;
 mod routes;
 use http::{Call, Caller, Request};
 #[cfg(target_os = "linux")]
@@ -20,7 +20,6 @@ mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
-mod sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 #[cfg(target_os = "macos")]
@@ -30,6 +29,7 @@ pub(crate) mod service;
 #[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
+mod sessions;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
 mod worker_conversation;
@@ -168,7 +168,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     gateway.launches.attach_events(gateway.events.clone());
     let _ = gateway.sessions.events.set(gateway.events.clone());
     if let Some(lc) = lifecycle.as_ref() {
-        sessions::reaper::spawn(home.clone(), gateway.sessions.clone(), gateway.logs.hook.logs(), lc.stop_signal());
+        sessions::reaper::spawn(
+            home.clone(),
+            gateway.sessions.clone(),
+            gateway.logs.hook.logs(),
+            lc.stop_signal(),
+        );
         let stop = lc.stop_signal();
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
@@ -274,7 +279,10 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let sessions = g.sessions.clone();
-    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| sessions.resume_pending(id)).map(json_response)
+    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| {
+        sessions.resume_pending(id)
+    })
+    .map(json_response)
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
@@ -452,7 +460,10 @@ fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T
 }
 
 // network.ReadJSONLimit, for a route whose body may be larger than 1 MiB.
-fn read_input_limit<T: serde::de::DeserializeOwned>(request: &mut Request, limit: u64) -> Result<T, Failure> {
+fn read_input_limit<T: serde::de::DeserializeOwned>(
+    request: &mut Request,
+    limit: u64,
+) -> Result<T, Failure> {
     let error = (400, "invalid request");
     let mut bytes = Vec::new();
     request

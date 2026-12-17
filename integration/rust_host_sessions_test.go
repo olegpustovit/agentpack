@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -75,7 +78,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Helper()
 		want, got := call(goRecord, method, path, body, who, key), call(rustRecord, method, path, body, who, key)
 		if want.status != status || got != want {
-			t.Fatalf("%s %s %s: expected %d, Go %+v, Rust %+v", method, path, body, status, want, got)
+			t.Fatalf("%s %s %s: expected %d, Go %d %q, Rust %d %q", method, path, body, status, want.status, want.body, got.status, got.body)
 		}
 		return got.body
 	}
@@ -131,6 +134,42 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 			t.Fatalf("created folder: %v %v", info, err)
 		}
 	}
+
+	// Browsing folders: subfolders, markers and the folder's own project row.
+	browse := filepath.Join(root, "browse")
+	for _, dir := range []string{"repo", "pack", ".hidden", "plain"} {
+		if err := os.MkdirAll(filepath.Join(browse, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(browse, "pack", "agentpack.toml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", filepath.Join(browse, "repo"), "init", "-q", "-b", "trunk").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(browse, "file.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(browse, "plain"), filepath.Join(browse, "link")); err != nil {
+		t.Fatal(err)
+	}
+	same := func(path string, status int) {
+		t.Helper()
+		want, got := call(goRecord, "GET", path, "", "owner", ""), call(rustRecord, "GET", path, "", "owner", "")
+		var wantJSON, gotJSON any
+		_ = json.Unmarshal([]byte(want.body), &wantJSON)
+		_ = json.Unmarshal([]byte(got.body), &gotJSON)
+		equal := want.body == got.body || wantJSON != nil && reflect.DeepEqual(wantJSON, gotJSON)
+		if want.status != status || got.status != want.status || !equal {
+			t.Fatalf("GET %s: expected %d, Go %d %s, Rust %d %s", path, status, want.status, want.body, got.status, got.body)
+		}
+	}
+	same("/api/folders?path="+url.QueryEscape(browse), 200)
+	same("/api/folders?path="+url.QueryEscape(folders.available), 200)
+	same("/api/folders?path=relative", 400)
+	same("/api/folders?path="+url.QueryEscape(filepath.Join(browse, "missing")), 404)
+	same("/api/folders?path="+url.QueryEscape(filepath.Join(browse, "file.txt")), 404)
 
 	// Agent snapshots and resumable agent sessions from replicated rows.
 	for _, db := range []*sql.DB{goStore.DB, rustStore.DB} {
@@ -228,7 +267,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	const live = "session-lifecycle-live"
 	for _, home := range []string{goHome, rustHome} {
 		seedLiveChat(t, home, live)
-		startReplayWorker(t, home, live)
+		startReadyWorker(t, home, live)
 	}
 	const stopKey = "fixture-stop-request-001"
 	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
@@ -241,7 +280,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	const closing = "session-lifecycle-close"
 	for _, home := range []string{goHome, rustHome} {
 		seedLiveChat(t, home, closing)
-		startReplayWorker(t, home, closing)
+		startReadyWorker(t, home, closing)
 	}
 	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
 	for _, home := range []string{goHome, rustHome} {
@@ -252,7 +291,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	const agent = "session-lifecycle-agents"
 	for _, home := range []string{goHome, rustHome} {
 		seedLiveChat(t, home, agent)
-		startReplayWorker(t, home, agent)
+		startReadyWorker(t, home, agent)
 	}
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
@@ -349,5 +388,27 @@ func waitWorkerGone(t *testing.T, home, id string) {
 			t.Fatalf("worker %s in %s still answers: %+v", id, home, state)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// startReadyWorker starts a replay worker and waits until its agent has connected: a worker refuses
+// /stop while its agent starts, on both gateways.
+func startReadyWorker(t *testing.T, home, id string) {
+	t.Helper()
+	startReplayWorker(t, home, id)
+	store := openCrewThreadStore(t, home)
+	defer store.Close()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		var state string
+		if err := store.Reader.QueryRow("SELECT conversation_state FROM sessions WHERE id=?", id).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state != "" && state != "starting" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: agent did not connect (state %q)", id, state)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

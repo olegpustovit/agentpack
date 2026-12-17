@@ -11,14 +11,17 @@ pub(crate) mod pack;
 mod packages;
 mod protected;
 mod remove;
-mod rows;
+pub(in crate::gateway) mod rows;
 mod snapshot;
 pub(super) use packages::{mcp_command, packages};
 pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
 mod library;
-pub(super) use library::{delete_library_item, drafts, library_packages, rename_agentpack, restore_preview, save_agentpack};
+pub(super) use library::{
+    delete_library_item, drafts, library_packages, rename_agentpack, restore_preview,
+    save_agentpack,
+};
 mod omp;
 pub(super) use files::tracked_files;
 pub(super) use omp::{models, settings, Overlay, Settings};
