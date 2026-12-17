@@ -1,5 +1,6 @@
+use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -84,6 +85,70 @@ fn artifact_path(line: &str, key: &str) -> Result<String, String> {
     Err(malformed())
 }
 
+// Variables that relocate an agent's sign-in or configuration away from the user's home.
+const AGENT_HOME_VARIABLES: [&str; 15] = [
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "GROK_HOME",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "PI_CODING_AGENT_DIR",
+    "PI_CONFIG_DIR",
+    "PI_PROFILE",
+    "OMP_PROFILE",
+    "CURSOR_DATA_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+];
+
+/// A fresh home for the test binaries, removed when the run ends.
+struct TestHome(PathBuf);
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl TestHome {
+    fn new() -> io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let root = std::env::temp_dir().join(format!("ap-t-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(root.join("home"))?;
+        Ok(Self(root))
+    }
+
+    /// Points HOME and every agent home of a test binary at this directory, so no test can read,
+    /// renew or delete the developer's real agent sign-ins. Cargo and rustup keep their homes.
+    fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+        let home = self.0.join("home");
+        for (key, default) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+            if let Some(value) = std::env::var_os(key)
+                .or_else(|| std::env::home_dir().map(|user| user.join(default).into_os_string()))
+            {
+                command.env(key, value);
+            }
+        }
+        let paths: [(&str, OsString); 5] = [
+            ("HOME", home.clone().into()),
+            ("USERPROFILE", home.clone().into()),
+            ("APPDATA", home.join("AppData").join("Roaming").into()),
+            ("LOCALAPPDATA", home.join("AppData").join("Local").into()),
+            ("AGENTPACK_HOME", self.0.join("agentpack").into()),
+        ];
+        command.envs(paths);
+        for key in AGENT_HOME_VARIABLES {
+            command.env_remove(key);
+        }
+        command
+    }
+}
+
 fn run() -> Result<bool, String> {
     let deadline = Instant::now() + RUN_LIMIT;
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -112,6 +177,7 @@ fn run() -> Result<bool, String> {
         return Err(format!("building tests failed ({status})"));
     }
 
+    let home = TestHome::new().map_err(|error| format!("creating the test home: {error}"))?;
     let mut slowest = Vec::new();
     let mut passed = true;
     for artifact in artifacts.lines().filter(|line| {
@@ -128,7 +194,7 @@ fn run() -> Result<bool, String> {
             .parent()
             .ok_or("invalid manifest path")?;
         let mut command = Command::new(&executable);
-        command
+        home.isolate(&mut command)
             .current_dir(directory)
             .args(["--list", "--test", "--"]);
         command.args(&args[2..]);
@@ -146,7 +212,7 @@ fn run() -> Result<bool, String> {
             }
             let case_deadline = start + CASE_LIMIT;
             let result = run_child(
-                Command::new(&executable)
+                home.isolate(&mut Command::new(&executable))
                     .current_dir(directory)
                     .args(["--exact", "--", name]),
                 deadline.min(case_deadline),
@@ -220,5 +286,26 @@ mod tests {
             false,
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn test_binaries_get_a_fresh_home() {
+        let home = TestHome::new().unwrap();
+        let root = home.0.clone();
+        let mut command = Command::new("env");
+        home.isolate(&mut command);
+        let env: Vec<_> = command.get_envs().collect();
+        let value = |key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(value("HOME"), Some(Some(root.join("home").as_os_str())));
+        assert_eq!(
+            value("AGENTPACK_HOME"),
+            Some(Some(root.join("agentpack").as_os_str()))
+        );
+        assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(None));
+        assert!(value("RUSTUP_HOME").is_some_and(
+            |v| v.is_some_and(|v| !v.to_string_lossy().starts_with(&*root.to_string_lossy()))
+        ));
+        drop(home);
+        assert!(!root.exists());
     }
 }
