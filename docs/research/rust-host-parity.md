@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 17 | 2 | 190 | 0 |
-| routes | 238 | 17 | 16 | 205 | 0 |
+| commands | 209 | 23 | 1 | 185 | 0 |
+| routes | 238 | 18 | 15 | 205 | 0 |
 | side-routes | 47 | 0 | 0 | 47 | 0 |
 | tasks | 63 | 0 | 0 | 63 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 0 | 9 | 74 | 0 |
-| packages | 45 | 0 | 22 | 19 | 4 |
+| packages | 45 | 1 | 21 | 19 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -310,7 +310,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap extra sync-claude` | missing | — | — | WP03 |
 | `ap extra sync-claude --dry-run` | missing | — | — | WP03 |
 | `ap gateway` | missing | — | — | WP03 |
-| `ap gateway desktop-enable` | partial | `rustlibs/host/src/gateway/lifecycle.rs#fn desktop_enable` | — | WP01 |
+| `ap gateway desktop-enable` | done | `rustlibs/host/src/gateway/lifecycle.rs#fn desktop_enable` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
 | `ap gateway desktop-url` | done | `rustlibs/host/src/main.rs#"desktop-url"`; `rustlibs/host/src/gateway/lifecycle.rs#fn desktop_url` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
 | `ap gateway install` | done | `rustlibs/host/src/main.rs#action == "install"`; `rustlibs/host/src/gateway/service.rs`; `rustlibs/host/src/gateway/launchd.rs`; `rustlibs/host/src/gateway/scheduler.rs` | `integration/rust_host_registration_linux_test.go#TestRustGatewayRegistrationGoParity`; `integration/rust_host_registration_darwin_test.go#TestRustGatewayLaunchAgentGoParity`; `integration/rust_host_scheduler_windows_test.go#TestRustGatewayTaskSchedulerGoParity` | — |
 | `ap gateway join` | missing | — | — | WP09 |
@@ -319,8 +319,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap gateway main archive-ready --empty` | missing | — | — | WP10 |
 | `ap gateway main set` | missing | — | — | WP10 |
 | `ap gateway passwd` | done | `rustlibs/host/src/main.rs#action == "passwd"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
-| `ap gateway reset-owner` | missing | — | — | WP01 |
-| `ap gateway restart` | missing | — | — | WP01 |
+| `ap gateway reset-owner` | done | `rustlibs/host/src/state/accounts.rs#fn reset_owner` | `integration/rust_host_gateway_test.go#TestRustGatewayAccountsGoParity` | — |
+| `ap gateway restart` | done | `rustlibs/host/src/gateway/entrypoint.rs#fn schedule_restart` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
 | `ap gateway restart-after-update` | missing | — | — | WP14 |
 | `ap gateway serve` | done | `rustlibs/host/src/main.rs#action == "serve"` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `ap gateway serve --listen` | done | `rustlibs/host/src/main.rs#"--listen"` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
@@ -331,11 +331,11 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap gateway sharing revoke` | missing | — | — | WP09 |
 | `ap gateway sharing status` | missing | — | — | WP09 |
 | `ap gateway start` | done | `rustlibs/host/src/main.rs#action == "start"`; `rustlibs/host/src/gateway/entrypoint.rs` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
-| `ap gateway status` | missing | — | — | WP01 |
+| `ap gateway status` | done | `rustlibs/host/src/gateway/lifecycle.rs#fn status` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
 | `ap gateway stop` | done | `rustlibs/host/src/main.rs#action == "stop"`; `rustlibs/host/src/gateway/lifecycle.rs` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `ap gateway stop-agents` | missing | — | — | WP07 |
 | `ap gateway uninstall` | done | `rustlibs/host/src/main.rs#action == "uninstall"`; `rustlibs/host/src/gateway/service.rs`; `rustlibs/host/src/gateway/launchd.rs`; `rustlibs/host/src/gateway/scheduler.rs` | `integration/rust_host_registration_linux_test.go#TestRustGatewayRegistrationGoParity`; `integration/rust_host_registration_darwin_test.go#TestRustGatewayLaunchAgentGoParity`; `integration/rust_host_scheduler_windows_test.go#TestRustGatewayTaskSchedulerGoParity` | — |
-| `ap gateway user` | missing | — | — | WP01 |
+| `ap gateway user` | done | `rustlibs/host/src/state/accounts.rs#USER_HELP` | `integration/rust_host_gateway_test.go#TestRustGatewayAccountsGoParity` | — |
 | `ap gateway user add` | done | `rustlibs/host/src/main.rs#action == "add"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
 | `ap gateway user disable` | done | `rustlibs/host/src/main.rs#action == "disable"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
 | `ap gateway user list` | done | `rustlibs/host/src/main.rs#action == "list"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
@@ -343,7 +343,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap gateway vault-finish-rotation` | missing | — | — | WP11 |
 | `ap gateway vault-init` | missing | — | — | WP11 |
 | `ap gateway vault-seal-mcp` | missing | — | — | WP11 |
-| `ap gateway whoami` | missing | — | — | WP01 |
+| `ap gateway whoami` | done | `rustlibs/host/src/state/accounts.rs#Command::Bind` | `integration/rust_host_gateway_test.go#TestRustGatewayAccountsGoParity` | — |
 | `ap git` | missing | — | — | WP11 |
 | `ap git bind` | missing | — | — | WP11 |
 | `ap git identity` | missing | — | — | WP11 |
@@ -476,7 +476,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
 | `/` | done | `rustlibs/host/src/ui.rs` | `integration/rust_host_test.go#TestRustStaticGoParity` | — |
-| `/api/` | partial | `rustlibs/host/src/gateway/routes.rs#/api/` | — | WP01 |
+| `/api/` | done | `rustlibs/host/src/gateway/routes.rs#/api/` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity` | — |
 | `/api/library/` | missing | — | — | WP12 |
 | `DELETE /api/agents/{harness}/login/{id}` | missing | — | — | WP11 |
 | `DELETE /api/crew/agents/{id}` | missing | — | — | WP13 |
@@ -1005,7 +1005,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/eject` | missing | — | — | WP03 |
 | `internal/environment` | missing | — | — | WP03 |
 | `internal/environment/definitions` | missing | — | — | WP03 |
-| `internal/gateway` | partial | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | WP01 |
+| `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `internal/gateway/crew` | partial | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | WP13 |
 | `internal/gateway/mcp` | missing | — | — | WP08 |
 | `internal/gateway/mesh` | missing | — | — | WP09 |
