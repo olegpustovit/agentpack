@@ -1,12 +1,16 @@
 package integration
 
 import (
-	"github.com/olegpustovit/agentpack/internal/cli"
-	"github.com/olegpustovit/agentpack/internal/state"
+	"compress/gzip"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustMainGoParity(t *testing.T) {
@@ -66,5 +70,52 @@ func TestRustMainGoParity(t *testing.T) {
 		}
 		run("", false, "", "archive-ready")
 		run("", false, "", "archive-ready", "--empty")
+	}
+}
+
+func TestRustStateUpgradeGoParity(t *testing.T) {
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("requires pinned DB")
+	}
+	binary := installBrowserParity(t, t.TempDir(), rustHost(t), library)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.Open("../internal/state/testdata/crr-v58.db.gz")
+	check(err)
+	defer f.Close()
+	reader, err := gzip.NewReader(f)
+	check(err)
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	check(err)
+	var want string
+	for _, rust := range []bool{false, true} {
+		home := t.TempDir()
+		t.Setenv("AGENTPACK_HOME", home)
+		check(os.WriteFile(filepath.Join(home, "state.db"), data, 0600))
+		if rust {
+			cmd := exec.CommandContext(t.Context(), binary, "gateway", "main")
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatal(err, string(output))
+			}
+		}
+		store, err := state.Open(home)
+		check(err)
+		defer store.Close()
+		var got string
+		check(store.Reader.QueryRow(`SELECT json_array((SELECT quick_check FROM pragma_quick_check),(SELECT version FROM schema_meta),
+ (SELECT title FROM sessions WHERE id='old'),(SELECT body FROM conversation_events WHERE session_id='old'),
+ (SELECT id FROM archive_edits),(SELECT hex(pk) FROM archive_event_clocks),
+ (SELECT count(*) FROM sqlite_schema WHERE name GLOB '*crsql*'),(SELECT count(*) FROM sync_log WHERE "table"='users' AND op='seed_delete'))`).Scan(&got))
+		if rust && got != want {
+			t.Fatalf("Go %s Rust %s", want, got)
+		}
+		want = got
 	}
 }
