@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -188,7 +189,7 @@ while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
  *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
- *'"method":"session/new"'*) result='{"sessionId":"fake-session"}' ;;
+ *'"method":"session/new"'*) result='{"sessionId":"01a00000-0000-7000-8000-000000000001"}' ;;
  *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
  *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
  *'"method":"session/prompt"'*'hold this prompt'*) continue ;;
@@ -197,11 +198,11 @@ while IFS= read -r line; do
  *'crash this adapter'*) exit 7 ;;
  *'fixture prompt'*)
  case "$1" in *codex-acp*)
- printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"willRetry":true,"message":"Reconnecting 1/5","codexErrorInfo":"rateLimitExceeded"}}}}}}'
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"willRetry":true,"message":"Reconnecting 1/5","codexErrorInfo":"rateLimitExceeded"}}}}}}'
  ;; esac ;;
 
  *'ask before acting'*)
- printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"fake-session","toolCall":{"toolCallId":"tool-A","kind":"read","title":"check"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
+ printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","toolCall":{"toolCallId":"tool-A","kind":"read","title":"check"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
  IFS= read -r reply
  case "$reply" in *'"optionId":"allow"'*) ;; *) exit 8 ;; esac
  printf '%s\n' '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"message":"choose","requestedSchema":{"type":"object","properties":{"color":{"type":"string"}}}}}'
@@ -209,7 +210,7 @@ while IFS= read -r line; do
  case "$reply" in *'"color":"blue"'*) ;; *) exit 9 ;; esac
  ;;
  esac
- printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture answer"}}}}'
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture answer"}}}}'
  result='{"stopReason":"end_turn"}' ;;
  *) result='{}' ;;
  esac
@@ -334,6 +335,7 @@ done
 				if !bytes.Contains(history, []byte(`"kind":"retry_status"`)) || !bytes.Contains(history, []byte(`"title":"Rate limited"`)) {
 					t.Fatal("missing Codex retry status")
 				}
+				checkCodexRecovery(t, root, rec)
 			}
 			if harness == "opencode" {
 				checkLiveAgent(t, rec)
@@ -438,6 +440,71 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
 }
 
+func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) {
+	t.Helper()
+	const thread = "01a00000-0000-7000-8000-000000000001"
+	dir := filepath.Join(root, "HOME", ".codex", "sessions", "2026", "12", "17")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "rollout-fixture-" + thread + ".jsonl"
+	file := filepath.Join(dir, name)
+	tooLong := strings.Repeat("a", 1<<20+1)
+	original := []byte(fmt.Sprintf(`{"type":"response_item","payload":{"type":"function_call","arguments":%q,"id":"unchanged"}}
+{"type":"compacted","payload":{"replacement_history":[{"type":"custom_tool_call","input":%q},{"type":"function_call_output","output":%q}]}}
+`, tooLong, tooLong, tooLong))
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	index := func(name string, statements []string) *sql.DB {
+		db, err := sql.Open("sqlite3", filepath.Join(root, name+".sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		for _, s := range statements {
+			if _, err := db.ExecContext(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return db
+	}
+	state := index("state_5", []string{"CREATE TABLE threads(id TEXT,rollout_path TEXT)", fmt.Sprintf("INSERT INTO threads VALUES ('%s','/gone/sessions/2026/12/17/%s')", thread, name)})
+	projection := index("thread_history_1", []string{"CREATE TABLE thread_items(thread_id TEXT)", "CREATE TABLE thread_realtime_items(thread_id TEXT)", "CREATE TABLE thread_turns(thread_id TEXT)", "CREATE TABLE thread_history_projection_state(thread_id TEXT,next_rollout_byte_offset INTEGER)", fmt.Sprintf("INSERT INTO thread_history_projection_state VALUES ('%s',1),('other',2)", thread)})
+	if status, _ := conversationCall(t, worker, "POST", "/conversation/prompt", []byte(`{"text":"crash this adapter"}`)); status != 200 {
+		t.Fatal(status)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, events := conversationCall(t, worker, "GET", "/conversation", nil)
+		if bytes.Contains(events, []byte("Recovered Codex conversation history")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing repair notice")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || len(after) != len(original) || bytes.Count(after, []byte("Oversized tool input")) != 2 || bytes.Count(after, []byte(tooLong)) != 1 || bytes.Index(after, []byte("unchanged")) != bytes.Index(original, []byte("unchanged")) {
+		t.Fatal("recovery altered offsets or outputs")
+	}
+	backups, err := filepath.Glob(file + ".*.jsonl-backup")
+	if err != nil || len(backups) != 1 {
+		t.Fatal("missing recovery backup")
+	}
+	if saved, err := os.ReadFile(backups[0]); err != nil || !bytes.Equal(saved, original) {
+		t.Fatal("incomplete backup")
+	}
+	var path, remaining string
+	if err := state.QueryRowContext(t.Context(), "SELECT rollout_path FROM threads").Scan(&path); err != nil || path != file {
+		t.Fatalf("stale path %s: %v", path, err)
+	}
+	if err := projection.QueryRowContext(t.Context(), "SELECT group_concat(thread_id) FROM thread_history_projection_state").Scan(&remaining); err != nil || remaining != "other" {
+		t.Fatal("wrong projection reset")
+	}
+}
+
 func checkLiveAgent(t *testing.T, rec network.WorkerRecord) {
 	t.Helper()
 	send := func(method, path, data string, want int) map[string]any {
@@ -524,7 +591,7 @@ func checkDeadWorker(t *testing.T, home, binary, root string, worker network.Wor
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if info.AgentSessionID != "fake-session" || info.ConversationState != "working" {
+	if info.AgentSessionID != "01a00000-0000-7000-8000-000000000001" || info.ConversationState != "working" {
 		t.Fatal("missing interrupted session checkpoint")
 	}
 	proc, err := os.FindProcess(worker.PID)

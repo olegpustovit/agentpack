@@ -35,17 +35,7 @@ pub(super) fn link(staged: &Path, native: &Path, codex: bool) -> Result<()> {
             }
         }
         if source.canonicalize()? != dest.canonicalize()? {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let a = source.metadata()?;
-                let b = dest.metadata()?;
-                if a.dev() == b.dev() && a.ino() == b.ino() {
-                    continue;
-                }
-            }
-            #[cfg(windows)]
-            if file && same_file(&source, &dest)? {
+            if file && identity(&fs::File::open(&source)?)? == identity(&fs::File::open(&dest)?)? {
                 continue;
             }
             return Err("staged history points outside native state".into());
@@ -53,28 +43,30 @@ pub(super) fn link(staged: &Path, native: &Path, codex: bool) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(unix)]
+pub(super) fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
 #[cfg(windows)]
-fn same_file(a: &Path, b: &Path) -> Result<bool> {
+pub(super) fn identity(f: &fs::File) -> io::Result<(u32, u32, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
-    let identity = |path: &Path| -> io::Result<_> {
-        let f = fs::File::open(path)?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ))
-    };
-    Ok(identity(a)? == identity(b)?)
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
 }
 
-fn indexes(root: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
+pub(super) fn indexes(root: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if root.try_exists()? {
         for entry in fs::read_dir(root)? {

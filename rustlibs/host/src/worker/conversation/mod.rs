@@ -9,6 +9,7 @@ mod agent;
 pub(in crate::gateway) mod controls;
 mod history;
 mod prompt;
+mod rollout;
 use agent::Agent;
 use std::collections::{BTreeMap, VecDeque};
 use store::Log;

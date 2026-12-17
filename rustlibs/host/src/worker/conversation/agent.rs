@@ -62,7 +62,7 @@ impl Drop for Agent {
     }
 }
 
-fn recipe(handle: &mut Handle, op: u32, args: &[&str]) -> Result<Vec<String>> {
+pub(super) fn recipe(handle: &mut Handle, op: u32, args: &[&str]) -> Result<Vec<String>> {
     let fields: Vec<_> = args.iter().map(|s| s.as_bytes()).collect();
     let (status, [data]) = handle.invoke(op, &fields, 1 << 20)?;
     if status != ap_abi::ERR_OK {
@@ -310,6 +310,18 @@ impl Agent {
             }
         }
         let fork = &launch.fork_session_id;
+        let thread = if load.is_empty() { fork.as_str() } else { load };
+        if let (Some(native), Some(index)) = (&native, &agent.codex_index) {
+            let staged = env.get("CODEX_HOME").map(Path::new).unwrap_or(native);
+            if let Some(message) =
+                rollout::repair(&mut agent.harness, native, staged, index, thread)?
+            {
+                log.append(
+                    "notice",
+                    json!({"title":"Recovered Codex conversation history","description":message}),
+                )?;
+            }
+        }
         let mut result = if !load.is_empty() {
             if agent.capabilities["loadSession"] != true {
                 return Err("resume unsupported".into());
