@@ -6,11 +6,39 @@ use crate::libraries;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
+pub(crate) const USER_HELP: &str = "Manage gateway accounts offline
+
+USAGE
+  ap gateway user [command] [--flags]
+
+COMMANDS
+  add EMAIL          Gateway user add EMAIL
+  disable EMAIL      Gateway user disable EMAIL
+  list               Gateway user list
+
+FLAGS
+  --debug            Print launch diagnostics
+  --definition-root  External directory holding agentpack.toml and pack.lock
+  --env              External environment name or path (fails if missing; no fallthrough)
+  -h --help          Help for user
+  --mode             Project-Local mode to stage
+  --no-progress      Disable progress output
+  --project-root     Legacy single root (definition+workspace when no split flags)
+  --proxy            Route Claude through the agentpack proxy
+  -q --quiet         Suppress status output
+  --strict-external  Refuse workspace overlay writes (Cursor/Agy)
+  -v --version       Print the agentpack version
+  --workspace        Checkout / agent cwd for .agents and overlays
+  --yolo             Enable unattended harness execution
+";
+
 pub(crate) enum Command<'a> {
     List,
     Add(&'a str),
     Disable(&'a str),
     Password(&'a str),
+    Bind(&'a str),
+    ResetOwner,
 }
 
 pub(crate) fn run(command: Command<'_>) -> Result<(), String> {
@@ -23,6 +51,18 @@ pub(crate) fn run(command: Command<'_>) -> Result<(), String> {
     let mut db = super::bootstrap::open(&home, &library)?;
     match command {
         Command::List => unreachable!(),
+        Command::ResetOwner => reset_owner(&mut db, &home),
+        Command::Bind(input) => {
+            let email = text_param(&normalize_email(input)?);
+            write_transaction(&mut db, |db| {
+                if !changed(db, b"UPDATE local_node SET account_email=? WHERE id=1
+                    AND EXISTS(SELECT 1 FROM users WHERE email=? AND disabled=0) RETURNING 1", &[&email, &email])? {
+                    return Err("choose an enabled gateway account".into());
+                }
+                Ok(())
+            })?;
+            writeln!(io::stdout().lock(), "Local gateway actions now use {input}").map_err(|error| error.to_string())
+        }
         Command::Add(input) | Command::Password(input) => {
             let password = read_password()?;
             let email = text_param(&normalize_email(input)?);
@@ -67,6 +107,50 @@ pub(crate) fn run(command: Command<'_>) -> Result<(), String> {
             writeln!(io::stdout().lock(), "Disabled {input}").map_err(|error| error.to_string())
         }
     }
+}
+
+fn reset_owner(db: &mut Handle, home: &Path) -> Result<(), String> {
+    write!(io::stderr().lock(), "Type reset to remove every gateway account and revoke all logins: ")
+        .map_err(|error| error.to_string())?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).map_err(|error| error.to_string())?;
+    if !answer.ends_with('\n') || answer.trim() != "reset" {
+        return Err("owner reset cancelled".into());
+    }
+    write_transaction(db, |db| {
+        // A recreated email must not revive tokens issued before the replicated reset.
+        execute(db, DB_EXEC, &[b"INSERT INTO mesh_settings(key,value)
+            SELECT 'account_epoch',cast(max(?,coalesce((SELECT max(sessions_valid_after) FROM users),0)+1,
+            coalesce((SELECT max(session_epoch) FROM auth_sessions),0)+1,
+            coalesce((SELECT cast(value AS INTEGER) FROM mesh_settings WHERE key='account_epoch'),0)+1) AS TEXT)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value", &integer(now_ms()?)])?;
+        execute(db, DB_EXEC, &[b"UPDATE local_node SET join_peer='',account_email='' WHERE id=1;
+            DELETE FROM auth_sessions;
+            DELETE FROM oauth_tokens;
+            DELETE FROM mcp_credential_approvals;
+            DELETE FROM mcp_credentials;
+            DELETE FROM users"])
+    }).map_err(|error| format!("reset gateway owner: {error}"))?;
+    remove_legacy(home).map_err(|error| format!("remove legacy account file: {error}"))?;
+    writeln!(io::stdout().lock(), "Owner reset. Open the gateway to claim it again.").map_err(|error| error.to_string())
+}
+
+pub(crate) fn remove_legacy(home: &Path) -> io::Result<()> {
+    let directory = home.join("network");
+    match directory.symlink_metadata() {
+        Ok(info) if info.is_dir() => (),
+        Ok(_) => return Err(io::Error::other("invalid network directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    for name in ["root-password", "setup-token"] {
+        match std::fs::remove_file(directory.join(name)) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn list(home: &Path) -> Result<(), String> {
