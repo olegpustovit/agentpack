@@ -11,6 +11,7 @@ pub(in crate::gateway) mod controls;
 mod daemon;
 mod goal;
 mod history;
+mod options;
 mod prompt;
 mod questions;
 mod rollout;

@@ -119,6 +119,13 @@ impl Agent {
         let kind = if code { "code-acp" } else { "acp" };
         let key = match target {
             "cursor" => "CURSOR_AGENT_PATH".into(),
+            "claude"
+                if env
+                    .get("CLAUDE_CODE_EXECUTABLE")
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                "CLAUDE_CODE_EXECUTABLE".into()
+            }
             "claude" => "CLAUDE_CODE_PATH".into(),
             "opencode" | "codex" | "omp" | "agy" | "grok" => {
                 format!("{}_PATH", target.to_ascii_uppercase())
@@ -139,6 +146,8 @@ impl Agent {
         let mut auth = None;
         let mut lease = None;
         let mut steering = false;
+        let mut params = json!({"cwd":workspace,"mcpServers":[]});
+        let staging: Option<&Path> = None;
         let mut extra = BTreeMap::<String, String>::new();
         let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
         let mut codex_index = native.clone().filter(|_| target == "codex");
@@ -164,9 +173,13 @@ impl Agent {
                 let (adapter, lock) = cache::ensure_adapter(home, pin)?;
                 lease = Some(lock);
                 cmd = Command::new("node");
-                cmd.arg(adapter);
+                cmd.arg(&adapter);
                 steering = plan.get(2).is_some_and(|s| s == "true");
                 if target == "claude" {
+                    let options = options::claude(&mut harness, staging, &replace, code)?;
+                    if options != json!({}) {
+                        params["_meta"]["claudeCode"]["options"] = options;
+                    }
                     extra.insert("CLAUDE_CODE_EXECUTABLE".into(), binary.into());
                     if plan
                         .get(5)
@@ -174,7 +187,7 @@ impl Agent {
                     {
                         extra.insert("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into());
                     }
-                } else if let [_, _, _, _, _, agents, catalog, _, _] = plan.as_slice() {
+                } else if let [_, _, _, _, _, agents, catalog, prefix, suffix] = plan.as_slice() {
                     let mut config: Value =
                         serde_json::from_str(env.get("CODEX_CONFIG").map_or("{}", String::as_str))?;
                     if !config.is_object() {
@@ -188,8 +201,17 @@ impl Agent {
                     if !agents.is_empty() {
                         config[agents] = json!(false);
                     }
-                    if !catalog.is_empty() && config[catalog].is_null() {
-                        return Err("code mode needs a staged Codex model catalog".into());
+                    if !catalog.is_empty() {
+                        let root = env.get("CODEX_HOME").ok_or("missing Codex home")?;
+                        config[catalog] = json!(options::catalog(
+                            &mut harness,
+                            &adapter,
+                            Path::new(root),
+                            env
+                        )?);
+                        for name in options::code_servers(staging, "codex")? {
+                            config[format!("{prefix}{name}{suffix}")] = json!(false);
+                        }
                     }
                     extra.insert("CODEX_CONFIG".into(), config.to_string());
                 } else {
@@ -215,6 +237,9 @@ impl Agent {
                             .get("GROK_HOME")
                             .map(String::as_str)
                             .ok_or("Grok home missing")?;
+                        if !options::grok_login(home, Path::new(grok))? {
+                            return Err("Grok ACP requires a stored login".into());
+                        }
                         let plan = recipe(
                             &mut harness,
                             14,
@@ -224,7 +249,18 @@ impl Agent {
                         (plan, 4)
                     }
                     "omp" => {
-                        let bundle = env.get("OMP_PLUGIN_DIR").map_or(workspace, String::as_str);
+                        let root = staging.map(|s| s.join("omp"));
+                        let bundle = root
+                            .as_deref()
+                            .and_then(Path::to_str)
+                            .or_else(|| env.get("OMP_PLUGIN_DIR").map(String::as_str))
+                            .unwrap_or(workspace);
+                        let overlay = home.join("omp/settings.yml");
+                        let settings = if overlay.try_exists()? {
+                            overlay.to_str().ok_or("invalid OMP overlay")?
+                        } else {
+                            ""
+                        };
                         (
                             recipe(
                                 &mut harness,
@@ -236,7 +272,7 @@ impl Agent {
                                         kind
                                     },
                                     bundle,
-                                    "",
+                                    settings,
                                     "false",
                                 ],
                             )?,
@@ -314,7 +350,6 @@ impl Agent {
             }
             agent.rpc("authenticate", json!({"methodId":method}), log)?;
         }
-        let mut params = json!({"cwd":workspace,"mcpServers":[]});
         if code && target == "grok" {
             let method = if load.is_empty() {
                 "session/new"
@@ -343,6 +378,13 @@ impl Agent {
                     ],
                 )? == ["1"];
             }
+        }
+        if info["crew_link"]["turn_chat"] == true {
+            agent.steering = false;
+            agent.prompt_steers = false;
+        }
+        if agent.steering || agent.prompt_steers {
+            agent.capabilities["steering"] = json!(true);
         }
         let fork = &launch.fork_session_id;
         let thread = if load.is_empty() { fork.as_str() } else { load };
