@@ -667,15 +667,22 @@ fn blob(bytes: &[u8]) -> Vec<u8> {
 fn advertise_listing(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use gix_packetline::{blocking_io::StreamingPeekableIter, PacketLineRef};
     let mut reader = StreamingPeekableIter::new(bytes, &[], false);
+    let invalid = "invalid Git upload-pack service advertisement";
+    if !matches!(
+        reader.read_line(),
+        Some(Ok(Ok(PacketLineRef::Data(b"# service=git-upload-pack\n"))))
+    ) || !matches!(reader.read_line(), Some(Ok(Ok(PacketLineRef::Flush))))
+    {
+        return Err(invalid.into());
+    }
     let mut refs = Vec::new();
-    let mut saw_service = false;
     while let Some(line) = reader.read_line() {
         match line
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?
         {
-            PacketLineRef::Data(b"# service=git-upload-pack\n") => saw_service = true,
-            PacketLineRef::Data(line) if saw_service => {
+            PacketLineRef::Flush => return Ok(refs),
+            PacketLineRef::Data(line) => {
                 let line = line.strip_suffix(b"\n").unwrap_or(line);
                 let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
                 if line.get(40) == Some(&b' ') && line[..40].iter().all(u8::is_ascii_hexdigit) {
@@ -686,10 +693,7 @@ fn advertise_listing(bytes: &[u8]) -> Result<Vec<u8>, String> {
             _ => {}
         }
     }
-    if !saw_service {
-        return Err("invalid Git upload-pack service advertisement".into());
-    }
-    Ok(refs)
+    Err(invalid.into())
 }
 
 #[cfg(test)]
@@ -713,6 +717,7 @@ mod tests {
         }
         bytes.extend_from_slice(b"0000");
         assert_eq!(advertise_listing(&bytes).unwrap(), b"0123456789012345678901234567890123456789 HEAD\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n");
+        assert!(advertise_listing(&bytes[..bytes.len() - 4]).is_err());
         assert!(advertise_listing(b"invalid").is_err());
     }
 }
