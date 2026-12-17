@@ -249,7 +249,7 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         reply = add(reply, "X-Agentpack-Truncated", "true");
     }
     let version = request.http_version().clone();
-    let mut out = request.into_writer();
+    let (_trace, mut out) = request.into_stream(reply.status_code().0);
     // tiny_http buffers ordinary bodies. Flush the headers and each chunk so the first token reaches idle clients.
     if secure_headers(reply, true)
         .raw_print(&mut out, version, &[], true, None)

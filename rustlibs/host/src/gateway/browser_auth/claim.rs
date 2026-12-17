@@ -55,12 +55,6 @@ pub(in crate::gateway) fn handle(
         .map_err(|_| ACCOUNT_UNAVAILABLE)?
         .ok_or(ACCOUNT_UNAVAILABLE)
     })?;
-    for name in ["root-password", "setup-token"] {
-        match std::fs::remove_file(home.join("network").join(name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(CLEANUP),
-        }
-    }
+    accounts::remove_legacy(home).map_err(|_| CLEANUP)?;
     issue_session(db, limits, &email, epoch)
 }

@@ -3,6 +3,74 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, CONTROLS};
 use routes::{Handler, PeerAccess, Policy, Route, Router};
 use std::borrow::Cow;
 use std::io::Write;
+use std::time::{Duration, Instant};
+
+// Capture the request's trace context in the callback. A worker can finish it
+// after the receiver has begun handling another request.
+pub(super) type Finish = Box<dyn FnOnce(u16, Duration) + Send>;
+
+pub(super) trait Diagnostics {
+    fn start(&self, request: &tiny_http::Request, method: &str, pattern: &'static str) -> Finish;
+}
+
+pub(super) struct Trace {
+    started: Instant,
+    status: u16,
+    finish: Option<Finish>,
+}
+
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if let Some(finish) = self.finish.take() {
+            finish(self.status, self.started.elapsed());
+        }
+    }
+}
+
+pub(super) struct Request {
+    raw: tiny_http::Request,
+    trace: Trace,
+}
+
+impl Request {
+    pub(super) fn start(
+        raw: tiny_http::Request,
+        pattern: &'static str,
+        diagnostics: Option<&dyn Diagnostics>,
+    ) -> Self {
+        let trace = Trace {
+            started: Instant::now(),
+            // tiny_http sends 500 when a handler drops an unanswered request.
+            status: 500,
+            finish: diagnostics.map(|d| d.start(&raw, raw.method().as_str(), pattern)),
+        };
+        Self { raw, trace }
+    }
+
+    pub(super) fn respond<R: Read>(mut self, reply: Response<R>) -> std::io::Result<()> {
+        self.trace.status = reply.status_code().0;
+        self.raw.respond(reply)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn into_stream(mut self, status: u16) -> (Trace, Box<dyn Write + Send>) {
+        self.trace.status = status;
+        (self.trace, self.raw.into_writer())
+    }
+}
+
+impl std::ops::Deref for Request {
+    type Target = tiny_http::Request;
+    fn deref(&self) -> &Self::Target {
+        &self.raw
+    }
+}
+
+impl std::ops::DerefMut for Request {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.raw
+    }
+}
 
 // Only the private entry point of a verified mesh or MCP dispatcher may supply
 // those callers. A loopback HTTP header can never assert either identity.
@@ -195,7 +263,14 @@ pub(super) fn respond(request: Request, reply: Reply) {
 }
 
 impl Gateway<'_> {
-    pub(super) fn dispatch(&mut self, router: &Router, mut request: Request) {
+    pub(super) fn dispatch(&mut self, router: &Router, raw: tiny_http::Request) {
+        let path = route_path(raw.url()).map(Cow::into_owned);
+        let matched = path
+            .as_deref()
+            .ok()
+            .and_then(|path| router.lookup(raw.method().as_str(), path));
+        let pattern = matched.as_ref().map_or("", |(row, _)| row.pattern);
+        let mut request = Request::start(raw, pattern, self.diagnostics.as_deref());
         let caller = Caller::loopback(&request, self.lifecycle);
         if caller == Caller::ChatBearer {
             // Chat credentials never enter the cookie or CLI path, even on non-MCP URLs.
@@ -204,11 +279,10 @@ impl Gateway<'_> {
             let _ = request.respond(private_headers(reply, true));
             return;
         }
-        let path = match route_path(request.url()) {
-            Ok(path) => path.into_owned(),
-            Err((status, msg)) => return respond(request, error(status, msg)),
+        let (Ok(path), Some((route, params))) = (&path, matched) else {
+            return respond(request, error(400, "bad request"));
         };
-        let call = match self.authorize(router, &request, &path, caller) {
+        let call = match self.authorize(route, params, &request, path, caller) {
             Ok(call) => call,
             Err((status, msg)) => return respond(request, error(status, msg)),
         };
@@ -223,7 +297,8 @@ impl Gateway<'_> {
 
     fn authorize<'a>(
         &mut self,
-        router: &'a Router,
+        route: &'static Route,
+        params: matchit::Params<'a, 'a>,
         request: &Request,
         path: &'a str,
         caller: Caller,
@@ -248,9 +323,6 @@ impl Gateway<'_> {
                 _ => return Err((403, "cross-origin access refused")),
             }
         }
-        let (route, params) = router
-            .lookup(request.method().as_str(), path)
-            .ok_or((400, "bad request"))?;
         let query = request.url().split_once('?').map_or("", |(_, query)| query);
         let query = query
             .split('&')
@@ -305,5 +377,38 @@ impl Gateway<'_> {
             return Err(OWNER);
         }
         Ok(call)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_follows_the_response() {
+        struct Log(std::sync::mpsc::Sender<u16>);
+        impl Diagnostics for Log {
+            fn start(&self, _: &tiny_http::Request, method: &str, pattern: &'static str) -> Finish {
+                assert_eq!((method, pattern), ("GET", "GET /api/sessions/{id}"));
+                let sender = self.0.clone();
+                Box::new(move |status, _| sender.send(status).unwrap())
+            }
+        }
+        let (sender, received) = std::sync::mpsc::channel();
+        let log = Log(sender);
+        let start = || {
+            Request::start(
+                tiny_http::TestRequest::new().into(),
+                "GET /api/sessions/{id}",
+                Some(&log),
+            )
+        };
+        let request = start();
+        std::thread::spawn(move || request.respond(Response::empty(304)))
+            .join()
+            .unwrap()
+            .unwrap();
+        drop(start());
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), [304, 500]);
     }
 }

@@ -1,6 +1,13 @@
 package integration
 
 import (
+	"bytes"
+	"os/exec"
+	"strings"
+
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/state"
+
 	"io"
 	"net/http"
 	"os"
@@ -91,5 +98,102 @@ func TestRustGatewayHeadersGoParity(t *testing.T) {
 		compare("HEAD", path, "owner", "", 200)
 		compare("GET", path, "owner", "\"stale\", W/"+result.etag, 304)
 		compare("HEAD", path, "owner", result.etag, 304)
+	}
+}
+
+func TestRustGatewayAccountsGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	root := t.TempDir()
+	binary := installBrowserParity(t, root, host, library)
+	const epoch = 9000000000000
+	var reference string
+	for _, impl := range []string{"go", "rust"} {
+		home := filepath.Join(root, impl)
+		t.Setenv("AGENTPACK_HOME", home)
+		seedLifecycleState(t, home, "accounts-node")
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		for _, sql := range []string{
+			"INSERT INTO mesh_settings(key,value) VALUES ('account_epoch','8999999999999')",
+			"UPDATE auth_sessions SET session_epoch=9000000000000",
+			"INSERT INTO oauth_tokens(secret_hash) VALUES ('fixture')",
+			"INSERT INTO users(email,role,disabled) VALUES ('disabled@example.com','member',1)",
+		} {
+			if _, err := store.DB.Exec(sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(home, "network"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"root-password", "setup-token"} {
+			if err := os.WriteFile(filepath.Join(home, "network", name), []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run := func(code int, input string, args ...string) string {
+			t.Helper()
+			var out, diagnostic bytes.Buffer
+			args = append([]string{"gateway"}, args...)
+			var got int
+			if impl == "go" {
+				runner := cli.Runner{Stdin: strings.NewReader(input), Stdout: &out, Stderr: &diagnostic}
+				got, _ = runner.Execute(t.Context(), args)
+			} else {
+				cmd := exec.CommandContext(t.Context(), binary, args...)
+				cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &out, &diagnostic
+				if err := cmd.Run(); err != nil {
+					if cmd.ProcessState == nil {
+						t.Fatal(err)
+					}
+					got = cmd.ProcessState.ExitCode()
+				}
+			}
+			if got != code {
+				t.Fatalf("%s %v exit %d, want %d: %s", impl, args, got, code, diagnostic.String())
+			}
+			if args[1] == "reset-owner" && !strings.Contains(diagnostic.String(), "Type reset to remove every gateway account and revoke all logins:") {
+				t.Fatalf("%s missing reset confirmation", impl)
+			}
+			return out.String()
+		}
+		help := strings.Join(strings.Fields(run(0, "", "user")), " ")
+		if impl == "go" {
+			reference = help
+		} else if help != reference {
+			t.Fatalf("user help differs:\nGo %q\nRust %q", reference, help)
+		}
+		run(2, "", "user", "unknown")
+		if got := run(0, "", "whoami", "Member@Example.com"); got != "Local gateway actions now use Member@Example.com\n" {
+			t.Fatal(got)
+		}
+		run(1, "", "whoami", "disabled@example.com")
+		run(1, "", "whoami", "missing@example.com")
+		run(1, "cancel\n", "reset-owner")
+		run(1, "reset", "reset-owner")
+		var bound string
+		if err := store.Reader.QueryRow("SELECT account_email FROM local_node WHERE id=1").Scan(&bound); err != nil || bound != "member@example.com" {
+			t.Fatalf("%s binding %q: %v", impl, bound, err)
+		}
+		if got := run(0, "reset\n", "reset-owner"); got != "Owner reset. Open the gateway to claim it again.\n" {
+			t.Fatal(got)
+		}
+		var remaining, clock int64
+		if err := store.Reader.QueryRow("SELECT (SELECT count(*) FROM users)+(SELECT count(*) FROM auth_sessions)+(SELECT count(*) FROM oauth_tokens), (SELECT value FROM mesh_settings WHERE key='account_epoch'), account_email||join_peer FROM local_node WHERE id=1").Scan(&remaining, &clock, &bound); err != nil || remaining != 0 || clock != epoch+1 || bound != "" {
+			t.Fatalf("%s reset left %d records, epoch %d, binding %q: %v", impl, remaining, clock, bound, err)
+		}
+		for _, name := range []string{"root-password", "setup-token"} {
+			if _, err := os.Stat(filepath.Join(home, "network", name)); !os.IsNotExist(err) {
+				t.Fatalf("%s reset retained %s", impl, name)
+			}
+		}
 	}
 }

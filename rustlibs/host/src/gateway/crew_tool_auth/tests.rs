@@ -27,6 +27,7 @@ fn request<T>(headers: &[(&str, &str)], handle: impl FnOnce(&Request) -> T) -> T
         .recv_timeout(Duration::from_secs(3))
         .unwrap()
         .unwrap();
+    let request = Request::start(request, "/mcp", None);
     let out = handle(&request);
     request.respond(Response::empty(204)).unwrap();
     out
