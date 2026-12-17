@@ -97,16 +97,19 @@ driver. Rust uses the native driver and default native apply and capture.
 | Mac M1, internal APFS SSD, ABI 1.19 release | Go | 0.1570 | 0.2331 | 0.6294 |
 | Mac M1, internal APFS SSD, ABI 1.19 release | Go apply | 0.1573 | 0.2635 | 0.6947 |
 | Mac M1, internal APFS SSD, ABI 1.19 release | Rust | 0.1554 | 0.2751 | 0.6538 |
+| WSL2 amd64, ext4, ABI 1.18 debug | Go apply | 1.096 | 1.277 | 1.493 |
+| WSL2 amd64, ext4, ABI 1.18 debug | Rust | 1.092 | 1.267 | 1.431 |
 | WSL2 amd64, ext4, ABI 1.19 debug | Go | 1.071 | 1.248 | 1.375 |
 | WSL2 amd64, ext4, ABI 1.19 debug | Go apply | 1.104 | 1.265 | 1.440 |
 | WSL2 amd64, ext4, ABI 1.19 debug | Rust | 1.097 | 1.272 | 1.434 |
 
 The previous WSL2 result had p99 values of 8.239 ms for Go apply and
 11.523 ms for native apply on the same driver. Its median paired delta
-favored native by 0.314 ms. This WSL2 run alternated the order and used
-ext4, with a verified loaded library. Its median paired p99 delta for
-native vs Go apply was +0.018 ms. This run found no multi-millisecond
-regression. The original source of that tail variation remains unverified.
+favored native by 0.314 ms. The WSL2 reruns alternated the order on ext4
+and verified the loaded libraries. The paired median p99 delta for native
+vs Go apply was −0.062 ms with ABI 1.18 and +0.018 ms with ABI 1.19.
+Neither run reproduced the earlier multi-millisecond increase. The source
+of the earlier tail variation remains unverified.
 The shared Mac release run also kept the modes close. Its native p99 was
 0.0244 ms higher than the Go driver and 0.0409 ms lower than Go apply on
 the native driver. Native apply and capture remain enabled by default when
@@ -170,8 +173,17 @@ native and 149.744 s forced Go. The five moved cases totaled 1.11 s native
 and 1.49 s forced Go within their worker package. The Vault case passed in
 0.52 s and 0.88 s respectively.
 
+The full rerun with the ABI 1.19 release dylib passed all ten packages in
+both lanes in 443.05 s wall time under shared load. Gateway package time
+was 263.838 s native and 164.762 s forced Go. The Vault case passed in
+0.48 s and 1.19 s respectively. The release artifact SHA-256 was
+`5a0a9ead3561211e52f924fd17ed4a1f4daabeaba07d34de9570367d6b89d8bc`.
+
 ```sh
 AGENTPACK_IMPL_DB=go GOMAXPROCS=2 /usr/bin/time -p make host-smoke
 mkdir -p rustlibs/target/db-qualification
 ./scripts/check-db-backends.sh "$PWD/rustlibs/target/db-qualification"
+mkdir -p rustlibs/target/db-qualification-release-final
+./scripts/check-db-backends.sh "$PWD/rustlibs/target/db-qualification-release-final" \
+    "$PWD/rustlibs/target/release/libap_db.dylib"
 ```
