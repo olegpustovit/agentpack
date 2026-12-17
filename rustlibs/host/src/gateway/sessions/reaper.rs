@@ -115,6 +115,7 @@ fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runti
         Ok(found) => found,
         Err(e) => return fail(logs, "reap_stopped_chats", &e),
     };
+    let mut resume = Vec::new();
     for (row, last_used) in found {
         if row.ended_at.is_none() {
             if row.closed_at.is_some() {
@@ -142,12 +143,26 @@ fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runti
             }
             continue;
         }
+        // A turn cut off by sleep, a reboot or a crash carries on by itself, once per stop window.
+        let auto = row.closed_at.is_none()
+            && !row.agent_session_id.is_empty()
+            && !row.turn_chat()
+            && match cut_off(db, &row.id) {
+                Ok(cut) => cut,
+                Err(e) => {
+                    failures.push(e);
+                    false
+                }
+            };
         let settled = row.conversation_state == "idle"
             && row.subagents.is_empty()
             && row.waiting.is_empty()
             && !row.state.running;
-        if settled {
+        if !auto && settled {
             continue;
+        }
+        if auto {
+            resume.push(row.id.clone());
         }
         // No notice: a dead worker is not the person's concern, and their next message resumes the chat.
         let result = record_stop(db, &row.id, None).and_then(|()| {
@@ -160,8 +175,103 @@ fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runti
             failures.push(e);
         }
     }
+    for id in resume {
+        if !caught_up(db) {
+            resume_when_caught_up(home, sessions, logs, &id);
+            continue;
+        }
+        match resume::claim_in(db, home, sessions, &id, AUTO_RESUME_PROMPT, "", true) {
+            Ok((_, Some(launch))) => launch.spawn_with(Arc::clone(logs), sessions.clone()),
+            Ok((_, None)) | Err((409, _)) => {}
+            Err((_, message)) => failures.push(message.to_owned()),
+        }
+    }
     if !failures.is_empty() {
         fail(logs, "reap_stopped_chats", &failures.join("; "));
+    }
+}
+
+const AUTO_RESUME_PROMPT: &str = "Your last turn was cut off because this machine went offline or restarted. Continue where you left off.";
+const AUTO_RESUME_WINDOW: i64 = 10 * 60 * 1000;
+const RESUME_CATCH_UP: Duration = Duration::from_secs(75);
+
+// cutOffTurn: the chat's own last prompt has no turn end after it, and it has not resumed by
+// itself within the window (an automatic resume logs AUTO_RESUME_PROMPT as a queued prompt).
+fn cut_off(db: &mut Handle, id: &str) -> Result<bool, String> {
+    let since = now_nanos() / 1_000_000 - AUTO_RESUME_WINDOW;
+    integer_query(db, b"SELECT
+ coalesce((SELECT max(seq) FROM conversation_events WHERE session_id=?1 AND kind='prompt'
+  AND json_extract(body,'$.payload._subagent') IS NULL),0) >
+ coalesce((SELECT max(seq) FROM conversation_events WHERE session_id=?1 AND kind IN ('turn_end','agent_exit')
+  AND json_extract(body,'$.payload._subagent') IS NULL),0)
+ AND NOT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1 AND kind='queued_prompt'
+  AND json_extract(body,'$.payload.text.text')=?2 AND json_extract(body,'$.ts')>?3)", &[&text_param(id), &text_param(AUTO_RESUME_PROMPT), &integer(since)])
+    .map(|v| v == Some(1))
+}
+
+// CaughtUp: a gateway with no enrolled peers has nothing to catch up on.
+// shortcut: with peers, the wait runs to its 75 s deadline instead of ending at the first state pull from Main.
+fn caught_up(db: &mut Handle) -> bool {
+    integer_query(
+        db,
+        b"SELECT count(*) FROM registry_peers WHERE removed=0 AND mesh=1",
+        &[],
+    )
+    .is_ok_and(|n| n == Some(0))
+}
+
+// resumeWhenCaughtUp (gateway.auto_resume): the chat shows its pending resume while sign-ins sync.
+fn resume_when_caught_up(
+    home: &Path,
+    sessions: &Sessions,
+    logs: &Arc<obs::runtime::Runtime>,
+    id: &str,
+) {
+    {
+        let mut pending = sessions.auto_resume.lock().unwrap();
+        if pending.contains_key(id) {
+            return;
+        }
+        pending.insert(id.to_owned(), std::time::Instant::now());
+    }
+    sessions.changed();
+    let (home, waiting, logs, id) = (
+        home.to_owned(),
+        sessions.clone(),
+        Arc::clone(logs),
+        id.to_owned(),
+    );
+    let pending = id.clone();
+    let spawned = std::thread::Builder::new()
+        .name("auto-resume".into())
+        .spawn(move || {
+            let sessions = waiting;
+            let deadline = std::time::Instant::now() + RESUME_CATCH_UP;
+            let Ok(mut db) = connection() else {
+                sessions.drop_auto_resume(&id);
+                return fail(&logs, "gateway.auto_resume", "open state");
+            };
+            while std::time::Instant::now() < deadline && !caught_up(&mut db) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if !sessions.resume_pending(&id) {
+                return; // resumed or switched by hand meanwhile
+            }
+            match resume::claim_in(&mut db, &home, &sessions, &id, AUTO_RESUME_PROMPT, "", true) {
+                Ok((_, Some(launch))) => launch.spawn_with(Arc::clone(&logs), sessions.clone()),
+                Ok((_, None)) | Err((409, _)) => {}
+                Err((_, message)) => {
+                    let mut event =
+                        obs::Event::new(&logs.node, "gateway", "background", "auto_resume", "");
+                    event.session_id.clone_from(&id);
+                    event.fail(message);
+                    logs.record(event);
+                }
+            }
+            sessions.drop_auto_resume(&id);
+        });
+    if spawned.is_err() {
+        sessions.drop_auto_resume(&pending);
     }
 }
 

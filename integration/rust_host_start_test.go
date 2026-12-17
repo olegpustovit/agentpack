@@ -2,6 +2,7 @@ package integration
 
 import (
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -124,6 +125,12 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	}
 	// A replayed start answers the stored row.
 	compare(start, 200)
+
+	// Every chat agent starts the same way on both gateways.
+	for i, harness := range []string{"claude", "codex", "opencode", "cursor", "grok", "omp", "agy"} {
+		chat := fmt.Sprintf("session-%032x", i+1)
+		compare(`{"id":"`+chat+`","directory":"`+project+`","harness":"`+harness+`","mode":"default","transport":"acp"}`, 200)
+	}
 
 	// Stop, then resume with a message; tools and the agent switch.
 	path = "/api/sessions/" + id + "/stop"

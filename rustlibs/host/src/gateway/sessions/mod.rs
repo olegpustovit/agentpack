@@ -368,6 +368,8 @@ pub(super) struct Sessions {
     starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub(super) auto_resume:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+    // A chat's automatic wait shows in session lists, which refresh on the sessions topic.
+    pub(super) events: Arc<std::sync::OnceLock<events::Hub>>,
 }
 
 pub(super) struct Closing(
@@ -395,7 +397,19 @@ impl Sessions {
     }
 
     pub(super) fn drop_auto_resume(&self, id: &str) {
-        self.auto_resume.lock().unwrap().remove(id);
+        if self.auto_resume.lock().unwrap().remove(id).is_some() {
+            self.changed();
+        }
+    }
+
+    pub(super) fn resume_pending(&self, id: &str) -> bool {
+        self.auto_resume.lock().unwrap().contains_key(id)
+    }
+
+    fn changed(&self) {
+        if let Some(hub) = self.events.get() {
+            hub.emit(events::Message::topic("sessions"));
+        }
     }
 }
 

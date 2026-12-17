@@ -605,11 +605,17 @@ impl Launch {
 
     // startInBackground: launch the worker; a failure ends the chat with its notice.
     pub(in crate::gateway) fn spawn(self, g: &mut Gateway) {
+        self.spawn_with(g.logs.hook.logs(), g.sessions.clone());
+    }
+
+    pub(in crate::gateway) fn spawn_with(
+        self,
+        logs: Arc<obs::runtime::Runtime>,
+        sessions: Sessions,
+    ) {
         if !self.worker {
             return;
         }
-        let logs = g.logs.hook.logs();
-        let sessions = g.sessions.clone();
         sessions.starting.lock().unwrap().insert(self.id.clone());
         let spawned = std::thread::Builder::new()
             .name("start-session".into())
@@ -640,7 +646,7 @@ impl Launch {
                 sessions.starting.lock().unwrap().remove(&self.id);
             });
         if spawned.is_err() {
-            g.logs.hook.fail_msg("start gateway.start_session");
+            eprintln!("ap-host: could not start gateway.start_session");
         }
     }
 }
@@ -666,7 +672,8 @@ fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(),
     environment.push("AGENTPACK_SESSION_WORKER=1".into());
     let launch = serde_json::json!({
         "transport": "acp",
-        "stage_in_worker": std::env::var_os("AGENTPACK_TEST_ACP").is_none(),
+        // Only Claude stages at session start (ACPStageAtSession); fixture agents never stage.
+        "stage_in_worker": row.harness == "claude" && std::env::var_os("AGENTPACK_TEST_ACP").is_none(),
         "fork_session_id": fork.unwrap_or_default(),
         "program": exe,
         "arguments": arguments,

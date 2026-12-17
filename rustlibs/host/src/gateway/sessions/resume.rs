@@ -79,13 +79,27 @@ pub(in crate::gateway) fn claim(
     key: &str,
     automatic: bool,
 ) -> Result<(SessionRow, Option<start::Launch>), Failure> {
-    g.sessions.drop_auto_resume(id);
-    let mut row = saved_sessions::lookup(g.db, id, false, "")?.ok_or((404, "session not found"))?;
-    if row.node_id != mesh::node_id(g.db)? || row.transport != "acp" || row.archived_at.is_some() {
+    let home = g.archive.home.to_owned();
+    claim_in(g.db, &home, &g.sessions, id, prompt, key, automatic)
+}
+
+pub(in crate::gateway) fn claim_in(
+    db: &mut Handle,
+    home: &Path,
+    sessions: &Sessions,
+    id: &str,
+    prompt: &str,
+    key: &str,
+    automatic: bool,
+) -> Result<(SessionRow, Option<start::Launch>), Failure> {
+    // Whoever claims the chat ends its automatic wait.
+    sessions.drop_auto_resume(id);
+    let mut row = saved_sessions::lookup(db, id, false, "")?.ok_or((404, "session not found"))?;
+    if row.node_id != mesh::node_id(db)? || row.transport != "acp" || row.archived_at.is_some() {
         return Err(NOT_RESUMABLE);
     }
     if !key.is_empty() && !prompt.is_empty() {
-        let seen = integer_query(g.db, b"SELECT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body, '$.payload.queueId')=? AND kind IN ('queued_prompt', 'prompt', 'dequeued_prompt'))", &[&text_param(id), &text_param(key)]).map_err(|_| UNAVAILABLE)?;
+        let seen = integer_query(db, b"SELECT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body, '$.payload.queueId')=? AND kind IN ('queued_prompt', 'prompt', 'dequeued_prompt'))", &[&text_param(id), &text_param(key)]).map_err(|_| UNAVAILABLE)?;
         if seen == Some(1) {
             return Ok((row, None));
         }
@@ -94,7 +108,7 @@ pub(in crate::gateway) fn claim(
         return Err(CONFLICT);
     }
     // shortcut: a parked worktree is restored by the Rust clean-up work (WP07 worktrees.clean).
-    let known = known_directory(g.db, &row.directory) || known_worktree(g, &row.directory);
+    let known = known_directory(db, &row.directory) || known_worktree(db, home, &row.directory);
     if !known {
         return Err((400, "choose a recent folder from this node"));
     }
@@ -103,7 +117,7 @@ pub(in crate::gateway) fn claim(
     if row.agent_session_id.is_empty() {
         let mut claim = None;
         bound_rows(
-            g.db,
+            db,
             DB_PREPARE,
             b"SELECT fingerprint FROM session_start_requests WHERE session_id=?",
             &[&text_param(id)],
@@ -130,7 +144,7 @@ pub(in crate::gateway) fn claim(
     } else {
         key.to_owned()
     };
-    transaction(g.db, true, |db| {
+    transaction(db, true, |db| {
         let mut claimed = None;
         bound_rows(db, DB_PREPARE, b"UPDATE sessions SET conversation_state='starting',ended_at=0,closed_at=0,last_used=? WHERE id=? AND ended_at>0 AND archived_at=0 AND (closed_at=0 OR NOT ?) AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING id", &[&integer(now), &text_param(id), &integer(automatic.into())], 1, |cells| {
             claimed = Some(db_string(cells)?);
@@ -153,18 +167,17 @@ pub(in crate::gateway) fn claim(
     row.closed_at = None;
     row.reachable = true;
     row.last_used = saved_sessions::timestamp(now);
-    Ok((row, Some(start::Launch::new(id, g.archive.home, fork))))
+    Ok((row, Some(start::Launch::new(id, home, fork))))
 }
 
 // knownWorktree: a directory inside a trusted worktree whose main folder is known here.
-fn known_worktree(g: &mut Gateway, directory: &str) -> bool {
-    let home = g.archive.home.to_owned();
-    let roots = worktrees::trusted_workspaces(g.db, &home);
+fn known_worktree(db: &mut Handle, home: &Path, directory: &str) -> bool {
+    let roots = worktrees::trusted_workspaces(db, home);
     roots
         .iter()
         .find(|folder| worktrees::git::inside_worktrees(folder, directory))
         .and_then(|folder| worktrees::git::worktree_main(folder, directory).ok())
-        .is_some_and(|(main, _)| known_directory(g.db, &main))
+        .is_some_and(|(main, _)| known_directory(db, &main))
 }
 
 // POST /api/sessions/{id}/harness hands the chat to another agent, which continues the transcript.
