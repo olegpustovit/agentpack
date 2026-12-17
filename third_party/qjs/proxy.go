@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"sync"
 	"sync/atomic"
-
-	"github.com/tetratelabs/wazero/api"
 )
 
 // ProxyRegistry stores Go functions that can be called from JavaScript.
@@ -105,7 +103,7 @@ func (r *ProxyRegistry) Clear() {
 //   - argv: 	pointer to argv (an array of JSValueConst/JSValue, each 8 bytes - uint64)
 type JsFunctionProxy = func(
 	ctx context.Context,
-	module api.Module,
+	mem Memory,
 	jsCtx uint32,
 	thisVal uint64,
 	argc uint32,
@@ -117,13 +115,13 @@ type JsFunctionProxy = func(
 func createFuncProxyWithRegistry(registry *ProxyRegistry) JsFunctionProxy {
 	return func(
 		_ context.Context,
-		module api.Module,
+		mem Memory,
 		_ uint32,
 		thisVal uint64,
 		argc uint32,
 		argv uint32,
 	) (rs uint64) {
-		goFunc, this := getProxyFuncParams(registry, module.Memory(), thisVal, argc, argv)
+		goFunc, this := getProxyFuncParams(registry, mem, thisVal, argc, argv)
 
 		defer func() {
 			if r := recover(); r != nil {
@@ -170,7 +168,7 @@ func validateAndReturnResult(this *This, result *Value) uint64 {
 // It parses WASM memory to extract function ID, context, arguments, and async information.
 func getProxyFuncParams(
 	registry *ProxyRegistry,
-	mem api.Memory,
+	mem Memory,
 	thisRef uint64,
 	argc uint32,
 	argv uint32,
@@ -242,7 +240,7 @@ func retrieveGoResources(
 
 // readArgsFromWasmMem reads the argument array from WASM memory with proper validation.
 // Each argument is 8 bytes (uint64) in little-endian format.
-func readArgsFromWasmMem(mem api.Memory, argc uint32, argv uint32) []uint64 {
+func readArgsFromWasmMem(mem Memory, argc uint32, argv uint32) []uint64 {
 	args := make([]uint64, argc)
 
 	for i := range argc {

@@ -1,5 +1,8 @@
 # Phase 6 QuickJS-NG qualification
 
+The [native AOT qualification](aot.md) measures the same QuickJS-NG image in
+`libap_codemode` under a separate 64 MiB Wasm store limit.
+
 ## Selectable gateway engine
 
 The normal build embeds both pinned Wasm images. The original image remains the

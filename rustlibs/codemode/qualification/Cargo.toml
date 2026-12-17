@@ -1,0 +1,32 @@
+[package]
+name = "ap_codemode_qualification"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.99"
+autolib = false
+
+# Research workspace. Shipped packages must not depend on it.
+[workspace]
+resolver = "2"
+
+[[bin]]
+name = "ap_codemode_precompile"
+path = "src/precompile.rs"
+
+[dependencies]
+wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "cranelift", "all-arch", "wat"] }
+
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = true
+codegen-units = 256
+overflow-checks = true
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+debug = "line-tables-only"
+panic = "abort"

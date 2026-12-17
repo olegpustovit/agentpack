@@ -4,15 +4,27 @@ import (
 	"bytes"
 	"math"
 	"sync"
-
-	"github.com/tetratelabs/wazero/api"
 )
 
+// Memory exposes checked operations within the current Wasm instance.
+type Memory interface {
+	Size() uint32
+	Grow(uint32) (uint32, bool)
+	Read(uint32, uint32) ([]byte, bool)
+	Write(uint32, []byte) bool
+	ReadByte(uint32) (byte, bool)
+	ReadUint32Le(uint32) (uint32, bool)
+	ReadUint64Le(uint32) (uint64, bool)
+	WriteByte(uint32, byte) bool
+	WriteUint32Le(uint32, uint32) bool
+	WriteUint64Le(uint32, uint64) bool
+}
+
 // Mem provides a safe interface for WebAssembly memory operations.
-// It wraps the underlying wazero api.Memory with bounds checking and error handling.
+// It wraps the underlying guest memory with bounds checking and error handling.
 type Mem struct {
 	mu  sync.Mutex
-	mem api.Memory
+	mem Memory
 }
 
 // Size returns the current size of the WebAssembly memory in bytes.
@@ -85,17 +97,15 @@ func (m *Mem) MustRead(addr uint32, size uint64) []byte {
 }
 
 // Write copies the contents of byte slice b to WebAssembly memory starting at the given address.
-// Uses Read to validate address and bounds before writing.
 func (m *Mem) Write(addr uint32, b []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Validates address and bounds through Read call
-	buf, err := m.Read(addr, uint64(len(b)))
-	if err != nil {
+	if err := m.validateMemoryAccess(addr, uint64(len(b))); err != nil {
 		return err
 	}
-
-	copy(buf, b)
+	if len(b) != 0 && !m.mem.Write(addr, b) {
+		return ErrIndexOutOfRange
+	}
 
 	return nil
 }
