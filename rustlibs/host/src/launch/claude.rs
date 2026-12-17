@@ -24,7 +24,8 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if status != ap_abi::ERR_OK {
         return Err(format!("Claude staging companions failed: status {status}"));
     }
-    let prepared = crate::pm::frozen::prepare_claude(&definition, &companions)?;
+    let prepared =
+        crate::pm::frozen::prepare_claude(&definition, launch.strict_external, &companions)?;
     if launch.debug {
         eprintln!(
             "agentpack: target=claude mode=default definition={} workspace={} fast-sync={}",

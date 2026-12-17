@@ -78,6 +78,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let mut library = libraries::load_pinned("harness_opencode")?.allocate()?;
     let prepared = crate::pm::frozen::prepare_opencode(
         &definition,
+        launch.strict_external,
         &inherited,
         |root| {
             let requires_plugin = version == 1 && root.join("skills").is_dir();

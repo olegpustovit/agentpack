@@ -42,7 +42,13 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         .ok_or("cannot find the user home")?;
     let ap_home = libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
     let mut library = libraries::load_pinned("harness_codex")?.allocate()?;
-    let (prepared, launch_home) = setup(&definition, &native, &ap_home, &mut library)?;
+    let (prepared, launch_home) = setup(
+        &definition,
+        launch.strict_external,
+        &native,
+        &ap_home,
+        &mut library,
+    )?;
     if launch.debug {
         eprintln!(
             "agentpack: target=codex mode=default definition={} workspace={} fast-sync={}",
@@ -114,6 +120,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
 
 fn setup(
     project: &Path,
+    strict_external: bool,
     native: &Path,
     ap_home: &Path,
     library: &mut Handle,
@@ -123,6 +130,7 @@ fn setup(
     let selected = RefCell::new(None);
     let prepared = crate::pm::frozen::prepare_codex(
         project,
+        strict_external,
         &inherited,
         |bundle, state| {
             let credentials = Credentials::new(native, ap_home, state);

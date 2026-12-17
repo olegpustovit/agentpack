@@ -8,7 +8,7 @@ mod claude;
 #[cfg(unix)]
 mod codex;
 #[cfg(unix)]
-mod cursor;
+pub(crate) mod cursor;
 #[cfg(unix)]
 mod files;
 #[cfg(unix)]

@@ -412,6 +412,29 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
     Ok(true)
 }
 
+pub(crate) fn clear_overlay(state: &Path, workspace: &Path) -> Result<(), String> {
+    let paths = overlay_paths(state, workspace)?;
+    if !paths.is_empty() {
+        let parent = workspace.join(".cursor");
+        match parent.symlink_metadata() {
+            Ok(info) if info.is_dir() => {
+                for path in paths {
+                    if path.symlink_metadata().is_ok_and(|info| info.is_symlink()) {
+                        fs::remove_file(&path).map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+            Ok(_) => return Err("Cursor workspace .cursor must be a directory".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("inspect Cursor workspace: {error}")),
+        }
+    }
+    match fs::remove_file(state.join(OVERLAY)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn install_overlay(bundle: &Path, state: &Path, workspace: &Path) -> Result<(), String> {
     let parent = workspace.join(".cursor");
     let previous = overlay_paths(state, workspace)?;

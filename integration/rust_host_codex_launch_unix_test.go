@@ -99,7 +99,11 @@ func testRustCodexLaunchGoParity(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(projectStage) })
 	wantArgs := bytes.Split(goOut.Bytes(), []byte{0})
-	goHome := string(wantArgs[1])
+	goHome, releaseHome, err := codex.LeaseHome(project, "default")
+	if err != nil || goHome != string(wantArgs[1]) {
+		t.Fatalf("lease Go Codex home %q: %v", goHome, err)
+	}
+	t.Cleanup(func() { _ = releaseHome() })
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	cleanHomes()
 	run := func(warm bool) string {

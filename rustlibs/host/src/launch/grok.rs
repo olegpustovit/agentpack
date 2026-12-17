@@ -44,6 +44,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let selected = RefCell::new(None);
     let prepared = crate::pm::frozen::prepare_grok(
         &definition,
+        launch.strict_external,
         &inherited,
         |bundle, state| {
             let root = home_path(bundle, state);

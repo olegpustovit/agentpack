@@ -35,6 +35,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let overlay = workspace.join(WORKSPACE_BUNDLE);
     let prepared = crate::pm::frozen::prepare_agy(
         &definition,
+        launch.strict_external,
         &inherited,
         |bundle, state| verify_overlay(bundle, &overlay, state),
         |bundle, state| {

@@ -473,11 +473,11 @@ mod tests {
         )
         .unwrap();
         lease.lock_shared().unwrap();
-        reclaim_claude(&modes, &state, owner).unwrap();
+        reclaim(&modes, &state, owner).unwrap();
         assert!(current.is_dir() && recorded.is_dir() && live.is_dir());
         assert!(!unused.exists() && !unused.with_extension("lease").exists());
         drop(lease);
-        reclaim_claude(&modes, &state, owner).unwrap();
+        reclaim(&modes, &state, owner).unwrap();
         assert!(!live.exists());
     }
 }

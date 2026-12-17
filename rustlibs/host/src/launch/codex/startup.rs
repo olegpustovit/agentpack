@@ -61,7 +61,7 @@ fn benchmark_startup() {
         .unwrap()
         .allocate()
         .unwrap();
-    let (initial, launch_home) = setup(&project, &native, &ap_home, &mut library).unwrap();
+    let (initial, launch_home) = setup(&project, false, &native, &ap_home, &mut library).unwrap();
     assert!(!initial.warm);
     let state = fs::read_dir(ap_home.join("projects"))
         .unwrap()
@@ -103,7 +103,7 @@ fn benchmark_startup() {
         );
     });
     measure("BenchmarkCodexSetup/warm", || {
-        let (prepared, home) = setup(&project, &native, &ap_home, &mut library).unwrap();
+        let (prepared, home) = setup(&project, false, &native, &ap_home, &mut library).unwrap();
         assert!(prepared.warm);
         assert_eq!(prepared.root, initial.root);
         black_box(home);
@@ -112,7 +112,7 @@ fn benchmark_startup() {
         "BenchmarkCodexSetup/cold",
         || fs::remove_file(&launch_record).unwrap(),
         || {
-            let (prepared, home) = setup(&project, &native, &ap_home, &mut library).unwrap();
+            let (prepared, home) = setup(&project, false, &native, &ap_home, &mut library).unwrap();
             assert!(!prepared.warm);
             black_box(home);
         },

@@ -147,7 +147,7 @@ fn sync_with_pm(
         Output::Overlay(path)
         | Output::ClaudeBundle(path)
         | Output::ClaudeLaunch(path, _)
-        | Output::LaunchOverlay(path) => Some(path),
+        | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
     let builder = if matches!(output, Output::CheckGeneration) {
@@ -159,7 +159,7 @@ fn sync_with_pm(
     let manifest_path = project.join("agentpack.toml");
     let launching = matches!(
         output,
-        Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_)
+        Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_, _)
     );
     let raw_lock = if launching {
         document(&lock_path)?
@@ -174,7 +174,9 @@ fn sync_with_pm(
         .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
     let mode_all = staging_profile(&project, manifest.as_ref(), &lock)?;
-    if matches!(output, Output::LaunchOverlay(_))
+    let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
+    if matches!(output, Output::LaunchOverlay(_, _))
+        && !cursor
         && mode_all
         && lock.packages.iter().any(|entry| entry.kind == "plugin")
     {
@@ -251,7 +253,8 @@ fn sync_with_pm(
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module)?;
+                    staged +=
+                        plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, cursor)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -263,7 +266,7 @@ fn sync_with_pm(
             return Err(rejected("project definition changed during frozen sync"));
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _)) {
             None
         } else {
             let companions = match output {

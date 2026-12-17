@@ -66,12 +66,20 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	}
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
-	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
+	kind := lockfile.PackageSkill
+	skill := filepath.Join(source, "SKILL.md")
+	if target == "cursor" {
+		kind = lockfile.PackagePlugin
+		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
+		write(filepath.Join(source, ".cursor-plugin", "plugin.json"), "{\"name\":\"fixture\"}\n", 0644)
+		write(filepath.Join(source, "agents", "fixture.md"), "---\nname: Fixture\ndescription: Tests the overlay\n---\nAgent body\n", 0644)
+	}
+	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:"+target+"-launch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: kind, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 	lockData, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
@@ -211,11 +219,32 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	if target == "cursor" {
 		stage := filepath.Dir(filepath.Dir(rustBundle))
 		fake := filepath.Join(stage, "cursor-home", ".cursor")
+		pointer, err := os.ReadFile(filepath.Join(filepath.Dir(stage), "default.current"))
+		if err != nil || strings.TrimSpace(string(pointer)) != filepath.Base(stage) {
+			t.Fatalf("Cursor overlay points outside the current generation: %q, %v", pointer, err)
+		}
+		if link, err := os.Readlink(filepath.Join(project, ".cursor", "agents")); err != nil || link != filepath.Join(rustBundle, "agents") {
+			t.Fatalf("Cursor workspace agents link %q: %v", link, err)
+		}
 		if link, err := os.Readlink(filepath.Join(fake, "skills")); err != nil || link != filepath.Join(rustBundle, "skills") {
 			t.Fatalf("Cursor fake home skills link %q: %v", link, err)
 		}
 		if link, err := os.Readlink(filepath.Join(fake, "agent-cli-state.json")); err != nil || link != filepath.Join(os.Getenv("HOME"), ".cursor", "agent-cli-state.json") {
 			t.Fatalf("Cursor fake home state link %q: %v", link, err)
+		}
+		if claude := os.Getenv("AGENTPACK_RUST_CLAUDE"); claude != "" {
+			appendLaunchLibrary(t, binary, "harness_claude", claude)
+			t.Setenv("CLAUDE_CODE_PATH", fake)
+			command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project)
+			if out, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("switch to Claude: %v: %s", err, out)
+			}
+			if _, err := os.Lstat(filepath.Join(project, ".cursor", "agents")); !os.IsNotExist(err) {
+				t.Fatalf("switch away from Cursor left an owned workspace link: %v", err)
+			}
+			if rebuilt := run(false); rebuilt == rustBundle {
+				t.Fatal("Cursor reused a generation that was no longer published")
+			}
 		}
 	}
 	if target != "agy" {

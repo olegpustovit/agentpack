@@ -18,9 +18,14 @@ pub(crate) struct Prepared {
 
 const BUNDLE: &str = "plugins/agentpack-bundle";
 
-pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Result<Prepared, Error> {
+pub(in crate::pm::frozen) fn prepare(
+    project: &Path,
+    strict_external: bool,
+    companions: &[u8],
+) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        strict_external,
         "claude",
         BUNDLE,
         launch_state::RECORD,
@@ -41,11 +46,13 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
 
 pub(in crate::pm::frozen) fn prepare_omp(
     project: &Path,
+    strict_external: bool,
     inherited: &[PathBuf],
     render: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        strict_external,
         "omp",
         "omp",
         "launch-sync-default.omp-e1b771ff.state",
@@ -53,7 +60,11 @@ pub(in crate::pm::frozen) fn prepare_omp(
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
         |root, _, pm| {
-            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            super::sync_with_pm(
+                project,
+                super::super::Output::LaunchOverlay(root, "omp"),
+                pm,
+            )?;
             render(root)?;
             Ok((root.to_owned(), ()))
         },
@@ -63,6 +74,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
 
 pub(in crate::pm::frozen) fn prepare_agy<T>(
     project: &Path,
+    strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
     render: impl FnOnce(&Path, &Path) -> Result<T, String>,
@@ -70,6 +82,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        strict_external,
         "agy",
         "agy/agentpack-bundle",
         "launch-sync-default.agy-61eb2214.state",
@@ -77,7 +90,11 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         &["plugin.json"],
         verify,
         |root, state, pm| {
-            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            super::sync_with_pm(
+                project,
+                super::super::Output::LaunchOverlay(root, "agy"),
+                pm,
+            )?;
             Ok((root.to_owned(), render(root, state)?))
         },
         finish,
@@ -86,6 +103,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
     project: &Path,
+    strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
     render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<(PathBuf, T), String>,
@@ -93,6 +111,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        strict_external,
         "codex",
         "codex-home",
         "launch-sync-default.codex-57de4cf4.state",
@@ -100,7 +119,11 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         &[],
         verify,
         |root, state, pm| {
-            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            super::sync_with_pm(
+                project,
+                super::super::Output::LaunchOverlay(root, "codex"),
+                pm,
+            )?;
             Ok(render(root, state, pm)?)
         },
         finish,
@@ -109,6 +132,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 
 pub(in crate::pm::frozen) fn prepare_grok<T>(
     project: &Path,
+    strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
     render: impl FnOnce(&Path, &Path) -> Result<T, String>,
@@ -116,6 +140,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        strict_external,
         "grok",
         "grok/agentpack-bundle",
         "launch-sync-default.grok-add92b9c.state",
@@ -123,7 +148,11 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         &["plugin.json"],
         verify,
         |root, state, pm| {
-            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            super::sync_with_pm(
+                project,
+                super::super::Output::LaunchOverlay(root, "grok"),
+                pm,
+            )?;
             Ok((root.to_owned(), render(root, state)?))
         },
         finish,
@@ -139,6 +168,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        false,
         "cursor",
         "cursor/agentpack-bundle",
         "launch-sync-default.cursor-46a4eebd.state",
@@ -146,7 +176,11 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
         &[".cursor-plugin/plugin.json"],
         verify,
         |root, state, pm| {
-            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            super::sync_with_pm(
+                project,
+                super::super::Output::LaunchOverlay(root, "cursor"),
+                pm,
+            )?;
             Ok((root.to_owned(), render(root, state, pm)?))
         },
         finish,
@@ -155,12 +189,14 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 
 pub(in crate::pm::frozen) fn prepare_opencode(
     project: &Path,
+    strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path) -> bool,
     render: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        strict_external,
         "opencode",
         "opencode",
         "launch-sync-default.opencode-62f8e1ec.state",
@@ -168,7 +204,11 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         &[],
         |root, _| Ok(verify(root)),
         |root, _, pm| {
-            super::sync_with_pm(project, super::super::Output::LaunchOverlay(root), pm)?;
+            super::sync_with_pm(
+                project,
+                super::super::Output::LaunchOverlay(root, "opencode"),
+                pm,
+            )?;
             render(root)?;
             Ok((root.to_owned(), ()))
         },
@@ -178,6 +218,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
 
 fn prepare_target<T>(
     project: &Path,
+    strict_external: bool,
     target: &str,
     bundle: &str,
     record: &str,
@@ -247,7 +288,8 @@ fn prepare_target<T>(
                 )
                 .map_err(rejected)?;
                 let expected = launch_state::encode(&staged, &stamp, &executable, &root)?;
-                if saved == expected
+                if (!active_cursor || target == "cursor" || strict_external)
+                    && saved == expected
                     && document(&project.join("pack.lock"))? == raw_lock
                     && document(&project.join("agentpack.toml"))? == raw_manifest
                     && root
@@ -348,21 +390,26 @@ fn prepare_target<T>(
         let (materialized, launch) = records_for(root, &stamp)?;
         if target == "codex" {
             finish(staged)?;
-            return publication::publish_target(
-                &builder,
-                root,
-                target,
-                record,
-                &materialized,
-                &launch,
-            );
-        }
-        if target == "claude" {
-            publication::publish_launch(&builder, root, materialized, launch)?;
-        } else {
             publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
+        } else {
+            if target == "claude" {
+                publication::publish_launch(&builder, root, materialized, launch)?;
+            } else {
+                publication::publish_target(
+                    &builder,
+                    root,
+                    target,
+                    record,
+                    &materialized,
+                    &launch,
+                )?;
+            }
+            finish(staged)?;
         }
-        Ok(finish(staged)?)
+        if active_cursor && target != "cursor" && !strict_external {
+            crate::launch::cursor::clear_overlay(&builder.state, project)?;
+        }
+        Ok(())
     })();
     if let Err(error) = result {
         if !publication::referenced(&builder, &reservation.root, record) {
