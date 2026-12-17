@@ -7,6 +7,8 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+httparse = "1"
+chunked_transfer = "1"
 base64 = "0.23.1"
 regex-lite = "0.1"
 ap_abi = { path = "../ap_abi" }
@@ -42,11 +44,12 @@ subtle = "2.6.1"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }
 
 [target.'cfg(windows)'.dependencies]
 portable-pty = "0.9"
-windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ring = "0.17"

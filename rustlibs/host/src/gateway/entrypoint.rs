@@ -69,7 +69,7 @@ pub(crate) fn restart() -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_gateway(home: &Path) -> Result<String, String> {
+pub(super) fn ensure_gateway(home: &Path) -> Result<String, String> {
     if let Some(origin) = super::service::register(home, false)? {
         return Ok(origin);
     }

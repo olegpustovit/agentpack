@@ -56,5 +56,5 @@ pub(in crate::gateway) fn handle(
         .ok_or(ACCOUNT_UNAVAILABLE)
     })?;
     accounts::remove_legacy(home).map_err(|_| CLEANUP)?;
-    issue_session(db, limits, &email, epoch)
+    issue_session(db, limits, &email, epoch, request.secure)
 }

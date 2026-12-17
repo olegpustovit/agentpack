@@ -24,7 +24,7 @@ struct Page {
 
 pub(super) fn read(
     db: &mut Handle,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     id: &str,
     query: &[(String, String)],
     request: &Request,
@@ -34,7 +34,8 @@ pub(super) fn read(
         let id = percent_encoding::percent_decode_str(id)
             .decode_utf8()
             .map_err(|_| UNAVAILABLE)?;
-        let info = readable_session(db, hash, &id)?;
+        let viewer = account(db, call)?;
+        let info = readable_session(db, &viewer, &id)?;
         let argument = |key| {
             query
                 .iter()
@@ -71,7 +72,7 @@ pub(super) fn read(
         if info.transport != "acp" {
             return Err(UNAVAILABLE);
         }
-        if stream {
+        if stream && info.node_id == mesh::node_id(db)? {
             return Err((501, "conversation streaming unavailable"));
         }
         let metadata = conversation_metadata(db, &id)?;
@@ -81,12 +82,11 @@ pub(super) fn read(
 
 pub(super) fn readable_session(
     db: &mut Handle,
-    hash: Option<&[u8; 33]>,
+    viewer: &lifecycle::LocalAccount,
     id: &str,
 ) -> Result<saved_sessions::SessionRow, Failure> {
-    let viewer = account(db, hash)?;
     let info = saved_sessions::lookup(db, id, false, "")?.ok_or(UNAVAILABLE)?;
-    if !info.readable(&viewer) {
+    if !info.readable(viewer) {
         return Err((404, "session not found"));
     }
     Ok(info)

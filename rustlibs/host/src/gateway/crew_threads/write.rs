@@ -57,9 +57,9 @@ impl<'de> Deserialize<'de> for Edit {
 fn write_body(
     db: &mut Handle,
     request: &mut Request,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
 ) -> Result<(Vec<u8>, Vec<u8>), Failure> {
-    let caller = transaction(db, false, |db| account(db, hash))?;
+    let caller = transaction(db, false, |db| account(db, call))?;
     let mut body = Vec::new();
     request
         .as_reader()
@@ -72,8 +72,8 @@ fn write_body(
     Ok((caller, body))
 }
 
-fn same_account(db: &mut Handle, hash: Option<&[u8; 33]>, caller: &[u8]) -> Result<(), Failure> {
-    if account(db, hash)? != caller {
+fn same_account(db: &mut Handle, call: &Call, caller: &[u8]) -> Result<(), Failure> {
+    if account(db, call)? != caller {
         return Err(NOT_FOUND);
     }
     Ok(())
@@ -113,15 +113,15 @@ fn adopt(
 pub(super) fn save(
     db: &mut Handle,
     request: &mut Request,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     id: Option<&str>,
 ) -> Result<String, Failure> {
-    let (account, body) = write_body(db, request, hash)?;
+    let (account, body) = write_body(db, request, call)?;
     let edit = serde_json::from_slice::<Option<Edit>>(&body)
         .map(Option::unwrap_or_default)
         .map_err(|_| INVALID);
     transaction(db, true, |db| {
-        same_account(db, hash, &account)?;
+        same_account(db, call, &account)?;
         let node = local_node(db)?;
         let mut thread = if let Some(id) = id {
             local_thread(db, &account, &text_param(id), &node)?
@@ -218,15 +218,15 @@ pub(super) fn save(
 pub(super) fn stop(
     db: &mut Handle,
     request: &mut Request,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     home: &std::path::Path,
     id: &str,
     archive: bool,
 ) -> Result<(), Failure> {
-    let (account, _) = write_body(db, request, hash)?;
+    let (account, _) = write_body(db, request, call)?;
     let id = text_param(id);
     let target = transaction(db, false, |db| {
-        same_account(db, hash, &account)?;
+        same_account(db, call, &account)?;
         let node = local_node(db)?;
         let thread = local_thread(db, &account, &id, &node)?;
         if thread.archived_ms != 0 {
@@ -244,7 +244,7 @@ pub(super) fn stop(
         .map_err(|_| CONFLICT)?;
     }
     transaction(db, true, |db| {
-        same_account(db, hash, &account)?;
+        same_account(db, call, &account)?;
         let node = local_node(db)?;
         let mut thread = local_thread(db, &account, &id, &node)?;
         let node = text_param(&node);
