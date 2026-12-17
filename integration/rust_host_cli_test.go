@@ -9,11 +9,66 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
+
+var parityHomeDirs = []string{
+	"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "AGENTPACK_HOME", "AGENTPACK_STAGING_ROOT",
+	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+	"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_HOME", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
+	"GROK_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "AGY_HOME", "ANTIGRAVITY_HOME",
+}
+
+func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
+	t.Helper()
+	canonical := func(t *testing.T, path string) string {
+		t.Helper()
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolved
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home = canonical(t, home)
+	root = canonical(t, root)
+	for _, key := range parityHomeDirs {
+		path := filepath.Join(root, key)
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(key, path)
+	}
+	for _, key := range []string{"CODEX_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "PI_CONFIG_FILES"} {
+		t.Setenv(key, "")
+	}
+	return func(t *testing.T) {
+		t.Helper()
+		for _, key := range parityHomeDirs {
+			path := canonical(t, os.Getenv(key))
+			relative, err := filepath.Rel(root, path)
+			if err != nil || path == home || relative == "." || !filepath.IsLocal(relative) {
+				t.Fatalf("%s must resolve inside the parity fixture: %q", key, path)
+			}
+		}
+	}
+}
+
+func setParityAgentpackHome(t *testing.T, root, name string) {
+	t.Helper()
+	home := filepath.Join(root, name)
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_HOME", home)
+}
 
 func TestRustCLIGoParity(t *testing.T) {
 	host := rustHost(t)
@@ -25,6 +80,7 @@ func TestRustCLIGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertHomes := isolateParityHomes(t, root)
 	rust := filepath.Join(root, "ap"+filepath.Ext(host))
 	copyParityFile(t, host, rust, 0700)
 	target := filepath.Join(root, "agentpack-libs", "pm", "1.2.3", rustParityLibraryName("pm"))
@@ -42,6 +98,7 @@ func TestRustCLIGoParity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), pinData, 0600); err != nil {
 		t.Fatal(err)
 	}
+	assertHomes(t)
 	version, err := exec.CommandContext(t.Context(), rust, "--version").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +112,6 @@ func TestRustCLIGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("__FANG_TEST_WIDTH", "120")
-	t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(root, "staging"))
 	workspace := filepath.Join(root, "project")
 	fixture := filepath.Join(workspace, "fixture")
 	if err := os.MkdirAll(fixture, 0700); err != nil {
@@ -68,8 +124,9 @@ func TestRustCLIGoParity(t *testing.T) {
 		code           int
 		stdout, stderr string
 	}
-	run := func(exe string, args []string) result {
+	run := func(t *testing.T, exe string, args []string) result {
 		t.Helper()
+		assertHomes(t)
 		cmd := exec.CommandContext(t.Context(), exe, args...)
 		cmd.Dir = workspace
 		var stdout, stderr bytes.Buffer
@@ -91,7 +148,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 	}
 	t.Run("front_end", func(t *testing.T) {
-		t.Setenv("AGENTPACK_HOME", filepath.Join(root, "help-home"))
+		setParityAgentpackHome(t, root, "help-home")
 		data, err := os.ReadFile(filepath.Join("..", "internal", "cli", "testdata", "commands.txt"))
 		if err != nil {
 			t.Fatal(err)
@@ -109,7 +166,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			matrix = append(matrix, []string{"completion", shell, "--help"})
 		}
 		for _, args := range matrix {
-			compare(args, run(rust, args), run(goHost, args))
+			compare(args, run(t, rust, args), run(t, goHost, args))
 		}
 	})
 	t.Run("definition_bytes", func(t *testing.T) {
@@ -154,19 +211,19 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			return snapshot{actual, read("agentpack.toml"), read("pack.lock")}
 		}
-		t.Setenv("AGENTPACK_HOME", filepath.Join(root, "go-home"))
+		setParityAgentpackHome(t, root, "go-home")
 		want := make([]snapshot, 0, len(matrix))
 		for _, args := range matrix {
-			want = append(want, snapshotAt(run(goHost, append([]string{"--no-progress"}, args...))))
+			want = append(want, snapshotAt(run(t, goHost, append([]string{"--no-progress"}, args...))))
 		}
 		for _, file := range []string{"agentpack.toml", "pack.lock"} {
 			if err := os.Remove(filepath.Join(workspace, file)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		t.Setenv("AGENTPACK_HOME", filepath.Join(root, "rust-home"))
+		setParityAgentpackHome(t, root, "rust-home")
 		for i, args := range matrix {
-			got := snapshotAt(run(rust, append([]string{"--no-progress"}, args...)))
+			got := snapshotAt(run(t, rust, append([]string{"--no-progress"}, args...)))
 			compare(args, got.result, want[i].result)
 			if got.manifest != want[i].manifest {
 				t.Errorf("%q changed manifest bytes\nRust:\n%s\nGo:\n%s", args, got.manifest, want[i].manifest)
@@ -178,7 +235,7 @@ func TestRustCLIGoParity(t *testing.T) {
 	})
 	t.Run("external_environments", func(t *testing.T) {
 		home := filepath.Join(root, "portable-home")
-		t.Setenv("AGENTPACK_HOME", home)
+		setParityAgentpackHome(t, root, "portable-home")
 		bundle := filepath.Join(root, "portable.bundle")
 		matrix := [][]string{
 			{"env", "list"},
@@ -197,7 +254,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		var want []result
 		for _, args := range matrix {
-			want = append(want, run(goHost, args))
+			want = append(want, run(t, goHost, args))
 		}
 		read := func(name string) []byte {
 			data, err := os.ReadFile(filepath.Join(home, "environments", "imported", name))
@@ -210,25 +267,26 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.RemoveAll(home); err != nil {
 			t.Fatal(err)
 		}
+		setParityAgentpackHome(t, root, "portable-home")
 		goBundle := bundle + ".go"
 		if err := os.Rename(bundle, goBundle); err != nil {
 			t.Fatal(err)
 		}
 		for i, args := range matrix {
-			compare(args, run(rust, args), want[i])
+			compare(args, run(t, rust, args), want[i])
 		}
 		if !bytes.Equal(manifest, read("agentpack.toml")) || !bytes.Equal(lock, read("pack.lock")) {
 			t.Fatal("bundle round trip changed project definition bytes")
 		}
-		if got := run(rust, []string{"env", "import", goBundle, "--dir", filepath.Join(root, "rust-reads-go")}); got.code != 0 {
+		if got := run(t, rust, []string{"env", "import", goBundle, "--dir", filepath.Join(root, "rust-reads-go")}); got.code != 0 {
 			t.Fatalf("Rust reading Go bundle: %+v", got)
 		}
-		if got := run(goHost, []string{"env", "import", bundle, "--dir", filepath.Join(root, "go-reads-rust")}); got.code != 0 {
+		if got := run(t, goHost, []string{"env", "import", bundle, "--dir", filepath.Join(root, "go-reads-rust")}); got.code != 0 {
 			t.Fatalf("Go reading Rust bundle: %+v", got)
 		}
 	})
 	t.Run("reconcile_skills", func(t *testing.T) {
-		t.Setenv("AGENTPACK_HOME", filepath.Join(root, "extra-home"))
+		setParityAgentpackHome(t, root, "extra-home")
 		path := filepath.Join(workspace, ".agents", "skills", "fixture")
 		if err := os.MkdirAll(path, 0700); err != nil {
 			t.Fatal(err)
@@ -238,12 +296,12 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		dst := filepath.Join(workspace, ".claude", "skills", "fixture", "SKILL.md")
 		dry := []string{"extra", "sync-claude", "--dry-run"}
-		compare(dry, run(rust, dry), run(goHost, dry))
+		compare(dry, run(t, rust, dry), run(t, goHost, dry))
 		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
 			t.Fatalf("dry run wrote %s: %v", dst, err)
 		}
 		args := []string{"extra", "sync-claude"}
-		want := run(goHost, args)
+		want := run(t, goHost, args)
 		wantFile, err := os.ReadFile(dst)
 		if err != nil {
 			t.Fatal(err)
@@ -251,15 +309,15 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.RemoveAll(filepath.Dir(dst)); err != nil {
 			t.Fatal(err)
 		}
-		compare(args, run(rust, args), want)
+		compare(args, run(t, rust, args), want)
 		gotFile, err := os.ReadFile(dst)
 		if err != nil || !bytes.Equal(gotFile, wantFile) {
 			t.Fatalf("Rust skill copy differs: %v", err)
 		}
-		compare(args, run(rust, args), run(goHost, args))
+		compare(args, run(t, rust, args), run(t, goHost, args))
 	})
 	t.Run("receipts", func(t *testing.T) {
-		t.Setenv("AGENTPACK_HOME", filepath.Join(root, "receipt-home"))
+		setParityAgentpackHome(t, root, "receipt-home")
 		left, right := filepath.Join(root, "left.json"), filepath.Join(root, "right.json")
 		for i, path := range []string{left, right} {
 			body := fmt.Sprintf("{\"schema_version\":1,\"phase\":\"probe\",\"receipt_id\":\"fixture-%d\",\"source_id\":\"site\",\"lock_digest\":\"lock\",\"workspace_digest\":\"work\",\"generation_id\":\"generation\",\"mode\":\"default\",\"policy_digest\":\"policy\",\"target\":{\"adapter\":\"codex\",\"adapter_revision\":\"1\",\"executable_identity\":\"digest\",\"capability_revision\":\"1\",\"native_version\":\"codex 1.2.3\"},\"created_at\":\"2025-01-02T03:04:05Z\",\"properties\":[{\"property\":\"present\",\"category\":\"skills\",\"scope\":\"native_catalog\",\"artifact_id\":\"/private/fixture\",\"value\":%t,\"evidence\":\"observed\",\"method\":\"fixture\"}],\"termination\":{\"status\":\"completed\",\"native_exit_code\":0},\"overall_status\":\"ready\"}", i, i == 0)
@@ -268,7 +326,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 		for _, args := range [][]string{{"config", "compare", left, right}, {"config", "compare", "--json", left, right}, {"config", "compare", "latest", right}, {"support", "export", left}} {
-			compare(args, run(rust, args), run(goHost, args))
+			compare(args, run(t, rust, args), run(t, goHost, args))
 		}
 		output := filepath.Join(root, "capsule.json")
 		args := []string{"support", "export", left, "--output", output, "--json"}
@@ -276,17 +334,16 @@ func TestRustCLIGoParity(t *testing.T) {
 			if got.code != 0 {
 				t.Fatalf("support export: %+v", got)
 			}
-			var value map[string]any
+			var value, stdout map[string]any
 			data, err := os.ReadFile(output)
 			if err != nil {
 				t.Fatalf("capsule bytes: %v", err)
 			}
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, data); err != nil || strings.TrimSpace(got.stdout) != compact.String() {
-				t.Fatalf("capsule stdout differs from file: %v", err)
-			}
 			if err := json.Unmarshal(data, &value); err != nil {
 				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(got.stdout), &stdout); err != nil || !reflect.DeepEqual(stdout, value) {
+				t.Fatalf("capsule stdout differs from file: %v", err)
 			}
 			delete(value, "exported_at")
 			if bytes.Contains(data, []byte("/private/fixture")) {
@@ -298,7 +355,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			return string(canonical)
 		}
-		if want, got := capsule(run(goHost, args)), capsule(run(rust, args)); want != got {
+		if want, got := capsule(run(t, goHost, args)), capsule(run(t, rust, args)); want != got {
 			t.Errorf("support capsule differs\nGo: %s\nRust: %s", want, got)
 		}
 	})

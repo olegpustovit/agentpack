@@ -83,11 +83,15 @@ fn json_text(value: &impl Serialize, pretty: bool) -> Result<String, String> {
         serde_json::to_string(value)
     }
     .map_err(|error| error.to_string())?;
-    Ok(json
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-        + "\n")
+    let json = json.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    let json = if pretty {
+        json.replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+    } else {
+        json
+    };
+    Ok(json + "\n")
 }
 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
