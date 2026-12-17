@@ -252,6 +252,37 @@ func TestRustWorkerConversationStoreGoParity(t *testing.T) {
 }
 
 // Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
+func writeACPFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedTestAdapters(t *testing.T, home string) {
+	t.Helper()
+	for name, version := range map[string]string{"@agentclientprotocol/claude-agent-acp": "0.100.0", "@agentclientprotocol/codex-acp": "2.8.0"} {
+		relative, bin := "node_modules/"+name, "adapter.js"
+		tree := []mcp.NPMTreeEntry{{Path: relative, Version: version, Integrity: "sha512-fixture"}}
+		spec := mcp.TreeSpec{Server: name + "@" + version, Package: name, Version: version, Registry: "https://registry.npmjs.org", Bin: bin, Tree: tree, TreeDigest: mcp.TreeDigest(tree)}
+		slot := filepath.Join(home, "adapters", strings.NewReplacer("/", "_", "@", "_").Replace(name)+"@"+version)
+		key := strings.TrimPrefix(spec.TreeDigest, mcp.TreeDigestPrefix)
+		install := filepath.Join(slot, key)
+		writeACPFile(t, filepath.Join(slot, key+".lock"), "")
+		writeACPFile(t, filepath.Join(install, relative, bin), "fixture")
+		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s\x00true\x00%x\n", relative, bin, sha256.Sum256([]byte("fixture")))))
+		writeACPFile(t, filepath.Join(install, ".agentpack-tree-complete"), fmt.Sprintf("%s\nfiles-sha256:%x\n", spec.TreeDigest, digest))
+		payload, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeACPFile(t, filepath.Join(slot, "adapter.json"), string(payload))
+	}
+}
+
 func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	host := rustHost(t)
 	lib := os.Getenv("AGENTPACK_RUST_DB")
@@ -262,17 +293,12 @@ func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	binary := installBrowserParity(t, root, host, lib)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
-	write := func(path, data string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fake := filepath.Join(root, "fixture")
-	write(fake, `#!/bin/sh
+	writeACPFile(t, fake, `#!/bin/sh
+[ "$AGENTPACK_SESSION" = 1 ] && [ -z "$AGENTPACK_SESSION_ID$AGENTPACK_SESSION_WORKER" ] || exit 12
+case "$1" in
+ *claude-agent-acp*) case ",$AGENTPACK_SHARED_ENV," in *,CLAUDE_CODE_EXECUTABLE,*) ;; *) exit 13 ;; esac ;;
+esac
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
  case "$line" in
@@ -355,13 +381,13 @@ done
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	write(filepath.Join(os.Getenv("GROK_HOME"), "auth.json"), "{}")
+	writeACPFile(t, filepath.Join(os.Getenv("GROK_HOME"), "auth.json"), "{}")
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
 	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
 	}
 	fixture := filepath.Join(root, "replay.jsonl")
-	write(fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
+	writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	goHome := filepath.Join(root, "go")
 	seedWorkerCancellation(t, goHome)
@@ -420,23 +446,7 @@ done
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	home := filepath.Join(root, "rust")
 	seedWorkerCancellation(t, home)
-	for name, version := range map[string]string{"@agentclientprotocol/claude-agent-acp": "0.100.0", "@agentclientprotocol/codex-acp": "2.8.0"} {
-		relative, bin := "node_modules/"+name, "adapter.js"
-		tree := []mcp.NPMTreeEntry{{Path: relative, Version: version, Integrity: "sha512-fixture"}}
-		spec := mcp.TreeSpec{Server: name + "@" + version, Package: name, Version: version, Registry: "https://registry.npmjs.org", Bin: bin, Tree: tree, TreeDigest: mcp.TreeDigest(tree)}
-		slot := filepath.Join(home, "adapters", strings.NewReplacer("/", "_", "@", "_").Replace(name)+"@"+version)
-		key := strings.TrimPrefix(spec.TreeDigest, mcp.TreeDigestPrefix)
-		install := filepath.Join(slot, key)
-		write(filepath.Join(slot, key+".lock"), "")
-		write(filepath.Join(install, relative, bin), "fixture")
-		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s\x00true\x00%x\n", relative, bin, sha256.Sum256([]byte("fixture")))))
-		write(filepath.Join(install, ".agentpack-tree-complete"), fmt.Sprintf("%s\nfiles-sha256:%x\n", spec.TreeDigest, digest))
-		payload, err := json.Marshal(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(filepath.Join(slot, "adapter.json"), string(payload))
-	}
+	seedTestAdapters(t, home)
 	harnesses := []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"}
 	for _, harness := range harnesses {
 		name := "harness_" + harness
@@ -449,7 +459,7 @@ done
 			want := run(t, conversationWorker(t, goHome, "", root, harness), "")
 			if harness == "opencode" {
 				asks := filepath.Join(root, "requests.jsonl")
-				write(asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
+				writeACPFile(t, asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
 {"seq":2,"ts":11,"kind":"elicitation","payload":{"elicitationId":"color","prompt":"choose","choices":["blue","green"]}}`)
 				t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", asks)
 				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)

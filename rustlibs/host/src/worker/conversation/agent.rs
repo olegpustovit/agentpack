@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader},
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
@@ -324,10 +324,28 @@ impl Agent {
                 cmd.args(&plan[start..]);
             }
         }
+        // A gateway launched by the agent must discard the harness overlay and account secrets.
+        extra.insert("PWD".into(), workspace.into());
+        let worker_key = |key: &str| {
+            key.eq_ignore_ascii_case("AGENTPACK_SESSION_WORKER")
+                || key.eq_ignore_ascii_case("AGENTPACK_SESSION_ID")
+        };
+        let mut shared: BTreeSet<&str> = env
+            .get("AGENTPACK_SHARED_ENV")
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .filter(|s| !s.is_empty() && !worker_key(s))
+            .collect();
+        for (key, value) in &extra {
+            if env.get(key) != Some(value) {
+                shared.insert(key);
+            }
+        }
+        let names = shared.into_iter().collect::<Vec<_>>().join(",");
         cmd.env_clear()
-            .envs(env)
+            .envs(env.iter().filter(|(k, _)| !worker_key(k)))
             .envs(extra)
-            .env("PWD", workspace)
+            .env("AGENTPACK_SHARED_ENV", names)
             .current_dir(workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
