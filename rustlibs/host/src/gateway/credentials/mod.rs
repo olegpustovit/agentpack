@@ -6,6 +6,8 @@ pub(crate) mod agent_sync;
 pub(crate) mod git_cli;
 pub(crate) mod git_identities;
 pub(crate) mod harnesses;
+pub(crate) mod mcp;
+pub(crate) mod mcp_cli;
 pub(crate) mod secrets;
 pub(crate) mod vault_fence;
 
@@ -21,6 +23,7 @@ pub(crate) struct Credentials {
     secrets_lib: Option<crate::libraries::VerifiedLibrary>,
     pub(crate) agents: agent_login::AgentAccountsState,
     pub(crate) github_logins: git_identities::GitHubLogins,
+    pub(crate) mcp: mcp::McpBroker,
 }
 
 impl Credentials {
