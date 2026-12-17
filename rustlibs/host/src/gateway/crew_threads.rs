@@ -3,7 +3,7 @@ mod wakes;
 mod write;
 
 pub(super) use agents::{detail as agent_detail, list as agents};
-pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes};
+pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes, Signal as WakeSignal};
 
 use super::*;
 use serde::de::DeserializeOwned;
@@ -115,6 +115,33 @@ pub(super) fn turn_receipt(
     })
 }
 
+/// The gateway that owns the thread a request writes to, when it is another one. Thread writes,
+/// attachments, progress and a wake's manual run run there (Go's threadRoute); a request a peer
+/// already forwarded, or one the local handler refuses, stays here.
+pub(super) fn owner(g: &mut Gateway, call: &Call, request: &Request) -> Option<String> {
+    let pattern = call.route.pattern;
+    let read = matches!(request.method(), Method::Get | Method::Head);
+    let wake = pattern == "POST /api/crew/wakes/{id}/run";
+    let thread_route = pattern.contains("/api/crew/threads/{id}")
+        && (!read || pattern.ends_with("/blobs/{sha}") || pattern.ends_with("/progress"));
+    if call.peer.is_some() || !(wake || thread_route) {
+        return None;
+    }
+    transaction(g.db, false, |db| {
+        let account = account(db, call)?;
+        let mut id = text_param(&call.param("id")?);
+        if wake {
+            let thread = rows(db, "SELECT thread_id FROM crew_wakes WHERE account=? AND id=?", &[&account, &id], 1, db_string)?;
+            id = text_param(&thread.into_iter().next().ok_or(NOT_FOUND)?);
+        }
+        let local = write::local_node(db)?;
+        let owner = thread(db, &account, &id)?.node_id;
+        Ok((!owner.is_empty() && owner != local).then_some(owner))
+    })
+    .ok()
+    .flatten()
+}
+
 // Thread attachments use the chat blob store's limits, in the owner's thread folder.
 pub(super) fn blob(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     use worker::conversation::blobs;
@@ -162,12 +189,16 @@ fn respond(result: Result<Option<String>, Failure>) -> Result<Reply, Failure> {
 }
 
 fn crew_error(failure: Failure) -> Reply {
-    add(
+    let reply = add(
         Response::from_data(format!("{{\"error\":\"{}\"}}\n", failure.1))
             .with_status_code(failure.0),
         "Content-Type",
         "application/json",
-    )
+    );
+    if failure == write::OFFLINE {
+        return add(reply, "Cache-Control", "no-store");
+    }
+    reply
 }
 
 // Revalidate authority in the same snapshot as the protected rows.

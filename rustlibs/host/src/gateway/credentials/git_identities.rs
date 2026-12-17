@@ -679,6 +679,70 @@ fn load_default_id(db: &mut Handle, account: &str) -> Result<String, Failure> {
     Ok(out)
 }
 
+// Go's gitIdentityBinding: the longest folder binding on this node containing directory, else the
+// repo binding, else the owner binding. GitHub remotes compare case-insensitively.
+fn binding_for<'a>(bindings: &'a [GitIdentityBinding], directory: &str, node: &str, remote: &str) -> Option<&'a GitIdentityBinding> {
+    let github = remote.starts_with("github.com/");
+    let remote = if github { remote.to_lowercase() } else { remote.to_owned() };
+    let owner = remote.rsplit_once('/').map_or("", |(owner, _)| owner);
+    let (mut folder, mut repo, mut by_owner) = (None::<&GitIdentityBinding>, None, None);
+    for b in bindings {
+        let target = if github { b.target.to_lowercase() } else { b.target.clone() };
+        match b.scope.as_str() {
+            "folder" => {
+                if directory.is_empty() || b.node_id != node || b.target.len() <= folder.map_or(0, |f| f.target.len()) {
+                    continue;
+                }
+                if Path::new(directory).strip_prefix(&b.target).is_ok() {
+                    folder = Some(b);
+                }
+            }
+            "repo" if target == remote && !remote.is_empty() && b.node_id.is_empty() => repo = Some(b),
+            "owner" if target == owner && !owner.is_empty() && b.node_id.is_empty() => by_owner = Some(b),
+            _ => {}
+        }
+    }
+    folder.or(repo).or(by_owner)
+}
+
+/// The GitHub token a Crew CI watch polls with, as Go's crewWakeGitHubToken: the identity bound to the
+/// project's newest checkout (preferring this machine) by folder, repo or owner, else the default.
+pub(crate) fn crew_github_token(db: &mut Handle, home: &Path, incarnation: &str, project_key: &str) -> Result<Zeroizing<String>, String> {
+    let unavailable = || "project Git identity unavailable".to_owned();
+    let mut email = None;
+    bound_rows(db, DB_PREPARE, b"SELECT email FROM users WHERE incarnation=? AND disabled=0", &[&text_param(incarnation)], 1, |row| {
+        email = Some(db_string(row)?);
+        Ok(())
+    })?;
+    let email = email.ok_or_else(unavailable)?;
+    let mut checkout = None;
+    bound_rows(db, DB_PREPARE, b"SELECT CASE WHEN worktree_of<>'' THEN worktree_of ELSE directory END,node_id
+        FROM sessions WHERE owner_email=? AND CASE WHEN json_valid(started_by) THEN json_extract(started_by,'$.incarnation') END=?
+        AND project_key=? AND transport<>'shell' ORDER BY node_id=(SELECT node_id FROM local_node WHERE id=1) DESC,last_used DESC,id LIMIT 1",
+        &[&text_param(&email), &text_param(incarnation), &text_param(project_key)], 2, |row| {
+            checkout = Some((db_string(row)?, db_string(row)?));
+            Ok(())
+        })?;
+    let (directory, node) = checkout.ok_or_else(unavailable)?;
+    // The canonical project key folds GitHub names, while existing binding targets preserve case.
+    let bindings: Vec<GitIdentityBinding> = load_bindings(db, &email).map_err(|_| unavailable())?.into_iter()
+        .map(|mut b| { if b.scope != "folder" { b.target = b.target.to_lowercase() } b }).collect();
+    let id = match binding_for(&bindings, &directory, &node, &project_key.to_lowercase()) {
+        Some(b) => b.identity_id.clone(),
+        None => load_default_id(db, &email).map_err(|_| unavailable())?,
+    };
+    if id.is_empty() {
+        return Err(unavailable());
+    }
+    let row = load_identity(db, &email, &id).map_err(|_| unavailable())?.ok_or("GitHub identity missing")?;
+    let mut codec = SecretsCodec::load_pinned().ok();
+    let token = deliver_git_identity(home, &mut codec, &row)?.gh_token;
+    if token.is_empty() || token.contains(['\r', '\n', '\0']) {
+        return Err("git identity has no GitHub token".into());
+    }
+    Ok(token)
+}
+
 pub(crate) fn resolve_git_identity_for_path(
     db: &mut Handle,
     account: &str,
@@ -2258,4 +2322,23 @@ pub(in crate::gateway) fn serve_import_git_identities(
         "{}\n",
         json!({"identities": created})
     )))
+}
+
+#[cfg(test)]
+mod crew_binding_tests {
+    use super::*;
+
+    #[test]
+    fn crew_binding_prefers_the_longest_folder_then_repo_then_owner() {
+        let b = |scope: &str, target: &str, node: &str, id: &str| GitIdentityBinding {
+            account: "a".into(), scope: scope.into(), target: target.into(), node_id: node.into(), identity_id: id.into(),
+        };
+        let bindings = [b("owner", "github.com/acme", "", "owner"), b("repo", "github.com/Acme/App", "", "repo"),
+            b("folder", "/src", "n1", "wide"), b("folder", "/src/app", "n1", "narrow"), b("folder", "/src/app/deeper", "n2", "other-node")];
+        let id = |dir: &str, node: &str, remote: &str| binding_for(&bindings, dir, node, remote).map(|b| b.identity_id.as_str());
+        assert_eq!(id("/src/app/deeper", "n1", "github.com/acme/app"), Some("narrow"));
+        assert_eq!(id("/srcx", "n1", "github.com/acme/app"), Some("repo"));
+        assert_eq!(id("", "n1", "github.com/ACME/other"), Some("owner"));
+        assert_eq!(id("", "n1", "gitlab.com/acme/app"), None);
+    }
 }

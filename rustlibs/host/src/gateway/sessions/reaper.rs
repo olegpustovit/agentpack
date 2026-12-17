@@ -20,6 +20,8 @@ pub(in crate::gateway) fn spawn(
     logs: Arc<obs::runtime::Runtime>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) {
+    // As Go's startup, before the gateway serves: settle what died while no gateway ran,
+    // then end leftover starts. Endpoints registered after this wait for the next pass.
     let Ok(mut db) = connection() else {
         return fail(&logs, "gateway.reaper", "open state");
     };
@@ -333,6 +335,10 @@ fn reap_unpublished(
     last_used: i64,
     now: i64,
 ) -> Result<(), String> {
+    // Like Go's reapUnpublishedWorker: a row whose ID is not a session ID has no worker to wait for.
+    if !worker::valid_id(id) {
+        return Ok(());
+    }
     match worker_path(home, id).symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),

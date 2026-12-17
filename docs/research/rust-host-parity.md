@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 149 | 51 | 9 | 0 |
 | routes | 238 | 162 | 35 | 41 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
-| tasks | 63 | 36 | 11 | 16 | 0 |
+| tasks | 63 | 37 | 10 | 16 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
 | harness | 83 | 23 | 29 | 31 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
@@ -803,7 +803,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.content_locations` | done | `rustlibs/host/src/gateway/replication/cache.rs#fn advertise` | `internal/gateway/rust_replication_test.go#TestRustContentLocationsGoParity` | — |
 | `gateway.crew` | missing | — | — | WP13 |
 | `gateway.crew_relay` | missing | — | — | WP13 |
-| `gateway.crew_wakes` | partial | `rustlibs/host/src/gateway/crew_threads/wakes.rs#fn spawn_scheduler` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity` | WP13 |
+| `gateway.crew_wakes` | done | `rustlibs/host/src/gateway/crew_threads/wakes.rs#fn spawn_scheduler` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `integration/rust_host_crew_ci_test.go#TestRustCrewCIWakeGoParity` | — |
 | `gateway.events.*` | partial | `rustlibs/host/src/gateway/events.rs#fn poll` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.events.nodes` | missing | — | — | WP07 |
 | `gateway.events.peer` | missing | — | — | WP07 |
