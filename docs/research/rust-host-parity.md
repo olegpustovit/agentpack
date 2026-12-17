@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
-| routes | 238 | 162 | 35 | 41 | 0 |
+| routes | 238 | 165 | 32 | 41 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 38 | 9 | 16 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
@@ -682,10 +682,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/sessions/{id}/conversation/config` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/config` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/elicitation` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/elicitation` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | — |
 | `POST /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
-| `POST /api/sessions/{id}/conversation/message` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/message` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/message` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/message` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationSecretsGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationResumeGoParity` | — |
 | `POST /api/sessions/{id}/conversation/permission` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/permission` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | — |
-| `POST /api/sessions/{id}/conversation/prompt` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Prompt` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
-| `POST /api/sessions/{id}/conversation/prompt/images` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/prompt` | done | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Prompt` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationSecretsGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationResumeGoParity` | — |
+| `POST /api/sessions/{id}/conversation/prompt/images` | done | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationSecretsGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayConversationResumeGoParity` | — |
 | `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/revert` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/revert` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/show` | done | `rustlibs/host/src/gateway/routes.rs#conversation/show` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
