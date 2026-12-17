@@ -278,7 +278,8 @@ fn edit(
     if changed {
         g.events.emit(events::Message::topic("projects"));
     }
-    Ok(changed.then_some(definition))
+    // A previous request may have saved the definition and failed before reloading.
+    Ok(Some(definition))
 }
 
 pub(super) fn reload(

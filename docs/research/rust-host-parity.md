@@ -57,11 +57,11 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 56 | 4 | 0 |
-| routes | 238 | 167 | 47 | 24 | 0 |
+| routes | 238 | 167 | 47 | 23 | 1 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 39 | 10 | 14 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
-| harness | 83 | 29 | 26 | 28 | 0 |
+| harness | 83 | 30 | 25 | 28 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
 
@@ -236,13 +236,22 @@ Owns `rustlibs/host/src/gateway/projects/`.
 Accept: `TestRustProjectsGoParity`, `TestRustLibraryGoParity`, the pack cases in
 `TestRustCLIGoParity`, and a saved-package round trip against a Go peer.
 
-The first implicit package install, origin promotion and reopening a fresh checkout are covered by
-`TestRustCLIGoParity/first_git_install`. Artifact moves can review the checkout while the shared
-Rust staging path gains the same per-mode projection and drift verification Go requires before
-publishing a move. The pack-move fixture compares app-only ejection and staged pack files. The
-CLI status fixture checks a checkout edited after folding against the Library head. Project settings
-cover direct MCP server add, rename, enable and remove. MCP login bindings and pre-restart staging
-verification remain open.
+`TestRustCLIGoParity/first_git_install` covers the first implicit install, origin promotion and reopening
+a fresh checkout. The pack-move fixture compares app-only ejection and staged pack files. The CLI
+status fixture checks a checkout edited after folding against the Library head.
+
+`TestRustProjectsGoParity` covers account-bound MCP login settings, stale plugin selections and
+publication of supported package stages before an idle restart. Direct and plugin bindings use
+the same private files as Go. Full-mode MCP staging and runtime use of those bindings remain open.
+
+`TestRustLibraryGoParity` compares exact version lookup and catalog entries through a loopback
+upstream, draft review of changed pins and unavailable package bytes, and artifact previews for
+multiple modes. The Go peer test checks that equivalent Library heads merge to the same revision
+digest. Divergent snapshots still need matching TOML encoding and linked project packs need a local
+reconciliation pass before their replicated heads merge. Artifact apply needs the reviewed future
+checkout view during staging and crash recovery for Git and publication changes. The Go
+`/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
+registry tables through the required state database.
 
 ### WP13 Crew completion
 
@@ -495,7 +504,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | --- | --- | --- | --- | --- |
 | `/` | done | `rustlibs/host/src/ui.rs` | `integration/rust_host_test.go#TestRustStaticGoParity` | — |
 | `/api/` | done | `rustlibs/host/src/gateway/routes.rs#/api/` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity` | — |
-| `/api/library/` | missing | — | — | WP12 |
+| `/api/library/` | drop | — | — | WP12 |
 | `DELETE /api/agents/{harness}/login/{id}` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_cancel` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `DELETE /api/crew/agents/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/crew/agents/{id}` | `integration/rust_host_crew_agents_test.go#TestRustCrewAgentsGoParity` | — |
 | `DELETE /api/crew/threads/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/crew/threads/{id}`; `rustlibs/host/src/gateway/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
@@ -971,7 +980,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `cursor/manifests.go` | done | `rustlibs/harness_cursor/src/lib.rs#OP_STAGE_BUNDLE` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `cursor/mcp.go` | partial | `rustlibs/host/src/launch/cursor.rs#mcpServers` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `cursor/overlay.go` | partial | `rustlibs/host/src/launch/cursor.rs#fn install` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `grok/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `grok/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `grok/auth.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#sync_local_grok_sign_in` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `grok/harness.go` | partial | `rustlibs/host/src/launch/grok.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `grok/history.go` | done | `rustlibs/host/src/launch/grok.rs#fn setup` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
