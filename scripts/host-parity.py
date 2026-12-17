@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Keep docs/research/rust-host-parity.md in step with the Go host.
+
+    scripts/host-parity.py           check: fail on drift, unknown status, a Go item
+                                     without a Rust counterpart or work package, or a stale ref
+    scripts/host-parity.py --write   regenerate the Go goldens and the inventory tables,
+                                     keeping every existing row's status
+
+Items come from the Go source: Cobra commands and flags (internal/cli/testdata/commands.txt),
+gateway routes (internal/gateway/testdata/registered-routes.txt), side listeners, obs.Go
+background tasks, MCP tools (internal/gateway/mcp/testdata/tools.txt), per-harness files and
+every Go package. The two goldens are pinned by Go tests, so the Go side cannot drift either.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOC = ROOT / "docs/research/rust-host-parity.md"
+STATUSES = ("done", "partial", "missing", "drop")
+HEADER = "| Go item | Rust | Rust ref | Proof | WP |\n| --- | --- | --- | --- | --- |\n"
+SIDE_LISTENERS = {  # listener name -> files whose literal patterns it serves
+    "mcp": ["internal/gateway/mcp/oauth.go", "internal/gateway/mcp/tools.go"],
+    "presence": ["internal/gateway/presence.go"],
+    "app-worker": ["internal/network/app_worker.go"],
+    "worker": sorted(str(p.relative_to(ROOT)) for p in (ROOT / "internal/network").glob("*.go")
+                     if not p.name.endswith("_test.go") and p.name != "app_worker.go"),
+    "proxy": ["internal/proxy/server.go"],
+}
+
+
+def lines(path):
+    return [l for l in (ROOT / path).read_text().splitlines() if l]
+
+
+def go_files(directory):
+    return sorted(p for p in (ROOT / directory).rglob("*.go") if not p.name.endswith("_test.go"))
+
+
+def side_routes():
+    items = []
+    for name, files in SIDE_LISTENERS.items():
+        for file in files:
+            text = (ROOT / file).read_text()
+            found = re.findall(r'Handle(?:Func)?\("((?:[A-Z]+ )?/[^"]*)"', text)
+            for paths, method in re.findall(r'range \[\]string\{([^}]*)\} \{\s*mux\.HandleFunc\("([A-Z]+) "\+path', text):
+                found += [method + " " + p for p in re.findall(r'"([^"]+)"', paths)]
+            if 'mux.HandleFunc("POST "+path' in text:
+                found += ["POST " + p for p in re.findall(r'serve\("(/[^"]+)"', text)]
+            items += [name + ": " + f for f in found]
+    return sorted(set(items))
+
+
+def tasks():
+    names = set()
+    for p in go_files("internal"):
+        text = p.read_text()
+        for name, concatenated in re.findall(r'obs\.Go\("([^"]+)"(\+?)', text):
+            names.add(name + ("*" if concatenated else ""))
+        names.update(re.findall(r'\{"(gateway\.[a-z_]+)", ', text))
+    return sorted(names)
+
+
+def harness_files():
+    return sorted(str(p.relative_to(ROOT / "internal/harness")) for p in (ROOT / "internal/harness").glob("*/*.go")
+                  if not p.name.endswith("_test.go"))
+
+
+def packages():
+    return sorted({str(p.parent.relative_to(ROOT)) for d in ("cmd", "internal") for p in go_files(d)})
+
+
+def sources():
+    return {
+        "commands": [l.replace(" (hidden)", "").replace(" (alias)", "") for l in lines("internal/cli/testdata/commands.txt")],
+        "routes": lines("internal/gateway/testdata/registered-routes.txt"),
+        "side-routes": side_routes(),
+        "tasks": tasks(),
+        "tools": sorted({l.split(" ", 1)[1] for l in lines("internal/gateway/mcp/testdata/tools.txt")}),
+        "harness": harness_files(),
+        "packages": packages(),
+    }
+
+
+SECTION = re.compile(r"(<!-- inventory:([a-z-]+) -->\n)(.*?)(<!-- /inventory:\2 -->)", re.S)
+ROW = re.compile(r"^\| `(.+?)` \| (.*?) \| (.*?) \| (.*?) \| (.*?) \|$")
+
+
+def parse(doc):
+    rows = {}
+    for _, name, body, _ in SECTION.findall(doc):
+        rows[name] = {m[1]: list(m.groups()[1:]) for m in map(ROW.match, body.splitlines()) if m}
+    return rows
+
+
+def summary(rows):
+    out = "| Kind | Items | done | partial | missing | drop |\n| --- | ---: | ---: | ---: | ---: | ---: |\n"
+    for name, section in rows.items():
+        counts = [sum(r[0] == s for r in section.values()) for s in STATUSES]
+        out += f"| {name} | {len(section)} | " + " | ".join(map(str, counts)) + " |\n"
+    return out
+
+
+def render(doc, items):
+    old = parse(doc)
+    rows = {name: {k: old.get(name, {}).get(k, ["missing", "—", "—", "TBD"]) for k in keys} for name, keys in items.items()}
+
+    def section(m):
+        if m[2] == "summary":
+            body = summary(rows)
+        else:
+            body = HEADER + "".join(f"| `{k}` | " + " | ".join(v) + " |\n" for k, v in rows[m[2]].items())
+        return m[1] + body + m[4]
+    return SECTION.sub(section, doc), rows
+
+
+def ref_errors(cell):
+    if cell == "—":
+        return []
+    errors = []
+    for ref in cell.split("; "):
+        path, _, symbol = ref.strip("`").partition("#")
+        file = ROOT / path
+        if not file.exists():
+            errors.append(f"missing file {path}")
+        elif symbol and file.is_file() and symbol not in file.read_text():
+            errors.append(f"{symbol} not found in {path}")
+    return errors
+
+
+def check(doc, rows):
+    packages = set(re.findall(r"^### (WP\d\d)\b", doc, re.M))
+    errors = []
+    for name, section in rows.items():
+        for key, (status, rust, proof, wp) in section.items():
+            where = f"{name} {key}"
+            if status not in STATUSES:
+                errors.append(f"{where}: unknown status {status!r}")
+                continue
+            if status == "done" and "—" in (rust, proof):
+                errors.append(f"{where}: done needs a Rust ref and a proof")
+            if status == "partial" and rust == "—":
+                errors.append(f"{where}: partial needs a Rust ref")
+            if status != "done" and wp not in packages:
+                errors.append(f"{where}: {status} needs a defined work package, got {wp!r}")
+            errors += [f"{where}: {e}" for e in ref_errors(rust) + ref_errors(proof)]
+    return errors
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--write"]):
+        sys.exit(__doc__)
+    write = sys.argv[1:] == ["--write"]
+    if write:
+        env = dict(os.environ, AGENTPACK_UPDATE_HOST_INVENTORY="1")
+        subprocess.run(["go", "test", "-count=1", "-run", "^(TestCommandInventory|TestToolInventory)$",
+                        "./internal/cli", "./internal/gateway/mcp"], cwd=ROOT, env=env, check=True)
+    doc = DOC.read_text()
+    rendered, rows = render(doc, sources())
+    if write:
+        DOC.write_text(rendered)
+    elif rendered != doc:
+        sys.exit(f"{DOC.relative_to(ROOT)} is out of date with the Go source; run scripts/host-parity.py --write")
+    errors = check(rendered, rows)
+    for error in errors:
+        print(error, file=sys.stderr)
+    if errors:
+        sys.exit(f"{len(errors)} parity inventory problems")
+    print(f"host parity inventory ok: {sum(map(len, rows.values()))} items")
+
+
+if __name__ == "__main__":
+    main()

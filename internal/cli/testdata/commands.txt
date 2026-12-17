@@ -1,0 +1,209 @@
+ap
+ap --debug
+ap --definition-root
+ap --env
+ap --mode
+ap --no-progress
+ap --project-root
+ap --proxy
+ap --quiet
+ap --strict-external
+ap --version
+ap --workspace
+ap --yolo
+ap add
+ap add --plugin
+ap agent
+ap agy
+ap ap
+ap claude
+ap codex
+ap config
+ap config compare
+ap config compare --json
+ap cursor-agent (alias)
+ap deploy
+ap deploy --binary
+ap deploy --dry-run
+ap eject
+ap eject --remove
+ap env
+ap env bind
+ap env bind --project
+ap env export
+ap env export --from
+ap env import
+ap env import --dir
+ap env import --name
+ap env init
+ap env init --dir
+ap env init --from
+ap env init --name
+ap env list
+ap env restore
+ap env status
+ap env unuse
+ap env use
+ap env use --project
+ap extra
+ap extra sync-claude
+ap extra sync-claude --dry-run
+ap gateway
+ap gateway desktop-enable (hidden)
+ap gateway desktop-url (hidden)
+ap gateway install
+ap gateway join
+ap gateway main
+ap gateway main archive-ready
+ap gateway main archive-ready --empty
+ap gateway main set
+ap gateway passwd
+ap gateway reset-owner
+ap gateway restart
+ap gateway restart-after-update (hidden)
+ap gateway serve
+ap gateway serve --listen
+ap gateway sharing
+ap gateway sharing allow
+ap gateway sharing off
+ap gateway sharing on
+ap gateway sharing revoke
+ap gateway sharing status
+ap gateway start
+ap gateway status
+ap gateway stop
+ap gateway stop-agents
+ap gateway uninstall
+ap gateway user
+ap gateway user add
+ap gateway user disable
+ap gateway user list
+ap gateway vault-finish-login
+ap gateway vault-finish-rotation
+ap gateway vault-init
+ap gateway vault-seal-mcp
+ap gateway whoami
+ap git
+ap git bind
+ap git identity
+ap git identity add
+ap git identity add --email
+ap git identity add --key
+ap git identity add --name
+ap git identity add --no-key
+ap git identity default
+ap git identity delete
+ap git identity delete --yes
+ap git identity list
+ap git unbind
+ap git which
+ap grok
+ap hook-exec (hidden)
+ap hook-exec --event
+ap hook-exec --file
+ap hook-exec --session
+ap hook-exec --spec
+ap hook-exec --specs-dir
+ap hook-exec --state
+ap hook-exec --target
+ap init
+ap init --name
+ap init --version
+ap lib
+ap lib upgrade
+ap list
+ap lock
+ap lock --allow-unpinned-mcp
+ap lock --update
+ap logs
+ap logs --json
+ap logs bundle
+ap logs bundle --output
+ap logs ignore
+ap logs issues
+ap logs issues --status
+ap logs query
+ap logs query --grep
+ap logs query --kind
+ap logs query --level
+ap logs query --limit
+ap logs query --node
+ap logs query --session
+ap logs query --since
+ap logs query --trace
+ap logs reopen
+ap logs resolve
+ap logs resolve --note
+ap logs resolve --version
+ap logs show
+ap logs trace
+ap logs trace --all-nodes
+ap logs ui-usage
+ap logs ui-usage --all-nodes
+ap logs ui-usage --days
+ap mcp
+ap mcp add
+ap mcp add --allow-unpinned
+ap mcp add --command
+ap mcp add --env
+ap mcp add --header
+ap mcp add --type
+ap mcp add --url
+ap mcp approve
+ap mcp connections
+ap mcp list
+ap mcp login
+ap mcp login --client-id
+ap mcp login --header
+ap mcp login --label
+ap mcp login --var
+ap mcp logout
+ap mcp remove
+ap mcp-bridge (hidden)
+ap mcp-bridge --header
+ap mcp-bridge --sse
+ap mcp-bridge --url
+ap mcp-exec (hidden)
+ap mcp-exec --spec
+ap mode
+ap mode base
+ap mode create
+ap mode delete
+ap mode disable
+ap mode enable
+ap mode list
+ap mode show
+ap omp
+ap opencode
+ap pack
+ap pack eject
+ap pack fold
+ap preflight
+ap preflight --agent
+ap preflight --contract
+ap preflight --json
+ap preflight --policy
+ap preflight --receipt
+ap preflight --target
+ap probe
+ap probe --agent
+ap probe --json
+ap probe --policy
+ap probe --target
+ap remove
+ap service (hidden)
+ap service run (hidden)
+ap session-signal (hidden)
+ap session-worker (hidden)
+ap state-cutover-status (hidden)
+ap state-selfcheck (hidden)
+ap support
+ap support export
+ap support export --json
+ap support export --output
+ap sync
+ap sync --dry-run
+ap sync --repair
+ap sync --update-lock
+ap sync --verify-only
+ap update

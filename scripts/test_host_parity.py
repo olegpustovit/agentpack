@@ -1,0 +1,49 @@
+import importlib.util
+import pathlib
+import unittest
+
+spec = importlib.util.spec_from_file_location("host_parity", pathlib.Path(__file__).with_name("host-parity.py"))
+parity = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(parity)
+
+DOC = """### WP01 Core
+
+<!-- inventory:summary -->
+<!-- /inventory:summary -->
+<!-- inventory:routes -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `GET /kept` | done | `scripts/host-parity.py#def main` | `scripts/test_host_parity.py` | — |
+| `GET /stale` | missing | — | — | WP01 |
+<!-- /inventory:routes -->
+"""
+
+
+class HostParityTest(unittest.TestCase):
+    def test_render_keeps_status_adds_new_rows_and_drops_stale_ones(self):
+        rendered, rows = parity.render(DOC, {"routes": ["GET /kept", "GET /new"]})
+        self.assertEqual(rows["routes"]["GET /kept"][0], "done")
+        self.assertEqual(rows["routes"]["GET /new"], ["missing", "—", "—", "TBD"])
+        self.assertNotIn("GET /stale", rendered)
+        self.assertIn("| routes | 2 | 1 | 0 | 1 | 0 |", rendered)
+        self.assertEqual(parity.render(rendered, {"routes": ["GET /kept", "GET /new"]})[0], rendered)
+        self.assertEqual(parity.check(rendered, rows), ["routes GET /new: missing needs a defined work package, got 'TBD'"])
+
+    def test_check_rejects_unproven_done_and_stale_refs(self):
+        rows = {"routes": {
+            "a": ["done", "`scripts/host-parity.py`", "—", "—"],
+            "b": ["partial", "`scripts/nope.rs`", "—", "WP01"],
+            "c": ["partial", "`scripts/host-parity.py#no such text`", "—", "WP02"],
+            "d": ["later", "—", "—", "WP01"],
+        }}
+        self.assertEqual(parity.check(DOC, rows), [
+            "routes a: done needs a Rust ref and a proof",
+            "routes b: missing file scripts/nope.rs",
+            "routes c: partial needs a defined work package, got 'WP02'",
+            "routes c: no such text not found in scripts/host-parity.py",
+            "routes d: unknown status 'later'",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
