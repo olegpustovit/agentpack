@@ -118,18 +118,28 @@ fn store(dir: &Path, data: &[u8]) -> Result<String> {
     Ok(id)
 }
 
-pub(in crate::gateway) fn save(
-    db: &mut Handle,
-    dir: &Path,
-    data: &[u8],
-) -> Result<Value, (u16, &'static str)> {
-    let id = store(dir, data).map_err(|e| {
+fn stored(dir: &Path, data: &[u8]) -> Result<String, (u16, &'static str)> {
+    store(dir, data).map_err(|e| {
         if e.to_string() == QUOTA {
             (507, QUOTA)
         } else {
             (400, INVALID)
         }
-    })?;
+    })
+}
+
+// Crew thread attachments are not advertised: only the thread's owner serves them.
+pub(in crate::gateway) fn keep(dir: &Path, data: &[u8]) -> Result<Value, (u16, &'static str)> {
+    let id = stored(dir, data)?;
+    Ok(json!({"sha":id,"mime":mime(data)}))
+}
+
+pub(in crate::gateway) fn save(
+    db: &mut Handle,
+    dir: &Path,
+    data: &[u8],
+) -> Result<Value, (u16, &'static str)> {
+    let id = stored(dir, data)?;
     let session = dir
         .file_name()
         .and_then(OsStr::to_str)
@@ -149,17 +159,26 @@ pub(in crate::gateway) fn advertise(
 }
 
 pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
+    // An empty upload has no body socket to bound; the store rejects it like Go does.
+    if req.body_length() == Some(0) {
+        return Ok(Vec::new());
+    }
     let _guard = UPLOAD.lock().unwrap();
-    let socket = req
-        .upgrade_socket()
-        .map_err(|_| (500, "could not set blob upload deadline"))?;
+    // An in-process request (an MCP tool's upload) has no socket: its body is already in memory.
+    let socket = match req.upgrade_socket() {
+        Ok(socket) => Some(socket),
+        Err(e) if e.kind() == std::io::ErrorKind::NotConnected => None,
+        Err(_) => return Err((500, "could not set blob upload deadline")),
+    };
     let (sent, done) = std::sync::mpsc::channel();
     let deadline = thread::spawn(move || {
         if matches!(
             done.recv_timeout(Duration::from_secs(30)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
-            let _ = socket.shutdown(std::net::Shutdown::Read);
+            if let Some(socket) = socket {
+                let _ = socket.shutdown(std::net::Shutdown::Read);
+            }
         }
     });
     let mut body = Vec::new();

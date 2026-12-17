@@ -57,10 +57,10 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
-| routes | 238 | 148 | 34 | 56 | 0 |
+| routes | 238 | 162 | 35 | 41 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
-| tasks | 63 | 36 | 10 | 17 | 0 |
-| tools | 53 | 6 | 0 | 47 | 0 |
+| tasks | 63 | 36 | 11 | 16 | 0 |
+| tools | 53 | 17 | 2 | 34 | 0 |
 | harness | 83 | 24 | 29 | 30 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -488,9 +488,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `/api/` | done | `rustlibs/host/src/gateway/routes.rs#/api/` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity` | — |
 | `/api/library/` | missing | — | — | WP12 |
 | `DELETE /api/agents/{harness}/login/{id}` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_cancel` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
-| `DELETE /api/crew/agents/{id}` | missing | — | — | WP13 |
+| `DELETE /api/crew/agents/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/crew/agents/{id}` | `integration/rust_host_crew_agents_test.go#TestRustCrewAgentsGoParity` | — |
 | `DELETE /api/crew/threads/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/crew/threads/{id}`; `rustlibs/host/src/gateway/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
-| `DELETE /api/crew/wakes/{id}` | missing | — | — | WP13 |
+| `DELETE /api/crew/wakes/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/crew/wakes/{id}` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `DELETE /api/git-identities/github/login/{step}` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_delete_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `DELETE /api/git-identities/{id}` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_delete_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `DELETE /api/git-identities/{id}/github` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_disconnect_github_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -518,16 +518,16 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/agents/{harness}/login/{id}` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_status` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/cache/{cache_key}` | done | `rustlibs/host/src/gateway/replication/cache.rs#fn serve` | `internal/gateway/rust_replication_test.go#TestRustContentLocationsGoParity` | — |
 | `GET /api/config` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/config` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
-| `GET /api/crew/agents` | missing | — | — | WP13 |
+| `GET /api/crew/agents` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/agents` | `integration/rust_host_crew_agents_test.go#TestRustCrewAgentsGoParity` | — |
 | `GET /api/crew/memories` | missing | — | — | WP13 |
 | `GET /api/crew/threads` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/threads` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity` | — |
 | `GET /api/crew/threads/{id}` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/threads/{id}` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity` | — |
-| `GET /api/crew/threads/{id}/blobs/{sha}` | missing | — | — | WP13 |
+| `GET /api/crew/threads/{id}/blobs/{sha}` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/threads/{id}/blobs/{sha}` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `GET /api/crew/threads/{id}/items` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/threads/{id}/items` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity` | — |
 | `GET /api/crew/threads/{id}/progress` | missing | — | — | WP13 |
 | `GET /api/crew/threads/{id}/turns/{turn}/receipt` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/threads/{id}/turns/{turn}/receipt` | — | WP13 |
-| `GET /api/crew/wakes` | missing | — | — | WP13 |
-| `GET /api/crew/wakes/{id}/runs` | missing | — | — | WP13 |
+| `GET /api/crew/wakes` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/wakes` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
+| `GET /api/crew/wakes/{id}/runs` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/crew/wakes/{id}/runs` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `GET /api/debug/pprof/{name...}` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn profile` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity`; `integration/rust_host_logs_test.go#TestRustLogsProfileGoParity` | — |
 | `GET /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity`; `integration/rust_host_logs_test.go#TestRustLogsProfileGoParity` | — |
 | `GET /api/events` | partial | `rustlibs/host/src/gateway/events.rs#fn serve` | `integration/rust_host_events_test.go#TestRustEventsGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP07 |
@@ -602,10 +602,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/worktrees/settings` | done | `rustlibs/host/src/gateway/worktrees/mod.rs#fn settings` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `GET /healthz` | done | `rustlibs/host/src/gateway/routes.rs#GET /healthz` | `integration/rust_host_agent_defaults_test.go#TestRustBrowserStartupGoParity` | — |
 | `GET /mcp-oauth/callback` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_mcp_oauth_callback` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
-| `PATCH /api/crew/agents/{id}` | missing | — | — | WP13 |
+| `PATCH /api/crew/agents/{id}` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/crew/agents/{id}` | `integration/rust_host_crew_agents_test.go#TestRustCrewAgentsGoParity` | — |
 | `PATCH /api/crew/memories/{id}` | missing | — | — | WP13 |
 | `PATCH /api/crew/threads/{id}` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/crew/threads/{id}`; `rustlibs/host/src/gateway/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
-| `PATCH /api/crew/wakes/{id}` | missing | — | — | WP13 |
+| `PATCH /api/crew/wakes/{id}` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/crew/wakes/{id}` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `PATCH /api/git-identities/{id}` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_update_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `PATCH /api/library/agentpacks/{id}` | done | `rustlibs/host/src/gateway/projects/library/rename.rs#fn rename_agentpack` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `PATCH /api/sessions/{id}` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn update` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
@@ -615,16 +615,16 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/agents/{harness}/login/{id}` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_input` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/agents/{harness}/logout` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_logout` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/claim` | done | `rustlibs/host/src/gateway/browser_auth/claim.rs` | `integration/rust_host_agent_defaults_test.go#TestRustBrowserClaimGoParity` | — |
-| `POST /api/crew/agents` | missing | — | — | WP13 |
+| `POST /api/crew/agents` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/agents` | `integration/rust_host_crew_agents_test.go#TestRustCrewAgentsGoParity` | — |
 | `POST /api/crew/memories` | missing | — | — | WP13 |
 | `POST /api/crew/threads` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads`; `rustlibs/host/src/gateway/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
-| `POST /api/crew/threads/{id}/blobs` | missing | — | — | WP13 |
-| `POST /api/crew/threads/{id}/continue` | missing | — | — | WP13 |
+| `POST /api/crew/threads/{id}/blobs` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/blobs` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
+| `POST /api/crew/threads/{id}/continue` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/continue` | `integration/rust_host_crew_answer_test.go#TestRustCrewAnswerGoParity` | — |
 | `POST /api/crew/threads/{id}/items` | partial | `rustlibs/host/src/gateway/crew_threads/write/post.rs` | `integration/rust_host_crew_post_test.go#TestRustCrewPostGoParity` | WP13 |
-| `POST /api/crew/threads/{id}/items/{seq}/answer` | missing | — | — | WP13 |
+| `POST /api/crew/threads/{id}/items/{seq}/answer` | partial | `rustlibs/host/src/gateway/crew_threads/write/answer.rs#fn answer` | `integration/rust_host_crew_answer_test.go#TestRustCrewAnswerGoParity` | WP13 |
 | `POST /api/crew/threads/{id}/stop` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity` | WP13 |
-| `POST /api/crew/wakes` | missing | — | — | WP13 |
-| `POST /api/crew/wakes/{id}/run` | missing | — | — | WP13 |
+| `POST /api/crew/wakes` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
+| `POST /api/crew/wakes/{id}/run` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes/{id}/run` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
 | `POST /api/exec` | missing | — | — | WP08 |
 | `POST /api/folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#fn create` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
@@ -688,7 +688,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/sessions/{id}/conversation/prompt/images` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/revert` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/revert` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
-| `POST /api/sessions/{id}/conversation/show` | missing | — | — | WP08 |
+| `POST /api/sessions/{id}/conversation/show` | done | `rustlibs/host/src/gateway/routes.rs#conversation/show` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `POST /api/sessions/{id}/detach-shell` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `POST /api/sessions/{id}/fork` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn fork` | — | WP07 |
 | `POST /api/sessions/{id}/git/commit` | done | `rustlibs/host/src/gateway/worktrees/session.rs#fn commit` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | — |
@@ -803,7 +803,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.content_locations` | done | `rustlibs/host/src/gateway/replication/cache.rs#fn advertise` | `internal/gateway/rust_replication_test.go#TestRustContentLocationsGoParity` | — |
 | `gateway.crew` | missing | — | — | WP13 |
 | `gateway.crew_relay` | missing | — | — | WP13 |
-| `gateway.crew_wakes` | missing | — | — | WP13 |
+| `gateway.crew_wakes` | partial | `rustlibs/host/src/gateway/crew_threads/wakes.rs#fn spawn_scheduler` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity` | WP13 |
 | `gateway.events.*` | partial | `rustlibs/host/src/gateway/events.rs#fn poll` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.events.nodes` | missing | — | — | WP07 |
 | `gateway.events.peer` | missing | — | — | WP07 |
@@ -853,10 +853,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 <!-- inventory:tools -->
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
-| `answer_question` | missing | — | — | WP08 |
+| `answer_question` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"answer_question" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `ask_agent` | missing | — | — | WP13 |
 | `ask_owner` | missing | — | — | WP13 |
-| `cancel` | missing | — | — | WP08 |
+| `cancel` | partial | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
 | `define_app` | missing | — | — | WP08 |
 | `execute` | missing | — | — | WP08 |
 | `forget` | missing | — | — | WP13 |
@@ -869,43 +869,43 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `handoff` | missing | — | — | WP13 |
 | `install_package` | missing | — | — | WP08 |
 | `list_apps` | missing | — | — | WP08 |
-| `list_chat_options` | missing | — | — | WP08 |
+| `list_chat_options` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_chat_options" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_issues` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_issues" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `list_nodes` | missing | — | — | WP08 |
-| `list_packages` | missing | — | — | WP08 |
+| `list_nodes` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_nodes" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `list_packages` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_packages" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_project_artifacts` | missing | — | — | WP08 |
-| `list_recent_folders` | missing | — | — | WP08 |
+| `list_recent_folders` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_recent_folders" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_secrets` | done | `rustlibs/host/src/gateway/mcp/tools.rs#fn list_secrets` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `post_update` | missing | — | — | WP13 |
 | `read_app_logs` | missing | — | — | WP08 |
-| `read_conversation` | missing | — | — | WP08 |
-| `read_terminal` | missing | — | — | WP08 |
+| `read_conversation` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_conversation" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `read_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `recall` | missing | — | — | WP13 |
 | `remember` | missing | — | — | WP13 |
 | `reply` | missing | — | — | WP08 |
 | `report_progress` | missing | — | — | WP13 |
 | `resolve_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"resolve_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `respond_permission` | missing | — | — | WP08 |
-| `restart_session` | missing | — | — | WP08 |
+| `respond_permission` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"respond_permission" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `restart_session` | partial | `rustlibs/host/src/gateway/mcp/tools.rs#"restart_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP07 |
 | `run_helper` | missing | — | — | WP08 |
 | `save_project_package` | missing | — | — | WP08 |
 | `save_skill` | missing | — | — | WP13 |
 | `send_message` | missing | — | — | WP08 |
 | `set_project_env` | missing | — | — | WP08 |
-| `show` | missing | — | — | WP08 |
+| `show` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"show" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `start_app` | missing | — | — | WP08 |
 | `start_build` | missing | — | — | WP13 |
 | `start_session` | missing | — | — | WP08 |
 | `stop_app` | missing | — | — | WP08 |
-| `stop_session` | missing | — | — | WP08 |
+| `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | missing | — | — | WP08 |
 | `tell_agent` | missing | — | — | WP13 |
 | `tool_search` | missing | — | — | WP08 |
 | `update_charter` | missing | — | — | WP13 |
 | `wait` | missing | — | — | WP08 |
 | `wait_cell` | missing | — | — | WP08 |
-| `write_terminal` | missing | — | — | WP08 |
+| `write_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"write_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 <!-- /inventory:tools -->
 
 ## Harness files

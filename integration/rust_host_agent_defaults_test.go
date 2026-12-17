@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -757,28 +758,59 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 		t.Fatalf("reopen changed state identity: %v %s -> %s", err, before, after)
 	}
 
-	oldHome := filepath.Join(root, "old")
-	old, err := state.Open(oldHome)
+	// state init upgrades a prior schema the way Go's state.Open does (since c6926c1b) and refuses
+	// one it does not know, leaving that file untouched. The prior schema is a real one: the
+	// current schema without the newest migration's objects.
+	schema := func(home string) string {
+		t.Helper()
+		// Read the file as it is; state.Open would finish an incomplete upgrade itself.
+		db, err := sql.Open("sqlite3", "file:"+filepath.Join(home, "state.db")+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var got string
+		if err := db.QueryRow("SELECT json_group_array(json_array(type,name,tbl_name,sql)) FROM (SELECT * FROM sqlite_schema ORDER BY type,name)").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	prior := func(name string, version int, statements ...string) string {
+		t.Helper()
+		home := filepath.Join(root, name)
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range append(statements, fmt.Sprintf("UPDATE schema_meta SET version=%d", version)) {
+			if _, err := store.DB.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
+	want := schema(prior("current", state.SchemaVersion()))
+	older := prior("older", state.SchemaVersion()-1, "DROP INDEX crew_tell_posts_pending", "DROP TABLE crew_tell_posts")
+	if out, err := run(older, "state", "init"); err != nil {
+		t.Fatalf("state init did not upgrade the prior schema: %v %s", err, out)
+	}
+	if got := schema(older); got != want {
+		t.Fatalf("upgraded schema differs from a fresh one:\n%s\n%s", got, want)
+	}
+	newer := prior("newer", state.SchemaVersion()+1)
+	newerPath := filepath.Join(newer, "state.db")
+	original, err := os.ReadFile(newerPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = old.Close() })
-	if _, err := old.DB.Exec("UPDATE schema_meta SET version=?", state.SchemaVersion()-1); err != nil {
-		t.Fatal(err)
+	if out, err := run(newer, "state", "init"); err == nil || !strings.Contains(string(out), "unsupported state schema") {
+		t.Fatalf("state init accepted a newer schema: %v %s", err, out)
 	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-	oldPath := filepath.Join(oldHome, "state.db")
-	original, err := os.ReadFile(oldPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := run(oldHome, "state", "init"); err == nil || !strings.Contains(string(out), "requires state schema") {
-		t.Fatalf("state init accepted an older schema: %v %s", err, out)
-	}
-	if after, err := os.ReadFile(oldPath); err != nil || sha256.Sum256(after) != sha256.Sum256(original) {
-		t.Fatalf("state init changed an older database: %v", err)
+	if after, err := os.ReadFile(newerPath); err != nil || sha256.Sum256(after) != sha256.Sum256(original) {
+		t.Fatalf("state init changed a newer database: %v", err)
 	}
 
 	fresh := filepath.Join(root, "fresh")

@@ -371,7 +371,9 @@ impl Chat<'_> {
         Ok(json!({"reverted":changes.len()}))
     }
 }
-fn show(dir: &Path, p: &Value) -> Api<Value> {
+// validBlock: the card's fields and limits (RichBlock.Valid), before its attachments are checked.
+// The gateway's show tool checks a card with it before uploading anything.
+pub(in crate::gateway) fn valid_block(p: &Value) -> Api<Value> {
     fields(p, &["title", "markdown", "table", "image", "html"])?;
     let mut block = p.clone();
     let title = field(p, "title").trim();
@@ -424,6 +426,11 @@ fn show(dir: &Path, p: &Value) -> Api<Value> {
             }
         }
     }
+    Ok(block)
+}
+
+fn show(dir: &Path, p: &Value) -> Api<Value> {
+    let mut block = valid_block(p)?;
     for key in ["image", "html"] {
         if p[key].is_null() {
             continue;
