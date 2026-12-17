@@ -1,7 +1,5 @@
 /
 /api/
-/mcp
-/oauth/
 DELETE /api/agents/{harness}/login/{id}
 DELETE /api/crew/threads/{id}
 DELETE /api/git-identities/github/login/{step}
@@ -9,19 +7,18 @@ DELETE /api/git-identities/{id}
 DELETE /api/git-identities/{id}/github
 DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
+DELETE /api/library/agentpacks/{id}
 DELETE /api/library/drafts/{id}
+DELETE /api/library/packages/{id}
 DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
 DELETE /api/omp/settings/{key}
+DELETE /api/projects/checkouts
 DELETE /api/recent
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
-GET /.well-known/oauth-authorization-server
-GET /.well-known/oauth-authorization-server/mcp
-GET /.well-known/oauth-protected-resource
-GET /.well-known/oauth-protected-resource/mcp
 GET /api/agent-sessions
 GET /api/agent-snapshot
 GET /api/agents
@@ -44,7 +41,9 @@ GET /api/git-identities/scan
 GET /api/git-identities/scan/key
 GET /api/git-identity
 GET /api/identity
+GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview
 GET /api/library/drafts
+GET /api/library/packages
 GET /api/library/replication/peers
 GET /api/library/replication/vault-readiness
 GET /api/local/app-runs/{run}/env
@@ -88,9 +87,9 @@ GET /api/ui-usage
 GET /api/worktrees/settings
 GET /healthz
 GET /mcp-oauth/callback
-GET /oauth/authorize
 PATCH /api/crew/threads/{id}
 PATCH /api/git-identities/{id}
+PATCH /api/library/agentpacks/{id}
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
 PATCH /api/sessions/{id}/conversation/queue/{queueId}
@@ -108,6 +107,7 @@ POST /api/git-identities/github/login
 POST /api/git-identities/import
 POST /api/git-identities/{id}/github/keys
 POST /api/git-identities/{id}/key
+POST /api/library/agentpacks
 POST /api/library/drafts
 POST /api/library/replication/peers
 POST /api/library/replication/sync
@@ -156,10 +156,6 @@ POST /api/settings/sharing
 POST /api/sync/main/release
 POST /api/sync/vault/mcp-proof
 POST /api/telemetry
-POST /oauth/authorize
-POST /oauth/register
-POST /oauth/revoke
-POST /oauth/token
 PUT /api/agents/defaults
 PUT /api/git-identities/default
 PUT /api/git-identities/{id}/github
