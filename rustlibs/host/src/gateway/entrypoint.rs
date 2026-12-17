@@ -31,7 +31,7 @@ pub(crate) fn start() -> Result<(), String> {
     print_claim(&ensure_gateway()?)
 }
 
-fn ensure_gateway() -> Result<String, String> {
+pub(super) fn ensure_gateway() -> Result<String, String> {
     let home = lifecycle::home()?;
     if let Some(origin) = super::service::register(&home, false)? {
         return Ok(origin);

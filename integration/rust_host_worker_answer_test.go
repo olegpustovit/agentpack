@@ -152,9 +152,7 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 	compare(base+"elicitation", answer, "member", 403)
 	compare(base+"permission?node=foreign-fixture", allow, "owner", 400)
 	compare("/api/sessions/session-cancel-archived/conversation/permission", allow, "owner", 409)
-	if got := must(call(rustLane, "POST", "/api/sessions/"+remote.ID+"/conversation/elicitation?node=foreign-fixture", answer, "owner")); got.code != 404 {
-		t.Fatalf("remote dispatch returned %+v", got)
-	}
+	compare("/api/sessions/"+remote.ID+"/conversation/elicitation?node=foreign-fixture", answer, "owner", 502)
 	if goLane.calls.Load() != 0 || rustLane.calls.Load() != 0 {
 		t.Fatal("unauthorized dispatch reached a worker")
 	}

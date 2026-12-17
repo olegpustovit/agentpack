@@ -7,7 +7,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 };
 
 #[cfg(any(unix, windows))]
-const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|restart|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|restart|sharing|join|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
 diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-address] | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
 
 #[cfg(any(unix, windows))]
@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         }
         [] => gateway::entrypoint::open(),
         [command] if command == "ap" => gateway::entrypoint::open(),
+        [command, action, args @ ..] if command == "gateway" && (action == "sharing" || action == "join") => gateway::mesh::cli::command(action, args),
         [command, action] if command == "gateway" && action == "start" => {
             gateway::entrypoint::start()
         }

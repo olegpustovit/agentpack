@@ -10,10 +10,14 @@ GET /api/crew/threads/{id}/items
 GET /api/crew/threads/{id}/turns/{turn}/receipt
 GET /api/events
 GET /api/identity
+GET /api/machine
+GET /api/nodes
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/conversation
+GET /api/settings
 GET /api/status
+GET /api/topology
 GET /healthz
 PATCH /api/crew/threads/{id}
 POST /api/claim
@@ -30,4 +34,6 @@ POST /api/sessions/{id}/conversation/permission
 POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
 POST /api/sessions/{id}/restart
+POST /api/settings/public
+POST /api/settings/sharing
 PUT /api/agents/defaults

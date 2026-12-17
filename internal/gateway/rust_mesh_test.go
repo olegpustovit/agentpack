@@ -1,0 +1,199 @@
+//go:build darwin || linux
+
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+	"tailscale.com/client/local"
+)
+
+// Exercise the real Go peer dispatcher and proxy. Only the daemon and workers are fixtures.
+func TestRustMeshGoParity(t *testing.T) {
+	host, db := os.Getenv("AGENTPACK_RUST_HOST"), os.Getenv("AGENTPACK_RUST_DB")
+	if host == "" || db == "" {
+		t.Skip("set AGENTPACK_RUST_HOST (debug) and AGENTPACK_RUST_DB")
+	}
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	binary := filepath.Join(root, "ap-host")
+	copyFile := func(src, dest string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(src)
+		check(err)
+		check(os.WriteFile(dest, data, 0700))
+		return data
+	}
+	copyFile(host, binary)
+	lib := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(db))
+	check(os.MkdirAll(filepath.Dir(lib), 0700))
+	hash := sha256.Sum256(copyFile(db, lib))
+	manifest := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, hash)
+	check(os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(manifest), 0600))
+	goNode, _ := registryGateway(t, "go-node", "rust-node")
+	rustNode, _ := identityGateway(t, t.TempDir(), nil)
+	owner := session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
+	for name, g := range map[string]*Gateway{"go": goNode, "rust": rustNode} {
+		_, err := g.store.DB.Exec("UPDATE users SET incarnation=? WHERE email=?", owner.Incarnation, owner.User)
+		check(err)
+		testBrowserSession(t, g.auth, owner.User, "viewer")
+		id := "session-" + name
+		check(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Transport: "acp", StartedBy: &owner}))
+		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if r.URL.Path != "/conversation/cancel" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) || string(body) != "{}" {
+				t.Error("worker got unexpected request")
+			}
+			fmt.Fprintf(w, `{"worker":%q}`, name)
+		}))
+		t.Cleanup(worker.Close)
+		dir := filepath.Join(g.options.Home, "network", "sessions", id)
+		check(os.MkdirAll(dir, 0700))
+		check(network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: strings.Repeat("a", 64)}))
+	}
+	peer := httptest.NewUnstartedServer(nil)
+	handler := goNode.tailnet.PeerHandler(goNode.store, goNode, &mesh.Peer{ID: "go-node", HostName: "go", UserID: 7}, peer.Listener.Addr().String())
+	probe := make(chan struct{}, 1)
+	peer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.URL.Query().Has("node") || r.Header.Get("Origin") != "" {
+			t.Error("credentials or routing headers reached peer")
+		}
+		handler.ServeHTTP(w, r)
+		if r.URL.Path == "/peer" {
+			select {
+			case probe <- struct{}{}:
+			default:
+			}
+		}
+	})
+	peer.Start()
+	t.Cleanup(peer.Close)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"Node":{"StableID":"rust-node","User":7,"Addresses":["127.0.0.1/32"]},"UserProfile":{"LoginName":"example"}}`)
+	}))
+	t.Cleanup(daemon.Close)
+	mesh.Tailscale = local.Client{UseSocketOnly: true, OmitAuth: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "tcp", daemon.Listener.Addr().String())
+	}}
+	t.Cleanup(func() { mesh.Tailscale = noTailscale() })
+	socket := fmt.Sprintf("/tmp/ap-mesh-%s.sock", network.RandomToken()[:14])
+	listener, err := net.Listen("unix", socket)
+	check(err)
+	localAPI := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/localapi/v0/status":
+			fmt.Fprint(w, `{"BackendState":"Running","Self":{"ID":"rust-node","HostName":"rust","UserID":7,"TailscaleIPs":["100.64.0.2"]},"Peer":{"go":{"ID":"go-node","HostName":"go","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.1"]},"blocked":{"ID":"blocked","HostName":"blocked","UserID":8,"Online":true}}}`)
+		case "/localapi/v0/whois":
+			if r.URL.Query().Get("addr") != "127.0.0.1" {
+				t.Error("wrong whois address")
+			}
+			fmt.Fprint(w, `{"Node":{"ID":10,"StableID":"go-node","User":7,"Addresses":["127.0.0.1/32"]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go localAPI.Serve(listener)
+	t.Cleanup(func() { localAPI.Close() })
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	check(err)
+	addr := reserved.Addr().String()
+	reserved.Close()
+	ports := strings.Split(peer.Listener.Addr().String(), ":")[1] + "," + strings.Split(addr, ":")[1]
+	command := exec.CommandContext(t.Context(), binary, "gateway", "serve", "--listen", "127.0.0.1:0")
+	command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustNode.options.Home, "TS_SOCKET="+socket, "AGENTPACK_TEST_MESH_PORTS="+ports, "AGENTPACK_PUBLIC_URL=")
+	command.Stderr = os.Stderr
+	pipe, err := command.StdoutPipe()
+	check(err)
+	check(command.Start())
+	t.Cleanup(func() { command.Process.Kill(); command.Wait() })
+	line, err := bufio.NewReader(pipe).ReadString('\n')
+	check(err)
+	base := strings.TrimSpace(line)
+	client := &http.Client{Timeout: time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	fromRust := func(method, path string, code int, want string) {
+		t.Helper()
+		var body io.Reader
+		if method == "POST" {
+			body = strings.NewReader("{}")
+		}
+		r, err := http.NewRequestWithContext(t.Context(), method, base+path, body)
+		check(err)
+		r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		r.Header.Set("Origin", base)
+		r.Header.Set("X-Agentpack-User", "spoof@example.com")
+		resp, err := client.Do(r)
+		check(err)
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		check(err)
+		if resp.StatusCode != code || !strings.Contains(string(data), want) {
+			t.Fatalf("Rust %s got %d %s", path, resp.StatusCode, data)
+		}
+	}
+	select {
+	case <-probe:
+	case <-time.After(time.Second):
+		t.Fatal("no initial discovery")
+	}
+	fromRust("GET", "/api/nodes?discover=1", 200, "go-node")
+	fromRust("GET", "/api/topology", 200, "not-allowed")
+	fromRust("GET", "/api/agents/defaults?node=go-node", 200, "agentpack_tools")
+	fromRust("POST", "/api/sessions/session-go/conversation/cancel?node=go-node", 200, `"worker":"go"`)
+	fromRust("GET", "/api/settings?node=go-node", 400, "route unavailable")
+	if !goNode.MeshPeer("rust-node") {
+		t.Fatal("Go did not enroll Rust on contact")
+	}
+	target, _ := url.Parse("http://" + addr)
+	fromGo := func(method, path string, code int, want string) {
+		t.Helper()
+		var body io.Reader
+		if method == "POST" {
+			body = strings.NewReader("{}")
+		}
+		r := httptest.NewRequest(method, "http://localhost"+path+"?node=rust-node", body)
+		r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "spoof"})
+		w := httptest.NewRecorder()
+		mesh.ProxyTo(w, r.WithContext(session.WithActor(r.Context(), owner)), goNode, "rust-node", target)
+		if w.Code != code || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("Go %s got %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	fromGo("GET", "/api/agents/defaults", 200, "agentpack_tools")
+	fromGo("POST", "/api/sessions/session-rust/conversation/cancel", 200, `"worker":"rust"`)
+	fromGo("GET", "/api/old-peer-unknown", 404, "not found")
+	owner.Incarnation = "obsolete"
+	fromGo("POST", "/api/sessions/session-rust/conversation/cancel", 403, "forwarded account refused")
+	var enrolled bool
+	check(rustNode.store.Reader.QueryRow("SELECT mesh FROM registry_peers WHERE node_id='go-node'").Scan(&enrolled))
+	if !enrolled {
+		t.Fatal("Rust did not pair")
+	}
+	_, err = rustNode.store.DB.Exec("UPDATE registry_peers SET mesh=0,removed=1 WHERE node_id='go-node'")
+	check(err)
+	fromGo("GET", "/api/agents/defaults", 403, "peer is not enrolled")
+}

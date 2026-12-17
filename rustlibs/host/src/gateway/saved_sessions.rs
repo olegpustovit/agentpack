@@ -9,12 +9,12 @@ const COLUMN_COUNT: u32 = 36;
 
 pub(super) fn read(
     db: &mut Handle,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     id: Option<&str>,
     query: &[(String, String)],
 ) -> Result<String, Failure> {
     transaction(db, false, |db| {
-        let viewer = account(db, hash)?;
+        let viewer = account(db, call)?;
         let mut local = None;
         bound_rows(
             db,

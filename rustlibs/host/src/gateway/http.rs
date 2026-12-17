@@ -30,6 +30,8 @@ impl Drop for Trace {
 pub(super) struct Request {
     raw: tiny_http::Request,
     trace: Trace,
+    pub secure: bool,
+    pub client: Option<std::net::IpAddr>,
 }
 
 impl Request {
@@ -44,7 +46,12 @@ impl Request {
             status: 500,
             finish: diagnostics.map(|d| d.start(&raw, raw.method().as_str(), pattern)),
         };
-        Self { raw, trace }
+        Self {
+            raw,
+            trace,
+            secure: false,
+            client: None,
+        }
     }
 
     pub(super) fn respond<R: Read>(mut self, reply: Response<R>) -> std::io::Result<()> {
@@ -92,7 +99,9 @@ impl Caller {
         {
             return Self::ChatBearer;
         }
-        if unique_header(request, "Origin").is_ok_and(|origin| origin.is_none_or(str::is_empty))
+        if !request.secure
+            && !lifecycle::forwarded(request)
+            && unique_header(request, "Origin").is_ok_and(|origin| origin.is_none_or(str::is_empty))
             && lifecycle.is_some_and(|gateway| gateway.trusted_bearer(request))
         {
             return Self::Cli;
@@ -137,6 +146,7 @@ pub(super) struct Call<'a> {
     pub params: matchit::Params<'a, 'a>,
     pub query: Vec<(String, String)>,
     pub caller: Caller,
+    pub peer: Option<mesh::Identity>,
     pub hash: Option<[u8; 33]>,
 }
 
@@ -178,7 +188,7 @@ fn header<'a>(request: &'a Request, name: &'static str) -> &'a str {
         .map_or("", |h| h.value.as_str())
 }
 
-fn conditional(request: &Request, reply: Reply) -> Reply {
+pub(super) fn conditional(request: &Request, reply: Reply) -> Reply {
     let status = reply.status_code();
     let mut headers = reply.headers().to_vec();
     let mut body = reply.into_reader().into_inner();
@@ -263,15 +273,54 @@ pub(super) fn respond(request: Request, reply: Reply) {
 }
 
 impl Gateway<'_> {
-    pub(super) fn dispatch(&mut self, router: &Router, raw: tiny_http::Request) {
+    pub(super) fn dispatch(
+        &mut self,
+        router: &Router,
+        raw: tiny_http::Request,
+        listener: Option<(&mesh::Peer, SocketAddr)>,
+    ) {
         let path = route_path(raw.url()).map(Cow::into_owned);
         let matched = path
             .as_deref()
             .ok()
             .and_then(|path| router.lookup(raw.method().as_str(), path));
-        let pattern = matched.as_ref().map_or("", |(row, _)| row.pattern);
+        let pattern = if listener.is_some() && path.as_deref() == Ok("/peer") {
+            "GET /peer"
+        } else {
+            matched.as_ref().map_or("", |(row, _)| row.pattern)
+        };
         let mut request = Request::start(raw, pattern, self.diagnostics.as_deref());
-        let caller = Caller::loopback(&request, self.lifecycle);
+        let (Ok(path), Some((route, params))) = (&path, matched) else {
+            return respond(request, error(400, "bad request"));
+        };
+        let peer = if let Some((me, address)) = listener {
+            match mesh::admit(self, &request, route, path, me, address) {
+                Ok(_) if path == "/peer" => {
+                    let reply = mesh::hello(self.db, me, request.method())
+                        .unwrap_or_else(|(s, m)| error(s, m));
+                    return respond(request, reply);
+                }
+                Ok(actor) => Some(actor),
+                Err((s, m)) => return respond(request, error(s, m)),
+            }
+        } else {
+            if let Some(reply) = self
+                .mesh
+                .public
+                .resolve(&mut request, self.host, path, self.db)
+            {
+                return respond(request, reply);
+            }
+            None
+        };
+        let caller = if let Some(actor) = &peer {
+            Caller::Peer {
+                account: !actor.email.is_empty(),
+                forwarded: actor.browser || !actor.agent.is_empty(),
+            }
+        } else {
+            Caller::loopback(&request, self.lifecycle)
+        };
         if caller == Caller::ChatBearer {
             // Chat credentials never enter the cookie or CLI path, even on non-MCP URLs.
             let reply =
@@ -279,13 +328,15 @@ impl Gateway<'_> {
             let _ = request.respond(private_headers(reply, true));
             return;
         }
-        let (Ok(path), Some((route, params))) = (&path, matched) else {
-            return respond(request, error(400, "bad request"));
-        };
-        let call = match self.authorize(route, params, &request, path, caller) {
+        let call = match self.authorize(route, params, &request, path, caller, peer) {
             Ok(call) => call,
             Err((status, msg)) => return respond(request, error(status, msg)),
         };
+        match mesh::route(self, &call, &request, path) {
+            Err((s, m)) => return respond(request, error(s, m)),
+            Ok(Some(id)) => return mesh::forward(self, request, &call, &id),
+            Ok(None) => (),
+        }
         match call.route.handler {
             Handler::Serve(handler) => {
                 let result = handler(self, &mut request, &call);
@@ -302,12 +353,8 @@ impl Gateway<'_> {
         request: &Request,
         path: &'a str,
         caller: Caller,
+        peer: Option<mesh::Identity>,
     ) -> Result<Call<'a>, Failure> {
-        if !unique_header(request, "Host").is_ok_and(|h| h == Some(self.host))
-            || lifecycle::forwarded(request)
-        {
-            return Err((403, "unrecognized gateway host"));
-        }
         let read = matches!(request.method(), Method::Get | Method::Head);
         let api = path.starts_with("/api/");
         if caller == Caller::Browser {
@@ -319,7 +366,16 @@ impl Gateway<'_> {
             match unique_header(request, "Origin") {
                 Ok(None | Some("")) if !read => return Err((403, "origin required")),
                 Ok(None | Some("")) => (),
-                Ok(Some(origin)) if origin == self.origin => (),
+                Ok(Some(origin))
+                    if origin
+                        == (if request.secure {
+                            self.mesh.public.origin.as_str()
+                        } else {
+                            self.origin
+                        }) =>
+                {
+                    ()
+                }
                 _ => return Err((403, "cross-origin access refused")),
             }
         }
@@ -343,6 +399,7 @@ impl Gateway<'_> {
             query,
             caller,
             hash: None,
+            peer,
         };
         let owner = if caller == Caller::Browser {
             if route.policy != Policy::Public {
@@ -354,6 +411,8 @@ impl Gateway<'_> {
             } else {
                 false
             }
+        } else if let Some(actor) = &call.peer {
+            actor.account(self.db)?.owner
         } else if caller == Caller::Cli {
             lifecycle::local_account(self.db)?.is_none_or(|account| account.owner)
         } else {
@@ -362,17 +421,6 @@ impl Gateway<'_> {
         };
         let node = call.arg("node");
         caller.access(route, request.method(), node.is_some())?;
-        if node.is_some_and(|v| !v.is_empty())
-            && api
-            && !route.session
-            && !path.starts_with("/api/crew/")
-            && !matches!(
-                route.pattern,
-                "GET /api/sessions" | "GET /api/sessions/{id}"
-            )
-        {
-            return Err((403, "peer routing is unavailable"));
-        }
         if route.policy == Policy::Owner && !owner {
             return Err(OWNER);
         }
