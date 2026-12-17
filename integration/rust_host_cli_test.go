@@ -633,20 +633,22 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Skip("set candidate libraries for all seven harnesses")
 			}
 		}
-		for target, suffix := range targets {
-			appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
-		}
-		db := os.Getenv("AGENTPACK_RUST_DB")
-		if db == "" {
+		if os.Getenv("AGENTPACK_RUST_DB") == "" {
 			t.Skip("set the candidate DB library for cache restoration")
 		}
-		appendLaunchLibrary(t, rust, "db", db)
 		pinFile := filepath.Join(root, "release-manifest.json")
+		originalPins, err := os.ReadFile(pinFile)
+		if err != nil {
+			t.Fatal(err)
+		}
 		t.Cleanup(func() {
-			if err := os.WriteFile(pinFile, pinData, 0600); err != nil {
+			if err := os.WriteFile(pinFile, originalPins, 0600); err != nil {
 				t.Error(err)
 			}
 		})
+		for target, suffix := range targets {
+			appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
+		}
 		fixture := filepath.Join(root, "full-staging")
 		if err := os.Mkdir(fixture, 0700); err != nil {
 			t.Fatal(err)
@@ -754,6 +756,78 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		if !reflect.DeepEqual(stageSnapshots["rust"], stageSnapshots["go"]) {
 			t.Errorf("Rust staged inventory %v; Go staged inventory %v", stageSnapshots["rust"], stageSnapshots["go"])
+		}
+		pathSource := filepath.Join(fixture, "path-skill")
+		if err := os.Mkdir(pathSource, 0700); err != nil {
+			t.Fatal(err)
+		}
+		copyParityFile(t, filepath.Join(source, "SKILL.md"), filepath.Join(pathSource, "SKILL.md"), 0644)
+		var firstLock []byte
+		for _, candidate := range []struct{ name, executable string }{{"go", goHost}, {"rust", rust}} {
+			t.Run(candidate.name+"_manifest_repair", func(t *testing.T) {
+				setParityAgentpackHome(t, root, candidate.name+"-manifest-repair-home")
+				staging := filepath.Join(root, candidate.name+"-manifest-repair-stage")
+				if err := os.Mkdir(staging, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+				manifest := "name = 'repair'\n[dependencies]\nfixture = { path = 'path-skill' }\n"
+				if err := os.WriteFile(paths.ManifestPath(fixture), []byte(manifest), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(paths.LockPath(fixture)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				args := []string{"--workspace", fixture, "--no-progress", "sync"}
+				homes, err := codex.ProjectHomes(fixture)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(homes) })
+				if got := run(t, candidate.executable, args); got.code != 0 {
+					t.Fatalf("initial sync: %+v", got)
+				}
+				data, err := os.ReadFile(paths.LockPath(fixture))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if firstLock == nil {
+					firstLock = data
+				} else if !bytes.Equal(firstLock, data) {
+					t.Fatalf("resolved lock differs from Go\nRust: %s\nGo: %s", data, firstLock)
+				}
+				lock, err := lockfile.Load(fixture)
+				if err != nil || len(lock.Packages) != 1 {
+					t.Fatalf("unexpected lock for manifest dependency: %+v %v", lock, err)
+				}
+				entry, err := cache.EntryDir(lock.Packages[0].CacheKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(entry, "SKILL.md"), []byte("modified cache"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if candidate.name == "rust" {
+					if got := run(t, candidate.executable, args); got.code == 0 {
+						t.Fatal("sync accepted a corrupted manifest dependency")
+					}
+				}
+				if got := run(t, candidate.executable, append(slices.Clone(args), "--repair")); got.code != 0 {
+					t.Fatalf("repair of manifest dependency: %+v", got)
+				}
+				if got, err := cache.TreeDigest(entry); err != nil || got != lock.Packages[0].ContentHash {
+					t.Fatalf("incorrect repaired digest: %s %v", got, err)
+				}
+				if got, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(got, data) {
+					t.Fatalf("repair changed pins: %s %v", got, err)
+				}
+				stage, _, err := paths.StagingProjectDir(fixture)
+				if err == nil {
+					if err := paths.ReleaseStagingSelections(stage); err != nil {
+						t.Error(err)
+					}
+				}
+			})
 		}
 	})
 	t.Run("external_environments", func(t *testing.T) {

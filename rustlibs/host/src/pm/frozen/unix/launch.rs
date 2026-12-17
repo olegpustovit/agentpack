@@ -400,6 +400,7 @@ fn prepare_target<T>(
             project,
             raw_manifest.as_deref().unwrap(),
             false,
+            false,
         )?;
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;

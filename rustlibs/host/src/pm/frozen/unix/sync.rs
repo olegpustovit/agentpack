@@ -45,6 +45,7 @@ pub(in crate::pm::frozen) fn synchronize(
             definition,
             manifest_bytes.as_deref().unwrap(),
             options.refresh,
+            options.repair,
         )?;
         let written = required_document(&lock_path)?;
         lock = read_lock(pm, Some(&written))?;
@@ -221,18 +222,12 @@ fn restore_package(
             }
             super::verify(pm, &slot, &package.content_hash)?;
         }
+        if let Some(previous) = previous {
+            return github::record_repair(home, package, &previous).map_err(Into::into);
+        }
     } else {
         github::restore_pinned(pm, home, package, replace)?;
     }
     github::record_restored(home, package)?;
-    if let Some(previous) = previous {
-        eprintln!(
-            "repaired {}: re-fetched commit {} into {} and verified {} (the entry was {previous})",
-            package.module,
-            package.commit,
-            slot.display(),
-            package.content_hash
-        );
-    }
     Ok(())
 }

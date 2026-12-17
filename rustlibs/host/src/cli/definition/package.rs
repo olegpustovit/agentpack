@@ -194,6 +194,7 @@ pub(super) fn run(
         &previous,
         progress,
         refresh,
+        false,
         &selected,
         &mut remote,
     )?;
@@ -397,6 +398,7 @@ pub(super) fn resolve(
     previous: &Lock,
     progress: bool,
     refresh: bool,
+    repair: bool,
     selected: &[String],
     remote: &mut github::Client<'_>,
 ) -> Result<Vec<Package>, String> {
@@ -425,7 +427,7 @@ pub(super) fn resolve(
                     source.display().to_string()
                 ));
             }
-            install_path(pm, home, &source, &name, previous)?
+            install_path(pm, home, &source, &name, previous, repair)?
         } else {
             let source = github::Source::from_spec(&name)?;
             let module = source.module();
@@ -477,7 +479,7 @@ pub(super) fn resolve(
                 reference.into()
             };
             remote
-                .package(pm, source, &selected_ref, old, refresh, false)
+                .package(pm, source, &selected_ref, old, refresh, repair)
                 .map_err(String::from)?
         };
         let mut package = package;
@@ -506,6 +508,7 @@ fn install_path(
     source: &Path,
     name: &str,
     previous: &Lock,
+    repair: bool,
 ) -> Result<Package, String> {
     let cache = home.join("cache");
     let staged = tempfile::Builder::new()
@@ -612,6 +615,16 @@ fn install_path(
     };
     let destination = cache.join(&pkg.cache_key);
     if destination.exists() {
+        #[cfg(unix)]
+        if repair && old.is_some() {
+            if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
+                github::replace_cache_tree(staged.path(), &destination)?;
+                github::record_repair(home, &pkg, &previous)?;
+            }
+            return Ok(pkg);
+        }
+        #[cfg(not(unix))]
+        let _ = repair;
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {
         if !destination.exists() {

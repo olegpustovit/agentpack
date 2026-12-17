@@ -234,6 +234,17 @@ pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> 
 }
 
 #[cfg(unix)]
+pub(crate) fn record_repair(home: &Path, package: &Package, previous: &str) -> Result<(), String> {
+    record_restored(home, package)?;
+    let slot = home.join("cache").join(&package.cache_key);
+    eprintln!(
+        "repaired {}: re-fetched commit {} into {} and verified {} (the entry was {previous})",
+        package.module, package.commit, slot.display(), package.content_hash
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
 pub(crate) fn replace_cache_tree(staged: &Path, destination: &Path) -> Result<(), String> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     let failure = |error: rustix::io::Errno| format!("publish cache entry {}: {error}", destination.display());
@@ -678,7 +689,7 @@ impl<'a> Client<'a> {
         reference: &str,
         previous: Option<&Package>,
         refresh: bool,
-        replace: bool,
+        repair: bool,
     ) -> Result<Package, FetchError> {
         let commit = self.commit(pm, &source, reference, refresh)?;
         if source.blob {
@@ -704,13 +715,18 @@ impl<'a> Client<'a> {
         }
         let destination = self.home.join("cache").join(&key);
         let existing = previous.filter(|p| p.cache_key == key && !p.content_hash.is_empty());
-        if replace && existing.is_none() {
-            return Err("cache repair requires an exact verified pin".to_owned().into());
-        }
-        if let Some(pkg) = existing.filter(|_| !replace && destination.exists()) {
-            package::verify(pm, self.home, pkg)?;
-            return Ok(pkg.clone());
-        }
+        let previous_digest = if let Some(pkg) = existing.filter(|_| destination.exists()) {
+            if !repair || !cfg!(unix) {
+                package::verify(pm, self.home, pkg)?;
+                return Ok(pkg.clone());
+            }
+            let Some(actual) = package::cache_mismatch(pm, self.home, pkg)? else {
+                return Ok(pkg.clone());
+            };
+            Some(actual)
+        } else {
+            None
+        };
         let staged = tempfile::Builder::new()
             .prefix(".agentpack-pkg-")
             .tempdir_in(self.home.join("cache"))
@@ -771,10 +787,14 @@ impl<'a> Client<'a> {
             }
         }
         #[cfg(unix)]
-        if replace {
+        if let Some(previous_digest) = previous_digest {
             replace_cache_tree(staged.path(), &destination)?;
-            return Ok(existing.unwrap().clone());
+            let pin = existing.expect("the mismatched cache entry has a verified pin");
+            record_repair(self.home, pin, &previous_digest)?;
+            return Ok(pin.clone());
         }
+        #[cfg(not(unix))]
+        let _ = previous_digest;
         if destination.exists() {
             package::verify(pm, self.home, &pkg)?;
         } else if let Err(error) = fs::rename(staged.path(), &destination) {
