@@ -221,14 +221,18 @@ the candidate and persists the previous and next record bytes in
 record. The durable `default.current` rename commits the publication. Other
 harness records and leases stay in force.
 
-A pending publication blocks new staged readers while running sessions retain
-their leased tree. The next Go sync or launch holding the definition lock
-recovers the records selected by the pointer, then removes the journal. This
-also works if the next invocation uses another staging-root override.
-Existing Library and artifact definition recovery continues first.
+A pending publication blocks read-only Go preflight while running sessions
+retain their leased tree. A Go sync or launch, a Rust staging command, or the
+Rust Claude launch reader can recover under the definition lock. Recovery uses
+the journal's staging root even after an override changes. It restores the
+previous records while the pointer still selects the old generation, and
+completes the new records once the pointer selects the candidate. A pending
+Library or artifact definition journal takes precedence.
 
-`TestRustClaudePublicationGoRecovery` exercises the Go readers and Linux
-SIGKILL checkpoints. Set `AGENTPACK_RUST_PM_PUBLICATION_TEST` to the host unit
+The `TestRustClaudePublicationRecovery` variants exercise Go and Rust recovery at
+the Linux SIGKILL checkpoints. `publication_recovers_after_each_power_cut` drops pending
+file or directory writes at each publication step. Set
+`AGENTPACK_RUST_PM_PUBLICATION_TEST` to the host unit
 test executable from `cargo test -p ap-host --bin ap-host --no-run` to enable
 the checkpoint cases, along with `AGENTPACK_RUST_HOST` and `AGENTPACK_RUST_PM`.
 

@@ -3,7 +3,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::provenance;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::PUBLICATION_JOURNAL;
+pub(crate) use linux::lock_publication_reader;
 
 use std::{path::Path, process::ExitCode};
 

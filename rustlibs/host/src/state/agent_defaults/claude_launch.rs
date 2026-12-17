@@ -725,13 +725,6 @@ fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result
         Some(_) => return Err(invalid()),
         None => std::env::temp_dir().join(format!("agentpack-{digest}")),
     };
-    if !private(&root.symlink_metadata()?, owner, true) {
-        return Err(invalid());
-    }
-    let modes = root.join("modes");
-    if !private(&modes.symlink_metadata()?, owner, true) {
-        return Err(invalid());
-    }
     let mode = if spec.mode == "default" {
         spec.mode.clone()
     } else {
@@ -751,26 +744,16 @@ fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result
         format!("{name}-{}", hex(&Sha256::digest(spec.mode.as_bytes())[..4]))
     };
     let definition = if mode == "default" {
-        let state = home.join("projects").join(&digest);
-        let lock = match regular_owned(&state.join("mutation.lock"), owner) {
-            Ok(file) => {
-                file.try_lock_shared()?;
-                Some(file)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        match state
-            .join(crate::pm::frozen::PUBLICATION_JOURNAL)
-            .symlink_metadata()
-        {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(invalid()),
-        }
-        lock
+        crate::pm::frozen::lock_publication_reader(home, &digest, owner)?
     } else {
         None
     };
+    let modes = root.join("modes");
+    if !private(&root.symlink_metadata()?, owner, true)
+        || !private(&modes.symlink_metadata()?, owner, true)
+    {
+        return Err(invalid());
+    }
     let guard = regular_owned(&modes.join(format!("{mode}.current.lock")), owner)?;
     guard.try_lock_shared()?;
     let pointer = regular_owned(&modes.join(format!("{mode}.current")), owner)?;

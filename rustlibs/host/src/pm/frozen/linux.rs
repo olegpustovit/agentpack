@@ -1,6 +1,6 @@
 mod claude;
 mod generation;
-pub(crate) use generation::PUBLICATION_JOURNAL;
+pub(crate) use generation::lock_publication_reader;
 mod launch_state;
 mod publication;
 mod plugin;
@@ -31,6 +31,7 @@ const MAX_WIRE: usize = 16 * 1024 * 1024;
 const PREPARE_MISMATCH: i32 = 3;
 const PREPARE_NEEDS_MANIFEST: i32 = 5;
 
+#[derive(Debug)]
 pub(super) enum Error {
     Unsupported(String),
     Refused(String),

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,15 @@ import (
 	packsync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
-func TestRustClaudePublicationGoRecovery(t *testing.T) {
+func TestRustClaudePublicationRecoveryGo(t *testing.T) {
+	testRustClaudePublicationRecovery(t, "go")
+}
+
+func TestRustClaudePublicationRecoveryRust(t *testing.T) {
+	testRustClaudePublicationRecovery(t, "rust")
+}
+
+func testRustClaudePublicationRecovery(t *testing.T, backend string) {
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_PM")
 	if library == "" {
@@ -67,7 +76,23 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 	target := harness.Claude
 	options := packsync.SyncOptions{Target: &target, StrictExternal: true}
 	service := packsync.NewService()
-	for _, point := range []string{"clean", "before-journal", "journal", "materialized", "launch", "pointer"} {
+	cases := []struct {
+		point              string
+		pending, committed bool
+	}{
+		{"clean", false, true},
+		{"candidate-tree", false, false}, {"before-journal", false, false},
+		{"journal-synced", false, false}, {"journal-renamed", true, false}, {"journal", true, false},
+		{"materialized-synced", true, false}, {"materialized-renamed", true, false}, {"materialized", true, false},
+		{"launch-synced", true, false}, {"launch-renamed", true, false}, {"launch", true, false},
+		{"pointer-synced", true, false}, {"pointer-renamed", true, true}, {"pointer", true, true},
+		{"journal-removed", false, true}, {"complete", false, true},
+	}
+	for _, tc := range cases {
+		point := tc.point
+		if point == "clean" && backend == "rust" {
+			continue
+		}
 		t.Run(point, func(t *testing.T) {
 			if point != "clean" && crashHost == "" {
 				t.Skip("set AGENTPACK_RUST_PM_PUBLICATION_TEST to the ap-host Rust unit test executable")
@@ -99,6 +124,12 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 			modes := filepath.Dir(old)
 			pointer := filepath.Join(modes, "default.current")
 			candidate := filepath.Join(modes, "default-g-41")
+			other, err := paths.LaunchSyncStatePath(project, "default", string(harness.Codex))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The previous Go launch may still be reclaiming unreferenced generations.
+			write(t, other, fmt.Sprintf(`{"digest":%q,"root":%q}`, strings.Repeat("a", 64), candidate))
 			if err := os.CopyFS(candidate, os.DirFS(old)); err != nil {
 				t.Fatal(err)
 			}
@@ -112,13 +143,6 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			journal := filepath.Join(filepath.Dir(materialized), "staging-default.publish")
-			other, err := paths.LaunchSyncStatePath(project, "default", string(harness.Codex))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := packsync.WriteLaunchDigest(project, "default", harness.Codex, strings.Repeat("a", 64)); err != nil {
-				t.Fatal(err)
-			}
 			oldMaterialized, oldLaunch, otherLaunch := read(t, materialized), read(t, launch), read(t, other)
 			oldInventory := read(t, filepath.Join(old, ".staged.json"))
 			run := func(operation string, tail ...string) ([]byte, error) {
@@ -137,7 +161,6 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 			}
 			newMaterialized := read(t, filepath.Join(candidate, filepath.Base(materialized)))
 			newLaunch := read(t, filepath.Join(candidate, filepath.Base(launch)))
-			committed := point == "clean" || point == "pointer"
 			if point == "clean" {
 				library, err := registry.New(os.Getenv("AGENTPACK_HOME"))
 				if err != nil {
@@ -173,33 +196,39 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 					}
 				}
 			} else {
-				killClaudePublisher(t, crashHost, project, candidate, executable, pointer, point)
-				if point != "before-journal" {
+				killClaudePublisher(t, crashHost, project, candidate, executable, pointer, point, tc.pending)
+				if tc.pending {
 					if _, err := service.Preflight(project, packsync.PreflightOptions{Target: &target}); !errors.Is(err, paths.ErrStagingPublicationPending) {
 						t.Fatalf("preflight read interrupted publication: %v", err)
 					}
 					if _, err := packsync.RecordedStagingRoots(project, "default", target); !errors.Is(err, paths.ErrStagingPublicationPending) {
 						t.Fatalf("hook fallback read interrupted records: %v", err)
 					}
-					if out, err := run("publish-claude", executable); err == nil || !bytes.Contains(out, []byte("interrupted")) {
-						t.Fatalf("Rust bypassed pending recovery: %s (%v)", out, err)
-					}
 				}
 				if point == "pointer" {
+					// Exercise roll-forward with a live record still holding its previous bytes.
+					write(t, materialized, string(oldMaterialized))
 					// The durable journal stays visible when the next Go process uses another staging root.
 					t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 					if _, err := service.Preflight(project, packsync.PreflightOptions{Target: &target}); !errors.Is(err, paths.ErrStagingPublicationPending) {
 						t.Fatalf("alternate staging root ignored a pending publication: %v", err)
 					}
 				}
-				// Use the real Go mutation-lock entry point, including Library recovery.
 				for range 2 {
-					_, release, err := packsync.LockDefinition(t.Context(), project)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := release(); err != nil {
-						t.Fatal(err)
+					if backend == "rust" {
+						cmd := exec.CommandContext(t.Context(), crashHost, "publication_reader_child", "--ignored")
+						cmd.Env = append(os.Environ(), "AGENTPACK_TEST_PUBLICATION_PROJECT_HASH="+filepath.Base(filepath.Dir(materialized)))
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("Rust reader recovery: %s (%v)", out, err)
+						}
+					} else {
+						_, release, err := packsync.LockDefinition(t.Context(), project)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := release(); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 				if point == "pointer" {
@@ -207,14 +236,14 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 				}
 			}
 			wantRoot, wantMaterialized, wantLaunch := old, oldMaterialized, oldLaunch
-			if committed {
+			if tc.committed {
 				wantRoot, wantMaterialized, wantLaunch = candidate, newMaterialized, newLaunch
 			}
 			if data := read(t, pointer); string(data) != filepath.Base(wantRoot)+"\n" {
 				t.Fatalf("pointer after recovery: %q", data)
 			}
 			if !bytes.Equal(read(t, materialized), wantMaterialized) || !bytes.Equal(read(t, launch), wantLaunch) || !bytes.Equal(read(t, other), otherLaunch) {
-				t.Fatal("Go recovery left inconsistent records or modified Codex launch state")
+				t.Fatalf("%s recovery left inconsistent records or modified Codex launch state", backend)
 			}
 			if _, err := os.Lstat(journal); !os.IsNotExist(err) {
 				t.Fatalf("completed recovery left a journal: %v", err)
@@ -245,7 +274,7 @@ func TestRustClaudePublicationGoRecovery(t *testing.T) {
 	}
 }
 
-func killClaudePublisher(t *testing.T, binary, project, candidate, executable, pointer, point string) {
+func killClaudePublisher(t *testing.T, binary, project, candidate, executable, pointer, point string, pending bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -279,31 +308,17 @@ func killClaudePublisher(t *testing.T, binary, project, candidate, executable, p
 		t.Fatalf("publication checkpoint was exposed without the exclusive guard: %t, %v", acquired, err)
 	}
 	_ = guard.Close()
-	reader := make(chan error, 1)
-	go func() {
-		_, release, err := paths.LeaseStagingRoot(project, "default", "")
-		if release != nil {
-			err = errors.Join(err, release())
-		}
-		reader <- err
-	}()
-	select {
-	case err := <-reader:
-		t.Fatalf("Go reader escaped the active pointer guard: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("expected the publisher to die before cleanup")
 	}
-	select {
-	case err := <-reader:
-		if point == "before-journal" && err != nil || point != "before-journal" && !errors.Is(err, paths.ErrStagingPublicationPending) {
-			t.Fatalf("Go reader after kill at %s: %v", point, err)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	_, release, err := paths.LeaseStagingRoot(project, "default", "")
+	if release != nil {
+		err = errors.Join(err, release())
+	}
+	if !pending && err != nil || pending && !errors.Is(err, paths.ErrStagingPublicationPending) {
+		t.Fatalf("Go reader after kill at %s: %v", point, err)
 	}
 }

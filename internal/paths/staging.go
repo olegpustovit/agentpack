@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"github.com/gofrs/flock"
@@ -98,7 +99,7 @@ func stagingGenerations(legacy string) GenerationSet {
 
 func projectStagingGenerations(project, legacy string) (GenerationSet, error) {
 	set := stagingGenerations(legacy)
-	if filepath.Base(legacy) != "default" {
+	if runtime.GOOS != "linux" || filepath.Base(legacy) != "default" {
 		return set, nil
 	}
 	var err error
