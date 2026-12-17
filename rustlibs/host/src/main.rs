@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     use std::path::Path;
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = launch::dispatch(&args) { return code; }
     let result = match args.as_slice() {
         [command, rest @ ..] if command == "session-worker" || command == "session-signal" => {
             return gateway::worker::run(command, rest)
@@ -94,6 +95,8 @@ fn main() -> ExitCode {
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
         [command, args @ ..] if command == "logs" => state::obs::cli::run(args),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
+        [command, args @ ..] if command == "mcp-exec" => return launch::mcp::run(args),
+        [command, args @ ..] if command == "hook-exec" => return launch::hook::run(args),
         [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
         [command, root] if command == "verify-installed" => {
@@ -199,3 +202,6 @@ mod state;
 
 #[cfg(any(unix, windows))]
 mod gateway;
+
+#[cfg(any(unix, windows))]
+mod launch;

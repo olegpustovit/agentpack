@@ -15,10 +15,27 @@ struct Table {
 }
 fn schema(db: &mut Handle) -> Result<HashMap<String, Table>, String> {
     let mut tables = HashMap::<String, Table>::new();
-    bound_rows(db,DB_PREPARE,b"SELECT t.tbl_name,p.name,p.type,p.pk FROM sqlite_schema t JOIN pragma_table_info(t.tbl_name) p WHERE t.type='trigger' AND t.name='sync_capture_'||t.tbl_name||'_insert' ORDER BY p.pk",&[],4,|row|{
- let t=tables.entry(db_string(row)?).or_default();let name=db_string(row)?;let kind=db_string(row)?;
- if take_integer(row)?==0{t.fields.insert(name);}else{t.keys.push((name,kind.eq_ignore_ascii_case("blob")));}Ok(())
- })?;
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"SELECT t.tbl_name,p.name,p.type,p.pk FROM sqlite_schema t
+        JOIN pragma_table_info(t.tbl_name) p WHERE t.type='trigger'
+        AND t.name='sync_capture_'||t.tbl_name||'_insert'
+        ORDER BY p.pk",
+        &[],
+        4,
+        |row| {
+            let t = tables.entry(db_string(row)?).or_default();
+            let name = db_string(row)?;
+            let kind = db_string(row)?;
+            if take_integer(row)? == 0 {
+                t.fields.insert(name);
+            } else {
+                t.keys.push((name, kind.eq_ignore_ascii_case("blob")));
+            }
+            Ok(())
+        },
+    )?;
     Ok(tables)
 }
 fn owned(table: &str, col: &str) -> bool {

@@ -12,7 +12,26 @@ struct Roles {
 impl Roles {
     fn read(db: &mut Handle) -> Result<Self, String> {
         let mut roles = None;
-        bound_rows(db,DB_PREPARE,b"SELECT node_id,coalesce((SELECT value FROM mesh_settings WHERE key='main_node'),''),coalesce((SELECT value FROM mesh_settings WHERE key='archive_node'),''),coalesce((SELECT CAST(value AS INTEGER) FROM mesh_settings WHERE key='main_epoch'),0) FROM local_node WHERE id=1",&[],4,|row|{roles=Some(Self{local:db_string(row)?,main:db_string(row)?,archive:db_string(row)?,epoch:take_integer(row)?});Ok(())})?;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT node_id,coalesce((SELECT value FROM mesh_settings
+            WHERE key='main_node'),''),coalesce((SELECT value
+            FROM mesh_settings WHERE key='archive_node'),''),coalesce((SELECT CAST(value AS INTEGER)
+            FROM mesh_settings WHERE key='main_epoch'),0) FROM local_node
+            WHERE id=1",
+            &[],
+            4,
+            |row| {
+                roles = Some(Self {
+                    local: db_string(row)?,
+                    main: db_string(row)?,
+                    archive: db_string(row)?,
+                    epoch: take_integer(row)?,
+                });
+                Ok(())
+            },
+        )?;
         roles.ok_or("missing local node".into())
     }
     fn set(&self, db: &mut Handle, path: &str) -> Result<(), String> {
@@ -22,14 +41,51 @@ impl Roles {
             }
             let local = text_param(&self.local);
             let name = hostname::get().map_err(|e| e.to_string())?;
-            execute(db,DB_EXEC,&[b"INSERT INTO node_settings(node_id,key,value) VALUES (?,'archive_path',?) ON CONFLICT(node_id,key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",&local,&text_param(path)])?;
-            execute(db,DB_EXEC,&[b"INSERT INTO mesh_nodes(node_id,name,site_id,schema_version,updated_at) VALUES (?,?,(SELECT site FROM sync_meta),?,?) ON CONFLICT(node_id) DO UPDATE SET name=excluded.name,site_id=excluded.site_id,schema_version=excluded.schema_version WHERE name IS NOT excluded.name OR site_id IS NOT excluded.site_id OR schema_version IS NOT excluded.schema_version",&local,&text_param(&name.to_string_lossy()),&integer(SCHEMA),&integer(state::now_ms()?)])?;
+            execute(
+                db,
+                DB_EXEC,
+                &[
+                    b"INSERT INTO node_settings(node_id,key,value) VALUES (?,'archive_path',?)
+                ON CONFLICT(node_id,key) DO UPDATE SET value=excluded.value
+                WHERE value<>excluded.value",
+                    &local,
+                    &text_param(path),
+                ],
+            )?;
+            execute(
+                db,
+                DB_EXEC,
+                &[
+                    b"INSERT INTO mesh_nodes(node_id,name,site_id,schema_version,updated_at)
+                        VALUES (?,?,(SELECT site FROM sync_meta),?,?) ON CONFLICT(node_id) DO UPDATE
+                        SET name=excluded.name,site_id=excluded.site_id,schema_version=excluded.schema_version
+                        WHERE name IS NOT excluded.name OR site_id IS NOT excluded.site_id OR schema_version
+                        IS NOT excluded.schema_version",
+                    &local,
+                    &text_param(&name.to_string_lossy()),
+                    &integer(SCHEMA),
+                    &integer(state::now_ms()?),
+                ],
+            )?;
             if self.main != self.local {
                 let next = self.epoch.checked_add(1).ok_or("main epoch exhausted")?;
-                execute(db,DB_EXEC,&[b"INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",&local,&text_param(&next.to_string())])?;
+                execute(
+                    db,
+                    DB_EXEC,
+                    &[b"INSERT INTO mesh_settings(key,value) VALUES ('main_node',?),('main_epoch',?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value", &local, &text_param(&next.to_string())],
+                )?;
             }
             if self.main.is_empty() && self.archive.is_empty() {
-                execute(db,DB_EXEC,&[b"INSERT INTO mesh_settings(key,value) VALUES ('archive_node',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",&local])?;
+                execute(
+                    db,
+                    DB_EXEC,
+                    &[
+                        b"INSERT INTO mesh_settings(key,value) VALUES ('archive_node',?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        &local,
+                    ],
+                )?;
             }
             Ok(())
         })
@@ -90,7 +146,15 @@ pub(crate) fn command(args: &[OsString]) -> Result<(), String> {
                 } else {
                     name(&mut db, &roles.archive)?
                 };
-                let from=strings(&mut db,"SELECT coalesce((SELECT value FROM node_settings WHERE node_id=? AND key='archive_path'),'$AGENTPACK_HOME/archive.db')",&[&text_param(&roles.archive)],1)?.remove(0).remove(0);
+                let from = strings(
+                    &mut db,
+                    "SELECT coalesce((SELECT value FROM node_settings
+                    WHERE node_id=? AND key='archive_path'),'$AGENTPACK_HOME/archive.db')",
+                    &[&text_param(&roles.archive)],
+                    1,
+                )?
+                .remove(0)
+                .remove(0);
                 eprint!("archive.db on {holder} holds older chats and must be copied to this machine.\nFrom {holder}:{from}\nTo {}\nStop the old gateway before copying. Copy archived network/sessions/<id>/blobs directories too, or restart both gateways to fetch attachments. Archiving is paused until you run ap gateway main archive-ready.\nType switch to change the main gateway: ",path.display());
                 let mut answer = String::new();
                 std::io::stdin()
@@ -119,7 +183,15 @@ pub(crate) fn command(args: &[OsString]) -> Result<(), String> {
                     return Err(CHANGED.into());
                 }
                 archive::validate(db, &home, !flags.is_empty())?;
-                execute(db,DB_EXEC,&[b"INSERT INTO mesh_settings(key,value) VALUES ('archive_node',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",&text_param(&roles.local)])
+                execute(
+                    db,
+                    DB_EXEC,
+                    &[
+                        b"INSERT INTO mesh_settings(key,value) VALUES ('archive_node',?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        &text_param(&roles.local),
+                    ],
+                )
             })?;
             println!("Archive ready on the main gateway.");
         }

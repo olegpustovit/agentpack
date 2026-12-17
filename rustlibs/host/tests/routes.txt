@@ -9,6 +9,7 @@ DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
 DELETE /api/library/drafts/{id}
 DELETE /api/library/replication/peers/{peer}
+DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
 DELETE /api/omp/settings/{key}
@@ -17,6 +18,7 @@ GET /api/agents
 GET /api/agents/defaults
 GET /api/agents/shared
 GET /api/agents/{harness}/login/{id}
+GET /api/cache/{cache_key}
 GET /api/config
 GET /api/crew/threads
 GET /api/crew/threads/{id}
@@ -44,6 +46,7 @@ GET /api/machine
 GET /api/mcp/credentials
 GET /api/mcp/credentials/{id}/secret
 GET /api/mcp/logins/{login}
+GET /api/mesh/moves/{id}/bundle
 GET /api/nodes
 GET /api/omp/models
 GET /api/omp/settings
@@ -86,6 +89,7 @@ POST /api/git-identities/{id}/key
 POST /api/library/drafts
 POST /api/library/replication/peers
 POST /api/library/replication/sync
+POST /api/local/sessions/{id}/presence
 POST /api/login
 POST /api/logout
 POST /api/logout-all
@@ -102,6 +106,9 @@ POST /api/mcp/credentials/{id}/seal
 POST /api/mcp/logins
 POST /api/mcp/logins/{login}/finish
 POST /api/mcp/servers
+POST /api/mesh/moves
+POST /api/mesh/moves/{id}/failed
+POST /api/mesh/moves/{id}/ready
 POST /api/node/stop
 POST /api/projects/apps/{name}/start
 POST /api/projects/apps/{name}/stop
@@ -112,6 +119,7 @@ POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
 POST /api/sessions/{id}/detach-shell
 POST /api/sessions/{id}/input
+POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
 POST /api/settings/public
 POST /api/settings/sharing

@@ -3,6 +3,7 @@ pub(crate) mod credentials;
 mod diagnostics;
 mod http;
 mod projects;
+pub(crate) mod presence;
 pub(crate) mod replication;
 pub(crate) mod mesh;
 mod routes;
@@ -273,6 +274,11 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
                 return g.launches.follow(g.db, request, g.archive.home, id);
             }
         }
+    }
+    match replication::archive::route(g, call, &request) {
+        Ok(Some(target)) => return replication::archive::forward(g, request, call, target),
+        Err(e) => return call.finish(request, Err(e)),
+        Ok(None) => (),
     }
     let result = conversation::read(g.db, call, id, &call.query, &request, &g.archive);
     // Go serves stored pages during session routing, before conditional encoding.

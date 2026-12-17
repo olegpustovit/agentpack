@@ -1,6 +1,6 @@
 use super::generation::{self, Builder, LeasedPair, PUBLICATION_JOURNAL};
-use super::{Error, document, input_flags, io_error, launch_state, records, rejected, unsupported};
-use rustix::fs::{CWD, Mode, openat};
+use super::{document, input_flags, io_error, launch_state, records, rejected, unsupported, Error};
+use rustix::fs::{openat, Mode, CWD};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, Permissions},
@@ -197,6 +197,104 @@ pub(super) fn publish(
     commit(&mut Disk, &builder.state, &builder.modes, &journal)
 }
 
+fn current_name(modes: &Path, owner: u32) -> Result<String, Error> {
+    if super::exists(&modes.join("default.current"))? {
+        generation::read_pointer(modes, owner)
+    } else {
+        Ok(String::new())
+    }
+}
+
+pub(super) fn recorded_root(data: &str, modes: &Path) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct Record {
+        root: PathBuf,
+    }
+    let root = serde_json::from_str::<Record>(data).ok()?.root;
+    let name = root.file_name()?.to_str()?;
+    (root.as_os_str() == modes.join(name).as_os_str()
+        && generation::generation_name(name)
+        && valid_record(data, Some(&root)))
+    .then_some(root)
+}
+
+pub(super) fn publish_launch(
+    builder: &Builder,
+    root: &Path,
+    materialized: String,
+    launch: String,
+) -> Result<(), Error> {
+    let _guard = builder.publication_guard()?;
+    let journal = Journal {
+        modes: builder
+            .modes
+            .to_str()
+            .ok_or_else(|| unsupported("non-UTF-8 staging root"))?
+            .into(),
+        old: current_name(&builder.modes, builder.owner)?,
+        next: root.file_name().unwrap().to_str().unwrap().into(),
+        previous_materialized: private_record(&builder.state.join(records::RECORD), builder.owner)?
+            .unwrap_or_default(),
+        previous_launch: private_record(&builder.state.join(launch_state::RECORD), builder.owner)?
+            .unwrap_or_default(),
+        materialized,
+        launch,
+    };
+    if journal.old.is_empty()
+        || journal.previous_materialized.is_empty()
+        || (!journal.previous_launch.is_empty()
+            && !valid_record(
+                &journal.previous_launch,
+                Some(&builder.modes.join(&journal.old)),
+            ))
+    {
+        // Go's recovery journal requires an active generation with matching Claude records.
+        // The build is already complete and synced when a new state first names it.
+        sync_tree(root)?;
+        sync_directory(&builder.modes)?;
+        replace(
+            &mut Disk,
+            &builder.state.join(records::RECORD),
+            journal.materialized.as_bytes(),
+            None,
+        )?;
+        replace(
+            &mut Disk,
+            &builder.state.join(launch_state::RECORD),
+            journal.launch.as_bytes(),
+            None,
+        )?;
+        return replace(
+            &mut Disk,
+            &builder.modes.join("default.current"),
+            format!(
+                "{}
+",
+                journal.next
+            )
+            .as_bytes(),
+            None,
+        );
+    }
+    journal.validate(&builder.state)?;
+    commit(&mut Disk, &builder.state, &builder.modes, &journal)
+}
+
+pub(super) fn referenced(builder: &Builder, root: &Path) -> bool {
+    if super::exists(&builder.state.join(PUBLICATION_JOURNAL)).unwrap_or(true) {
+        return true;
+    }
+    match private_record(&builder.state.join(launch_state::RECORD), builder.owner) {
+        Ok(record) => {
+            record
+                .and_then(|data| recorded_root(&data, &builder.modes))
+                .as_deref()
+                == Some(root)
+        }
+        Err(_) => true,
+    }
+}
+
 fn commit(
     fs: &mut impl PublicationFs,
     state: &Path,
@@ -243,7 +341,7 @@ fn valid_digest(digest: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn private_record(path: &Path, owner: u32) -> Result<Option<String>, Error> {
+pub(super) fn private_record(path: &Path, owner: u32) -> Result<Option<String>, Error> {
     match path.symlink_metadata() {
         Ok(info)
             if info.is_file()
@@ -366,7 +464,7 @@ fn sync_tree(path: &Path) -> Result<(), Error> {
                 .map(File::from)
                 .map_err(|error| io_error(&path, error.into()))?;
             file.sync_all().map_err(|error| io_error(&path, error))?;
-        } else {
+        } else if !kind.is_symlink() {
             return Err(rejected("generation changed before publication"));
         }
     }

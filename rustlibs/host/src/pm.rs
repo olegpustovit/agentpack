@@ -90,8 +90,7 @@ fn digest(pm: &mut Handle, path: &[u8]) -> Result<String, String> {
         .ok_or_else(|| "native PM returned an invalid digest".into())
 }
 
-#[cfg(target_os = "linux")]
-fn go_json_escapes(json: &str) -> String {
+pub(crate) fn go_json_escapes(json: &str) -> String {
     json.replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026")

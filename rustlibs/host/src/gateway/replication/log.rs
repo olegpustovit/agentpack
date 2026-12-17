@@ -151,7 +151,16 @@ pub(in crate::gateway) fn restore(db: &mut Handle, home: &Path) -> Result<(), St
         return Ok(());
     }
     atomic(db, |db| {
-        execute(db,DB_EXEC,&[b"INSERT INTO peer_positions(origin,seq) VALUES (?,?) ON CONFLICT(origin) DO UPDATE SET seq=max(seq,excluded.seq)",&origin,&integer(seq)])?;
+        execute(
+            db,
+            DB_EXEC,
+            &[
+                b"INSERT INTO peer_positions(origin,seq) VALUES (?,?)
+            ON CONFLICT(origin) DO UPDATE SET seq=max(seq,excluded.seq)",
+                &origin,
+                &integer(seq),
+            ],
+        )?;
         execute(
             db,
             DB_EXEC,
@@ -296,6 +305,7 @@ fn fetch(
 }
 pub(super) fn pull(
     db: &mut Handle,
+    peer: &str,
     mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<(i64, HashSet<String>, usize), String> {
     let local = site(db)?;
@@ -323,7 +333,15 @@ pub(super) fn pull(
         if p.origin == index.site_id {
             high = p.seq;
             if after > p.seq {
-                execute(db,DB_EXEC,&[b"UPDATE peer_positions SET seq=coalesce((SELECT max(seq) FROM sync_batches WHERE origin=?1),0) WHERE origin=?1",&param])?;
+                execute(
+                    db,
+                    DB_EXEC,
+                    &[
+                        b"UPDATE peer_positions SET seq=coalesce((SELECT max(seq)
+                    FROM sync_batches WHERE origin=?1),0) WHERE origin=?1",
+                        &param,
+                    ],
+                )?;
                 after = position(db, &param)?;
             }
         }
@@ -376,6 +394,9 @@ pub(super) fn pull(
                 page.changes =
                     serde_json::from_slice(&body).map_err(|_| "invalid state transfer")?;
             }
+            if mesh::enrolled(db, peer) != Ok(true) {
+                return Err("peer needs trust".into());
+            }
             let (tables, count) = apply::page(db, &p.origin, page.next, &page.changes)?;
             changed.extend(tables);
             rejected += count;
@@ -412,7 +433,8 @@ mod tests {
         let b_node = strings(&mut b, "SELECT node_id FROM local_node", &[], 1)?
             .remove(0)
             .remove(0);
-        execute(&mut a,DB_EXEC,&[b"INSERT INTO sessions(id,node_id,name,directory) SELECT 'm',node_id,'moving','start' FROM local_node"])?;
+        execute(&mut a, DB_EXEC, &[b"INSERT INTO sessions(id,node_id,name,directory) SELECT 'm',node_id,'moving','start'
+            FROM local_node"])?;
         copy(&mut a, &mut b)?;
         copy(&mut a, &mut relay)?;
         execute(
