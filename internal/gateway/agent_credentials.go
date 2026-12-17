@@ -35,6 +35,9 @@ func agentCredentialKey(target harness.Target, path string) string {
 // runAgentCredentials shares agent sign-ins across the mesh: an agent signed in on any machine is
 // signed in on all of them.
 func (g *Gateway) runAgentCredentials(ctx context.Context, interval time.Duration) {
+	if !g.ownsAgentCredentials(ctx, "agent_credentials") {
+		return
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -47,6 +50,20 @@ func (g *Gateway) runAgentCredentials(ctx context.Context, interval time.Duratio
 		case <-g.signInWake:
 		}
 	}
+}
+
+var errTemporaryHome = errors.New("a gateway in a temporary home leaves the user's agent sign-ins alone")
+
+// ownsAgentCredentials keeps a test or fixture gateway from renewing, publishing, lending or
+// replacing the sign-ins under the user's home, and from renewing replicated MCP tokens.
+func (g *Gateway) ownsAgentCredentials(ctx context.Context, name string) bool {
+	if paths.OwnsAgentCredentials(g.options.Home) {
+		return true
+	}
+	_, event := obs.Start(ctx, "gateway", name)
+	event.Fail(errTemporaryHome)
+	event.End()
+	return false
 }
 
 // syncAgentCredentials runs one round for every agent. signedIn names the agent just signed in

@@ -23,7 +23,6 @@ import (
 var agentpackBinary string
 
 func TestMain(m *testing.M) {
-	paths.ClearGitLocalEnv()
 	_, source, _, _ := runtime.Caller(0)
 	repositoryRoot := filepath.Dir(filepath.Dir(source))
 	buildRoot, err := os.MkdirTemp("", "agentpack-integration-")
@@ -41,7 +40,7 @@ func TestMain(m *testing.M) {
 		panic(string(output) + err.Error())
 	}
 	// os.Exit skips deferred calls, so the build directory is removed first.
-	code := m.Run()
+	code := paths.RunIsolated(m)
 	_ = os.RemoveAll(buildRoot)
 	os.Exit(code)
 }
