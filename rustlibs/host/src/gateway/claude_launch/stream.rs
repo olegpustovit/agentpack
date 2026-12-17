@@ -249,22 +249,30 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         reply = add(reply, "X-Agentpack-Truncated", "true");
     }
     let version = request.http_version().clone();
-    let (_trace, mut out) = request.into_stream(reply.status_code().0);
+    let (mut trace, mut out) = request.into_stream();
     // tiny_http buffers ordinary bodies. Flush the headers and each chunk so the first token reaches idle clients.
-    if secure_headers(reply, true)
+    if trace
+        .prepare(secure_headers(reply, true))
         .raw_print(&mut out, version, &[], true, None)
         .and_then(|_| out.flush())
         .is_err()
     {
         return;
     }
+    let mut emit = |data: &[u8]| {
+        write!(out, "{:x}\r\n", data.len())?;
+        out.write_all(data)?;
+        trace.response_bytes += data.len() as u64;
+        out.write_all(b"\r\n")?;
+        out.flush()
+    };
     let mut state_seen = seen.state;
     let mut truncated = false;
     let mut ping = false;
     loop {
         let (data, loss, last, budget_cut) = page;
         if access.browser && seen.state != state_seen {
-            if chunk(&mut out, STATE).is_err() {
+            if emit(STATE).is_err() {
                 return;
             }
             state_seen = seen.state;
@@ -279,13 +287,13 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         } else {
             b"event: truncated\n\n"
         };
-        if since > 0 && budget_cut && chunk(&mut out, gap).is_err() {
+        if since > 0 && budget_cut && emit(gap).is_err() {
             return;
         }
-        if !data.is_empty() && chunk(&mut out, &data).is_err() {
+        if !data.is_empty() && emit(&data).is_err() {
             return;
         }
-        if loss && !truncated && chunk(&mut out, truncated_event).is_err() {
+        if loss && !truncated && emit(truncated_event).is_err() {
             return;
         }
         truncated |= loss;
@@ -293,7 +301,7 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         if seen.closed {
             break;
         }
-        if ping && chunk(&mut out, b": ping\n\n").is_err() {
+        if ping && emit(b": ping\n\n").is_err() {
             return;
         }
         ping = events.wait(seen, access.browser && access.id.is_empty());
@@ -310,13 +318,6 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         }
     }
     let _ = out.write_all(b"0\r\n\r\n").and_then(|_| out.flush());
-}
-
-fn chunk(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
-    write!(out, "{:x}\r\n", data.len())?;
-    out.write_all(data)?;
-    out.write_all(b"\r\n")?;
-    out.flush()
 }
 
 fn stream_failure() -> Failure {

@@ -53,10 +53,7 @@ impl http::Diagnostics for Rc<Hook> {
         request: &tiny_http::Request,
         method: &str,
         pattern: &'static str,
-    ) -> http::Finish {
-        if pattern == "GET /healthz" {
-            return Box::new(|_, _| {});
-        }
+    ) -> http::Observation {
         let parent = request
             .headers()
             .iter()
@@ -68,6 +65,14 @@ impl http::Diagnostics for Rc<Hook> {
             pattern
         };
         let mut event = Event::new(&self.logs.node, "gateway", "http", name, parent);
+        let headers =
+            vec![Header::from_bytes("X-Agentpack-Trace", event.trace_id.as_bytes()).unwrap()];
+        if pattern == "GET /healthz" {
+            return http::Observation {
+                headers,
+                finish: Box::new(|_, _, _| {}),
+            };
+        }
         event.attrs["method"] = json!(method);
         let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
         if let Some((_, node)) =
@@ -94,11 +99,12 @@ impl http::Diagnostics for Rc<Hook> {
         self.current.replace(pending.clone());
         let logs = self.logs.clone();
         let metrics = self.metrics.clone();
-        Box::new(move |status, duration| {
+        let finish: http::Finish = Box::new(move |status, duration, bytes| {
             let mut e = std::mem::take(&mut *pending.lock().unwrap());
             e.ts = std::time::SystemTime::now().into();
             e.duration_us = duration.as_micros() as i64;
             e.status = status.into();
+            e.attrs["response_bytes"] = json!(bytes);
             if status >= 500 && e.level != "error" {
                 e.fail(&format!("HTTP {status}"))
             }
@@ -111,7 +117,8 @@ impl http::Diagnostics for Rc<Hook> {
                 profile.errors += u64::from(e.level == "error");
             }
             logs.record(e);
-        })
+        });
+        http::Observation { headers, finish }
     }
 }
 fn reply(value: &impl Serialize) -> Result<Reply, Failure> {

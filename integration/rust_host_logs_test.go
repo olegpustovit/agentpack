@@ -295,9 +295,10 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	body, err := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatalf("stop %d", res.StatusCode)
+	if err != nil || res.StatusCode != 200 || res.Header.Get("X-Agentpack-Trace") != trace.ID {
+		t.Fatalf("stop %d trace %q: %v", res.StatusCode, res.Header.Get("X-Agentpack-Trace"), err)
 	}
 	select {
 	case err := <-done:
@@ -308,7 +309,7 @@ func TestRustLogsProfileGoParity(t *testing.T) {
 		t.Fatal("gateway did not stop")
 	}
 	events, err := obs.TraceEvents(t.Context(), home, trace.ID)
-	if err != nil || len(events) != 1 || events[0].Name != "POST /api/node/stop" || events[0].Status != 200 {
+	if err != nil || len(events) != 1 || events[0].Name != "POST /api/node/stop" || events[0].Status != 200 || events[0].Attrs["response_bytes"] != float64(len(body)) {
 		t.Fatalf("shutdown trace %v: %v", events, err)
 	}
 }
@@ -330,6 +331,8 @@ func TestRustLogsRoutesGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Origin", base)
+		parent := obs.NewTrace()
+		req.Header.Set("traceparent", parent.TraceParent())
 		req.Header.Set("Content-Type", "application/json")
 		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
 		res, err := client.Do(req)
@@ -337,6 +340,9 @@ func TestRustLogsRoutesGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
+		if ids := res.Header.Values("X-Agentpack-Trace"); len(ids) != 1 || ids[0] != parent.ID {
+			t.Errorf("%s %s trace header %v want %s", base, path, ids, parent.ID)
+		}
 		data, err := io.ReadAll(res.Body)
 		if err != nil || res.StatusCode != status {
 			t.Errorf("%s %s %d expected %d: %.200s %v", base, path, res.StatusCode, status, data, err)
