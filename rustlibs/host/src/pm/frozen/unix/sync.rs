@@ -1,0 +1,238 @@
+use super::{
+    check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
+    launch::write_inventory, launch_state, publication, read_lock, rejected, required_document,
+    staging_profile, sync_with_pm, unsupported, Error,
+};
+use crate::cli::definition::github;
+use crate::{
+    launch::staging::ModeStage,
+    libraries::Handle,
+    pm::frozen::{Output, SyncOptions},
+};
+use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
+use rustix::fs::{renameat_with, RenameFlags, CWD};
+use std::{fs, io, path::Path};
+
+pub(in crate::pm::frozen) fn synchronize(
+    pm: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    options: SyncOptions,
+) -> Result<(usize, usize), Error> {
+    let component = crate::cli::definition::mode_component(mode);
+    let builder = Builder::open_launch(definition, &component)?;
+    let manifest_path = definition.join("agentpack.toml");
+    let lock_path = definition.join("pack.lock");
+    let manifest_bytes = document(&manifest_path)?;
+    let manifest = manifest_bytes
+        .as_deref()
+        .map(|bytes| decode_manifest(pm, bytes, definition))
+        .transpose()?;
+    let mut lock_bytes = document(&lock_path)?;
+    let mut lock = read_lock(pm, lock_bytes.as_deref())?;
+    check_pins(pm, &lock.packages)?;
+    check_dot_agents(workspace)?;
+    staging_profile(workspace, manifest.as_ref(), &lock, mode, false)?;
+    if !options.frozen
+        && manifest
+            .as_ref()
+            .is_some_and(|manifest| !manifest.dependencies.is_empty())
+    {
+        crate::cli::definition::resolve_staging_dependencies(
+            pm,
+            &builder.home,
+            definition,
+            manifest_bytes.as_deref().unwrap(),
+            options.refresh,
+        )?;
+        let written = required_document(&lock_path)?;
+        lock = read_lock(pm, Some(&written))?;
+        lock_bytes = Some(written);
+        check_pins(pm, &lock.packages)?;
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, false)?;
+    }
+    if lock_bytes.is_none() {
+        return Err(rejected(format!("missing {}", lock_path.display())));
+    }
+    let skills = lock
+        .packages
+        .iter()
+        .filter(|package| package.kind == "skill")
+        .count();
+    let plugins = lock.packages.len() - skills;
+    if plugins != 0 {
+        return Err(unsupported("target-specific frozen plugin projection"));
+    }
+    let cache = builder.home.join("cache");
+    if !lock.packages.is_empty() {
+        fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
+        super::generation::private_dir(&cache, builder.owner)?;
+    }
+    for package in &lock.packages {
+        restore_package(
+            pm,
+            &builder.home,
+            &cache,
+            package,
+            options.repair && !options.frozen,
+        )?;
+    }
+    let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+    let reservation = builder.reserve()?;
+    let root = &reservation.root;
+    let pointer = builder.pointer();
+    let referenced = || {
+        super::exists(&pointer).unwrap_or(true)
+            && super::generation::read_pointer_file(&pointer, builder.owner, &component)
+                .map_or(true, |name| {
+                    root.file_name().is_some_and(|root| root == name.as_str())
+                })
+    };
+    let result = (|| {
+        let stage = ModeStage {
+            definition,
+            workspace,
+            mode,
+            state: &builder.state,
+            root,
+            agentpack: &builder.home,
+        };
+        let scratch = tempfile::tempdir_in(root).map_err(|error| super::io_error(root, error))?;
+        let overlay = scratch.path().join("skills-overlay");
+        sync_with_pm(definition, workspace, mode, Output::Overlay(&overlay), pm)?;
+        let mut harnesses = stage.write(pm, &overlay, |root, companions| {
+            super::claude::write_companions(root, Some(companions))
+                .map_err(super::super::launch_error)
+        })?;
+        drop(scratch);
+        write_inventory(
+            pm,
+            workspace,
+            root,
+            harnesses
+                .roots
+                .iter()
+                .map(|(target, path)| (*target, path.as_path())),
+        )?;
+        if document(&manifest_path)? != manifest_bytes
+            || document(&lock_path)? != lock_bytes
+            || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
+        {
+            return Err(rejected(
+                "project definition or cache changed during staging",
+            ));
+        }
+        if !options.strict_external {
+            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
+        }
+        let published =
+            publication::publish_generation(&builder, root, &[], || harnesses.publish_codex(root));
+        if published.is_ok() || referenced() {
+            harnesses.retain_grok();
+        }
+        published
+    })();
+    if let Err(error) = result {
+        if !referenced() {
+            reservation.discard()?;
+        }
+        return Err(error);
+    }
+    Ok((skills, plugins))
+}
+
+fn restore_package(
+    pm: &mut Handle,
+    home: &Path,
+    cache: &Path,
+    package: &super::Package,
+    repair: bool,
+) -> Result<(), Error> {
+    super::validate_cache_key(package)?;
+    let slot = cache.join(&package.cache_key);
+    let mut previous = None;
+    let replace = match slot.symlink_metadata() {
+        Ok(info) if info.is_dir() => {
+            let mut entries = fs::read_dir(&slot).map_err(|error| super::io_error(&slot, error))?;
+            if entries
+                .next()
+                .transpose()
+                .map_err(|error| super::io_error(&slot, error))?
+                .is_some()
+            {
+                if !repair {
+                    return Ok(());
+                }
+                let (status, []) = pm.invoke::<0>(
+                    OP_PM_CACHE_VERIFY,
+                    &[
+                        slot.as_os_str().as_encoded_bytes(),
+                        package.content_hash.as_bytes(),
+                    ],
+                    0,
+                )?;
+                match status {
+                    ERR_OK => return Ok(()),
+                    crate::pm::ERR_CACHE_MISMATCH => {
+                        previous = Some(super::digest(pm, slot.as_os_str().as_encoded_bytes())?)
+                    }
+                    _ => {
+                        return Err(rejected(format!(
+                            "cannot verify cached {} (PM status {status})",
+                            package.module
+                        )))
+                    }
+                }
+            }
+            true
+        }
+        Ok(_) => {
+            return Err(rejected(format!(
+                "cache entry {} is not a directory",
+                slot.display()
+            )))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(super::io_error(&slot, error)),
+    };
+    if package.url.starts_with("file://") || package.owner == "path" {
+        let source = super::local_source(package)?;
+        let files = super::list_files(pm, &source)?;
+        super::check_local_files(package, &files)?;
+        let input = super::Input {
+            package,
+            source,
+            files,
+            stage: false,
+            restore: true,
+        };
+        let prepared =
+            tempfile::tempdir_in(cache).map_err(|error| super::io_error(cache, error))?;
+        super::copy_input(&input, prepared.path())?;
+        super::prepare_local(pm, prepared.path(), package)?;
+        if replace {
+            github::replace_cache_tree(prepared.path(), &slot)?;
+        } else if let Err(error) =
+            renameat_with(CWD, prepared.path(), CWD, &slot, RenameFlags::NOREPLACE)
+        {
+            if error != rustix::io::Errno::EXIST {
+                return Err(super::io_error(&slot, error.into()));
+            }
+            super::verify(pm, &slot, &package.content_hash)?;
+        }
+    } else {
+        github::restore_pinned(pm, home, package, replace)?;
+    }
+    github::record_restored(home, package)?;
+    if let Some(previous) = previous {
+        eprintln!(
+            "repaired {}: re-fetched commit {} into {} and verified {} (the entry was {previous})",
+            package.module,
+            package.commit,
+            slot.display(),
+            package.content_hash
+        );
+    }
+    Ok(())
+}

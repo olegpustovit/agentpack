@@ -3,7 +3,7 @@ mod staging;
 use std::ffi::c_void;
 use std::{cell::RefCell, io::Write};
 
-use ap_abi::output::{publish, reclaim, Output};
+use ap_abi::output::{Output, publish, reclaim};
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
@@ -18,6 +18,7 @@ thread_local! {
 const OP_TERMINAL_SESSION: u32 = 10;
 const OP_ACP_BOOTSTRAP: u32 = 11;
 const OP_FROZEN_COMPANIONS: u32 = 12;
+const OP_STAGE_MCP: u32 = 13;
 
 const ACP_BOOTSTRAP: &str = concat!(
     "@agentclientprotocol/claude-agent-acp@0.100.0\0",
@@ -34,10 +35,11 @@ pub unsafe extern "C" fn libap_harness_claude_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
+    info.abi_minor = 5;
     info.caps = (1 << (OP_TERMINAL_SESSION - 1))
         | (1 << (OP_ACP_BOOTSTRAP - 1))
-        | (1 << (OP_FROZEN_COMPANIONS - 1));
+        | (1 << (OP_FROZEN_COMPANIONS - 1))
+        | (1 << (OP_STAGE_MCP - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -85,6 +87,19 @@ pub unsafe extern "C" fn libap_harness_claude_call(
     }
     if op == 9 {
         return unsafe { plugin_plan(input, out) };
+    }
+    if op == OP_STAGE_MCP {
+        let [keep, names, servers] = input else {
+            return ERR_UNSUPPORTED;
+        };
+        let mut output = PLAN.with(Output::take);
+        let [keep, names, servers] =
+            [keep, names, servers].map(|field| unsafe { input_bytes(field) });
+        if !staging::mcp_companions(&mut output, keep, names, servers) {
+            PLAN.with(|plan| plan.recycle(output));
+            return ERR_UNSUPPORTED;
+        }
+        return unsafe { write_plan(output, out) };
     }
     let output: &[u8] = match (op, input) {
         (1, []) => b"--dangerously-skip-permissions\0--settings\0--plugin-dir",
@@ -258,7 +273,8 @@ unsafe fn write_plan(output: Vec<u8>, out: *mut ApBuf) -> i32 {
 pub unsafe extern "C" fn libap_harness_claude_free(buf: ApBuf) {
     if !buf.ptr.is_null()
         && buf.len >= 5
-        && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
+        && (unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
+            || unsafe { std::slice::from_raw_parts(buf.ptr, 4) } == b"mcp\0")
     {
         let output = unsafe { reclaim(buf) };
         PLAN.with(|plan| plan.recycle(output));
@@ -311,6 +327,14 @@ fn warm_calls_do_not_allocate() {
         (OP_ACP_BOOTSTRAP, &[input(b"false")]),
         (OP_FROZEN_COMPANIONS, &[input(b"true")]),
         (OP_FROZEN_COMPANIONS, &[input(b"false")]),
+        (
+            OP_STAGE_MCP,
+            &[
+                input(b"false"),
+                input(b"[\n  \"fixture\"\n]"),
+                input(b"{\n  \"fixture\": {\"command\": \"true\"}\n}"),
+            ],
+        ),
     ] {
         let call = || {
             let mut out = input(b"");

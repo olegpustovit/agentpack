@@ -359,6 +359,23 @@ fn local(db: &mut Handle, id: &str) -> Result<bool, Failure> {
     .map_err(|_| HISTORY_ERROR)?
         == Some(1))
 }
+pub(super) fn owns_worker_credentials(db: &mut Handle, id: &str) -> Result<bool, Failure> {
+    let Some(account) = lifecycle::local_account(db)? else {
+        return Ok(false);
+    };
+    if !account.owner || !local(db, id)? {
+        return Ok(false);
+    }
+    Ok(
+        saved_sessions::lookup(db, id, false, "")?.is_some_and(|session| {
+            session.transport == "acp"
+                && session.archived_at.is_none()
+                && session.ended_at.is_none()
+                && session.writable_by_account(&account.email, &account.incarnation, true)
+        }),
+    )
+}
+
 fn writable(g: &mut Gateway, call: &Call, id: &str) -> Result<bool, Failure> {
     let viewer = account(g.db, call)?;
     let info = readable_session(g.db, &viewer, id)?;
@@ -643,18 +660,46 @@ fn handoff(g: &mut Gateway, id: &str) -> Result<Option<std::fs::File>, Failure> 
     Ok((!lifecycle::regular(&record).map_err(|_| HISTORY_ERROR)?).then_some(file))
 }
 
-fn append_starting(db: &mut Handle, id: &str, key: &str, payload: Value) -> Result<Reply, Failure> {
+fn append_starting(
+    g: &mut Gateway,
+    id: &str,
+    key: &str,
+    item: Option<Value>,
+) -> Result<Reply, Failure> {
     use serde_json::json;
     let session = text_param(id);
-    let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
-    transaction(db, true, |db| {
-        let seen=integer_query(db,b"SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') ORDER BY seq DESC LIMIT 1",&[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
-        if seen.is_some() {
-            return Ok(queued);
+    let (kind, payload, reply) = if let Some(item) = item {
+        let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
+        // prompt.lock excludes another submitter and the worker's replay-to-live handoff.
+        let state=integer_query(g.db,br#"SELECT CASE WHEN EXISTS(
+            SELECT 1 FROM conversation_events WHERE session_id=?1 AND json_extract(body,'$.payload.queueId')=?2
+            AND kind IN ('prompt','queued_prompt','dequeued_prompt')) THEN 2 ELSE ended_at<>0 END FROM sessions WHERE id=?1"#,
+            &[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
+        match state {
+            Some(2) => return Ok(queued),
+            Some(1) => match sessions::resume::claim(g, id, "", "", false) {
+                Ok((_, Some(launch))) => launch.spawn(g),
+                Ok((_, None)) | Err((409, _)) => (),
+                Err(e @ (400, _)) => return Err(e),
+                Err(_) => return Err((503, "could not resume the chat to queue the prompt")),
+            },
+            _ => (),
         }
+        ("queued_prompt", item, queued)
+    } else {
+        (
+            "dequeued_prompt",
+            json!({"queueId":key,"reason":"removed"}),
+            json_response("{\"accepted\":true}".into()),
+        )
+    };
+    transaction(g.db, true, |db| {
         let now = now_ms()?;
-        let seq=integer_query(db,b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq",&[&integer(now*1_000_000),&text_param(&prompts::title(&payload)),&session]).map_err(|_|HISTORY_ERROR)?.ok_or((409,"session unavailable"))?;
-        let event = json!({"seq":seq,"ts":now,"kind":"queued_prompt","payload":payload});
+        let seq=integer_query(db,br#"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END
+            WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0
+            AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq"#,
+            &[&integer(now*1_000_000),&text_param(&prompts::title(&payload)),&session]).map_err(|_|HISTORY_ERROR)?.ok_or((409,"session unavailable"))?;
+        let event = json!({"seq":seq,"ts":now,"kind":kind,"payload":payload});
         exec(
             db,
             &[
@@ -664,8 +709,93 @@ fn append_starting(db: &mut Handle, id: &str, key: &str, payload: Value) -> Resu
                 &text_param(&event.to_string()),
             ],
         )?;
-        Ok(queued)
+        Ok(reply)
     })
+}
+
+// Only a browser prompt authenticated for the chat owner may select connections or agents.
+pub(in crate::gateway) fn prompt_metadata(
+    g: &mut Gateway,
+    call: &Call,
+    id: Option<&str>,
+    item: &mut Value,
+) -> Result<(), Failure> {
+    let browser = call.caller == Caller::Browser
+        || call
+            .peer
+            .as_ref()
+            .is_some_and(|p| p.browser && p.agent.is_empty() && !p.email.is_empty());
+    let text = item["text"]["text"].as_str().unwrap_or_default();
+    if !browser
+        || text.is_empty()
+        || item["queueId"]
+            .as_str()
+            .is_some_and(|k| k.starts_with("crew-"))
+    {
+        return Ok(());
+    }
+    let viewer = account(g.db, call)?;
+    // First-message mentions precede the claim. Its grant waits for the committed session.
+    if let Some(id) = id {
+        let info = saved_sessions::lookup(g.db, id, false, "")?.ok_or(UNAVAILABLE)?;
+        if info.transport != "acp"
+            || !info.writable_by_account(&viewer.email, &viewer.incarnation, true)
+        {
+            return Ok(());
+        }
+        credentials::mcp::note_named_secrets(g, id, &viewer.email, text)?;
+        if info.crew() {
+            return Ok(());
+        }
+    }
+    if !viewer.owner || !text.contains('@') {
+        return Ok(());
+    }
+    let mut agents = Vec::new();
+    bound_rows(g.db,DB_PREPARE,b"SELECT id,coalesce(json_extract(spec,'$.name'),'') FROM crew_agents WHERE account=? AND coalesce(json_extract(spec,'$.retired_at'),0)=0 ORDER BY id", &[&text_param(&viewer.incarnation)],2,|row| {
+        agents.push((db_string(row)?,db_string(row)?)); Ok(())
+    }).map_err(|_|HISTORY_ERROR)?;
+    agents.sort_by_key(|(_, name)| std::cmp::Reverse(name.len()));
+    let mut mentions = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (at, _) in text.match_indices('@') {
+        if at > 0 && !text[..at].ends_with(char::is_whitespace) {
+            continue;
+        }
+        let tail = &text[at + 1..];
+        let found = agents.iter().find(|(_, name)| {
+            !name.is_empty()
+                && tail
+                    .get(..name.len())
+                    .is_some_and(|s| s.to_lowercase() == name.to_lowercase())
+                && !tail
+                    .as_bytes()
+                    .get(name.len())
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        });
+        if let Some((id, name)) = found {
+            if seen.insert(id) {
+                mentions.push(serde_json::json!({"id":id,"name":name}));
+            }
+        }
+    }
+    if !mentions.is_empty() {
+        item["mentions"] = Value::Array(mentions);
+    }
+    Ok(())
+}
+
+pub(super) fn live_prompt_metadata(
+    g: &mut Gateway,
+    call: &Call,
+    id: &str,
+    body: &[u8],
+    key: &str,
+) -> Result<Option<String>, Failure> {
+    let input = serde_json::from_slice(body).map_err(|_| (400, "invalid request"))?;
+    let mut item = prompts::parse(&input, call.route.pattern.ends_with("/images"), key)?;
+    prompt_metadata(g, call, Some(id), &mut item)?;
+    Ok(item.get("mentions").map(Value::to_string))
 }
 
 pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
@@ -691,6 +821,7 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             .map_err(|_| (400, "invalid Idempotency-Key"))?
             .unwrap_or_default();
         let mut item = prompts::parse(&input, images, raw)?;
+        prompt_metadata(g, call, Some(&id), &mut item)?;
         let key = if raw.is_empty() {
             let mut id = [0; 16];
             getrandom::fill(&mut id).map_err(|_| HISTORY_ERROR)?;
@@ -699,7 +830,7 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             raw.to_owned()
         };
         item["queueId"] = Value::String(key.clone());
-        append_starting(g.db, &id, &key, item).map(Some)
+        append_starting(g, &id, &key, Some(item)).map(Some)
     })();
     match result {
         Err(e) => call.finish(req, Err(e)),
@@ -1112,11 +1243,13 @@ impl Message {
             ("node", &self.from_node),
             ("agent", &self.from_agent),
             ("name", &self.from_name),
-            ("state", &self.state),
         ] {
             if !value.is_empty() {
                 from[key] = json!(value);
             }
+        }
+        if self.kind == "reply" {
+            from["state"] = json!(self.state);
         }
         let mut data = json!({"text":self.envelope(),"steer":self.kind=="ask"&&self.send_now});
         let mut path = "prompt";
@@ -1133,7 +1266,7 @@ impl Message {
         if let Some(_lock) = handoff(g, id)? {
             let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
             item["from"] = from;
-            return append_starting(g.db, id, &self.operation, item);
+            return append_starting(g, id, &self.operation, Some(item));
         }
         let record = WorkerRecord::load(g.archive.home, id)?;
         let mut response = lifecycle::local_client(Duration::from_secs(30))
@@ -1174,8 +1307,16 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
     msg.text = msg.text.trim().into();
     let images = msg.validate()?;
     let id = session_id(call)?;
-    let stopped = writable(g, call, &id)?;
+    let unavailable = writable(g, call, &id)?;
     let session = text_param(&id);
+    let stopped = unavailable
+        && integer_query(
+            g.db,
+            b"SELECT ended_at<>0 FROM sessions WHERE id=?",
+            &[&session],
+        )
+        .map_err(|_| ERROR)?
+            == Some(1);
     let task = text_param(&msg.task);
     let source = text_param(&msg.from_session);
     let text = text_param(&msg.text);
@@ -1226,6 +1367,7 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
             }
             execute(g.db,DB_EXEC,&[b"UPDATE agent_tasks SET state=?,result=?,updated_at=? WHERE id=? AND role='out'",&text_param(&msg.state),&text,&now,&task]).map_err(|_|ERROR)?;
             if stopped {
+                g.events.emit(events::Message::topic("agent-tasks"));
                 return Err((409, "the asking chat is stopped"));
             }
         }
@@ -1236,19 +1378,40 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
             if !matches!(state.as_str(), "submitted" | "working" | "input_required") {
                 return Err((409, "task already ended"));
             }
-            let active=integer_query(g.db,br#"SELECT json_extract(body,'$.payload.from.task')=? FROM conversation_events WHERE session_id=? AND seq>? AND json_extract(body,'$.kind') IN ('prompt','turn_end') ORDER BY seq DESC LIMIT 1"#,&[&task,&session,&integer(since)]).map_err(|_|ERROR)?;
+            execute(g.db, DB_EXEC, &[
+                b"UPDATE agent_tasks SET state='canceled',delivered=1,updated_at=? WHERE id=? AND role='in'", &now,&task
+            ]).map_err(|_|ERROR)?;
+            // An intervening prompt or turn end means this task no longer owns the turn.
+            let active=integer_query(g.db,br#"SELECT seq=(SELECT max(seq) FROM conversation_events
+                WHERE session_id=?1 AND kind IN ('prompt','turn_end')) FROM conversation_events
+                WHERE session_id=?1 AND seq>?2 AND kind='prompt' AND json_extract(body,'$.payload.from.task')=?3
+                ORDER BY seq DESC LIMIT 1"#,&[&session,&integer(since),&task]).map_err(|_|ERROR)?;
             if !stopped && sessions::valid_operation_id(&key) {
-                let response = if active == Some(1) {
-                    forward(g, &id, &Method::Post, "/cancel", b"{}")?
-                } else {
-                    forward(g, &id, &Method::Delete, &format!("/queue/{key}"), b"")?
+                let response = match active {
+                    Some(1) => Some(forward(g, &id, &Method::Post, "/cancel", b"{}")?),
+                    Some(_) => None,
+                    None => {
+                        if let Some(_lock) = handoff(g, &id)? {
+                            Some(append_starting(g, &id, &key, None)?)
+                        } else {
+                            Some(forward(
+                                g,
+                                &id,
+                                &Method::Delete,
+                                &format!("/queue/{key}"),
+                                b"",
+                            )?)
+                        }
+                    }
                 };
-                if !matches!(response.status_code().0, 200 | 404 | 409) {
+                if let Some(response) =
+                    response.filter(|r| !matches!(r.status_code().0, 200 | 404 | 409))
+                {
                     return Ok(response);
                 }
             }
-            execute(g.db,DB_EXEC,&[b"UPDATE agent_tasks SET state='canceled',delivered=1,updated_at=? WHERE id=? AND role='in'",&now,&task]).map_err(|_|ERROR)?;
         }
     }
+    g.events.emit(events::Message::topic("agent-tasks"));
     accepted()
 }

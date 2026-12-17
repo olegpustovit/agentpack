@@ -1,6 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::{ffi::CStr, hint::black_box, time::Instant};
+use std::{env, ffi::CStr, hint::black_box, time::Instant};
 
 #[test]
 #[ignore = "requires isolated Linux ARM64 benchmark directories and candidate library files"]
@@ -61,7 +61,7 @@ fn benchmark_startup() {
         .unwrap()
         .allocate()
         .unwrap();
-    let (initial, launch_home) = setup(&project, false, &native, &ap_home, &mut library).unwrap();
+    let (initial, launch_home) = setup(&project, &project, "default", false, &native, &ap_home, &mut library).unwrap();
     assert!(!initial.warm);
     let state = fs::read_dir(ap_home.join("projects"))
         .unwrap()
@@ -103,7 +103,7 @@ fn benchmark_startup() {
         );
     });
     measure("BenchmarkCodexSetup/warm", || {
-        let (prepared, home) = setup(&project, false, &native, &ap_home, &mut library).unwrap();
+        let (prepared, home) = setup(&project, &project, "default", false, &native, &ap_home, &mut library).unwrap();
         assert!(prepared.warm);
         assert_eq!(prepared.root, initial.root);
         black_box(home);
@@ -112,7 +112,7 @@ fn benchmark_startup() {
         "BenchmarkCodexSetup/cold",
         || fs::remove_file(&launch_record).unwrap(),
         || {
-            let (prepared, home) = setup(&project, false, &native, &ap_home, &mut library).unwrap();
+            let (prepared, home) = setup(&project, &project, "default", false, &native, &ap_home, &mut library).unwrap();
             assert!(!prepared.warm);
             black_box(home);
         },

@@ -1,9 +1,9 @@
+use super::{Error, claude, generation::Builder, launch_state, provenance, publication};
 use super::{
-    check_pins, decode, decode_manifest, digest, document, exists, io_error, libraries, overlay,
-    plan_inputs, rejected, required_document, staging_profile, unsupported, Lock,
+    Lock, check_pins, decode, decode_manifest, digest, document, exists, io_error, libraries,
+    overlay, plan_inputs, rejected, required_document, staging_profile, unsupported,
 };
-use super::{claude, generation::Builder, launch_state, provenance, publication, Error};
-use rustix::fs::{renameat_with, RenameFlags, CWD};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -67,7 +67,7 @@ pub(in crate::pm::frozen) fn stage(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, &project))
         .transpose()?;
-    let mode_all = staging_profile(&workspace, manifest.as_ref(), &lock)?;
+    let mode_all = staging_profile(&workspace, manifest.as_ref(), &lock, "default", false)?;
     let flags = overlay(&mut pm, &lock)?;
     let cache = builder.home.join("cache");
     let launch_inputs = |executable: &Path| -> Result<_, Error> {

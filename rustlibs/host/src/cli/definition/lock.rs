@@ -22,7 +22,7 @@ pub(super) struct Meta {
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(super) struct Package {
+pub(crate) struct Package {
     pub module: String,
     pub direct: bool,
     pub kind: String,

@@ -262,7 +262,24 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: Roots) -> Result<(), F
                 println!("Imported bundle into {}", dir.display());
             }
         }
-        _ => return Err("frozen multi-harness restore is unavailable in this Rust host".into()),
+        "restore" => {
+            no_args(args, 2)?;
+            let mode = match inv.global("mode") {
+                "" => "default",
+                mode => mode,
+            };
+            let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
+            let options = crate::pm::frozen::SyncOptions {
+                strict_external: roots.definition != *workspace,
+                frozen: true,
+                ..Default::default()
+            };
+            crate::pm::frozen::synchronize(&mut pm, &roots.definition, workspace, mode, options)?;
+            if !quiet {
+                println!("Restored locked cache + staging for {} (pack.lock unchanged)", roots.definition.display());
+            }
+        }
+        _ => unreachable!("unknown environment command"),
     }
     Ok(())
 }
