@@ -114,16 +114,29 @@ pub(crate) fn toml_control(byte: u8) -> bool {
     (byte < b' ' && byte != b'\t') || byte == 0x7f
 }
 
-pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
+fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
+    let mut scratch = String::new();
+    let (plain, rest) = quoted_into(value, &mut scratch)?;
+    Some((
+        plain.map_or_else(|| Cow::Owned(scratch), Cow::Borrowed),
+        rest,
+    ))
+}
+
+// A plain string borrows the input. Escaped text is appended to the caller's scratch.
+pub(crate) fn quoted_into<'a>(
+    value: &'a str,
+    scratch: &mut String,
+) -> Option<(Option<&'a str>, &'a str)> {
     if let Some(literal) = value.strip_prefix('\'') {
         let (contents, rest) = literal.split_once('\'')?;
         if contents.bytes().any(toml_control) {
             return None;
         }
-        return Some((Cow::Borrowed(contents), rest));
+        return Some((Some(contents), rest));
     }
     let mut rest = value.strip_prefix('"')?;
-    let mut escaped = None::<String>;
+    let mut escaped = false;
     loop {
         let end = rest.find(['"', '\\'])?;
         let plain = &rest[..end];
@@ -133,21 +146,20 @@ pub(crate) fn quoted(value: &str) -> Option<(Cow<'_, str>, &str)> {
         let (mark, tail) = rest.split_at(end + 1);
         if mark.ends_with('"') {
             return Some((
-                match escaped {
-                    Some(mut out) => {
-                        out.push_str(plain);
-                        Cow::Owned(out)
-                    }
-                    None => Cow::Borrowed(plain),
+                if escaped {
+                    scratch.push_str(plain);
+                    None
+                } else {
+                    Some(plain)
                 },
                 tail,
             ));
         }
-        let out = escaped.get_or_insert_with(String::new);
-        out.push_str(plain);
+        escaped = true;
+        scratch.push_str(plain);
         let (escape, tail) = tail.split_at_checked(1)?;
         rest = tail;
-        out.push(match escape {
+        scratch.push(match escape {
             "\"" => '"',
             "\\" => '\\',
             "t" => '\t',
@@ -291,19 +303,30 @@ fn check_pin(pin: LockPin<'_>, legacy_toml: bool) -> Result<(), LockPinError> {
     {
         return Ok(());
     }
-    hash.update(b"github:");
-    update_coordinate(&mut hash, pin.owner, false, legacy_toml)?;
-    hash.update(b"/");
-    update_coordinate(&mut hash, pin.repo, false, legacy_toml)?;
-    hash.update(b"\0");
-    hash.update(pin.path);
-    hash.update(b"\0");
-    update_coordinate(&mut hash, pin.commit, true, legacy_toml)?;
-    let expected = hash.hex();
+    let expected = github_cache_key(pin.owner, pin.repo, pin.path, pin.commit, legacy_toml)?;
     if pin.cache_key != expected {
         return Err(LockPinError::Inconsistent(expected));
     }
     Ok(())
+}
+
+pub(crate) fn github_cache_key(
+    owner: &[u8],
+    repo: &[u8],
+    path: &[u8],
+    commit: &[u8],
+    legacy_toml: bool,
+) -> Result<[u8; 64], LockPinError> {
+    let mut hash = Sha256::new();
+    hash.update(b"github:");
+    update_coordinate(&mut hash, owner, false, legacy_toml)?;
+    hash.update(b"/");
+    update_coordinate(&mut hash, repo, false, legacy_toml)?;
+    hash.update(b"\0");
+    hash.update(path);
+    hash.update(b"\0");
+    update_coordinate(&mut hash, commit, true, legacy_toml)?;
+    Ok(hash.hex())
 }
 
 fn update_coordinate(

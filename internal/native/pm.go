@@ -47,6 +47,9 @@ const (
 	pmOpDecodeProjectManifest        = 24
 	pmOpNormalizeTree                = 25
 	pmOpPeerArchiveEntry             = 26
+	pmOpGitRef                       = 27
+	pmOpGitHubCacheKey               = 28
+	pmOpGitTags                      = 29
 	pmOK                             = 0
 	pmUnsupported                    = 1
 	pmMismatch                       = 3
@@ -54,6 +57,7 @@ const (
 	pmNeedsProjectManifest           = 5
 	pmWindowsExecutableStream        = 1 << 32
 	pmWindowsStageFiles              = 1 << 33
+	pmConcurrentHandle               = 1 << 34
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -69,12 +73,13 @@ type apBuf struct {
 }
 
 type pmLibrary struct {
-	info   abiInfo
-	open   func(*uintptr) int32
-	call   func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32
-	free   func(apBuf)
-	close  func(uintptr)
-	unload func()
+	info         abiInfo
+	open         func(*uintptr) int32
+	call         func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32
+	free         func(apBuf)
+	close        func(uintptr)
+	unload       func()
+	sharedHandle func() (uintptr, int32)
 }
 
 // Discover the library on first use and keep it loaded for the process lifetime.
@@ -647,13 +652,21 @@ func (pm *pmLibrary) invoke(op uint32, output *apBuf, inputs ...[]byte) (int32, 
 		return pmUnsupported, nil
 	}
 	var handle uintptr
-	switch status := pm.open(&handle); status {
+	var openStatus int32
+	if pm.sharedHandle != nil {
+		handle, openStatus = pm.sharedHandle()
+	} else {
+		openStatus = pm.open(&handle)
+		if openStatus == pmOK {
+			defer pm.close(handle)
+		}
+	}
+	switch openStatus {
 	case pmUnsupported:
-		return status, nil
+		return openStatus, nil
 	case pmOK:
-		defer pm.close(handle)
 	default:
-		return status, fmt.Errorf("open libap_pm: status %d", status)
+		return openStatus, fmt.Errorf("open libap_pm: status %d", openStatus)
 	}
 
 	var small [3]apBuf
@@ -757,7 +770,86 @@ func loadPM(path string) (*pmLibrary, error) {
 		}
 		purego.RegisterFunc(symbol.bind, addr)
 	}
+	if pm.info.caps&pmConcurrentHandle != 0 {
+		var handle uintptr
+		pm.sharedHandle = sync.OnceValues(func() (uintptr, int32) {
+			var opened uintptr
+			status := pm.open(&opened)
+			if status == pmOK {
+				handle = opened
+			}
+			return opened, status
+		})
+		pm.unload = func() {
+			if handle != 0 {
+				pm.close(handle)
+			}
+			unload()
+		}
+	}
 	return pm, nil
+}
+
+// GitRemoteRef resolves a ref from host-provided git protocol output.
+// A handled empty result means no valid ref matched.
+func GitRemoteRef(listing, name string) (string, bool) {
+	return pmGitText(pmOpGitRef, 40, []byte(listing), []byte(name))
+}
+
+// GitHubPackageCacheKey computes the key of a GitHub package at a pinned commit.
+func GitHubPackageCacheKey(owner, repo, path, commit string) (string, bool) {
+	return pmGitText(pmOpGitHubCacheKey, 64, []byte(owner), []byte(repo), []byte(path), []byte(commit))
+}
+
+func pmGitText(op uint32, size uintptr, inputs ...[]byte) (string, bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return "", false
+	}
+	var output apBuf
+	status, err := pm.invoke(op, &output, inputs...)
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK {
+		return "", false
+	}
+	if output.ptr == nil && output.len == 0 && op == pmOpGitRef {
+		return "", true
+	}
+	if output.ptr == nil || output.len != size {
+		return "", false
+	}
+	return string(unsafe.Slice(output.ptr, output.len)), true
+}
+
+// GitRemoteTags returns alternating names and hashes from host-provided refs.
+func GitRemoteTags(listing string) ([]string, bool) {
+	pm := enabledPM()
+	if pm == nil {
+		return nil, false
+	}
+	var output apBuf
+	status, err := pm.invoke(pmOpGitTags, &output, []byte(listing))
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil || status != pmOK {
+		return nil, false
+	}
+	if output.len == 0 {
+		return nil, true
+	}
+	if output.ptr == nil {
+		return nil, false
+	}
+	encoded := string(unsafe.Slice(output.ptr, output.len))
+	pairs, terminated := strings.CutSuffix(encoded, "\x00")
+	if !terminated {
+		return nil, false
+	}
+	fields := strings.Split(pairs, "\x00")
+	return fields, len(fields)%2 == 0
 }
 
 // ArchivePackageRoot selects the first marked directory, or len(directories)

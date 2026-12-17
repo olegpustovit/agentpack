@@ -123,12 +123,21 @@ typedef struct {
               it requests project validation. Status 1 leaves other TOML forms and
               app/environment declarations to the host parser. Status 2 may return
               a JSON invalidModeBase error with the mode and its rejected value).
+   ABI 1.24 op 27 resolves a Git ref from UTF-8 ls-remote text in in[0] and
+   a ref in in[1]. Status 0 returns a lowercase 40-byte SHA or no buffer on
+   a miss. ABI 1.25 op 28 takes GitHub owner, repository, path, and commit and
+   returns the 64-byte package cache key. Non-ASCII owner/repo/commit defers.
+   ABI 1.26 op 29 takes UTF-8 ls-remote text and returns sorted NUL-terminated
+   tag name and SHA pairs, preferring peeled refs. An empty set has no buffer.
    Manifest decode output is caller-owned sensitive configuration. It may include
    MCP env, header and OAuth values and must stay out of logs.
    PM capability bit 32 advertises Windows executable streams for tree digest,
    verification, and preparation.
    PM capability bit 33 advertises Windows listing in op 4 with reparse points
    and non-UTF-8 names deferred to Go. Feature bits are separate from op bits.
+   PM capability bit 34 allows concurrent calls on an open handle. The host can
+   keep the handle open across calls to reuse parser scratch. Outputs remain
+   independently owned until free, including after the handle closes.
    DB ABI 1.1 capability bit 11 advertises op 38. Inside a writer transaction
    it persists the host-planned replicated row mutation, field clock, and
    registry version. The first input is SQL followed by nine typed clock

@@ -59,3 +59,9 @@ func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, bool) { ret
 func StageOverlay(int, iter.Seq[StagePackage], []string) ([]byte, bool) { return nil, false }
 
 func StageSnapshot(string) (string, []string, bool) { return "", nil, false }
+
+func GitRemoteRef(string, string) (string, bool) { return "", false }
+
+func GitHubPackageCacheKey(string, string, string, string) (string, bool) { return "", false }
+
+func GitRemoteTags(string) ([]string, bool) { return nil, false }

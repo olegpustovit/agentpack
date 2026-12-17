@@ -105,3 +105,93 @@ mod tests {
         assert_eq!(edge(1 | 2 | 4, b"new", b"old"), 3);
     }
 }
+
+fn git_refs(listing: &str) -> impl Iterator<Item = (&str, &str)> {
+    listing.split('\n').filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (sha, name) = (fields.next()?, fields.next()?);
+        fields.next().is_none().then_some((name, sha))
+    })
+}
+
+pub(crate) fn git_ref(listing: &str, wanted: &str) -> Option<[u8; 40]> {
+    // As in the Go parser, the last entry for a ref is authoritative.
+    let mut matches = [""; 4];
+    for (name, sha) in git_refs(listing) {
+        if name == wanted {
+            matches[0] = sha;
+        } else if wanted != "HEAD" {
+            if name.strip_prefix("refs/heads/") == Some(wanted) {
+                matches[1] = sha;
+            } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+                if tag.strip_suffix("^{}") == Some(wanted) {
+                    matches[2] = sha;
+                }
+                if tag == wanted {
+                    matches[3] = sha;
+                }
+            }
+        }
+    }
+    matches.into_iter().find_map(|sha| {
+        let mut sha: [u8; 40] = sha.as_bytes().try_into().ok()?;
+        if !sha.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        sha.make_ascii_lowercase();
+        Some(sha)
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Tags(Vec<GitTag>);
+
+struct GitTag {
+    name: std::ops::Range<usize>,
+    sha: std::ops::Range<usize>,
+    peeled: bool,
+}
+
+impl Tags {
+    pub(crate) fn write(&mut self, listing: &str, out: &mut String) -> bool {
+        self.0.clear();
+        let location = |text: &str| {
+            let start = text.as_ptr().addr() - listing.as_ptr().addr();
+            start..start + text.len()
+        };
+        for (reference, sha) in git_refs(listing) {
+            if let Some(name) = reference.strip_prefix("refs/tags/") {
+                let peeled = name.strip_suffix("^{}");
+                if name.contains('\0') || sha.contains('\0') || !sha.is_ascii() {
+                    return false;
+                }
+                self.0.push(GitTag {
+                    name: location(peeled.unwrap_or(name)),
+                    sha: location(sha),
+                    peeled: peeled.is_some(),
+                });
+            }
+        }
+        self.0.sort_unstable_by(|a, b| {
+            listing[a.name.clone()]
+                .cmp(&listing[b.name.clone()])
+                .then_with(|| b.peeled.cmp(&a.peeled))
+                .then_with(|| b.sha.start.cmp(&a.sha.start))
+        });
+        let mut previous = None;
+        for tag in &self.0 {
+            let name = &listing[tag.name.clone()];
+            if previous == Some(name) {
+                continue;
+            }
+            previous = Some(name);
+            out.push_str(name);
+            out.push('\0');
+            for byte in listing[tag.sha.clone()].bytes() {
+                out.push(byte.to_ascii_lowercase().into());
+            }
+            out.push('\0');
+        }
+        true
+    }
+}
