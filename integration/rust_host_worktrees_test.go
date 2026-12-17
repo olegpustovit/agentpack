@@ -30,6 +30,16 @@ func TestRustWorktreesGoParity(t *testing.T) {
 		t.Skip("git is required")
 	}
 	root := t.TempDir()
+	// A fake gh: no pull request exists, and creating one prints its URL.
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fake := "#!/bin/sh\ncase \"$2\" in create) echo https://github.com/fixture/repo/pull/7 ;; *) echo 'no pull requests found' >&2; exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fake), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	git := func(dir string, args ...string) string {
@@ -70,9 +80,8 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	}
 	busy, dirty := worktree("busy", false), worktree("dirty", true)
 	removable := []string{worktree("go-clean", false), worktree("rust-clean", false)}
-	closing := []string{worktree("go-close", false), worktree("rust-close", false)}
-	pushing := []string{worktree("go-push", false), worktree("rust-push", false)}
-	committing := []string{worktree("go-commit", false), worktree("rust-commit", false)}
+	// Each gateway's own chat worktree is pushed, committed, merged and closed in turn.
+	own := []string{worktree("go", false), worktree("rust", false)}
 	detached := filepath.Join(parent, "detached")
 	git(main, "worktree", "add", "--detach", detached)
 	remote := filepath.Join(root, "remote.git")
@@ -94,10 +103,8 @@ func TestRustWorktreesGoParity(t *testing.T) {
 		{"session-worktree-main", main, ""},
 		{"session-worktree-busy", busy, main},
 		{"session-worktree-dirty", filepath.Join(dirty), main},
-		{"session-worktree-close-go", closing[0], main},
-		{"session-worktree-close-rust", closing[1], main},
-		{"session-worktree-commit-go", committing[0], main},
-		{"session-worktree-commit-rust", committing[1], main},
+		{"session-worktree-go", own[0], main},
+		{"session-worktree-rust", own[1], main},
 		{"session-worktree-gone", filepath.Join(parent, "gone"), main},
 	} {
 		info := session.SessionInfo{ID: row.id, Directory: row.dir, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: &owner, WorktreeOf: row.of, LastUsed: time.Unix(1700000000+int64(i), 0)}
@@ -165,17 +172,16 @@ func TestRustWorktreesGoParity(t *testing.T) {
 			t.Fatalf("worktree %s still exists: %v", removable[i], err)
 		}
 	}
-	compare("GET", "/api/worktrees", "", 200)
 
 	// Pushing publishes the worktree's branch.
 	compare("POST", "/api/worktrees/push", "{\"path\":\""+root+"\"}", 400)
 	compare("POST", "/api/worktrees/push", "{\"path\":\""+detached+"\"}", 409)
 	compare("POST", "/api/worktrees/push", "{\"path\":\""+orphan+"\"}", 400)
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
-		if status, body := call(record, "POST", "/api/worktrees/push", "{\"path\":\""+pushing[i]+"\"}"); status != 200 || body != "{\"pushed\":true}\n" {
+		if status, body := call(record, "POST", "/api/worktrees/push", "{\"path\":\""+own[i]+"\"}"); status != 200 || body != "{\"pushed\":true}\n" {
 			t.Fatalf("%s push: %d %s", record.Address, status, body)
 		}
-		git(remote, "rev-parse", "--verify", "refs/heads/ap/"+filepath.Base(pushing[i]))
+		git(remote, "rev-parse", "--verify", "refs/heads/ap/"+filepath.Base(own[i]))
 	}
 
 	// Session Git: status, commit, pull request and merge.
@@ -188,15 +194,10 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	compare("POST", "/api/sessions/session-worktree-busy/git/commit", "{\"message\":\"  \"}", 400)
 	compare("POST", "/api/sessions/session-worktree-busy/git/commit", "{\"message\":\"nothing\"}", 409)
 	compare("POST", "/api/sessions/session-worktree-main/git/merge", "", 409)
-	// With gh installed the result depends on its sign-in, so only parity is checked.
-	if goStatus, goBody := call(goRecord, "POST", "/api/sessions/session-worktree-busy/git/pr", ""); true {
-		if rustStatus, rustBody := call(rustRecord, "POST", "/api/sessions/session-worktree-busy/git/pr", ""); rustStatus != goStatus || rustBody != goBody {
-			t.Fatalf("pull request: Go %d %q, Rust %d %q", goStatus, goBody, rustStatus, rustBody)
-		}
-	}
+	compare("POST", "/api/sessions/session-worktree-busy/git/pr", "", 200)
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
-		id := []string{"session-worktree-commit-go", "session-worktree-commit-rust"}[i]
-		if err := os.WriteFile(filepath.Join(committing[i], filepath.Base(committing[i])+".txt"), []byte("work\n"), 0600); err != nil {
+		id := []string{"session-worktree-go", "session-worktree-rust"}[i]
+		if err := os.WriteFile(filepath.Join(own[i], filepath.Base(own[i])+".txt"), []byte("work\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if status, body := call(record, "POST", "/api/sessions/"+id+"/git/commit", "{\"message\":\"Add work\"}"); status != 200 || !strings.HasPrefix(body, "{\"commit\":\"") {
@@ -212,17 +213,17 @@ func TestRustWorktreesGoParity(t *testing.T) {
 
 	// Closing a chat removes its clean, merged worktree.
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
-		id := []string{"session-worktree-close-go", "session-worktree-close-rust"}[i]
+		id := []string{"session-worktree-go", "session-worktree-rust"}[i]
 		if status, body := call(record, "PATCH", "/api/sessions/"+id, "{\"closed\":true}"); status != 200 {
 			t.Fatalf("%s close: %d %s", record.Address, status, body)
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			if _, err := os.Stat(closing[i]); os.IsNotExist(err) {
+			if _, err := os.Stat(own[i]); os.IsNotExist(err) {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s kept the closed chat's worktree %s", record.Address, closing[i])
+				t.Fatalf("%s kept the closed chat's worktree %s", record.Address, own[i])
 			}
 			time.Sleep(50 * time.Millisecond)
 		}

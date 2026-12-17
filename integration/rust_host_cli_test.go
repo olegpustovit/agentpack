@@ -17,6 +17,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/registry"
+	"github.com/olegpustovit/agentpack/internal/state"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -102,6 +106,9 @@ func TestRustCLIGoParity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), pinData, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if db := os.Getenv("AGENTPACK_RUST_DB"); db != "" {
+		installProjectParityLibrary(t, root, "db", db)
+	}
 	assertHomes(t)
 	version, err := exec.CommandContext(t.Context(), rust, "--version").Output()
 	if err != nil {
@@ -172,6 +179,116 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		for _, args := range matrix {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
+		}
+	})
+	t.Run("pack_status", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_DB") == "" {
+			t.Skip("requires pinned DB")
+		}
+		setParityAgentpackHome(t, root, "pack-status-home")
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		checkout, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), "git", args...)
+			cmd.Dir = checkout
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		git("init", "-q")
+		git("remote", "add", "origin", "https://github.com/fixture/pack.git")
+		args := []string{"--workspace", checkout, "pack"}
+		check := func(location string) {
+			t.Helper()
+			want, got := run(t, goHost, args), run(t, rust, args)
+			if want.code != 0 || !strings.Contains(want.stdout, "Location: "+location+"\n") {
+				t.Fatalf("Go pack status: %+v", want)
+			}
+			compare(t, args, got, want)
+		}
+		check("none (none)")
+		manifest := filepath.Join(checkout, "agentpack.toml")
+		if err := os.WriteFile(manifest, []byte("name = 'fixture'\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check("repo (ejected)")
+		if err := os.Remove(manifest); err != nil {
+			t.Fatal(err)
+		}
+		store, err := state.Open(os.Getenv("AGENTPACK_HOME"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		const key = "github.com/fixture/pack"
+		if err := store.PutProjectPack(t.Context(), state.ProjectPack{Key: key, Location: "agentpack", Name: "fixture", AgentpackID: registry.KeyedProjectID(key)}); err != nil {
+			t.Fatal(err)
+		}
+		check("agentpack (folded)")
+	})
+	t.Run("first_git_install", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_DB") == "" {
+			t.Skip("requires pinned DB")
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		checkout := filepath.Join(root, "first-install")
+		source := filepath.Join(checkout, "tools", "example")
+		if err := os.MkdirAll(source, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: example\ndescription: Fixture skill\n---\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		const key = "github.com/fixture/fold"
+		for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://" + key + ".git"}} {
+			cmd := exec.CommandContext(t.Context(), "git", args...)
+			cmd.Dir = checkout
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		for _, host := range []struct{ exe, name string }{{goHost, "fold-go-home"}, {rust, "fold-rust-home"}} {
+			setParityAgentpackHome(t, root, host.name)
+			home := os.Getenv("AGENTPACK_HOME")
+			if result := run(t, host.exe, []string{"--workspace", checkout, "--quiet", "add", "./tools/example"}); result.code != 0 {
+				t.Fatalf("%s first install: %+v", host.name, result)
+			}
+			for _, name := range []string{"agentpack.toml", "pack.lock"} {
+				if _, err := os.Lstat(filepath.Join(checkout, name)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("first install put %s in the checkout: %v", name, err)
+				}
+			}
+			store, err := registry.New(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			pack, err := store.StateStore().ProjectPack(t.Context(), key)
+			if err != nil || pack.Location != "agentpack" || pack.AgentpackID != registry.KeyedProjectID(key) {
+				t.Fatalf("folded pack state: %+v, %v", pack, err)
+			}
+			_, revs, err := store.Get(pack.AgentpackID)
+			if err != nil || len(revs) != 1 || !strings.Contains(revs[0].Manifest, "tools/example") {
+				t.Fatalf("Go rejected folded revision: %+v, %v", revs, err)
+			}
+			definition := paths.FoldedPackRoot(home, key)
+			binding, found, err := environment.LoadBinding(checkout)
+			if err != nil || !found || binding.DefinitionRoot != definition || binding.FolderID == "" {
+				t.Fatalf("folded binding: %+v, %v", binding, err)
+			}
+			stamp, err := os.ReadFile(filepath.Join(definition, ".project-pack"))
+			if err != nil || !strings.HasPrefix(string(stamp), revs[0].ID+" ") {
+				t.Fatalf("missing folded pack stamp: %v", err)
+			}
+			if result := run(t, host.exe, []string{"--workspace", checkout, "--quiet", "list"}); result.code != 0 {
+				t.Fatalf("%s could not reopen its folded definition: %+v", host.name, result)
+			}
 		}
 	})
 	t.Run("preflight_inputs", func(t *testing.T) {

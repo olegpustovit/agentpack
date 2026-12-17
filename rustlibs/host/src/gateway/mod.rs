@@ -4,7 +4,7 @@ mod diagnostics;
 mod events;
 mod http;
 mod mcp;
-mod projects;
+pub(crate) mod projects;
 pub(crate) mod presence;
 pub(crate) mod replication;
 pub(crate) mod mesh;
@@ -166,6 +166,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     };
     #[cfg(target_os = "linux")]
     gateway.launches.attach_events(gateway.events.clone());
+    let _ = gateway.sessions.events.set(gateway.events.clone());
     if let Some(lc) = lifecycle.as_ref() {
         sessions::reaper::spawn(home.clone(), gateway.sessions.clone(), gateway.logs.hook.logs(), lc.stop_signal());
         let stop = lc.stop_signal();
@@ -272,7 +273,8 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
 }
 
 fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    saved_sessions::read(g.db, call, call.params.get("id"), &call.query).map(json_response)
+    let sessions = g.sessions.clone();
+    saved_sessions::read(g.db, call, call.params.get("id"), &call.query, &|id| sessions.resume_pending(id)).map(json_response)
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
@@ -446,14 +448,19 @@ fn sqlite_bool(row: &mut &[u8]) -> Result<bool, String> {
 
 // network.ReadJSON: one JSON value of at most 1 MiB, with Go's error texts.
 fn read_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, Failure> {
+    read_input_limit(request, BODY_LIMIT)
+}
+
+// network.ReadJSONLimit, for a route whose body may be larger than 1 MiB.
+fn read_input_limit<T: serde::de::DeserializeOwned>(request: &mut Request, limit: u64) -> Result<T, Failure> {
     let error = (400, "invalid request");
     let mut bytes = Vec::new();
     request
         .as_reader()
-        .take(BODY_LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| error)?;
-    if bytes.len() as u64 > BODY_LIMIT {
+    if bytes.len() as u64 > limit {
         return Err(error);
     }
     let mut decoder = serde_json::Deserializer::from_slice(&bytes);

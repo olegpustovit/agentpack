@@ -718,3 +718,30 @@ pub(super) fn push(g: &mut Gateway, request: Request, call: &Call) {
         eprintln!("ap-host: could not push a worktree");
     }
 }
+
+// definitionRootFor: a fresh worktree shares the definition root of its main folder's launch.
+// shortcut: a project pack bound to the worktree itself (network.ProjectDefinition) is not read here.
+pub(super) fn definition_root_for(db: &mut Handle, main: &str) -> String {
+    let mut found = None;
+    let sql = format!("SELECT definition_root,folder_id FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND hidden=0 AND transport<>'shell' AND directory=? ORDER BY last_used DESC,id DESC LIMIT 1");
+    let _ = bound_rows(
+        db,
+        DB_PREPARE,
+        sql.as_bytes(),
+        &[&text_param(main)],
+        2,
+        |row| {
+            found = Some((db_string(row)?, db_string(row)?));
+            Ok(())
+        },
+    );
+    match found {
+        Some((root, folder))
+            if !root.is_empty()
+                && presence::folder_id(Path::new(main)).is_ok_and(|id| id == folder) =>
+        {
+            root
+        }
+        _ => main.to_owned(),
+    }
+}

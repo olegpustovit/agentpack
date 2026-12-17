@@ -7,26 +7,34 @@ mod apps_config;
 mod checkout;
 pub(super) use apps::{apps, environment, logs};
 mod command;
+pub(crate) mod pack;
 mod packages;
 mod protected;
+mod remove;
 mod rows;
+mod snapshot;
 pub(super) use packages::{mcp_command, packages};
+pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
 mod library;
-pub(super) use library::drafts;
+pub(super) use library::{delete_library_item, drafts, library_packages, rename_agentpack, restore_preview, save_agentpack};
 mod omp;
 pub(super) use files::tracked_files;
 pub(super) use omp::{models, settings, Overlay, Settings};
 
-fn json(value: impl Serialize) -> Result<Reply, Failure> {
-    let mut body = serde_json::to_string(&value).map_err(|_| UNAVAILABLE)?;
-    body = body
+fn json_string(value: impl Serialize) -> Result<String, Failure> {
+    Ok(serde_json::to_string(&value)
+        .map_err(|_| UNAVAILABLE)?
         .replace('&', "\\u0026")
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
+        .replace('\u{2029}', "\\u2029"))
+}
+
+fn json(value: impl Serialize) -> Result<Reply, Failure> {
+    let mut body = json_string(value)?;
     body.push('\n');
     Ok(json_response(body))
 }
