@@ -104,8 +104,8 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
 	type reply struct {
-		status     int
-		body, mime string
+		status            int
+		body, mime, cache string
 	}
 	call := func(record network.NodeRecord, method, path, body, who string) (reply, error) {
 		origin := "http://" + record.Address
@@ -134,7 +134,7 @@ func TestRustCrewThreadWritesGoParity(t *testing.T) {
 		}
 		defer response.Body.Close()
 		data, err := io.ReadAll(response.Body)
-		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}, err
+		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type"), response.Header.Get("Cache-Control")}, err
 	}
 	invoke := func(record network.NodeRecord, method, path, body, who string) reply {
 		t.Helper()
