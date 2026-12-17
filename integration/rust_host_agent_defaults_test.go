@@ -719,8 +719,9 @@ func TestRustBrowserStartupGoParity(t *testing.T) {
 	if got := requestAsset(t, client, rustURL, http.MethodGet, "/api/unknown", nil); got.status != http.StatusUnauthorized {
 		t.Errorf("anonymous API fallback bypassed login: %+v", got)
 	}
-	for _, path := range []string{"/mcp", "/.well-known/oauth-protected-resource", "/oauth/authorize"} {
-		if got := requestAsset(t, client, rustURL, http.MethodGet, path, nil); got.status != 404 {
+	// The MCP and OAuth server answers these paths (TestRustMCPGoParity); never the UI.
+	for _, path := range []string{"/mcp", "/.well-known/oauth-protected-resource", "/oauth/authorize", "/.well-known/oauth-unknown"} {
+		if got := requestAsset(t, client, rustURL, http.MethodGet, path, nil); slices.Contains(got.headers, "text/html") || got.status == 200 && path != "/.well-known/oauth-protected-resource" {
 			t.Errorf("%s served static fallback: %+v", path, got)
 		}
 	}

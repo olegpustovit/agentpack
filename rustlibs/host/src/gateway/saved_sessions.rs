@@ -376,6 +376,18 @@ pub(super) struct SessionRow {
 }
 
 impl SessionRow {
+    pub(super) fn started_by(&self) -> Option<&Owner> {
+        self.started_by.as_ref()
+    }
+
+    pub(super) fn crew(&self) -> bool {
+        self.crew_link.is_some()
+    }
+
+    pub(super) fn code_mode(&self) -> bool {
+        self.code_mode
+    }
+
     pub(super) fn readable(&self, viewer: &lifecycle::LocalAccount) -> bool {
         self.readable_by(&viewer.email, &viewer.incarnation)
     }
@@ -410,14 +422,14 @@ struct CrewLink {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Owner {
-    kind: String,
+pub(super) struct Owner {
+    pub(super) kind: String,
     #[serde(skip_serializing_if = "is_false")]
     account: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    incarnation: String,
+    pub(super) incarnation: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    user: String,
+    pub(super) user: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     node: String,
     #[serde(skip_serializing_if = "String::is_empty")]
