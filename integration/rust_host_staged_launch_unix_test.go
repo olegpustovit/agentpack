@@ -238,6 +238,9 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		}
 		config, nativeRoot := ".mcp.json", rustBundle
 		generation := filepath.Dir
+		if target == "opencode" {
+			config = "opencode.json"
+		}
 		if target == "agy" {
 			config, nativeRoot = "mcp_config.json", overlayRoot
 			generation = func(bundle string) string { return filepath.Dir(filepath.Dir(bundle)) }

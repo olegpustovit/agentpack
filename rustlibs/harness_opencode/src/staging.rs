@@ -1,3 +1,36 @@
+pub(super) fn local_mcp(
+    [command, cwd, enabled, environment]: [&[u8]; 4],
+    output: &mut Vec<u8>,
+) -> Option<()> {
+    let limit = 1 << 20;
+    if command.first() != Some(&b'[')
+        || command.last() != Some(&b']')
+        || !matches!(enabled, b"true" | b"false")
+        || [command, cwd, environment]
+            .into_iter()
+            .any(|field| field.len() > limit || field.contains(&0))
+        || command.len() + cwd.len() + environment.len() > limit - 128
+    {
+        return None;
+    }
+    output.extend_from_slice(super::MCP_TAG);
+    output.extend_from_slice(b"{\"type\":\"local\",\"command\":");
+    output.extend_from_slice(command);
+    output.extend_from_slice(b",\"enabled\":");
+    output.extend_from_slice(enabled);
+    for (field, value) in [
+        (b",\"cwd\":".as_slice(), cwd),
+        (b",\"environment\":", environment),
+    ] {
+        if !value.is_empty() {
+            output.extend_from_slice(field);
+            output.extend_from_slice(value);
+        }
+    }
+    output.push(b'}');
+    Some(())
+}
+
 pub(super) fn companion(kind: &[u8]) -> Option<&'static [u8]> {
     Some(match kind {
         b"config" => {

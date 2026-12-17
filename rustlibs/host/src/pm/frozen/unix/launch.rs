@@ -237,7 +237,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -249,7 +249,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         inherited,
         &[],
         |root, _| Ok(verify(root)),
-        |root, _, pm, _| {
+        |root, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -257,7 +257,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root)?;
+            render(root, direct_mcp(manifest, mode))?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
