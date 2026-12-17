@@ -106,8 +106,14 @@ pub(super) struct Agent {
 }
 impl Drop for Agent {
     fn drop(&mut self) {
-        if self.group.kill().is_err() || self.child.wait().is_err() {
+        if self.group.kill().is_err() {
             failure("worker.acp_agent", 500, "");
+            let _ = self.child.kill();
+        }
+        if self.child.wait().is_err() {
+            failure("worker.acp_agent", 500, "");
+        } else if self.prepared.after_exit().is_err() {
+            failure("worker.acp_finish", 500, "");
         }
     }
 }
@@ -131,9 +137,17 @@ impl Agent {
         load: &str,
         log: &mut store::Log,
     ) -> Result<Self> {
-        let PreparedAgent { ref env, prepared } = setup;
+        let PreparedAgent {
+            mut env,
+            mut prepared,
+        } = setup;
         let info = &launch.session;
         let target = field(info, "harness");
+        let owner_authorized = matches!(target, "codex" | "grok" | "cursor")
+            && crate::gateway::conversation::owns_worker_credentials(log.db, &log.id)
+                .map_err(|_| "worker account lookup failed")?;
+        prepared.before_spawn(home, owner_authorized, &mut env)?;
+        let env = &env;
         let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
         let tools = info["tools"] == true;
         let code = tools && info["replace_shell"] == true;

@@ -359,6 +359,23 @@ fn local(db: &mut Handle, id: &str) -> Result<bool, Failure> {
     .map_err(|_| HISTORY_ERROR)?
         == Some(1))
 }
+pub(super) fn owns_worker_credentials(db: &mut Handle, id: &str) -> Result<bool, Failure> {
+    let Some(account) = lifecycle::local_account(db)? else {
+        return Ok(false);
+    };
+    if !account.owner || !local(db, id)? {
+        return Ok(false);
+    }
+    Ok(
+        saved_sessions::lookup(db, id, false, "")?.is_some_and(|session| {
+            session.transport == "acp"
+                && session.archived_at.is_none()
+                && session.ended_at.is_none()
+                && session.writable_by_account(&account.email, &account.incarnation, true)
+        }),
+    )
+}
+
 fn writable(g: &mut Gateway, call: &Call, id: &str) -> Result<bool, Failure> {
     let viewer = account(g.db, call)?;
     let info = readable_session(g.db, &viewer, id)?;
