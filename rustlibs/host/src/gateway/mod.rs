@@ -115,6 +115,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let mut db = crate::state::bootstrap::open(&home, &library)?;
     if managed {
+        replication::restore(&mut db, &home)?;
         mesh::bind_initial(&mut db)?;
     }
     let logs = diagnostics::Logs::open(&home)?;
@@ -131,7 +132,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let router = routes::Router::new();
     let mut gateway = Gateway {
-        replication: Default::default(),
+        replication: replication::start(&mut db, &home, managed, &logs)?,
         db: &mut db,
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),

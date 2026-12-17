@@ -141,7 +141,7 @@ fn watermark(home: &Path) -> Result<i64, String> {
         Err(e) => Err(e.to_string()),
     }
 }
-pub(super) fn restore(db: &mut Handle, home: &Path) -> Result<(), String> {
+pub(in crate::gateway) fn restore(db: &mut Handle, home: &Path) -> Result<(), String> {
     let seq = watermark(home)?;
     if seq == 0 {
         return Ok(());
