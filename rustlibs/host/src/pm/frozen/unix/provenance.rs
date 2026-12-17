@@ -1,4 +1,4 @@
-use super::{decode_manifest, document, input_flags, libraries, ModeDefinition};
+use super::{document, input_flags, Manifest, ModeDefinition};
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -104,8 +104,33 @@ pub(super) fn fingerprints(
     stage: &Path,
     mode: &str,
 ) -> Result<(String, String), &'static str> {
-    let staged = staged(home, state, definition, workspace, stage, mode)?;
-    let ambient = ambient(workspace).map_err(|_| "cannot fingerprint workspace configuration")?;
+    fingerprints_for(
+        home,
+        state,
+        definition,
+        workspace,
+        stage,
+        mode,
+        "claude",
+        &[],
+    )
+}
+
+pub(crate) fn fingerprints_for(
+    home: &Path,
+    state: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+    target: &str,
+    inherited: &[PathBuf],
+) -> Result<(String, String), &'static str> {
+    let staged = staged_for(
+        home, state, definition, workspace, stage, mode, target, inherited,
+    )?;
+    let ambient = ambient(workspace, target, inherited)
+        .map_err(|_| "cannot fingerprint workspace configuration")?;
     let attribution = env_string("AGENTPACK_KEEP_ATTRIBUTION")?;
     let materialized = format!(
         "sha256:{}",
@@ -116,13 +141,42 @@ pub(super) fn fingerprints(
     Ok((staged, materialized))
 }
 
-fn staged(
+pub(super) fn staged_for(
     home: &Path,
     state: &Path,
     definition: &Path,
     workspace: &Path,
     stage: &Path,
     mode: &str,
+    target: &str,
+    inherited: &[PathBuf],
+) -> Result<String, &'static str> {
+    let per_target = matches!(target, "omp" | "codex" | "cursor" | "grok" | "opencode")
+        .then(|| {
+            fingerprint_files(inherited).map_err(|_| "cannot fingerprint harness configuration")
+        })
+        .transpose()?;
+    staged_digest(
+        home,
+        state,
+        definition,
+        workspace,
+        stage,
+        mode,
+        target,
+        per_target.as_deref(),
+    )
+}
+
+fn staged_digest(
+    home: &Path,
+    state: &Path,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    mode: &str,
+    target: &str,
+    per_target: Option<&str>,
 ) -> Result<String, &'static str> {
     let lock = document(&definition.join("pack.lock")).map_err(|_| "cannot read pack.lock")?;
     let manifest =
@@ -148,7 +202,7 @@ fn staged(
     let staging_root = env_string("AGENTPACK_STAGING_ROOT")?;
     let generation = stage.to_str().ok_or("non-UTF-8 staging generation")?;
     let workspace_path = workspace.to_str().ok_or("non-UTF-8 workspace")?;
-    context.update(format!("staging_root\0{staging_root}\0staging_generation\0{generation}\0mode\0{mode_input}\0target\0claude\0workspace\0{workspace_path}"));
+    context.update(format!("staging_root\0{staging_root}\0staging_generation\0{generation}\0mode\0{mode_input}\0target\0{target}\0workspace\0{workspace_path}"));
     let digest = |bytes: Option<&[u8]>| {
         bytes.map_or_else(
             || MISSING.into(),
@@ -156,13 +210,17 @@ fn staged(
         )
     };
     let dot = dot_agents(&workspace.join(".agents")).map_err(|_| "cannot fingerprint .agents")?;
-    let staged = hex(&Sha256::digest(format!(
+    let mut staged = Sha256::new();
+    staged.update(format!(
         "lock\0{}\0manifest\0{}\0dot_agents\0{dot}\0context\0{}",
         digest(lock.as_deref()),
         digest(manifest.as_deref()),
         hex(&context.finalize())
-    )));
-    Ok(staged)
+    ));
+    if let Some(input) = per_target {
+        staged.update(format!("\0{target}\0{input}"));
+    }
+    Ok(hex(&staged.finalize()))
 }
 
 fn env_string(name: &str) -> Result<String, &'static str> {
@@ -178,11 +236,15 @@ fn mode_input(
     mode: &str,
 ) -> Result<String, &'static str> {
     let selected = if let Some(raw) = manifest {
-        let mut pm = libraries::load_pinned("pm")
-            .and_then(|library| library.allocate())
-            .map_err(|_| "pinned PM required for manifest provenance")?;
-        let mut manifest = decode_manifest(&mut pm, raw, definition)
+        let name = definition
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid definition path")?;
+        let text = std::str::from_utf8(raw).map_err(|_| "invalid manifest encoding")?;
+        let value = crate::cli::definition::document::decode_manifest(text, name)
             .map_err(|_| "unsupported manifest provenance")?;
+        let mut manifest: Manifest =
+            serde_json::from_value(value).map_err(|_| "invalid manifest provenance")?;
         manifest.modes.remove(mode)
     } else {
         None
@@ -267,7 +329,7 @@ fn dot_agents(root: &Path) -> io::Result<String> {
     Ok(hex(&hash.finalize()))
 }
 
-fn ambient(workspace: &Path) -> io::Result<String> {
+fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<String> {
     let home = PathBuf::from(
         std::env::var_os("HOME")
             .filter(|value| !value.is_empty())
@@ -300,10 +362,17 @@ fn ambient(workspace: &Path) -> io::Result<String> {
             roots.push(workspace.join(directory).join(name));
         }
     }
-    roots.extend([
-        home.join(".claude.json"),
-        home.join(".claude/settings.json"),
-    ]);
+    if target == "claude" {
+        roots.extend([
+            home.join(".claude.json"),
+            home.join(".claude/settings.json"),
+        ]);
+    }
+    roots.extend_from_slice(inherited);
+    fingerprint_files(&roots)
+}
+
+pub(crate) fn fingerprint_files(roots: &[PathBuf]) -> io::Result<String> {
     let mut hash = Sha256::new();
     for (index, path) in roots.iter().enumerate() {
         visit(path, format!("input-{index}").as_ref(), &mut hash, 0)?;

@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 var parityHomeDirs = []string{
@@ -166,10 +168,168 @@ func TestRustCLIGoParity(t *testing.T) {
 		matrix = append(matrix, []string{"help", "--help"}, []string{"completion", "--help"})
 		for _, shell := range []string{"bash", "fish", "powershell", "zsh"} {
 			matrix = append(matrix, []string{"completion", shell, "--help"})
+			matrix = append(matrix, []string{"completion", shell}, []string{"completion", shell, "--no-descriptions"})
 		}
 		for _, args := range matrix {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
 		}
+	})
+	t.Run("preflight_inputs", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "preflight-home")
+		definition := filepath.Join(root, "preflight")
+		if err := os.Mkdir(definition, 0700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := filepath.Join(definition, "agentpack.toml")
+		const definitionText = "name = \"fixture\"\n"
+		if err := os.WriteFile(manifest, []byte(definitionText), 0600); err != nil {
+			t.Fatal(err)
+		}
+		roots := []string{"--definition-root", definition, "--workspace", definition}
+		for _, command := range [][]string{
+			{"preflight", "--policy", "bogus", "--json"},
+			{"preflight", "--target", "bogus", "--json"},
+			{"preflight", "extra", "--json"},
+			{"preflight", "--json"},
+			{"probe"},
+			{"probe", "--target", "cursor"},
+			{"probe", "--agent", "claude", "extra"},
+			{"probe", "--policy", "bogus", "--agent", "claude"},
+			{"probe", "--agent", "claude", "--json"},
+		} {
+			args := append(slices.Clone(roots), command...)
+			got, want := run(t, rust, args), run(t, goHost, args)
+			if want.stdout != "" {
+				decode := func(payload string) any {
+					var value any
+					if err := json.Unmarshal([]byte(payload), &value); err != nil {
+						t.Fatalf("%q: %v", payload, err)
+					}
+					return value
+				}
+				if !reflect.DeepEqual(decode(got.stdout), decode(want.stdout)) {
+					t.Errorf("%q: Rust report %s; Go report %s", args, got.stdout, want.stdout)
+				}
+				got.stdout, want.stdout = "", ""
+			}
+			compare(t, args, got, want)
+		}
+		if data, err := os.ReadFile(manifest); err != nil || string(data) != definitionText {
+			t.Fatalf("preflight changed manifest: %q, %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(definition, "pack.lock")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("preflight created lock: %v", err)
+		}
+		if result := run(t, goHost, append(slices.Clone(roots), "lock")); result.code != 0 {
+			t.Fatalf("fixture lock: %+v", result)
+		}
+		fake := filepath.Join(definition, "fake-claude")
+		marker := filepath.Join(definition, ".probe-executed")
+		script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", marker)
+		if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CLAUDE_CODE_PATH", fake)
+		args := append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
+		got, want := run(t, rust, args), run(t, goHost, args)
+		stageFindings := func(stdout string) []json.RawMessage {
+			var report struct {
+				Findings []json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatalf("decode probe refusal: %v", err)
+			}
+			var stage []json.RawMessage
+			for _, item := range report.Findings {
+				var fields map[string]any
+				if err := json.Unmarshal(item, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if code, ok := fields["code"].(string); ok && strings.HasPrefix(code, "STAGING_") {
+					stable, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stage = append(stage, stable)
+				}
+			}
+			return stage
+		}
+		if left, right := stageFindings(got.stdout), stageFindings(want.stdout); len(right) != 2 || !reflect.DeepEqual(left, right) {
+			t.Errorf("staging findings differ: Rust %s; Go %s", left, right)
+		}
+		got.stdout, want.stdout = "", ""
+		compare(t, args, got, want)
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("probe executed native CLI without staging: %v", err)
+		}
+	})
+
+	t.Run("eject_remove", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "eject-home")
+		const definitionText = "name = \"fixture\"\n"
+		const lockText = "lockfile_version = 2\n"
+		files := map[string]string{
+			"agentpack.toml":                 definitionText,
+			"pack.lock":                      lockText,
+			".agentpack/eject/stage/fixture": "copied staging\n",
+			".agentpack/eject/manifest.json": `{"version":1,"files":[".claude/skills/demo/SKILL.md"],"json_entries":[{"file":".claude/settings.json","path":["enabledMcpjsonServers"],"value":"demo"}],"json_keys":[{"file":".mcp.json","path":["mcpServers","demo"]}],"toml_keys":[{"file":".codex/config.toml","path":["mcp_servers","demo"]}],"blocks":["AGENTS.md"],"created":[".mcp.json"]}`,
+			".claude/skills/demo/SKILL.md":   "ejected skill\n",
+			".claude/settings.json":          "{\n  // personal\n  \"model\": \"fixture\",\n  \"enabledMcpjsonServers\": [\"personal\", \"demo\"],\n}\n",
+			".mcp.json":                      `{"mcpServers":{"demo":{"command":"cat"}}}`,
+			".codex/config.toml":             "# personal\nmodel = \"fixture\"\n\n[mcp_servers.demo]\ncommand = \"cat\"\n",
+			"AGENTS.md":                      "# Mine\n\n<!-- agentpack:eject:begin -->\nbundle\n<!-- agentpack:eject:end -->\n",
+		}
+		results := map[string]result{}
+		for engine, executable := range map[string]string{"go": goHost, "rust": rust} {
+			dir := filepath.Join(root, "eject-"+engine)
+			for name, text := range files {
+				file := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"--workspace", dir, "eject", "--remove"}
+			results[engine] = run(t, executable, args)
+			if results[engine].code != 0 {
+				t.Fatalf("%s eject --remove: %+v", engine, results[engine])
+			}
+			for _, name := range []string{".claude/skills/demo", ".mcp.json", ".agentpack/eject"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s left %s: %v", engine, name, err)
+				}
+			}
+			for name, want := range map[string]string{"agentpack.toml": definitionText, "pack.lock": lockText, "AGENTS.md": "# Mine\n"} {
+				if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+					t.Errorf("%s changed %s: %q, %v", engine, name, got, err)
+				}
+			}
+			settings, err := os.ReadFile(filepath.Join(dir, ".claude/settings.json"))
+			if err != nil || !bytes.Contains(settings, []byte("// personal")) || !bytes.Contains(settings, []byte(`"personal"`)) || bytes.Contains(settings, []byte(`"demo"`)) {
+				t.Errorf("%s changed personal settings: %q, %v", engine, settings, err)
+			}
+			config, err := os.ReadFile(filepath.Join(dir, ".codex/config.toml"))
+			var decoded map[string]any
+			parseErr := toml.Unmarshal(config, &decoded)
+			if err != nil || parseErr != nil || !reflect.DeepEqual(decoded, map[string]any{"model": "fixture"}) {
+				t.Errorf("%s retained an ejected TOML key: %q, read %v, parse %v", engine, config, err, parseErr)
+			}
+			if engine == "rust" && !bytes.Contains(config, []byte("# personal")) {
+				t.Error("Rust removed a personal TOML comment")
+			}
+		}
+		compare(t, []string{"eject", "--remove"}, results["rust"], results["go"])
+	})
+
+	t.Run("marketplace_add_all", func(t *testing.T) {
+		assertHomes(t)
+		testRustMarketplaceAddAll(t, root, func(t *testing.T, args []string) (int, string, string) {
+			result := run(t, rust, args)
+			return result.code, result.stdout, result.stderr
+		})
 	})
 	t.Run("definition_bytes", func(t *testing.T) {
 		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -69,9 +69,13 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
     else {
         return Ok(None);
     };
+    load_text(pm, &path, &text).map(Some)
+}
+
+pub(super) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock, Error> {
     let (status, [data]) = pm.invoke(OP_PM_DECODE_PROJECT_LOCK, &[text.as_bytes()], 32 << 20)?;
     let mut value: Value = if status == ERR_UNSUPPORTED {
-        document::decode_lock(&text)?
+        document::decode_lock(text)?
     } else {
         serde_json::from_slice(&data).map_err(|error| format!("parse lockfile: {error}"))?
     };
@@ -92,7 +96,7 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
         return Err(format!("parse lockfile: {error}").into());
     }
     if status == ERR_UNSUPPORTED {
-        validate_fallback(&mut value, &path, malformed)?;
+        validate_fallback(&mut value, path, malformed)?;
     }
     let lock: Lock =
         serde_json::from_value(value).map_err(|error| format!("parse lockfile: {error}"))?;
@@ -103,7 +107,7 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
             return Err(Error { hash: true, message: "pack.lock package pins are invalid; nothing was fetched or staged; restore pack.lock from version control".into() });
         }
     }
-    Ok(Some(lock))
+    Ok(lock)
 }
 
 fn validate_fallback(

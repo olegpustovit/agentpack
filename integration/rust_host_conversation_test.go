@@ -193,6 +193,58 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	}
 }
 
+func TestRustWorkerConversationStoreGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" {
+		t.Skip("set AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	binary := installBrowserParity(t, root, host, lib)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	fixture := filepath.Join(root, "store.jsonl")
+	if err := os.WriteFile(fixture, []byte(`{"seq":1,"ts":123456700,"kind":"prompt","payload":{"text":{"text":"start"}}}
+{"seq":2,"ts":123456701,"kind":"agent_message_chunk","payload":{"text":{"text":"hel"}}}
+{"seq":3,"ts":123456702,"kind":"agent_message_chunk","payload":{"text":{"text":"lo"}}}
+{"seq":4,"ts":123456703,"kind":"agent_thought_chunk","payload":{"text":{"text":"deep"}}}
+{"seq":5,"ts":123456704,"kind":"agent_thought_chunk","payload":{"text":{"text":" thought"}}}
+{"seq":6,"ts":123456705,"kind":"subagent_update","payload":{"sessionId":"child-A","state":{"state":"running"},"title":"fixture"}}
+{"seq":7,"ts":123456706,"kind":"usage_update","payload":{"used":123,"cost":{"amount":1.75,"currency":"USD"}}}
+{"seq":8,"ts":123456707,"kind":"usage_update","payload":{"used":456,"cost":{"amount":2.5,"currency":"USD"}}}
+{"seq":9,"ts":123456708,"kind":"turn_end","payload":{"stopReason":"end_turn","usage":{"inputTokens":123,"outputTokens":49,"thoughtTokens":2,"cachedReadTokens":11,"cachedWriteTokens":12},"_meta":{"modelId":"fixture-model"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	run := func(lane, program string) string {
+		home := filepath.Join(root, lane)
+		seedWorkerCancellation(t, home)
+		worker := conversationWorker(t, home, program, root, "opencode")
+		status, page := conversationCall(t, worker, "GET", "/conversation", nil)
+		if status != 200 || bytes.Count(page, []byte(`"kind":"agent_message_chunk"`)) != 2 {
+			t.Fatalf("%s lost live chunks", lane)
+		}
+		db, err := sql.Open("sqlite3", filepath.Join(home, "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var state string
+		err = db.QueryRowContext(t.Context(), `SELECT json_array(turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_micros,model,
+   (SELECT group_concat(json_extract(body,'$.payload.text.text'),'|') FROM (SELECT body FROM conversation_events WHERE session_id=s.id AND kind IN ('agent_message_chunk','agent_thought_chunk') ORDER BY seq)),
+   (SELECT sum(agent_ms) FROM usage_hourly WHERE model='fixture-model'),json_extract(subagents,'$[0].id')) FROM sessions s WHERE id=?`, worker.ID).Scan(&state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	want := run("go", "")
+	if got := run("rust", binary); got != want || !strings.Contains(got, "hello|deep thought") {
+		t.Fatalf("stored conversation %s want %s", got, want)
+	}
+}
+
 // Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
 func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	host := rustHost(t)

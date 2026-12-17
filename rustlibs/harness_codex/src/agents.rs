@@ -46,7 +46,7 @@ pub(super) unsafe fn render(
     ERR_OK
 }
 
-fn quoted(buffer: &mut Vec<u8>, value: &[u8]) {
+pub(super) fn quoted(buffer: &mut Vec<u8>, value: &[u8]) {
     // Use the canonical TOML forms of the Go writer for valid UTF-8 input.
     if value
         .iter()
