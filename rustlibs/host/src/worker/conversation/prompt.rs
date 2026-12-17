@@ -249,10 +249,22 @@ impl Chat<'_> {
         if self.log.fold.state.needs_you && !item["from"].is_null() {
             return Ok(());
         }
-        if !self.log.fold.state.needs_you && self.agent.as_ref().is_some_and(|a| a.steering) {
+        if !self.log.fold.state.needs_you
+            && self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.steering || a.prompt_steers)
+        {
             let blocks = self.blocks(&mut item)?;
             let agent = self.agent.as_mut().unwrap();
-            let id=agent.request("_session/steering",json!({"sessionId":agent.session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}}))?;
+            let id = if agent.prompt_steers {
+                agent.request(
+                    "session/prompt",
+                    json!({"sessionId":agent.session,"prompt":blocks}),
+                )?
+            } else {
+                agent.request("_session/steering",json!({"sessionId":agent.session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}}))?
+            };
             self.steer = Some((id, item));
         } else {
             self.cancel()?;

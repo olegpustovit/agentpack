@@ -370,7 +370,14 @@ impl Chat<'_> {
         }
         Ok(())
     }
-    fn frame(&mut self, f: Value) -> Result<()> {
+    fn frame(&mut self, mut f: Value) -> Result<()> {
+        if !self.agent.as_mut().unwrap().adapt(
+            field(&self.launch.session, "harness"),
+            &mut f,
+            &mut self.log,
+        )? {
+            return Ok(());
+        }
         let id = &f["id"];
         let p = &f["params"];
         let method = field(&f, "method");
@@ -382,7 +389,9 @@ impl Chat<'_> {
                 self.finish(&f)?;
             } else if self.steer.as_ref().is_some_and(|(i, _)| *i == number) {
                 let (_, mut item) = self.steer.take().unwrap();
-                if f["result"]["outcome"] == "injected" {
+                if f["result"]["outcome"] == "injected"
+                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null()
+                {
                     item["steered"] = json!(true);
                     self.log.append("prompt", item)?;
                 }
@@ -462,6 +471,9 @@ impl Chat<'_> {
             let key = token()?;
             let call = &p["toolCall"];
             if method == "session/request_permission" {
+                if agent.refuse(&self.launch.session, call)? {
+                    return agent.answer(id, json!({"outcome":{"outcome":"cancelled"}}));
+                }
                 let options: Vec<_> = p["options"]
                     .as_array()
                     .into_iter()

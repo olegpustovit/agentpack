@@ -38,6 +38,9 @@ fn read_frames(reader: impl Read, tx: SyncSender<Frame>) -> Result<()> {
 
 pub(super) struct Agent {
     child: Child,
+    harness: Handle,
+    child_updates: Option<String>,
+    pub prompt_steers: bool,
     group: terminal::Group,
     _lease: Option<fs::File>,
     tx: SyncSender<Value>,
@@ -57,9 +60,7 @@ impl Drop for Agent {
     }
 }
 
-fn recipe(target: &str, op: u32, args: &[&str]) -> Result<Vec<String>> {
-    let library = libraries::load_pinned(&format!("harness_{target}"))?;
-    let mut handle = library.allocate()?;
+fn recipe(handle: &mut Handle, op: u32, args: &[&str]) -> Result<Vec<String>> {
     let fields: Vec<_> = args.iter().map(|s| s.as_bytes()).collect();
     let (status, [data]) = handle.invoke(op, &fields, 1 << 20)?;
     if status != ap_abi::ERR_OK {
@@ -101,6 +102,8 @@ impl Agent {
             } else {
                 target
             });
+        let mut harness = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+        let mut child_updates = None;
         let mut cmd = Command::new(binary);
         let mut auth = None;
         let mut lease = None;
@@ -109,9 +112,9 @@ impl Agent {
         match target {
             "claude" | "codex" => {
                 let plan = if target == "claude" {
-                    recipe(target, 11, &[&replace])?
+                    recipe(&mut harness, 11, &[&replace])?
                 } else {
-                    recipe(target, 12, &[&replace, &code.to_string()])?
+                    recipe(&mut harness, 12, &[&replace, &code.to_string()])?
                 };
                 let pin = plan.first().ok_or("empty bootstrap")?;
                 let (adapter, lock) = cache::ensure_adapter(home, pin)?;
@@ -145,25 +148,29 @@ impl Agent {
                 }
             }
             "opencode" => {
-                let plan = recipe(target, 3, &[])?;
+                let plan = recipe(&mut harness, 3, &[])?;
                 cmd.arg(plan.first().ok_or("empty OpenCode recipe")?);
+                child_updates = plan.get(1).cloned();
             }
             _ => {
                 let (plan, start) = match target {
-                    "agy" => (recipe(target, 8, &[kind, "normal", workspace])?, 3),
+                    "agy" => (recipe(&mut harness, 8, &[kind, "normal", workspace])?, 3),
                     "cursor" => {
                         if code {
                             extra.insert("AGENTPACK_CODE_MODE".into(), "1".into());
                         }
-                        (recipe(target, 6, &["acp", workspace, "false"])?, 1)
+                        (recipe(&mut harness, 6, &["acp", workspace, "false"])?, 1)
                     }
                     "grok" => {
                         let grok = env
                             .get("GROK_HOME")
                             .map(String::as_str)
                             .ok_or("Grok home missing")?;
-                        let plan =
-                            recipe(target, 14, &[grok, workspace, "false", &code.to_string()])?;
+                        let plan = recipe(
+                            &mut harness,
+                            14,
+                            &[grok, workspace, "false", &code.to_string()],
+                        )?;
                         auth = plan.get(1).cloned();
                         (plan, 4)
                     }
@@ -171,7 +178,7 @@ impl Agent {
                         let bundle = env.get("OMP_PLUGIN_DIR").map_or(workspace, String::as_str);
                         (
                             recipe(
-                                target,
+                                &mut harness,
                                 7,
                                 &[
                                     if code && replace == "false" {
@@ -226,6 +233,9 @@ impl Agent {
         let mut agent = Self {
             group,
             child,
+            harness,
+            child_updates,
+            prompt_steers: false,
             _lease: lease,
             tx,
             rx,
@@ -248,6 +258,35 @@ impl Agent {
             agent.rpc("authenticate", json!({"methodId":method}), log)?;
         }
         let mut params = json!({"cwd":workspace,"mcpServers":[]});
+        if code && target == "grok" {
+            let method = if load.is_empty() {
+                "session/new"
+            } else {
+                "session/load"
+            };
+            let plan = recipe(&mut agent.harness, 10, &[method])?;
+            params["_meta"] = json!({"agentProfile":serde_json::from_str::<Value>(&plan[0])?});
+        }
+        if target == "agy" {
+            let info = &init["agentInfo"];
+            if let Ok(v) =
+                semver::Version::parse(field(info, "version").trim().trim_start_matches('v'))
+            {
+                let meta = agent.capabilities["_meta"].get("antigravity").is_some();
+                agent.prompt_steers = recipe(
+                    &mut agent.harness,
+                    9,
+                    &[
+                        field(info, "name"),
+                        &meta.to_string(),
+                        &v.major.to_string(),
+                        &v.minor.to_string(),
+                        &v.patch.to_string(),
+                        &(!v.pre.is_empty()).to_string(),
+                    ],
+                )? == ["1"];
+            }
+        }
         let fork = &launch.fork_session_id;
         let mut result = if !load.is_empty() {
             if agent.capabilities["loadSession"] != true {
@@ -278,6 +317,65 @@ impl Agent {
         }
         log.append("agent_configuration", config)?;
         Ok(agent)
+    }
+    pub fn refuse(&mut self, info: &Value, call: &Value) -> Result<bool> {
+        if info["replace_shell"] != true || info["tools"] != true {
+            return Ok(false);
+        }
+        match field(info, "harness") {
+            "cursor" => Ok(recipe(&mut self.harness, 9, &[field(call, "kind")])? == ["1"]),
+            "grok" => Ok(recipe(
+                &mut self.harness,
+                15,
+                &[field(&call["rawInput"], "tool_name")],
+            )? == ["refuse"]),
+            _ => Ok(false),
+        }
+    }
+    pub fn adapt(&mut self, target: &str, frame: &mut Value, log: &mut Log) -> Result<bool> {
+        let method = field(frame, "method");
+        if target == "grok" && !method.is_empty() {
+            let plan = recipe(
+                &mut self.harness,
+                11,
+                &[method, &frame["params"].is_object().to_string()],
+            )?;
+            match plan[0].as_str() {
+                "drop" => return Ok(false),
+                "session/update" => frame["method"] = json!("session/update"),
+                _ => {}
+            }
+        }
+        if frame["method"] != "session/update" {
+            return Ok(true);
+        }
+        let p = &frame["params"];
+        if target == "agy" && p["update"]["sessionUpdate"] == "agent_message_chunk" {
+            let text = field(&p["update"]["content"], "text");
+            if text.contains("quota reached") && recipe(&mut self.harness, 5, &[text])? == ["1"] {
+                log.append("notice",json!({"severity":"error","title":"Antigravity quota reached","description":text.trim()}))?;
+            }
+        }
+        if let Some(raw) = self
+            .child_updates
+            .as_ref()
+            .and_then(|key| p["_meta"].get(key))
+        {
+            if recipe(&mut self.harness, 8, &[&raw.is_array().to_string()])? == ["drop"] {
+                return Ok(false);
+            }
+            for item in raw.as_array().into_iter().flatten() {
+                let ids = ["groupId", "groupedId", "groupedToolCallId", "toolCallId"]
+                    .map(|key| field(item, key));
+                let choice = recipe(&mut self.harness, 4, &ids)?;
+                if let Some(id) = choice[0].parse::<usize>().ok().and_then(|i| ids.get(i)) {
+                    let mut group = item.clone();
+                    group["toolCallId"] = json!(id);
+                    log.append("tool_call", group)?;
+                }
+            }
+        }
+        Ok(true)
     }
     fn rpc(&mut self, method: &str, params: Value, log: &mut store::Log) -> Result<Value> {
         let id = self.request(method, params)?;

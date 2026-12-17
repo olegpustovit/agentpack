@@ -159,7 +159,19 @@ while IFS= read -r line; do
  case "$line" in
  *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
  *'"method":"session/new"'*) result='{"sessionId":"fake-session"}' ;;
+ *'"method":"session/load"'*) result='{}' ;;
  *'"method":"session/prompt"'*)
+ case "$line" in
+ *'crash this adapter'*) exit 7 ;;
+ *'ask before acting'*)
+ printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"fake-session","toolCall":{"toolCallId":"tool-A","kind":"read","title":"check"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
+ IFS= read -r reply
+ case "$reply" in *'"optionId":"allow"'*) ;; *) exit 8 ;; esac
+ printf '%s\n' '{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"message":"choose","requestedSchema":{"type":"object","properties":{"color":{"type":"string"}}}}}'
+ IFS= read -r reply
+ case "$reply" in *'"color":"blue"'*) ;; *) exit 9 ;; esac
+ ;;
+ esac
  printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture answer"}}}}'
  result='{"stopReason":"end_turn"}' ;;
  *) result='{}' ;;
@@ -268,9 +280,13 @@ done
 			write(filepath.Join(home, "libs.lock"), fmt.Sprintf(`{"pins":{%q:{"abi_major":1,"libraries":[{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}}}`, name, name, runtime.GOOS, runtime.GOARCH, checksum))
 			dest := filepath.Join(home, "agentpack-libs", name, "1.2.3", fmt.Sprintf("%x", checksum), file)
 			write(dest, string(data))
-			got := run(t, conversationWorker(t, home, binary, root, harness), "http://"+gateway.Address)
+			rec := conversationWorker(t, home, binary, root, harness)
+			got := run(t, rec, "http://"+gateway.Address)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("turn: %q, want %q", got, want)
+			}
+			if harness == "opencode" {
+				checkLiveAgent(t, rec)
 			}
 		})
 	}
@@ -367,4 +383,69 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "POST", "/conversation/goal", "{}", 400)
 	compare("owner", "PATCH", "/conversation/goal", `{"action":"pause"}`, 404)
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
+}
+
+func checkLiveAgent(t *testing.T, rec network.WorkerRecord) {
+	t.Helper()
+	send := func(method, path, data string, want int) map[string]any {
+		t.Helper()
+		status, result := conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
+		if status != want {
+			t.Fatalf("%s: %d want %d", path, status, want)
+		}
+		var payload map[string]any
+		if status == 200 {
+			if err := json.Unmarshal(result, &payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return payload
+	}
+	var through int64
+	wait := func(kind string) map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, data := conversationCall(t, rec, "GET", fmt.Sprintf("/conversation?since=%d", through), nil)
+			scan := bufio.NewScanner(bytes.NewReader(data))
+			for scan.Scan() {
+				var e struct {
+					Seq     int64
+					Kind    string
+					Payload map[string]any
+				}
+				if err := json.Unmarshal(scan.Bytes(), &e); err != nil {
+					t.Fatal(err)
+				}
+				through = e.Seq
+				if e.Kind == kind {
+					return e.Payload
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("missing %s after %d", kind, through)
+		return nil
+	}
+	wait("turn_end")
+	send("POST", "prompt", `{"text":"ask before acting"}`, 200)
+	permission := wait("permission_request")["requestId"]
+	key := send("POST", "prompt", `{"text":"queue me"}`, 200)["queued"].(string)
+	send("PATCH", "queue/"+key, `{"text":"edited"}`, 200)
+	send("DELETE", "queue/"+key, "", 200)
+	send("POST", "permission", fmt.Sprintf(`{"request_id":%q,"option_id":"stale"}`, permission), 409)
+	send("POST", "permission", fmt.Sprintf(`{"request_id":%q,"option_id":"allow"}`, permission), 200)
+	question := wait("elicitation")["elicitationId"]
+	send("POST", "elicitation", fmt.Sprintf(`{"elicitation_id":%q,"value":"blue"}`, question), 200)
+	if wait("turn_end")["stopReason"] != "end_turn" {
+		t.Fatal("wrong permission result")
+	}
+	send("POST", "config", `{"key":"model","value":"one"}`, 200)
+	send("POST", "prompt", `{"text":"crash this adapter"}`, 200)
+	wait("agent_exit")
+	wait("agent_configuration")
+	wait("queued_prompt")
+	if wait("turn_end")["stopReason"] != "end_turn" {
+		t.Fatal("lost turn did not resume")
+	}
 }
