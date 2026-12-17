@@ -13,6 +13,9 @@ GET /api/identity
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/conversation
+GET /api/sessions/{id}/output
+GET /api/sessions/{id}/shells
+GET /api/sessions/{id}/terminal
 GET /api/status
 GET /healthz
 PATCH /api/crew/threads/{id}
@@ -29,5 +32,7 @@ POST /api/sessions/{id}/conversation/elicitation
 POST /api/sessions/{id}/conversation/permission
 POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
+POST /api/sessions/{id}/detach-shell
+POST /api/sessions/{id}/input
 POST /api/sessions/{id}/restart
 PUT /api/agents/defaults

@@ -242,3 +242,104 @@ fn stream(
         }
     }
 }
+
+pub(super) struct Connection {
+    socket: Socket,
+}
+pub(super) fn connect(worker: &WorkerRecord, since: u64) -> Result<Connection> {
+    use tungstenite::client::IntoClientRequest;
+    let mut request =
+        format!("ws://{}/attach?since={since}", worker.address).into_client_request()?;
+    request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", worker.secret).parse()?,
+    );
+    let control = TcpStream::connect_timeout(&worker.address, Duration::from_secs(5))?;
+    control.set_read_timeout(Some(Duration::from_secs(5)))?;
+    control.set_write_timeout(Some(Duration::from_secs(5)))?;
+    control.set_nodelay(true)?;
+    let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+        Arc::new(Mutex::new(Box::new(control.try_clone()?)));
+    let stream = Half {
+        reader: Box::new(control.try_clone()?) as Box<dyn Read + Send>,
+        writer: writer.clone(),
+    };
+    let limit = output::REPLAY + 4096;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
+    let (reader, _) = tungstenite::client::client_with_config(request, stream, Some(config))
+        .map_err(|_| "worker handshake failed")?;
+    control.set_read_timeout(Some(Duration::from_secs(45)))?;
+    let writer = WebSocket::from_raw_socket(
+        Half {
+            reader: io::empty(),
+            writer,
+        },
+        Role::Client,
+        None,
+    );
+    Ok(Connection {
+        socket: Socket {
+            reader,
+            writer,
+            control,
+        },
+    })
+}
+fn copy(mut reader: Reader, mut writer: Writer) -> Result<()> {
+    loop {
+        match reader.read()? {
+            Message::Text(text) => writer.send(Message::Text(text))?,
+            Message::Binary(bytes) => {
+                for chunk in bytes.chunks(CHUNK) {
+                    writer.send(Message::binary(chunk.to_vec()))?;
+                }
+            }
+            Message::Ping(_) => {
+                reader.flush()?;
+                writer.send(Message::Ping(Default::default()))?;
+            }
+            Message::Pong(_) => (),
+            _ => return Ok(()),
+        }
+    }
+}
+fn still_authorized(hash: &[u8; 33]) -> Result<bool> {
+    let library = libraries::load_pinned("db")?;
+    let mut db = state::open_plain_read_only(
+        &library,
+        &crate::gateway::lifecycle::home()?.join("state.db"),
+    )?;
+    Ok(crate::gateway::browser_auth::authenticate(&mut db, hash, state::now_ms()?)?.is_some())
+}
+pub(super) fn relay(
+    request: Request,
+    connection: Connection,
+    hash: Option<[u8; 33]>,
+) -> Result<()> {
+    let browser = upgrade(request)?;
+    let worker = connection.socket;
+    let (done, wait) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        let closed = done.clone();
+        scope.spawn(move || {
+            let _ = copy(browser.reader, worker.writer);
+            let _ = closed.send(());
+        });
+        scope.spawn(move || {
+            let _ = copy(worker.reader, browser.writer);
+            let _ = done.send(());
+        });
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            wait.recv_timeout(Duration::from_secs(30))
+        {
+            if hash.is_some_and(|h| !still_authorized(&h).unwrap_or(false)) {
+                break;
+            }
+        }
+        let _ = worker.control.shutdown(Shutdown::Both);
+        let _ = browser.control.shutdown(Shutdown::Both);
+    });
+    Ok(())
+}

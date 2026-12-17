@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
-const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
+pub(super) const COLUMNS: &str = "crew_link,account_private,node_id,ended_at,closed_at,archived_at,last_used,last_event_at,project_origin,project_key,folder_id,id,name,title,directory,definition_root,harness,mode,transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,goal,subagents,waiting,parent_id,origin_id,tools,keep_native_subagents,code_mode,replace_shell,worktree_of,git_identity";
 const COLUMN_COUNT: u32 = 36;
 
 pub(super) fn read(
@@ -125,7 +125,7 @@ pub(super) fn lookup(
     Ok(result)
 }
 
-fn query_rows(
+pub(super) fn query_rows(
     db: &mut Handle,
     sql: &str,
     parameters: &[&[u8]],

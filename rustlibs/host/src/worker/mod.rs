@@ -22,6 +22,9 @@ use subtle::ConstantTimeEq;
 use tiny_http::{Request, Response, Server};
 
 mod app;
+pub(super) mod routes;
+use super::worker_conversation::WorkerRecord;
+
 mod logs;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]

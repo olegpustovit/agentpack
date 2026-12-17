@@ -52,6 +52,11 @@ impl Request {
         self.raw.respond(reply)
     }
 
+    pub(super) fn into_upgrade(mut self) -> (Trace, tiny_http::Request) {
+        self.trace.status = 101;
+        (self.trace, self.raw)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn into_stream(mut self, status: u16) -> (Trace, Box<dyn Write + Send>) {
         self.trace.status = status;
