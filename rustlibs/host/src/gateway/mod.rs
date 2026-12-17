@@ -1,4 +1,5 @@
 mod browser_auth;
+mod diagnostics;
 mod http;
 mod routes;
 use http::{Call, Caller, Request};
@@ -111,6 +112,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         return Ok(());
     }
     let mut db = crate::state::bootstrap::open(&home, &library)?;
+    let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
@@ -124,7 +126,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     let router = routes::Router::new();
     let mut gateway = Gateway {
         db: &mut db,
-        diagnostics: None,
+        diagnostics: Some(Box::new(logs.hook.clone())),
+        logs,
         host: &host,
         origin: &origin,
         build,
@@ -160,6 +163,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
 struct Gateway<'a> {
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
+    logs: diagnostics::Logs,
     host: &'a str,
     origin: &'a str,
     build: ui::Build,
