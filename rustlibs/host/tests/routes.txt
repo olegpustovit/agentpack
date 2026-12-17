@@ -41,6 +41,7 @@ GET /api/git-identities/scan
 GET /api/git-identities/scan/key
 GET /api/git-identity
 GET /api/identity
+GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview
 GET /api/library/drafts
 GET /api/library/packages
 GET /api/library/replication/peers
@@ -88,6 +89,7 @@ GET /healthz
 GET /mcp-oauth/callback
 PATCH /api/crew/threads/{id}
 PATCH /api/git-identities/{id}
+PATCH /api/library/agentpacks/{id}
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
 PATCH /api/sessions/{id}/conversation/queue/{queueId}

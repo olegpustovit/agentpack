@@ -422,14 +422,13 @@ fn project_rows(
                 checkout.dirty = dirty + untracked;
             }
         }
-        let mut pack = json!({"location":"none","state":"none","added":0,"changed":0,"removed":0});
+        let mut pack = pack::Pack::from_repository(None);
         let mut installed = Vec::new();
         let mut load_error = "";
         if available && !deferred {
-            if let (_, Some(repo)) = checkout::definition(&directory) {
-                pack["location"] = json!("repo");
-                pack["state"] = json!("ejected");
-                pack["definition_root"] = json!(repo);
+            match pack::status(db, home, &group.key, &directory) {
+                Ok(state) => pack = state,
+                Err((_, message)) => event.fail(message),
             }
             match packages::read_packages(home, &directory, &node) {
                 Ok(items) => installed = items,

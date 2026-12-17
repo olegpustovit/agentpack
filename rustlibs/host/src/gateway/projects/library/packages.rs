@@ -37,7 +37,7 @@ struct PackageRecord {
 impl PackageRecord {
     fn decode(id: String, data: &str) -> Result<Self, Failure> {
         const INVALID: Failure = (400, "invalid registry package object");
-        delete::verify(&id, data)?;
+        verify(&id, data)?;
         let mut package: Self = serde_json::from_str(data).map_err(|_| INVALID)?;
         if !matches!(package.schema, 0 | 1)
             || package.module.is_empty()

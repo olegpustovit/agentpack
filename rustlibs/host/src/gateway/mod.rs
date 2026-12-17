@@ -3,7 +3,7 @@ pub(crate) mod credentials;
 mod diagnostics;
 mod events;
 mod http;
-mod projects;
+pub(crate) mod projects;
 pub(crate) mod presence;
 pub(crate) mod replication;
 pub(crate) mod mesh;

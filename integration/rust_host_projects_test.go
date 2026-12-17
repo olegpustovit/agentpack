@@ -685,7 +685,20 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		revision = rev.ID
 	}
-	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{Library: projectartifacts.LibraryOptions{Store: library}})
+	workspace := filepath.Join(root, "restore\u00a0preview")
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		seedProjectPackageSession(t, home, workspace, time.Now())
+	}
+	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{Library: projectartifacts.LibraryOptions{
+		Store: library,
+		Preview: func(_ context.Context, id, revision, directory string) (registry.DiffResult, error) {
+			_, diff, err := library.Preview(id, revision, directory)
+			return diff, err
+		},
+	}})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	const path = "/api/library/drafts"
@@ -736,6 +749,65 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		if packages := got.body.([]any); len(packages) != 2 || packages[0].(map[string]any)["module"] != "github.com/fixture/a" {
 			t.Fatalf("invalid Library package order: %+v", packages)
+		}
+	})
+	t.Run("rename", func(t *testing.T) {
+		path := "/api/library/agentpacks/" + packID
+		for _, tc := range []struct {
+			body   string
+			status int
+		}{
+			{"{\"name\":\"ghp_fixtureonlyabcdefghijklmnopqrst\"}", 400},
+			{"{\"name\":\" Renamed & folded \"}", 200},
+			{"{\"name\":\"Renamed & folded\"}", 200},
+		} {
+			want := projectParityRequest(t, client, goURL, "PATCH", path, tc.body, "owner", "")
+			got := projectParityRequest(t, client, rustURL, "PATCH", path, tc.body, "owner", "")
+			if want.code != tc.status || got.code != tc.status || !reflect.DeepEqual(got.body, want.body) {
+				t.Fatalf("Go rename %+v, Rust %+v", want, got)
+			}
+		}
+		pack, revisions, err := rustLibrary.Get(packID)
+		if err != nil || pack.Name != "Renamed & folded" || len(revisions) != 1 || revisions[0].ID != revision {
+			t.Fatalf("Go rejected Rust name revision: %+v, %+v, %v", pack, revisions, err)
+		}
+		var names int
+		if err := rustLibrary.StateStore().Reader.QueryRowContext(t.Context(), "SELECT count(*) FROM registry_names WHERE json_extract(body,'$.agentpack_id')=?", packID).Scan(&names); err != nil || names != 2 {
+			t.Fatalf("rename replay recorded a second change: %d, %v", names, err)
+		}
+	})
+	t.Run("restore preview", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		manifest := filepath.Join(workspace, "agentpack.toml")
+		locked := filepath.Join(workspace, "pack.lock")
+		if err := os.WriteFile(manifest, capture.Manifest, 0600); err != nil {
+			t.Fatal(err)
+		}
+		const fixtureLock = "lockfile_version = 2\n[[packages]]\nmodule = 'github.com/fixture/old'\ncommit = 'abcd'\ncache_key = 'fixture-old'\nkind = 'skill'\n"
+		if err := os.WriteFile(locked, []byte(fixtureLock), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path := "/api/library/agentpacks/" + packID + "/revisions/" + revision + "/restore-preview?directory=" + url.QueryEscape(workspace)
+		compare := func() map[string]any {
+			t.Helper()
+			want := projectParityRequest(t, client, goURL, "GET", path, "", "owner", "")
+			got := projectParityRequest(t, client, rustURL, "GET", path, "", "owner", "")
+			if want.code != 200 || got.code != 200 || !reflect.DeepEqual(got.body, want.body) {
+				t.Fatalf("Go restore preview %+v, Rust %+v", want, got)
+			}
+			return got.body.(map[string]any)
+		}
+		first := compare()
+		if !reflect.DeepEqual(first["remove"], []any{"github.com/fixture/old"}) {
+			t.Fatalf("restore preview did not remove the old pin: %+v", first)
+		}
+		if err := os.WriteFile(locked, []byte(fixtureLock+"# edit after review\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if second := compare(); first["preview_digest"] == second["preview_digest"] {
+			t.Fatalf("restore preview digest did not change after a file edit: %+v", second)
 		}
 	})
 	t.Run("revision deletion", func(t *testing.T) {

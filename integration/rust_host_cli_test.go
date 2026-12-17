@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/olegpustovit/agentpack/internal/registry"
+	"github.com/olegpustovit/agentpack/internal/state"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -173,6 +175,58 @@ func TestRustCLIGoParity(t *testing.T) {
 		for _, args := range matrix {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
 		}
+	})
+	t.Run("pack_status", func(t *testing.T) {
+		db := os.Getenv("AGENTPACK_RUST_DB")
+		if db == "" {
+			t.Skip("requires pinned DB")
+		}
+		installProjectParityLibrary(t, root, "db", db)
+		setParityAgentpackHome(t, root, "pack-status-home")
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		checkout, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), "git", args...)
+			cmd.Dir = checkout
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		git("init", "-q")
+		git("remote", "add", "origin", "https://github.com/fixture/pack.git")
+		args := []string{"--workspace", checkout, "pack"}
+		check := func(location string) {
+			t.Helper()
+			want, got := run(t, goHost, args), run(t, rust, args)
+			if want.code != 0 || !strings.Contains(want.stdout, "Location: "+location+"\n") {
+				t.Fatalf("Go pack status: %+v", want)
+			}
+			compare(t, args, got, want)
+		}
+		check("none (none)")
+		manifest := filepath.Join(checkout, "agentpack.toml")
+		if err := os.WriteFile(manifest, []byte("name = 'fixture'\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check("repo (ejected)")
+		if err := os.Remove(manifest); err != nil {
+			t.Fatal(err)
+		}
+		store, err := state.Open(os.Getenv("AGENTPACK_HOME"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		const key = "github.com/fixture/pack"
+		if err := store.PutProjectPack(t.Context(), state.ProjectPack{Key: key, Location: "agentpack", Name: "fixture", AgentpackID: registry.KeyedProjectID(key)}); err != nil {
+			t.Fatal(err)
+		}
+		check("agentpack (folded)")
 	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")

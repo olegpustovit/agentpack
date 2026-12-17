@@ -42,7 +42,7 @@ fn pack_exists(root: &Path) -> bool {
     })
 }
 
-fn definition(home: &Path, directory: &Path, node: &str) -> Result<PathBuf, Failure> {
+pub(super) fn definition(home: &Path, directory: &Path, node: &str) -> Result<PathBuf, Failure> {
     let (checkout_root, repo) = checkout::definition(directory);
     if let (Some(_), Some(repo)) = (checkout_root, repo) {
         return Ok(repo.to_owned());
@@ -89,7 +89,7 @@ fn definition(home: &Path, directory: &Path, node: &str) -> Result<PathBuf, Fail
     Ok(repo.unwrap_or(directory).to_owned())
 }
 
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
+pub(super) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     match checkout::metadata(path, LIMIT) {
         Ok(data) => Ok(Some(data)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),

@@ -37,6 +37,7 @@ pub(super) fn owns(path: &str) -> bool {
             | "sync"
             | "preflight"
             | "probe"
+            | "pack"
             | "eject"
             | "mcp add"
             | "mcp remove"
@@ -51,6 +52,11 @@ pub(super) fn owns(path: &str) -> bool {
 pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     if inv.command.path == "init" {
         return init(inv);
+    }
+    if inv.command.path == "pack" {
+        no_args(&inv.args()?, 2)?;
+        crate::gateway::projects::pack::print_status(&home()?, &selected_workspace(inv)?, inv.global("quiet") == "true")?;
+        return Ok(());
     }
     let roots = Roots::resolve(inv)?;
     let action = inv.command.path;

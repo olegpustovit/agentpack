@@ -6,8 +6,12 @@ use std::collections::BTreeMap;
 
 mod delete;
 mod packages;
+mod preview;
+mod rename;
 pub(in crate::gateway) use delete::delete_library_item;
 pub(in crate::gateway) use packages::library_packages;
+pub(in crate::gateway) use preview::restore_preview;
+pub(in crate::gateway) use rename::rename_agentpack;
 
 const MISSING: Failure = (404, "library item not found");
 const INVALID_DRAFT: Failure = (400, "invalid registry draft");
@@ -195,4 +199,36 @@ pub(in crate::gateway) fn drafts(
         }
         _ => Err((405, "Method Not Allowed")),
     }
+}
+
+fn time<S: serde::Serializer>(value: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut stamp = value.format("%Y-%m-%dT%H:%M:%S%.f").to_string();
+    if stamp.contains('.') {
+        stamp.truncate(stamp.trim_end_matches('0').len());
+    }
+    stamp.push('Z');
+    serializer.serialize_str(&stamp)
+}
+
+fn digest(body: &str) -> String {
+    Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn verify(id: &str, body: &str) -> Result<(), Failure> {
+    if digest(body) != id {
+        return Err((400, "registry object digest mismatch"));
+    }
+    Ok(())
+}
+
+fn revisions(db: &mut Handle, pack: &[u8]) -> Result<Vec<(String, String)>, Failure> {
+    let mut objects = Vec::new();
+    bound_rows(db, DB_PREPARE, b"SELECT digest,body FROM registry_objects WHERE json_extract(body,'$.agentpack_id')=? AND json_type(body,'$.manifest') IS NOT NULL ORDER BY digest", &[pack], 2, |row| {
+        objects.push((db_string(row)?, db_string(row)?));
+        Ok(())
+    }).map_err(|_| UNAVAILABLE)?;
+    Ok(objects)
 }

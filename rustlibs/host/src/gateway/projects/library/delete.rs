@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Deserialize, Serialize)]
-struct Tombstone {
+pub(super) struct Tombstone {
     id: String,
     schema: u8,
     agentpack_id: String,
@@ -10,30 +10,7 @@ struct Tombstone {
     created_at: DateTime<Utc>,
 }
 
-fn time<S: serde::Serializer>(value: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut stamp = value.format("%Y-%m-%dT%H:%M:%S%.f").to_string();
-    if stamp.contains('.') {
-        stamp.truncate(stamp.trim_end_matches('0').len());
-    }
-    stamp.push('Z');
-    serializer.serialize_str(&stamp)
-}
-
-fn digest(body: &str) -> String {
-    Sha256::digest(body.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-pub(super) fn verify(id: &str, body: &str) -> Result<(), Failure> {
-    if digest(body) != id {
-        return Err((400, "registry object digest mismatch"));
-    }
-    Ok(())
-}
-
-fn find_tombstone(db: &mut Handle, pack: &[u8]) -> Result<Option<Tombstone>, Failure> {
+pub(super) fn find_tombstone(db: &mut Handle, pack: &[u8]) -> Result<Option<Tombstone>, Failure> {
     let mut found = None;
     bound_rows(db, DB_PREPARE, b"SELECT digest,body FROM registry_tombstones WHERE json_extract(body,'$.agentpack_id')=? ORDER BY digest LIMIT 1", &[pack], 2, |row| {
         found = Some((db_string(row)?, db_string(row)?));
@@ -100,11 +77,7 @@ fn delete(db: &mut Handle, id: &str, saved: bool) -> Result<Tombstone, Failure> 
         }
         return Err(MISSING);
     }
-    let mut objects = Vec::new();
-    bound_rows(db, DB_PREPARE, b"SELECT digest,body FROM registry_objects WHERE json_extract(body,'$.agentpack_id')=? AND json_type(body,'$.manifest') IS NOT NULL ORDER BY digest", &[&pack], 2, |row| {
-        objects.push((db_string(row)?, db_string(row)?));
-        Ok(())
-    }).map_err(|_| UNAVAILABLE)?;
+    let objects = revisions(db, &pack)?;
     let mut contains_saved = false;
     let mut revisions = Vec::with_capacity(objects.len());
     for (digest, body) in objects {
@@ -138,7 +111,7 @@ fn delete(db: &mut Handle, id: &str, saved: bool) -> Result<Tombstone, Failure> 
     Ok(tombstone)
 }
 
-fn revision_kind(digest: &str, body: &str) -> Result<bool, Failure> {
+pub(super) fn revision_kind(digest: &str, body: &str) -> Result<bool, Failure> {
     verify(digest, body)?;
     let revision: Value =
         serde_json::from_str(body).map_err(|_| (400, "invalid registry revision JSON"))?;

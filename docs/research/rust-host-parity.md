@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 148 | 30 | 31 | 0 |
-| routes | 238 | 137 | 30 | 71 | 0 |
+| commands | 209 | 149 | 51 | 9 | 0 |
+| routes | 238 | 138 | 31 | 69 | 0 |
 | side-routes | 47 | 24 | 7 | 16 | 0 |
-| tasks | 63 | 27 | 15 | 21 | 0 |
+| tasks | 63 | 28 | 14 | 21 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
-| harness | 83 | 14 | 16 | 53 | 0 |
-| packages | 45 | 6 | 28 | 7 | 4 |
+| harness | 83 | 17 | 34 | 32 | 0 |
+| packages | 45 | 6 | 29 | 6 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -122,7 +122,7 @@ The Rust command tree with every command and flag in the commands table: help, v
 completion, exit codes, usage errors and the product-owned global option extractor (harness
 arguments pass through unchanged, including after `--`). Implement `init`, `lock`, `add`,
 `remove`, `update`, `list`, `sync` (all flags), `preflight`, `probe`, `config compare`,
-`support export`, `mode *`, `env *`, `pack *`, `eject`, `extra sync-claude` and `mcp add|remove|list`
+`support export`, `mode *`, `env *`, `eject`, `extra sync-claude` and `mcp add|remove|list`
 on the PM library ops (extend `ap_pm` where an op is missing; `github` ref/tag lookups and
 `index.db` caching move with it). Owns `rustlibs/host/src/cli/` and new `rustlibs/pm` ops.
 Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fixture matrix),
@@ -228,11 +228,12 @@ no double refresh), redaction fixtures, keychain rule (attributes only) on macOS
 ### WP12 Projects, packages, Library and apps
 
 `/api/projects*`, `/api/packages`, `/api/library/*` (catalog, packages, agentpacks, drafts),
-project packs and origins, package reload, project apps (definitions, env, bindings, start, stop,
+project packs and origins, `ap pack *` and automatic folding on install, package reload,
+project apps (definitions, env, bindings, start, stop,
 logs) over WP05 app workers, `/api/settings` panes outside mesh, OMP settings and models.
 Owns `rustlibs/host/src/gateway/projects/`.
-Accept: `TestRustProjectsGoParity` and `TestRustLibraryGoParity` (new), saved-package round trip
-against a Go peer.
+Accept: `TestRustProjectsGoParity`, `TestRustLibraryGoParity`, the pack cases in
+`TestRustCLIGoParity`, and a saved-package round trip against a Go peer.
 
 ### WP13 Crew completion
 
@@ -444,9 +445,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap mode show` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap omp` | partial | `rustlibs/host/src/launch/omp.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap opencode` | partial | `rustlibs/host/src/launch/opencode.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `ap pack` | missing | — | — | WP03 |
-| `ap pack eject` | missing | — | — | WP03 |
-| `ap pack fold` | missing | — | — | WP03 |
+| `ap pack` | partial | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
+| `ap pack eject` | missing | — | — | WP12 |
+| `ap pack fold` | missing | — | — | WP12 |
 | `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap preflight --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap preflight --contract` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | — | WP03 |
@@ -546,7 +547,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/library/agentpacks` | missing | — | — | WP12 |
 | `GET /api/library/agentpacks/{id}` | missing | — | — | WP12 |
 | `GET /api/library/agentpacks/{id}/conflict` | missing | — | — | WP12 |
-| `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | missing | — | — | WP12 |
+| `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | partial | `rustlibs/host/src/gateway/projects/library/preview.rs#fn restore_preview` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `GET /api/library/catalog` | missing | — | — | WP12 |
 | `GET /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/packages` | partial | `rustlibs/host/src/gateway/projects/library/packages.rs#fn library_packages` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
@@ -606,7 +607,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `PATCH /api/crew/threads/{id}` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/crew/threads/{id}`; `rustlibs/host/src/gateway/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
 | `PATCH /api/crew/wakes/{id}` | missing | — | — | WP13 |
 | `PATCH /api/git-identities/{id}` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_update_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
-| `PATCH /api/library/agentpacks/{id}` | missing | — | — | WP12 |
+| `PATCH /api/library/agentpacks/{id}` | done | `rustlibs/host/src/gateway/projects/library/rename.rs#fn rename_agentpack` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `PATCH /api/sessions/{id}` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn update` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `PATCH /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `PATCH /api/sessions/{id}/conversation/queue/{queueId}` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/sessions/{id}/conversation/queue/{queueId}` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
@@ -818,7 +819,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.mcp_revoke` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_revoke_all_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.mcp_staged_login` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_start_mcp_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.move_in` | partial | `rustlibs/host/src/gateway/replication/moves.rs#fn receive` | `internal/gateway/rust_replication_test.go#TestRustMoveGoParity` | WP10 |
-| `gateway.omp_settings` | partial | `rustlibs/host/src/gateway/projects/omp.rs#impl Overlay` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `gateway.omp_settings` | done | `rustlibs/host/src/gateway/projects/omp.rs#impl Overlay` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `gateway.package_reload` | missing | — | — | WP12 |
 | `gateway.peer_listener` | done | `rustlibs/host/src/gateway/mesh/mod.rs#fn admit` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `gateway.project_origins` | partial | `rustlibs/host/src/gateway/projects/rows.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
@@ -981,8 +982,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `omp/login.go` | done | `rustlibs/harness_omp/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/lsp.go` | missing | — | — | WP04 |
 | `omp/mcp.go` | missing | — | — | WP04 |
-| `omp/network_settings.go` | missing | — | — | WP12 |
-| `omp/settings.go` | missing | — | — | WP12 |
+| `omp/network_settings.go` | done | `rustlibs/host/src/gateway/projects/omp.rs#pub(in crate::gateway) fn settings` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
+| `omp/settings.go` | done | `rustlibs/host/src/gateway/projects/omp.rs#fn native_settings` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `opencode/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `opencode/artifacts.go` | missing | — | — | WP04 |
 | `opencode/harness.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
