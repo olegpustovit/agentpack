@@ -116,7 +116,7 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
     use super::Output;
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
     let destination = match output {
-        Output::Overlay(path) | Output::ClaudeBundle(path) | Output::ClaudeLaunch(path, _) => {
+        Output::Overlay(path) | Output::ClaudeBundle(path) | Output::ClaudeLaunch(path, _) | Output::LaunchOverlay(path) => {
             Some(path)
         }
         Output::CheckGeneration => None,
@@ -128,7 +128,7 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
     };
     let lock_path = project.join("pack.lock");
     let manifest_path = project.join("agentpack.toml");
-    let launching = matches!(output, Output::ClaudeLaunch(_, _));
+    let launching = matches!(output, Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_));
     let raw_lock = if launching {
         document(&lock_path)?
     } else {
@@ -245,7 +245,7 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
             return Err(rejected("project definition changed during frozen sync"));
         }
         let stage_digest = digest(&mut pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_)) {
             None
         } else {
             let companions = match output {
@@ -453,9 +453,7 @@ fn staging_profile(
     manifest: Option<&Manifest>,
     lock: &Lock,
 ) -> Result<bool, Error> {
-    if exists(&project.join(".agents"))? {
-        return Err(unsupported("workspace .agents inputs"));
-    }
+    check_dot_agents(project)?;
     if !lock.mcp_servers.is_empty() || manifest.is_some_and(|manifest| manifest.mcp.is_some()) {
         return Err(unsupported("MCP staging"));
     }
@@ -480,6 +478,26 @@ fn staging_profile(
         "none" => Ok(false),
         _ => Err(rejected("invalid default mode base")),
     }
+}
+
+fn check_dot_agents(project: &Path) -> Result<(), Error> {
+    let agents = project.join(".agents");
+    let plugins = agents.join("plugins");
+    for (directory, allowed) in [(&agents, "plugins"), (&plugins, "agentpack-bundle")] {
+        match directory.symlink_metadata() {
+            Ok(info) if info.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error(directory, error)),
+            _ => return Err(unsupported("workspace .agents inputs")),
+        }
+        for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
+            let entry = entry.map_err(|error| io_error(directory, error))?;
+            if entry.file_name() != allowed {
+                return Err(unsupported("workspace .agents inputs"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {

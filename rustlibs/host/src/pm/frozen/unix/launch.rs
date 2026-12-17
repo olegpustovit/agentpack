@@ -19,6 +19,80 @@ pub(crate) struct Prepared {
 const BUNDLE: &str = "plugins/agentpack-bundle";
 
 pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "claude",
+        BUNDLE,
+        launch_state::RECORD,
+        &[],
+        &[".claude-plugin/plugin.json", "agentpack-settings.json"],
+        |_, _| Ok(true),
+        |bundle, _| {
+            super::sync(
+                project,
+                super::super::Output::ClaudeLaunch(bundle, companions),
+            )?;
+            Ok(())
+        },
+        |()| Ok(()),
+    )
+}
+
+pub(in crate::pm::frozen) fn prepare_omp(
+    project: &Path,
+    inherited: &[PathBuf],
+    render: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "omp",
+        "omp",
+        "launch-sync-default.omp-e1b771ff.state",
+        inherited,
+        &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
+        |_, _| Ok(true),
+        |root, _| {
+            super::sync(project, super::super::Output::LaunchOverlay(root))?;
+            Ok(render(root)?)
+        },
+        |()| Ok(()),
+    )
+}
+
+pub(in crate::pm::frozen) fn prepare_agy<T>(
+    project: &Path,
+    inherited: &[PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "agy",
+        "agy/agentpack-bundle",
+        "launch-sync-default.agy-61eb2214.state",
+        inherited,
+        &["plugin.json"],
+        verify,
+        |root, state| {
+            super::sync(project, super::super::Output::LaunchOverlay(root))?;
+            Ok(render(root, state)?)
+        },
+        finish,
+    )
+}
+
+fn prepare_target<T>(
+    project: &Path,
+    target: &str,
+    bundle: &str,
+    record: &str,
+    inherited: &[PathBuf],
+    required: &[&str],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    stage: impl FnOnce(&Path, &Path) -> Result<T, Error>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, Error> {
     let builder = Builder::open_launch(project)?;
     let cursor = builder.state.join("cursor-overlay.manifest");
     match cursor.symlink_metadata() {
@@ -45,13 +119,15 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let executable = launch_state::executable_stamp(&executable)?;
     let records_for = |root: &Path| {
-        let (staged, digest) = provenance::fingerprints(
+        let (staged, digest) = provenance::fingerprints_for(
             &builder.home,
             &builder.state,
             project,
             project,
             root,
             "default",
+            target,
+            inherited,
         )
         .map_err(rejected)?;
         let launch = launch_state::encode(&staged, &stamp, &executable, root)?;
@@ -59,14 +135,29 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
             .map_err(|error| rejected(error.to_string()))?;
         Ok::<_, Error>((materialized, launch))
     };
-    let saved =
-        publication::private_record(&builder.state.join(launch_state::RECORD), builder.owner)?;
+    let saved = publication::private_record(&builder.state.join(record), builder.owner)?;
     if let Some((saved, root)) = saved.as_deref().and_then(|saved| {
         publication::recorded_root(saved, &builder.modes).map(|root| (saved, root))
     }) {
         if let Some(lease) = builder.lease(&root)? {
             let expected = records_for(&root)?;
-            if saved == expected.1 && launch_files(&root) {
+            if saved == expected.1
+                && root
+                    .join(".staged.json")
+                    .symlink_metadata()
+                    .is_ok_and(|info| info.is_file())
+                && required.iter().all(|path| {
+                    root.join(bundle)
+                        .join(path)
+                        .symlink_metadata()
+                        .is_ok_and(|info| info.is_file())
+                })
+                && (target != "agy"
+                    || (super::exists(&builder.modes.join("default.current"))?
+                        && super::generation::read_pointer(&builder.modes, builder.owner)?
+                            == root.file_name().unwrap().to_string_lossy()))
+                && verify(&root.join(bundle), &builder.state)?
+            {
                 if enabled("AGENTPACK_FULL_VERIFY") {
                     for entry in &lock.packages {
                         super::verify(&mut pm, &cache.join(&entry.cache_key), &entry.content_hash)?;
@@ -83,14 +174,12 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
-        let plugins = root.join("plugins");
-        fs::create_dir(&plugins).map_err(|error| io_error(&plugins, error))?;
-        let bundle = root.join(BUNDLE);
-        super::sync(
-            project,
-            super::super::Output::ClaudeLaunch(&bundle, companions),
-        )?;
-        let mut roots = b"claude\0".to_vec();
+        let bundle = root.join(bundle);
+        let parent = bundle.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let staged = stage(&bundle, &builder.state)?;
+        let mut roots = target.as_bytes().to_vec();
+        roots.push(0);
         roots.extend(bundle.as_os_str().as_encoded_bytes());
         roots.push(0);
         let agents = project.join(".agents");
@@ -119,16 +208,21 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
             ));
         }
         let (materialized, launch) = records_for(root)?;
-        publication::publish_launch(&builder, root, materialized, launch)
+        if target == "claude" {
+            publication::publish_launch(&builder, root, materialized, launch)?;
+        } else {
+            publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
+        }
+        Ok(finish(staged)?)
     })();
     if let Err(error) = result {
-        if !publication::referenced(&builder, &reservation.root) {
+        if !publication::referenced(&builder, &reservation.root, record) {
             reservation.discard()?;
         }
         return Err(error);
     }
     let (root, lease) = reservation.into_lease();
-    builder.reclaim_alongside_launch();
+    builder.reclaim_alongside_launch(target);
     Ok(Prepared {
         root,
         warm: false,
@@ -144,14 +238,4 @@ fn enabled(name: &str) -> bool {
             .as_str(),
         "1" | "true" | "yes"
     )
-}
-
-fn launch_files(root: &Path) -> bool {
-    [
-        root.join(".staged.json"),
-        root.join(BUNDLE).join(".claude-plugin/plugin.json"),
-        root.join(BUNDLE).join("agentpack-settings.json"),
-    ]
-    .iter()
-    .all(|file| file.symlink_metadata().is_ok_and(|info| info.is_file()))
 }

@@ -12,6 +12,8 @@ pub(crate) enum Output<'a> {
     ClaudeBundle(&'a Path),
     #[cfg(unix)]
     ClaudeLaunch(&'a Path, &'a [u8]),
+    #[cfg(unix)]
+    LaunchOverlay(&'a Path),
     CheckGeneration,
 }
 
@@ -82,10 +84,35 @@ pub(crate) fn prepare_claude(
     project: &Path,
     companions: &[u8],
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare(project, companions).map_err(|error| match error {
+    unix::launch::prepare(project, companions).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_omp(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    render: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare_omp(project, inherited, render).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_agy<T>(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare_agy(project, inherited, verify, render, finish).map_err(launch_error)
+}
+
+#[cfg(unix)]
+fn launch_error(error: unix::Error) -> String {
+    match error {
         unix::Error::Unsupported(reason) => format!("frozen staging unsupported: {reason}"),
         unix::Error::Refused(reason) => reason,
-    })
+    }
 }
 
 #[cfg(unix)]

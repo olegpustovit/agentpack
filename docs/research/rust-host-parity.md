@@ -56,12 +56,12 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 102 | 2 | 105 | 0 |
+| commands | 209 | 102 | 4 | 103 | 0 |
 | routes | 238 | 116 | 17 | 105 | 0 |
 | side-routes | 47 | 24 | 7 | 16 | 0 |
 | tasks | 63 | 26 | 12 | 25 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
-| harness | 83 | 14 | 16 | 53 | 0 |
+| harness | 83 | 14 | 18 | 51 | 0 |
 | packages | 45 | 6 | 20 | 15 | 4 |
 <!-- /inventory:summary -->
 
@@ -277,7 +277,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap add` | missing | — | — | WP03 |
 | `ap add --plugin` | missing | — | — | WP03 |
 | `ap agent` | missing | — | — | WP04 |
-| `ap agy` | missing | — | — | WP04 |
+| `ap agy` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap ap` | partial | `rustlibs/host/src/main.rs#command == "ap"` | — | WP03 |
 | `ap claude` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap codex` | missing | — | — | WP04 |
@@ -436,7 +436,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap mode enable` | missing | — | — | WP03 |
 | `ap mode list` | missing | — | — | WP03 |
 | `ap mode show` | missing | — | — | WP03 |
-| `ap omp` | missing | — | — | WP04 |
+| `ap omp` | partial | `rustlibs/host/src/launch/omp.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap opencode` | missing | — | — | WP04 |
 | `ap pack` | missing | — | — | WP03 |
 | `ap pack eject` | missing | — | — | WP03 |
@@ -908,7 +908,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | --- | --- | --- | --- | --- |
 | `agy/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `agy/artifacts.go` | missing | — | — | WP04 |
-| `agy/harness.go` | missing | — | — | WP04 |
+| `agy/harness.go` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `agy/hooks.go` | missing | — | — | WP04 |
 | `agy/limits.go` | missing | — | — | WP14 |
 | `agy/login.go` | done | `rustlibs/harness_agy/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
@@ -969,7 +969,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `omp/artifacts.go` | missing | — | — | WP04 |
 | `omp/borrow.go` | done | `rustlibs/harness_omp/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#borrow_omp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/config.go` | missing | — | — | WP04 |
-| `omp/harness.go` | missing | — | — | WP04 |
+| `omp/harness.go` | partial | `rustlibs/host/src/launch/omp.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `omp/hooks.go` | missing | — | — | WP04 |
 | `omp/limits.go` | missing | — | — | WP14 |
 | `omp/login.go` | done | `rustlibs/harness_omp/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |

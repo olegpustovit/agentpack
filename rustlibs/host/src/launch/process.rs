@@ -3,10 +3,44 @@ use nix::{
     unistd::Pid,
 };
 use std::{
+    env,
+    ffi::OsString,
     io,
-    process::{Child, ExitStatus},
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus},
     sync::atomic::{AtomicU8, Ordering},
 };
+
+pub(super) fn command(
+    target: &str,
+    variable: &str,
+    default: &str,
+    workspace: &Path,
+) -> Result<Command, String> {
+    let executable = env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from(default), PathBuf::from);
+    let executable = if executable.components().count() > 1 {
+        executable
+            .canonicalize()
+            .map_err(|error| format!("resolve {target} executable: {error}"))?
+    } else {
+        executable
+    };
+    let mut command = Command::new(executable);
+    command
+        .current_dir(workspace)
+        .env("PWD", workspace)
+        .env_remove("AGENTPACK_SESSION_WORKER")
+        .env_remove("AGENTPACK_SESSION_ID");
+    Ok(command)
+}
+
+pub(super) fn arguments(plan: &[u8]) -> impl Iterator<Item = OsString> + '_ {
+    plan.split(|byte| *byte == 0)
+        .map(|arg| OsString::from_vec(arg.to_vec()))
+}
 
 static PENDING: AtomicU8 = AtomicU8::new(0);
 const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];

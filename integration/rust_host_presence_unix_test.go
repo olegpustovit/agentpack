@@ -23,6 +23,7 @@ import (
 )
 
 func TestRustLaunchPresenceGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	db, pm, claude := os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
 	if db == "" || pm == "" || claude == "" {
