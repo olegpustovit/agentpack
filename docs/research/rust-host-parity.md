@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 149 | 51 | 9 | 0 |
+| commands | 209 | 149 | 53 | 7 | 0 |
 | routes | 238 | 143 | 27 | 68 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 35 | 9 | 19 | 0 |
@@ -472,8 +472,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap support export --output` | partial | `rustlibs/host/src/cli/definition/receipts.rs#fn capsule` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap sync` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap sync --dry-run` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap sync --repair` | missing | — | — | WP03 |
-| `ap sync --update-lock` | missing | — | — | WP03 |
+| `ap sync --repair` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap sync --update-lock` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap sync --verify-only` | partial | `rustlibs/host/src/cli/definition/package.rs#fn sync` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap update` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 <!-- /inventory:commands -->

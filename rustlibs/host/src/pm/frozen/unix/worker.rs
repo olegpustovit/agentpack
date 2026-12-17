@@ -11,25 +11,43 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(crate) fn launch_stamp(
     definition: &Path,
     workspace: &Path,
     mode: &str,
+    target: &str,
+    inherited: &[PathBuf],
 ) -> Result<String, String> {
-    current_stamp(definition, workspace, mode).map_err(super::super::launch_error)
+    current_stamp(definition, workspace, mode, target, inherited)
+        .map_err(super::super::launch_error)
 }
 
-fn current_stamp(definition: &Path, workspace: &Path, mode: &str) -> Result<String, Error> {
+fn current_stamp(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+    inherited: &[PathBuf],
+) -> Result<String, Error> {
     let (home, state, modes) = generation::locations(definition)?;
     let component = crate::cli::definition::mode_component(mode);
-    let target_component = crate::cli::definition::mode_component("claude");
+    let target_component = crate::cli::definition::mode_component(target);
     let record = state.join(format!("launch-sync-{component}.{target_component}.state"));
     let owner = rustix::process::geteuid().as_raw();
-    let recorded = publication::private_record(&record, owner)?
-        .and_then(|saved| publication::recorded_root(&saved, &modes, &component));
+    let keeps_published_path = matches!(target, "agy" | "cursor")
+        || state
+            .join("cursor-overlay.manifest")
+            .symlink_metadata()
+            .is_ok_and(|info| info.is_file() && info.len() != 0);
+    let recorded = if keeps_published_path {
+        None
+    } else {
+        publication::private_record(&record, owner)?
+            .and_then(|saved| publication::recorded_root(&saved, &modes, &component))
+    };
     let recorded = match recorded {
         Some(root) => {
             generation::lease_recorded(&modes, &component, &root, owner)?.map(|lease| (root, lease))
@@ -48,14 +66,7 @@ fn current_stamp(definition: &Path, workspace: &Path, mode: &str) -> Result<Stri
     let lock = launch_state::lock_metadata(raw.as_deref())?;
     let cache = launch_state::cache_stamp(&home.join("cache"), &lock.packages)?;
     let staged = provenance::staged_for(
-        &home,
-        &state,
-        definition,
-        workspace,
-        root,
-        mode,
-        "claude",
-        &[],
+        &home, &state, definition, workspace, root, mode, target, inherited,
     )
     .map_err(rejected)?;
     let executable = std::env::current_exe().map_err(|error| rejected(error.to_string()))?;
@@ -70,11 +81,17 @@ pub(crate) fn selected_environment(
     definition: &Path,
     workspace: &Path,
     mode: &str,
+    target: &str,
 ) -> Result<SelectedEnvironment, String> {
-    selected(definition, workspace, mode).map_err(super::super::launch_error)
+    selected(definition, workspace, mode, target).map_err(super::super::launch_error)
 }
 
-fn selected(definition: &Path, workspace: &Path, mode: &str) -> Result<SelectedEnvironment, Error> {
+fn selected(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<SelectedEnvironment, Error> {
     let mut pm = staging_pm()?;
     let (home, _, _) = generation::locations(definition)?;
     let raw_lock = document(&definition.join("pack.lock"))?;
@@ -85,7 +102,13 @@ fn selected(definition: &Path, workspace: &Path, mode: &str) -> Result<SelectedE
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, definition))
         .transpose()?;
-    let all = staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
+    let all = staging_profile(
+        workspace,
+        manifest.as_ref(),
+        &lock,
+        mode,
+        target == "claude",
+    )?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
     lock.packages

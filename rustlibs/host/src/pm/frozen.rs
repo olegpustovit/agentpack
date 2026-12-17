@@ -49,22 +49,28 @@ pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SyncOptions {
+    pub(crate) strict_external: bool,
+    pub(crate) frozen: bool,
+    pub(crate) refresh: bool,
+    pub(crate) repair: bool,
+}
+
 pub(crate) fn synchronize(
     pm: &mut crate::libraries::Handle,
     definition: &Path,
     workspace: &Path,
     mode: &str,
-    strict_external: bool,
-    frozen: bool,
+    options: SyncOptions,
 ) -> Result<(usize, usize), String> {
     #[cfg(unix)]
     {
-        unix::sync::synchronize(pm, definition, workspace, mode, strict_external, frozen)
-            .map_err(launch_error)
+        unix::sync::synchronize(pm, definition, workspace, mode, options).map_err(launch_error)
     }
     #[cfg(not(unix))]
     {
-        let _ = (pm, definition, workspace, mode, strict_external, frozen);
+        let _ = (pm, definition, workspace, mode, options);
         Err("synchronize staging is unavailable on this platform".into())
     }
 }
@@ -121,17 +127,19 @@ pub(crate) fn prepare_claude(
 #[cfg(unix)]
 pub(crate) fn prepare_omp(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     render: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_omp(project, mode, strict_external, inherited, render).map_err(launch_error)
+    unix::launch::prepare_omp(project, workspace, mode, strict_external, inherited, render).map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_agy<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
@@ -139,13 +147,14 @@ pub(crate) fn prepare_agy<T>(
     render: impl FnOnce(&Path, &Path) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_agy(project, mode, strict_external, inherited, verify, render, finish)
+    unix::launch::prepare_agy(project, workspace, mode, strict_external, inherited, verify, render, finish)
         .map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_codex<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
@@ -157,13 +166,14 @@ pub(crate) fn prepare_codex<T>(
     ) -> Result<(std::path::PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_codex(project, mode, strict_external, inherited, verify, render, finish)
+    unix::launch::prepare_codex(project, workspace, mode, strict_external, inherited, verify, render, finish)
         .map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_grok<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
@@ -171,32 +181,34 @@ pub(crate) fn prepare_grok<T>(
     render: impl FnOnce(&Path, &Path) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, String> {
-    unix::launch::prepare_grok(project, mode, strict_external, inherited, verify, render, finish)
+    unix::launch::prepare_grok(project, workspace, mode, strict_external, inherited, verify, render, finish)
         .map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_cursor<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
     render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_cursor(project, mode, inherited, verify, render, finish).map_err(launch_error)
+    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render, finish).map_err(launch_error)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_opencode(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path) -> bool,
     render: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Prepared, String> {
-    unix::launch::prepare_opencode(project, mode, strict_external, inherited, verify, render)
+    unix::launch::prepare_opencode(project, workspace, mode, strict_external, inherited, verify, render)
         .map_err(launch_error)
 }
 

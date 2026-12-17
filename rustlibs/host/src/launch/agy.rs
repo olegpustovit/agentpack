@@ -19,31 +19,14 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("--proxy requires claude".into());
     }
-    if launch.strict_external {
-        return Err("agy workspace overlay refused under --strict-external".into());
-    }
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = libraries::load_pinned("harness_agy")?.allocate()?;
-    let home = env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
-    let inherited = [
-        home.join(".gemini/settings.json"),
-        home.join(".gemini/GEMINI.md"),
-    ];
-    let overlay = workspace.join(WORKSPACE_BUNDLE);
-    let prepared = crate::pm::frozen::prepare_agy(
+    let prepared = prepare(
+        &mut library,
         &definition,
+        &workspace,
         mode,
         launch.strict_external,
-        &inherited,
-        |bundle, state| verify_overlay(bundle, &overlay, state),
-        |bundle, state| {
-            write_companions(&mut library, bundle)?;
-            Overlay::install(bundle, &overlay, &workspace, state)
-        },
-        Overlay::commit,
     )?;
     if launch.debug {
         eprintln!(
@@ -73,6 +56,40 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     let status = super::presence::wait(child, &workspace, "agy")?;
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+pub(super) fn prepare(
+    library: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    strict_external: bool,
+) -> Result<crate::pm::frozen::Prepared, String> {
+    if strict_external {
+        return Err("agy workspace overlay refused under --strict-external".into());
+    }
+    let home = env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or("cannot find the user home")?;
+    let inherited = [
+        home.join(".gemini/settings.json"),
+        home.join(".gemini/GEMINI.md"),
+    ];
+    let overlay = workspace.join(WORKSPACE_BUNDLE);
+    crate::pm::frozen::prepare_agy(
+        definition,
+        workspace,
+        mode,
+        strict_external,
+        &inherited,
+        |bundle, state| verify_overlay(bundle, &overlay, state),
+        |bundle, state| {
+            write_companions(library, bundle)?;
+            Overlay::install(bundle, &overlay, workspace, state)
+        },
+        Overlay::commit,
+    )
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

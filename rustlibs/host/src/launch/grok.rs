@@ -1,6 +1,5 @@
 use std::{
     cell::RefCell,
-    env,
     ffi::{OsStr, OsString},
     fs::{self, FileTimes},
     io::{self, Write},
@@ -28,62 +27,19 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err("--proxy requires claude".into());
     }
     let (definition, workspace, mode) = launch.frozen_roots()?;
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or("cannot find the user home")?;
+    let home = super::user_home()?;
     let native = home.join(".grok");
     let ap_home = libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
     let shared = ap_home.join("shared/grok");
-    let inherited = [
-        native.join(CONFIG),
-        native.join("hooks"),
-        home.join(".claude/settings.json"),
-    ];
     let mut library = libraries::load_pinned("harness_grok")?.allocate()?;
-    let component = crate::cli::definition::mode_component(mode);
-    let selected = RefCell::new(None);
-    let prepared = crate::pm::frozen::prepare_grok(
+    let (prepared, root) = prepare(
+        &mut library,
         &definition,
+        &workspace,
         mode,
         launch.strict_external,
-        &inherited,
-        |bundle, state| {
-            let root = home_path(bundle, state, &component);
-            let linked =
-                fs::read_link(root.join("plugins").join(PLUGIN)).is_ok_and(|link| link == bundle);
-            let sessions = root
-                .join("sessions")
-                .metadata()
-                .ok()
-                .zip(native.join("sessions").metadata().ok())
-                .is_some_and(|(left, right)| {
-                    (left.dev(), left.ino()) == (right.dev(), right.ino())
-                });
-            if !linked
-                || !sessions
-                || !root
-                    .join(CONFIG)
-                    .symlink_metadata()
-                    .is_ok_and(|info| info.is_file())
-            {
-                return Ok(false);
-            }
-            *selected.borrow_mut() = Some(root);
-            Ok(true)
-        },
-        |bundle, state| {
-            stage(&mut library, bundle, &native, state, &component)
-        },
-        |mut staged| {
-            staged.published = true;
-            *selected.borrow_mut() = Some(staged.root.clone());
-            Ok(())
-        },
+        &home,
     )?;
-    let root = selected
-        .into_inner()
-        .ok_or("Grok launch has no staged home")?;
     if launch.debug {
         eprintln!(
             "agentpack: target=grok mode={mode} definition={} workspace={} fast-sync={}",
@@ -123,6 +79,67 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     sync_credentials(&native, &root, &shared, true)?;
     drop(prepared);
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
+}
+
+pub(super) fn config_inputs(home: &Path) -> Vec<PathBuf> {
+    [".grok/config.toml", ".grok/hooks", ".claude/settings.json"]
+        .map(|name| home.join(name))
+        .to_vec()
+}
+
+pub(super) fn prepare(
+    library: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    strict_external: bool,
+    home: &Path,
+) -> Result<(crate::pm::frozen::Prepared, PathBuf), String> {
+    let native = home.join(".grok");
+    let inherited = config_inputs(home);
+    let component = crate::cli::definition::mode_component(mode);
+    let selected = RefCell::new(None);
+    let prepared = crate::pm::frozen::prepare_grok(
+        definition,
+        workspace,
+        mode,
+        strict_external,
+        &inherited,
+        |bundle, state| {
+            let root = home_path(bundle, state, &component);
+            let linked =
+                fs::read_link(root.join("plugins").join(PLUGIN)).is_ok_and(|link| link == bundle);
+            let sessions = root
+                .join("sessions")
+                .metadata()
+                .ok()
+                .zip(native.join("sessions").metadata().ok())
+                .is_some_and(|(left, right)| {
+                    (left.dev(), left.ino()) == (right.dev(), right.ino())
+                });
+            if !linked
+                || !sessions
+                || !root
+                    .join(CONFIG)
+                    .symlink_metadata()
+                    .is_ok_and(|info| info.is_file())
+            {
+                return Ok(false);
+            }
+            *selected.borrow_mut() = Some(root);
+            Ok(true)
+        },
+        |bundle, state| stage(library, bundle, &native, state, &component),
+        |mut staged| {
+            staged.published = true;
+            *selected.borrow_mut() = Some(staged.root.clone());
+            Ok(())
+        },
+    )?;
+    let root = selected
+        .into_inner()
+        .ok_or("Grok launch has no staged home")?;
+    Ok((prepared, root))
 }
 
 pub(super) fn stage(
