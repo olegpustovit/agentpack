@@ -33,3 +33,29 @@ func checkMCPStaticRecord(t *testing.T, writer, reader SecretCodec) {
 		}
 	}
 }
+
+func TestCheckLegacyMCPConversion(t *testing.T) {
+	client := `{"client_id":"cid","auth_url":"https://a","token_url":"https://t","auth_style":2,"issuer":"https://iss"}`
+	state := `{"generation":2,"status":"connected","token":{"access_token":"at","refresh_token":"rt","expiry":"2026-12-20T00:00:00Z"}}`
+	meta, err := CheckLegacyMCPConversion(client, state)
+	if err != nil || !meta.Convertible || meta.Generation != 2 || meta.Status != "connected" || meta.Issuer != "https://iss" || meta.ExpiresAt.IsZero() {
+		t.Fatalf("unexpected convertible metadata: meta=%+v err=%v", meta, err)
+	}
+	for _, tc := range []struct{ name, client, state string }{
+		{"auto auth style", `{"auth_style":0}`, state},
+		{"missing refresh token", client, `{"generation":2,"status":"connected","token":{"access_token":"at"}}`},
+		{"zero generation", client, `{"generation":0,"status":"connected","token":{"refresh_token":"rt"}}`},
+		{"static env", "", `{"generation":1,"status":"connected","env":{"K":"V"}}`},
+	} {
+		meta, err := CheckLegacyMCPConversion(tc.client, tc.state)
+		if err != nil || meta.Convertible {
+			t.Errorf("%s: convertible=%t err=%v", tc.name, meta.Convertible, err)
+		}
+	}
+	if _, err := CheckLegacyMCPConversion("{bad", state); err == nil {
+		t.Fatal("accepted invalid client JSON")
+	}
+	if _, err := CheckLegacyMCPConversion(client, "{bad"); err == nil {
+		t.Fatal("accepted invalid state JSON")
+	}
+}

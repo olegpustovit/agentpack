@@ -3,7 +3,11 @@ package native
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"slices"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 type MCPToken struct {
@@ -81,6 +85,48 @@ func (c SecretCodec) SealedMCPStatus(record SecretRecord, key *[32]byte, envelop
 		return "", errSealedStaticMCPGeneration
 	}
 	return payload.State.Status, nil
+}
+
+// LegacyMCPConversionMetadata carries only the public metadata and eligibility
+// decision for sealing a legacy OAuth credential, keeping token bytes in native.
+type LegacyMCPConversionMetadata struct {
+	Generation  int64
+	Status      string
+	Issuer      string
+	ExpiresAt   time.Time
+	Names       []string
+	Convertible bool
+}
+
+// CheckLegacyMCPConversion validates a legacy row's client and state JSON and
+// reports whether it is a renewable OAuth credential with a known auth style.
+func CheckLegacyMCPConversion(client, state string) (LegacyMCPConversionMetadata, error) {
+	var payload MCPRecord
+	if client != "" && json.Unmarshal([]byte(client), &payload.Client) != nil {
+		return LegacyMCPConversionMetadata{}, errors.New("unreadable MCP credential client")
+	}
+	if json.Unmarshal([]byte(state), &payload.State) != nil {
+		return LegacyMCPConversionMetadata{}, errors.New("unreadable MCP credential state")
+	}
+	meta := LegacyMCPConversionMetadata{
+		Generation: payload.State.Generation,
+		Status:     payload.State.Status,
+		Issuer:     payload.Client.Issuer,
+	}
+	for name := range payload.State.Headers.Names() {
+		meta.Names = append(meta.Names, name)
+	}
+	for name := range payload.State.Env.Names() {
+		meta.Names = append(meta.Names, name)
+	}
+	slices.Sort(meta.Names)
+	style := oauth2.AuthStyle(payload.Client.AuthStyle)
+	if token := payload.State.Token; token != nil {
+		meta.ExpiresAt = token.Expiry
+		meta.Convertible = payload.State.Generation > 0 && payload.State.Generation < math.MaxInt64 &&
+			token.RefreshToken != "" && (style == oauth2.AuthStyleInHeader || style == oauth2.AuthStyleInParams)
+	}
+	return meta, nil
 }
 
 // LegacyMCPStatus validates the same client and state shapes as the full reader.

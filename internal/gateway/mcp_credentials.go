@@ -589,19 +589,19 @@ func (g *Gateway) noteNamedSecrets(ctx context.Context, actor session.Actor, inf
 	if len(words) == 0 {
 		return
 	}
-	credentials, err := g.listMCPCredentials(ctx, owner.User)
+	infos, err := g.listMCPInfos(ctx, owner.User)
 	if err != nil {
 		obs.From(ctx).Fail(err)
 		return
 	}
 	selected, longest := "", 0
-	for _, credential := range credentials {
-		if credential.Kind != mcp.CredentialEnv {
+	for _, info := range infos {
+		if info.Kind != mcp.CredentialEnv {
 			continue
 		}
-		length := requestedSecretMatch(words, credential)
+		length := requestedSecretMatch(words, info)
 		if length > longest {
-			selected, longest = credential.ID, length
+			selected, longest = info.ID, length
 		} else if length != 0 && length == longest {
 			selected = ""
 		}
@@ -625,11 +625,11 @@ func secretWords(text string) []string {
 
 // A direct object can end at the end of the line or before a purpose, source, or usage constraint.
 // Comparing whole words lets "personal OpenAI key" name "OpenAI Key (personal" without selecting OpenAI Key too.
-func requestedSecretMatch(words []string, credential mcpCredential) int {
+func requestedSecretMatch(words []string, info MCPCredentialInfo) int {
 	boundary := func(length int) bool {
 		return length == len(words) || slices.Contains([]string{"for", "to", "from", "without", "please"}, words[length])
 	}
-	label := secretWords(credential.Label)
+	label := secretWords(info.Label)
 	if length := len(label); length > 0 && length <= len(words) && boundary(length) {
 		target := slices.Clone(words[:length])
 		slices.Sort(label)
@@ -638,7 +638,7 @@ func requestedSecretMatch(words []string, credential mcpCredential) int {
 			return length
 		}
 	}
-	for name := range credential.State.Env.Names() {
+	for _, name := range info.Names {
 		if words[0] == strings.ToLower(name) && boundary(1) {
 			return 1
 		}
@@ -688,14 +688,18 @@ func (g *Gateway) agentSecrets(ctx context.Context, id string, gitOnly, masks bo
 		err := g.addAgentGitSecrets(ctx, info, &secrets)
 		return secrets, err
 	}
-	credentials, err := g.listMCPCredentials(ctx, owner.User)
+	rows, err := g.store.Credentials().MCPForAccount(ctx, owner.User)
 	if err != nil {
 		return secrets, err
 	}
-	for _, credential := range credentials {
-		given := !gitOnly && slices.Contains(credential.Plugins, mcp.AgentsModule)
-		if credential.Kind != mcp.CredentialEnv || !given && !slices.Contains(named, credential.ID) {
+	for _, row := range rows {
+		given := !gitOnly && slices.Contains(row.Plugins, mcp.AgentsModule)
+		if row.Kind != mcp.CredentialEnv || !given && !slices.Contains(named, row.ID) {
 			continue
+		}
+		credential, err := g.decodeStaticMCP(row)
+		if err != nil {
+			return secrets, err
 		}
 		if secrets.AddVaultEnvironment(credential.State.Env, agentEnvName, true) {
 			secrets.Credentials = append(secrets.Credentials, credential.ID)
@@ -759,7 +763,7 @@ func (g *Gateway) validateProjectLogin(w http.ResponseWriter, r *http.Request, a
 		return "", false
 	}
 	if id != "" {
-		credential, err := g.loadMCPCredential(r.Context(), id)
+		credential, err := g.loadMCPRow(r.Context(), id)
 		if errors.Is(err, errMCPCredentialNotFound) || err == nil && (credential.Account != account || credential.Match != canonical || credential.Kind == mcp.CredentialEnv) {
 			http.Error(w, "MCP credential not found", http.StatusNotFound)
 			return "", false
@@ -1008,7 +1012,12 @@ func (g *Gateway) serveMCPApproval(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "only an env credential can be given to agents", http.StatusBadRequest)
 				return
 			}
-			credential, err := g.loadMCPCredential(r.Context(), connection.ID)
+			row, err := g.loadMCPRow(r.Context(), connection.ID)
+			if err != nil {
+				credentialFailure(w, r, err)
+				return
+			}
+			credential, err := g.decodeStaticMCP(row)
 			if err != nil {
 				credentialFailure(w, r, err)
 				return
