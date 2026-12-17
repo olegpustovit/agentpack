@@ -615,8 +615,9 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "DELETE", "/conversation/goal", "", 404)
 	const starting = "session-cancel-missing"
 	gw.ID, rw.ID = starting, starting
-	for _, home := range []string{goHome, rustHome} {
-		if _, err := openCrewThreadStore(t, home).DB.Exec("UPDATE sessions SET conversation_state='starting',ended_at=0 WHERE id=?", starting); err != nil {
+	dbs := map[string]*sql.DB{"Go": openCrewThreadStore(t, goHome).DB, "Rust": openCrewThreadStore(t, rustHome).DB}
+	for _, db := range dbs {
+		if _, err := db.Exec("UPDATE sessions SET conversation_state='starting',ended_at=0 WHERE id=?", starting); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -637,8 +638,8 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	compare("owner", "POST", "/conversation/message", cancel, 409)
 	reply := `{"kind":"reply","task":"t_wp06reply1234567","from_session":"session-sender","operation":"wp06-starting-reply","state":"completed","text":"fixture reply"}`
 	compare("owner", "POST", "/conversation/message", reply, 410)
-	for _, home := range []string{goHome, rustHome} {
-		if _, err := openCrewThreadStore(t, home).DB.Exec(`INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06reply1234567','out',?,'session-sender','submitted',1,1)`, starting); err != nil {
+	for _, db := range dbs {
+		if _, err := db.Exec(`INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06reply1234567','out',?,'session-sender','submitted',1,1)`, starting); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -646,17 +647,45 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	for range 2 {
 		compare("owner", "POST", "/conversation/message", reply, 200)
 	}
-	for _, home := range []string{goHome, rustHome} {
+	for host, db := range dbs {
 		var received int
-		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT count(*) FROM agent_tasks a JOIN conversation_events c ON c.session_id=a.from_session WHERE a.id='t_wp06reply1234567' AND a.state='completed' AND a.result='fixture reply' AND json_extract(c.body,'$.payload.from.task')=a.id AND json_extract(c.body,'$.payload.from.state')=a.state`).Scan(&received)
+		err := db.QueryRow(`SELECT count(*) FROM agent_tasks a
+            JOIN conversation_events c ON c.session_id=a.from_session
+            WHERE a.id='t_wp06reply1234567' AND a.state='completed' AND a.result='fixture reply'
+            AND json_extract(c.body,'$.payload.from.task')=a.id AND json_extract(c.body,'$.payload.from.state')=a.state`).Scan(&received)
 		if err != nil || received != 1 {
-			t.Fatalf("reply metadata on %s: %d, %v", filepath.Base(home), received, err)
+			t.Fatalf("reply metadata on %s: %d, %v", host, received, err)
 		}
 		var title, model string
 		var seq, spoof, removed int
-		err = openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_extract(body,'$.payload.from.session')='session-spoof'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND kind='dequeued_prompt' AND json_extract(body,'$.payload.queueId')='wp06-starting-task') FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof, &removed)
+		err = db.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),
+            (SELECT count(*) FROM conversation_events WHERE session_id=id AND json_extract(body,'$.payload.from.session')='session-spoof'),
+            (SELECT count(*) FROM conversation_events WHERE session_id=id AND kind='dequeued_prompt' AND json_extract(body,'$.payload.queueId')='wp06-starting-task')
+            FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof, &removed)
 		if err != nil || title != "first prompt" || model != "one" || seq != 5 || spoof != 0 || removed != 1 {
-			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", filepath.Base(home), seq, spoof, title == "first prompt", model == "one", err)
+			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", host, seq, spoof, title == "first prompt", model == "one", err)
+		}
+	}
+	// Retried operations on a stopped chat must not start another worker.
+	for _, db := range dbs {
+		if _, err := db.Exec("UPDATE sessions SET ended_at=10,closed_at=10,conversation_state='idle' WHERE id=?", starting); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE agent_tasks SET state='working',result='' WHERE id='t_wp06reply1234567'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare("owner", "POST", "/conversation/prompt", `{"text":" first   prompt "}`, 200)
+	compare("owner", "POST", "/conversation/prompt/images", fmt.Sprintf(`{"text":"look","images":[{"sha":%q,"name":"photo.png"}]}`, sha), 200)
+	compare("owner", "POST", "/conversation/message", reply, 409)
+	for host, db := range dbs {
+		var received int
+		err := db.QueryRow(`SELECT count(*) FROM agent_tasks a
+            JOIN sessions s ON a.from_session=s.id
+            WHERE a.id='t_wp06reply1234567' AND a.state='completed' AND a.result='fixture reply'
+            AND s.ended_at<>0 AND s.closed_at<>0 AND s.last_seq=5`).Scan(&received)
+		if err != nil || received != 1 {
+			t.Fatalf("closed reply on %s: %v", host, err)
 		}
 	}
 }
