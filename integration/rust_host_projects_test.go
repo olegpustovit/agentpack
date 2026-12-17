@@ -35,8 +35,10 @@ import (
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/staging"
 	"github.com/olegpustovit/agentpack/internal/state"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 	"github.com/pelletier/go-toml/v2"
@@ -146,7 +148,44 @@ esac
 					}
 				}
 				if len(input.MCPEnabled) > 0 {
-					return manifest.SetMCPEnabled(definition, input.MCPEnabled)
+					if err := manifest.SetMCPEnabled(definition, input.MCPEnabled); err != nil {
+						return err
+					}
+				}
+				if len(input.PluginLogins) > 0 {
+					lock, err := lockfile.Load(definition)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+					project, err := manifest.Load(definition)
+					if err != nil {
+						return err
+					}
+					plan, err := staging.CollectMCPPlan(input.Directory, lock, project, nil)
+					if err != nil {
+						return err
+					}
+					for name, login := range input.PluginLogins {
+						if !login.Matches(plan.Entries[name]) {
+							return gateway.ErrProjectPluginServerChanged
+						}
+					}
+					path, err := paths.ProjectMCPPluginLoginsPath(definition)
+					if err != nil {
+						return err
+					}
+					if err := mcp.SaveProjectPluginLogins(path, input.PluginLogins); err != nil {
+						return err
+					}
+				}
+				for url, id := range input.Logins {
+					path, err := paths.ProjectMCPLoginsPath(definition)
+					if err != nil {
+						return err
+					}
+					if err := mcp.SaveProjectLogin(path, url, id); err != nil {
+						return err
+					}
 				}
 				return nil
 			})
@@ -468,7 +507,7 @@ direct = true
 				if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: "session-package-edits-fixture", Directory: work, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), StartedAt: time.Now()}); err != nil {
 					t.Fatal(err)
 				}
-				request := func(method, path string, input map[string]any, status int) {
+				request := func(t *testing.T, method, path string, input map[string]any, status int) {
 					t.Helper()
 					input["directory"] = work
 					body, err := json.Marshal(input)
@@ -497,12 +536,13 @@ direct = true
 						t.Fatalf("pins got %v, want %v", names, expected)
 					}
 				}
-				request("POST", "/api/packages", map[string]any{"spec": "./first", "restart": false, "preview_digest": "stale"}, 409)
-				request("POST", "/api/packages", map[string]any{"spec": "./first", "restart": false}, 200)
+				request(t, "POST", "/api/packages", map[string]any{"spec": "./first", "restart": false, "preview_digest": "stale"}, 409)
+				request(t, "POST", "/api/packages", map[string]any{"spec": "./first", "restart": false}, 200)
 				pins("first")
 				var restarted chan struct{}
-				if host.name == "rust" {
-					restarted = make(chan struct{}, 8)
+				var workerEndpoint string
+				if host.name == "rust" && len(projectParityHarnesses()) == 7 && runtime.GOOS != "windows" {
+					restarted = make(chan struct{}, 16)
 					const id = "session-package-edits-fixture"
 					secret := strings.Repeat("a", 64)
 					worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -518,6 +558,17 @@ direct = true
 								http.Error(w, "expected idle restart", 400)
 								return
 							}
+							hash := sha256.Sum256([]byte(work))
+							modes := filepath.Join(os.Getenv("AGENTPACK_STAGING_ROOT"), "projects", fmt.Sprintf("%x", hash[:8]), "modes")
+							pointer, err := os.ReadFile(filepath.Join(modes, "default.current"))
+							if err != nil {
+								http.Error(w, "missing staged generation pointer", 409)
+								return
+							}
+							if _, err := os.Stat(filepath.Join(modes, strings.TrimSpace(string(pointer)), ".staged.json")); err != nil {
+								http.Error(w, "missing staged inventory", 409)
+								return
+							}
 							restarted <- struct{}{}
 							fmt.Fprint(w, `{"deferred":true}`)
 						default:
@@ -529,11 +580,12 @@ direct = true
 					if err := os.MkdirAll(dir, 0700); err != nil {
 						t.Fatal(err)
 					}
+					workerEndpoint = filepath.Join(dir, "worker.json")
 					if err := network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: secret}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				request("PUT", "/api/projects/settings", map[string]any{"add": []string{"./second"}}, 204)
+				request(t, "PUT", "/api/projects/settings", map[string]any{"add": []string{"./second"}}, 204)
 				if restarted != nil {
 					select {
 					case <-restarted:
@@ -542,14 +594,19 @@ direct = true
 					}
 				}
 				pins("first", "second")
-				request("DELETE", "/api/packages", map[string]any{"module": "unknown"}, 400)
-				request("DELETE", "/api/packages", map[string]any{"module": "first"}, 204)
+				request(t, "DELETE", "/api/packages", map[string]any{"module": "unknown"}, 400)
+				request(t, "DELETE", "/api/packages", map[string]any{"module": "first"}, 204)
 				pins("second")
+				if workerEndpoint != "" {
+					if err := os.Remove(workerEndpoint); err != nil {
+						t.Fatal(err)
+					}
+				}
 				t.Run("mcp_settings", func(t *testing.T) {
 					const path = "/api/projects/settings"
 					cwd := "./config"
-					request("PUT", path, map[string]any{"servers": []mcp.ServerInput{{Name: "docs", Command: "fixture-search", Args: []string{"--stdio"}, Cwd: &cwd}}}, 204)
-					request("PUT", path, map[string]any{"rename_mcp": map[string]string{"docs": "reference"}, "mcp_enabled": map[string]bool{"reference": false}}, 204)
+					request(t, "PUT", path, map[string]any{"servers": []mcp.ServerInput{{Name: "docs", Command: "fixture-search", Args: []string{"--stdio"}, Cwd: &cwd}}}, 204)
+					request(t, "PUT", path, map[string]any{"rename_mcp": map[string]string{"docs": "reference"}, "mcp_enabled": map[string]bool{"reference": false}}, 204)
 					after, err := manifest.Load(work)
 					if err != nil {
 						t.Fatal(err)
@@ -563,7 +620,7 @@ direct = true
 					if err != nil || len(lock.MCPServers) != 1 || lock.MCPServers[0].Name != "reference" || lock.MCPServers[0].Status != "unpinnable" {
 						t.Fatalf("MCP lock did not follow rename: %v", err)
 					}
-					request("PUT", path, map[string]any{"remove_mcp": []string{"reference"}}, 204)
+					request(t, "PUT", path, map[string]any{"remove_mcp": []string{"reference"}}, 204)
 					after, err = manifest.Load(work)
 					if err != nil || len(after.MCP.Servers) != 0 {
 						t.Fatalf("MCP server was not removed: %v", err)
@@ -571,6 +628,89 @@ direct = true
 					lock, err = lockfile.LoadFromPath(filepath.Join(work, "pack.lock"))
 					if err != nil || len(lock.MCPServers) != 0 {
 						t.Fatalf("MCP record was not removed: %v", err)
+					}
+				})
+				t.Run("mcp_login_bindings", func(t *testing.T) {
+					const endpoint = "/api/projects/settings"
+					const canonical = "https://mcp.example.invalid/docs"
+					const raw = "https://MCP.EXAMPLE.INVALID:443/docs/"
+					const credential = "fixture-owner-mcp"
+					const plugin = "binding-plugin"
+					for _, data := range []struct{ id, kind, account string }{
+						{credential, "header", "owner@example.com"},
+						{"other-account", "header", "member@example.com"},
+						{"environment", "env", "owner@example.com"},
+					} {
+						if _, err := store.DB.ExecContext(t.Context(), "INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES(?,?,?,?,?)", data.id, canonical, data.kind, data.account, "{}"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					read := func(name string) map[string]any {
+						t.Helper()
+						hash, err := paths.ProjectPathHash(work)
+						if err != nil {
+							t.Fatal(err)
+						}
+						bytes, err := os.ReadFile(filepath.Join(host.home, "projects", hash, name))
+						if errors.Is(err, os.ErrNotExist) {
+							return nil
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						var values map[string]any
+						if err := json.Unmarshal(bytes, &values); err != nil {
+							t.Fatal(err)
+						}
+						return values
+					}
+					direct := func(url, id string, status int) {
+						t.Helper()
+						request(t, "PUT", endpoint, map[string]any{"logins": map[string]string{url: id}}, status)
+					}
+					direct(raw, "other-account", 404)
+					direct(raw, "environment", 404)
+					direct("https://mcp.example.invalid/other", credential, 404)
+					direct(raw, credential, 204)
+					if got := read("mcp-logins.json"); !reflect.DeepEqual(got, map[string]any{canonical: credential}) {
+						t.Fatalf("direct login binding mismatch: %+v", got)
+					}
+					path := filepath.Join(work, plugin)
+					if err := os.MkdirAll(filepath.Join(path, ".claude-plugin"), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, ".claude-plugin", "plugin.json"), []byte("{\"name\":\"binding-plugin\"}"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, ".mcp.json"), []byte(fmt.Sprintf("{\"docs\":{\"type\":\"http\",\"url\":%q}}", raw)), 0600); err != nil {
+						t.Fatal(err)
+					}
+					request(t, "POST", "/api/packages", map[string]any{"spec": "./" + plugin, "restart": false}, 200)
+					lock, err := lockfile.Load(work)
+					if err != nil || len(lock.Packages) != 2 {
+						t.Fatalf("missing fixture plugin pin: %v", err)
+					}
+					module := ""
+					for _, pin := range lock.Packages {
+						if pin.Kind == lockfile.PackagePlugin {
+							module = pin.Module
+						}
+					}
+					if module == "" {
+						t.Fatal("fixture did not install as a plugin")
+					}
+					request(t, "PUT", endpoint, map[string]any{"logins": map[string]string{raw: ""}, "plugin_logins": map[string]mcp.PluginLogin{"docs": {Module: "stale", URL: raw, Credential: credential}}}, 409)
+					if read("mcp-logins.json")[canonical] != credential {
+						t.Fatal("failed plugin validation removed the direct login")
+					}
+					request(t, "PUT", endpoint, map[string]any{"plugin_logins": map[string]mcp.PluginLogin{"docs": {Module: module, URL: raw, Credential: credential}}}, 204)
+					want := map[string]any{"docs": map[string]any{"module": module, "url": canonical, "credential": credential}}
+					if got := read("mcp-plugin-logins.json"); !reflect.DeepEqual(got, want) {
+						t.Fatalf("plugin login binding mismatch: %+v", got)
+					}
+					direct(raw, "", 204)
+					if read("mcp-logins.json") != nil {
+						t.Fatal("clearing the final binding did not remove the file")
 					}
 				})
 			})
@@ -1608,6 +1748,16 @@ func TestRustLibraryGoParity(t *testing.T) {
 	})
 }
 
+func projectParityHarnesses() map[string]string {
+	artifacts := make(map[string]string)
+	for _, target := range []string{"agy", "claude", "codex", "cursor", "grok", "omp", "opencode"} {
+		if artifact := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target)); artifact != "" {
+			artifacts[target] = artifact
+		}
+	}
+	return artifacts
+}
+
 func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, options gateway.GatewayOptions) (string, string) {
 	t.Helper()
 	socket, only := mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly
@@ -1636,6 +1786,9 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 		t.Fatal(err)
 	}
 	binary := installBrowserParity(t, root, host, db)
+	for name, artifact := range projectParityHarnesses() {
+		installProjectParityLibrary(t, root, "harness_"+name, artifact)
+	}
 	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" {
 		installProjectParityLibrary(t, root, "pm", pm)
 	}
@@ -1739,7 +1892,7 @@ func projectParityHomes(t *testing.T) (root, goHome, rustHome, host, db string) 
 	}
 	for _, key := range []string{
 		"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
-		"APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+		"APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "AGENTPACK_STAGING_ROOT",
 		"CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR",
 		"ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "OMP_HOME", "AGENTPACK_HOME",
 	} {

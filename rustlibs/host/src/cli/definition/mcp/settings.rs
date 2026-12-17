@@ -1,6 +1,6 @@
 use super::*;
 use crate::cli::definition::{self, LOCK};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike};
 
@@ -57,6 +57,15 @@ impl Server {
     }
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PluginLogin {
+    pub module: String,
+    pub url: String,
+    #[serde(default)]
+    pub credential: String,
+}
+
 pub(crate) fn apply(
     home: &Path,
     workspace: &Path,
@@ -65,15 +74,23 @@ pub(crate) fn apply(
     remove: &[String],
     rename: &BTreeMap<String, String>,
     enabled: &BTreeMap<String, bool>,
+    plugin_logins: &BTreeMap<String, PluginLogin>,
 ) -> Result<(), Error> {
-    if servers.is_empty() && remove.is_empty() && rename.is_empty() && enabled.is_empty() {
+    let edited =
+        !servers.is_empty() || !remove.is_empty() || !rename.is_empty() || !enabled.is_empty();
+    if !edited && plugin_logins.is_empty() {
         return Ok(());
     }
     let mut pm = definition::libraries::load_pinned("pm")
         .and_then(|lib| lib.allocate())
         .map_err(|_| FAILED)?;
     let original = definition::read(&root.join(MANIFEST)).map_err(|_| FAILED)?;
-    if original.is_none() && servers.is_empty() && rename.is_empty() && enabled.is_empty() {
+    if original.is_none()
+        && plugin_logins.is_empty()
+        && servers.is_empty()
+        && rename.is_empty()
+        && enabled.is_empty()
+    {
         return Ok(());
     }
     let text = original.unwrap_or_else(|| definition::stub(base(workspace), "0.0.1"));
@@ -90,6 +107,9 @@ pub(crate) fn apply(
     }
     let empty = definition::lock::empty(base(workspace), "0.0.1");
     let plan = entries(home, workspace, lock.as_ref().unwrap_or(&empty), &project);
+    if !edited {
+        return validate_plugin_logins(&plan, plugin_logins);
+    }
     let mut new = BTreeSet::new();
     for (old, name) in rename {
         if name.is_empty()
@@ -212,6 +232,8 @@ pub(crate) fn apply(
     let after = document.to_string();
     decode_manifest(&mut pm, &after, base(root)).map_err(|_| FAILED)?;
     let authored = definition::document::decode_toml(&after).map_err(|_| FAILED)?;
+    let collection = entries(home, workspace, lock.as_ref().unwrap_or(&empty), &authored);
+    validate_plugin_logins(&collection, plugin_logins)?;
     if let Some(lock) = &mut lock {
         for record in &mut lock.mcp_servers {
             if record["source"] == "manifest" {
@@ -220,7 +242,6 @@ pub(crate) fn apply(
                 }
             }
         }
-        let collection = entries(home, workspace, lock, &authored);
         lock.mcp_servers = records(
             collection,
             std::mem::take(&mut lock.mcp_servers),
@@ -241,6 +262,40 @@ pub(crate) fn apply(
             || !rename.is_empty()
         {
             lock.save(root).map_err(|_| FAILED)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_plugin_logins(
+    plan: &BTreeMap<String, Entry>,
+    logins: &BTreeMap<String, PluginLogin>,
+) -> Result<(), Error> {
+    for (name, login) in logins {
+        let entry = plan
+            .get(name)
+            .filter(|entry| entry.module.as_deref() == Some(login.module.as_str()))
+            .ok_or(CHANGED)?;
+        let server = &entry.server;
+        if present(&server["credential"])
+            || server["headers"].as_object().is_some_and(|headers| {
+                headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("authorization"))
+            })
+        {
+            return Err(CHANGED);
+        }
+        let url = server["url"].as_str().ok_or(CHANGED)?;
+        let canonical =
+            crate::gateway::credentials::mcp::canonical_mcp_url(url).map_err(|_| CHANGED)?;
+        if url::Url::parse(url)
+            .map_err(|_| CHANGED)?
+            .query()
+            .is_some_and(|query| !query.is_empty())
+            || canonical != login.url
+        {
+            return Err(CHANGED);
         }
     }
     Ok(())

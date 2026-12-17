@@ -1,7 +1,10 @@
-use super::{checkout, library::capture, pack, packages, snapshot::Snapshot, *};
+use super::{checkout, library::capture, mcp_bindings, pack, packages, snapshot::Snapshot, *};
 use crate::{cli::definition::mcp::settings as mcp_settings, state::obs};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 const FAILED: Failure = (500, "gateway operation failed");
 
@@ -75,7 +78,7 @@ struct Settings {
     rename_mcp: BTreeMap<String, String>,
     remove_mcp: Vec<String>,
     logins: Option<BTreeMap<String, String>>,
-    plugin_logins: Option<BTreeMap<String, Value>>,
+    plugin_logins: Option<BTreeMap<String, mcp_settings::PluginLogin>>,
     mcp_enabled: BTreeMap<String, bool>,
 }
 
@@ -84,7 +87,7 @@ pub(in crate::gateway) fn settings(
     request: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
-    let input: Settings = read(request)?;
+    let mut input: Settings = read(request)?;
     let directory = Path::new(&input.directory);
     let browser = matches!(
         call.caller,
@@ -103,18 +106,15 @@ pub(in crate::gateway) fn settings(
     for server in &input.servers {
         server.validate()?;
     }
-    if input.logins.as_ref().is_some_and(|v| !v.is_empty())
-        || input.plugin_logins.as_ref().is_some_and(|v| !v.is_empty())
-    {
-        return Err((
-            503,
-            "project MCP login bindings are unavailable on this machine",
-        ));
-    }
+    let urls = input.logins.get_or_insert_default();
+    let plugins = input.plugin_logins.get_or_insert_default();
+    mcp_bindings::validate(g.db, call, urls, plugins)?;
     let settings = (!input.servers.is_empty()
         || !input.remove_mcp.is_empty()
         || !input.rename_mcp.is_empty()
-        || !input.mcp_enabled.is_empty())
+        || !input.mcp_enabled.is_empty()
+        || !urls.is_empty()
+        || !plugins.is_empty())
     .then_some(&input);
     let change = edit(g, &input.directory, "add", &input.add, "", settings)?;
     reload(g, change, false)
@@ -193,6 +193,17 @@ fn edit(
         }
     }
     let original = pack::journal::Journal::from_snapshot(&definition, before)?;
+    let bindings = settings
+        .map(|settings| {
+            mcp_bindings::prepare(
+                home,
+                &definition,
+                settings.logins.as_ref().unwrap(),
+                settings.plugin_logins.as_ref().unwrap(),
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
     for spec in specs {
         if let Err(failure) =
             crate::cli::definition::edit_dependency(home, &workspace, &definition, action, spec)
@@ -210,17 +221,22 @@ fn edit(
             &settings.remove_mcp,
             &settings.rename_mcp,
             &settings.mcp_enabled,
+            settings.plugin_logins.as_ref().unwrap(),
         ) {
             original.restore()?;
             return Err(failure);
         }
     }
     let after = Snapshot::read(&definition)?;
-    let changed = after.manifest != original.manifest || after.lock != original.lock;
+    let definition_changed = after.manifest != original.manifest || after.lock != original.lock;
+    if let Err(failure) = mcp_bindings::apply(&bindings) {
+        original.restore()?;
+        return Err(failure);
+    }
     if let Some(first) = initial {
         first.publish().map_err(|_| FAILED)?;
     } else if let Some((checkout, key, root, id, _guard)) =
-        mirror.filter(|_| after.manifest.is_some() && after.lock.is_some())
+        mirror.filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
     {
         let input = capture::Input {
             directory: checkout.to_string_lossy().into_owned(),
@@ -234,7 +250,9 @@ fn edit(
         let result = match capture::capture(g.db, &definition, &node, &input, None) {
             Ok(value) => value,
             Err(failure) => {
+                let binding_restore = mcp_bindings::restore(&bindings);
                 original.restore()?;
+                binding_restore?;
                 return Err(failure);
             }
         };
@@ -256,6 +274,7 @@ fn edit(
         )?;
         pack::bind_project(g.db, home, &root, checkout, &node, &key)?;
     }
+    let changed = definition_changed || !bindings.is_empty();
     if changed {
         g.events.emit(events::Message::topic("projects"));
     }
@@ -276,17 +295,17 @@ pub(super) fn reload(
     bound_rows(
         g.db,
         DB_PREPARE,
-        b"SELECT id, directory, definition_root, transport FROM sessions WHERE node_id=? AND ended_at=0 AND transport<>'shell'",
+        b"SELECT id, directory, definition_root, transport, harness, mode FROM sessions WHERE node_id=? AND ended_at=0 AND transport<>'shell'",
         &[&text_param(&node)],
-        4,
+        6,
         |row| {
-            sessions.push((db_string(row)?, db_string(row)?, db_string(row)?, db_string(row)?));
+            sessions.push((db_string(row)?, db_string(row)?, db_string(row)?, db_string(row)?, db_string(row)?, db_string(row)?));
             Ok(())
         },
     )
     .map_err(|_| FAILED)?;
     let mut workers = Vec::new();
-    for (id, directory, recorded, transport) in sessions {
+    for (id, directory, recorded, transport, target, mode) in sessions {
         let path = Path::new(&directory);
         if !path.is_absolute() || protected::background_read_blocked(path) {
             continue;
@@ -308,7 +327,20 @@ pub(super) fn reload(
         };
         if effective == definition {
             if let Some(record) = super::super::sessions::worker_record(home, &id)? {
-                workers.push((id, record, acp));
+                let mode = if mode.is_empty() {
+                    "default".into()
+                } else {
+                    mode
+                };
+                workers.push((
+                    id,
+                    record,
+                    acp,
+                    path.to_owned(),
+                    target,
+                    mode,
+                    recorded != effective,
+                ));
             }
         }
     }
@@ -317,15 +349,65 @@ pub(super) fn reload(
     }
     let logs = g.logs.hook.logs();
     let parent = trace_parent(g);
+    let home = home.to_owned();
     let restart = move || {
-        let mut failed = false;
-        for (id, worker, acp) in workers {
+        let mut pending = Vec::new();
+        let mut staged = BTreeSet::new();
+        let report = |id: &str, message: &'static str| {
+            let mut event = obs::Event::new(
+                &logs.node,
+                "gateway",
+                "background",
+                "gateway.package_reload",
+                &parent,
+            );
+            event.session_id = id.to_owned();
+            event.fail(message);
+            logs.record(event);
+        };
+        let mut pm = None;
+        for (id, worker, acp, workspace, target, mode, moved) in workers {
             if !worker
                 .state()
                 .is_ok_and(|state| state.running && !state.restarting && (acp || state.interactive))
             {
                 continue;
             }
+            let preparation = (|| {
+                if !moved
+                    && environment_current(&home, &id, &definition, &workspace, &mode, &target)?
+                {
+                    return Ok(false);
+                }
+                if staged.insert((workspace.clone(), mode.clone())) {
+                    if pm.is_none() {
+                        pm = Some(libraries::load_pinned("pm")?.allocate()?);
+                    }
+                    crate::pm::frozen::synchronize(
+                        pm.as_mut().unwrap(),
+                        &definition,
+                        &workspace,
+                        &mode,
+                        crate::pm::frozen::SyncOptions {
+                            frozen: true,
+                            strict_external: true,
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                Ok::<_, String>(true)
+            })();
+            match preparation {
+                Ok(true) => pending.push((id, worker)),
+                Ok(false) => (),
+                Err(_) => {
+                    report(&id, "Could not stage a worker's project before reloading");
+                    return Err(FAILED);
+                }
+            }
+        }
+        let mut failed = false;
+        for (id, worker) in pending {
             let mut random = [0; 16];
             if getrandom::fill(&mut random).is_ok() {
                 let operation: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -340,16 +422,7 @@ pub(super) fn reload(
                     continue;
                 }
             }
-            let mut event = obs::Event::new(
-                &logs.node,
-                "gateway",
-                "background",
-                "gateway.package_reload",
-                &parent,
-            );
-            event.session_id = id;
-            event.fail("Could not reload a worker after its project changed");
-            logs.record(event);
+            report(&id, "Could not reload a worker after its project changed");
             failed = true;
         }
         if failed {
@@ -367,4 +440,38 @@ pub(super) fn reload(
     } else {
         restart()
     }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct WorkerEnvironment {
+    stamp: String,
+    digest: String,
+}
+
+fn environment_current(
+    home: &Path,
+    id: &str,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<bool, String> {
+    let recorded =
+        crate::gateway::worker_conversation::read_private_session_file(home, id, "environment")
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<WorkerEnvironment>(&bytes).ok())
+            .unwrap_or_default();
+    if recorded.digest.len() != 64 || !recorded.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Ok(false);
+    }
+    let stamp = crate::launch::current_launch_stamp(definition, workspace, mode, target)?;
+    if recorded.stamp == stamp {
+        return Ok(true);
+    }
+    Ok(
+        crate::launch::selected_environment(definition, workspace, mode, target)?.digest
+            == recorded.digest,
+    )
 }

@@ -21,6 +21,7 @@ pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
 pub(crate) mod library;
+mod mcp_bindings;
 pub(super) use library::{
     agentpack, agentpacks, catalog, conflict, delete_library_item, draft_state, drafts, latest,
     library_packages, rename_agentpack, resolve_conflict, restore, restore_preview, review_draft,
