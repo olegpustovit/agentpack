@@ -23,11 +23,12 @@ import (
 func TestRustLaunchGoParity(t *testing.T) {
 	testRustLaunchModeGoParity(t, "default")
 	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
-	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true) })
+	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false) })
+	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true) })
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
-	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false) })
+	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false) })
 	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
 	t.Run("cursor", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH")
@@ -40,7 +41,7 @@ func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
 }
 
-func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP bool) {
+func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
@@ -108,7 +109,16 @@ disabled = false
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
-	args := []string{"--debug", "claude", "--workspace", project, "--mode", mode, "--yolo", "fixture", "--", "--mode=child"}
+	workspace := project
+	args := []string{"--debug"}
+	if external {
+		workspace, err = filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--env", project, "--strict-external")
+	}
+	args = append(args, "claude", "--workspace", workspace, "--mode", mode, "--yolo", "fixture", "--", "--mode=child")
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr

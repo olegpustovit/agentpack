@@ -92,7 +92,7 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
     assert!(!app.join("projects").exists());
     let mut agy_stamp = None;
     for target in pins {
-        let prepared = prepare_for_worker(project, project, "review", target)
+        let mut prepared = prepare_for_worker(project, project, "review", target)
             .unwrap_or_else(|error| panic!("{target}: {error}"));
         let modes = prepared.staged.parent().unwrap();
         let pointer = modes.join(format!(
@@ -175,10 +175,87 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
             }
             _ => assert!(prepared.environment.is_empty()),
         }
+        verify_credential_lifecycle(&mut prepared, target, &home, &app);
         drop(prepared);
         if let Some(directory) = codex_project {
             fs::remove_dir_all(directory).unwrap();
         }
+    }
+}
+
+fn verify_credential_lifecycle(
+    prepared: &mut PreparedLaunch,
+    target: &str,
+    home: &Path,
+    app: &Path,
+) {
+    let mut environment: BTreeMap<_, _> = prepared
+        .environment
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.to_str().unwrap().to_owned(),
+                value.to_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let staged = prepared.harness_home.clone();
+    if matches!(target, "codex" | "cursor" | "grok") {
+        assert!(prepared.before_spawn(app, false, &mut environment).is_err());
+    }
+    if target == "grok" {
+        let native = home.join(".grok/auth.json");
+        fs::write(&native, b"isolated fixture initial sign-in").unwrap();
+        let mut isolated = environment.clone();
+        isolated.insert(
+            "GROK_HOME".into(),
+            home.join("private-grok").display().to_string(),
+        );
+        prepared.before_spawn(app, false, &mut isolated).unwrap();
+        prepared.after_exit().unwrap();
+        assert!(!app.join("shared/grok/auth.json").exists());
+    }
+    prepared.before_spawn(app, true, &mut environment).unwrap();
+    match target {
+        "grok" => {
+            let file = staged.as_ref().unwrap().join("auth.json");
+            assert_eq!(
+                fs::read(&file).unwrap(),
+                b"isolated fixture initial sign-in"
+            );
+            fs::write(&file, b"isolated fixture refreshed sign-in").unwrap();
+            let now = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(now)
+                .unwrap();
+        }
+        "codex" => {
+            fs::write(
+                staged.as_ref().unwrap().join(".credentials.json"),
+                br#"{"fixture":{}}"#,
+            )
+            .unwrap();
+        }
+        _ => {}
+    }
+    prepared.after_exit().unwrap();
+    if target == "grok" {
+        assert_eq!(
+            fs::read(app.join("shared/grok/auth.json")).unwrap(),
+            b"isolated fixture refreshed sign-in"
+        );
+        assert_eq!(
+            fs::read(home.join(".grok/auth.json")).unwrap(),
+            b"isolated fixture initial sign-in"
+        );
+    } else if target == "codex" {
+        let baseline = staged
+            .unwrap()
+            .join(".agentpack-mcp-credentials-baseline.json");
+        assert_eq!(fs::read(baseline).unwrap(), br#"{"fixture":{}}"#);
     }
 }
 
