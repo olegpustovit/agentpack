@@ -1,6 +1,8 @@
 mod claude;
 mod generation;
+pub(crate) use generation::PUBLICATION_JOURNAL;
 mod launch_state;
+mod publication;
 mod plugin;
 pub(crate) mod provenance;
 pub(super) mod records;

@@ -96,6 +96,16 @@ func stagingGenerations(legacy string) GenerationSet {
 	}
 }
 
+func projectStagingGenerations(project, legacy string) (GenerationSet, error) {
+	set := stagingGenerations(legacy)
+	if filepath.Base(legacy) != "default" {
+		return set, nil
+	}
+	var err error
+	set.journal, err = ProjectStateFile(project, stagingPublicationName)
+	return set, err
+}
+
 // LeaseStagingRoot borrows a generation without changing the process's launch selection.
 // With no recorded root it borrows the current publication.
 func LeaseStagingRoot(projectRoot, modeName, recorded string) (string, func() error, error) {
@@ -106,7 +116,10 @@ func LeaseStagingRoot(projectRoot, modeName, recorded string) (string, func() er
 	if err != nil {
 		return "", nil, err
 	}
-	set := stagingGenerations(modePath)
+	set, err := projectStagingGenerations(projectRoot, modePath)
+	if err != nil {
+		return "", nil, err
+	}
 	if recorded != "" {
 		lease, err := set.Lease(recorded)
 		if lease == nil || err != nil {
@@ -126,14 +139,18 @@ func StagingRootForMode(projectRoot, modeName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return selectStagingRoot(legacy)
+	return selectStagingRoot(projectRoot, legacy)
 }
 
-func selectStagingRoot(legacy string) (string, error) {
+func selectStagingRoot(projectRoot, legacy string) (string, error) {
 	if selected, ok := stagingSelections.Load(legacy); ok {
 		return selected.(string), nil
 	}
-	root, lease, err := stagingGenerations(legacy).LeaseCurrent()
+	set, err := projectStagingGenerations(projectRoot, legacy)
+	if err != nil {
+		return "", err
+	}
+	root, lease, err := set.LeaseCurrent()
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +169,7 @@ func StagingGenerationName(projectRoot, modeName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, err := selectStagingRoot(legacy)
+	root, err := selectStagingRoot(projectRoot, legacy)
 	if err != nil || root == legacy {
 		return "", err
 	}
@@ -169,7 +186,11 @@ func SelectStagingGeneration(projectRoot, modeName, root string) error {
 	if already, ok := stagingSelections.Load(legacy); ok && already == root {
 		return nil
 	}
-	lease, err := stagingGenerations(legacy).Lease(root)
+	set, err := projectStagingGenerations(projectRoot, legacy)
+	if err != nil {
+		return err
+	}
+	lease, err := set.Lease(root)
 	if err != nil || lease == nil {
 		return err
 	}
@@ -189,11 +210,15 @@ func BeginStagingGeneration(projectRoot, modeName string) (*StagingGeneration, e
 	if err != nil {
 		return nil, err
 	}
-	previous, err := selectStagingRoot(legacy)
+	previous, err := selectStagingRoot(projectRoot, legacy)
 	if err != nil {
 		return nil, err
 	}
-	generation, err := stagingGenerations(legacy).Begin()
+	set, err := projectStagingGenerations(projectRoot, legacy)
+	if err != nil {
+		return nil, err
+	}
+	generation, err := set.Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +254,11 @@ func ReclaimStagingGenerations(projectRoot, modeName string, canRetire func(stri
 	if err != nil {
 		return
 	}
-	stagingGenerations(legacy).Reclaim(func(root string) bool {
+	set, err := projectStagingGenerations(projectRoot, legacy)
+	if err != nil {
+		return
+	}
+	set.Reclaim(func(root string) bool {
 		_, err := os.Lstat(filepath.Join(root, stagedRecordName))
 		return err == nil && (canRetire == nil || canRetire(root))
 	})

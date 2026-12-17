@@ -2,6 +2,8 @@
 mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::provenance;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::PUBLICATION_JOURNAL;
 
 use std::{path::Path, process::ExitCode};
 
@@ -42,15 +44,18 @@ pub(crate) fn stage_record(
     workspace: &Path,
     generation: &std::ffi::OsStr,
     executable: Option<&Path>,
+    publish: bool,
 ) -> ExitCode {
-    let label = if executable.is_some() {
+    let label = if publish {
+        "publish Claude generation"
+    } else if executable.is_some() {
         "stage launch state"
     } else {
         "stage materialization"
     };
     #[cfg(target_os = "linux")]
     {
-        match linux::records::stage(project, workspace, generation, executable) {
+        match linux::records::stage(project, workspace, generation, executable, publish) {
             Ok(()) => ExitCode::SUCCESS,
             Err(linux::Error::Unsupported(reason)) => {
                 eprintln!("ap-host: {label} unsupported: {reason}");

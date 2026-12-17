@@ -197,9 +197,7 @@ profile accepts owned regular staging files from the supported layout.
 
 The private record uses Go's canonical JSON and binds the inactive path and
 workspace. The writer flushes the file and directory and refuses to replace an
-existing record. Publication still needs a transaction that installs the durable
-records and switches the pointer with recovery. This command leaves both the
-active pointer and the project-state materialization untouched.
+existing record. The command writes only inside the inactive generation.
 
 Run `ap pm stage-launch-state PROJECT WORKSPACE GENERATION GO_EXECUTABLE` after
 preparing the private materialization. It rechecks the leases, warm pins, bundle
@@ -212,8 +210,27 @@ The launch-state writer requires procfs and filesystem support for anonymous
 temporary files. It flushes and links the record without replacement, then
 flushes the generation directory. An interrupted write before linking leaves no
 partial file. A retry accepts identical bytes after reverifying the inputs.
-Production publication still needs recovery across the project-state records and
-the active pointer.
+
+On Linux, `ap pm publish-claude PROJECT WORKSPACE GENERATION GO_EXECUTABLE` uses
+both private records to publish a verified default-mode Claude-only generation.
+Use matching Go and Rust builds with publication recovery support for this
+project. The writer holds the definition lock, publisher and pointer guard, the
+old generation's shared lease and the candidate's exclusive lease. It flushes
+the candidate and persists the previous and next record bytes in
+`staging-default.publish` under project state before replacing either live
+record. The durable `default.current` rename commits the publication. Other
+harness records and leases stay in force.
+
+A pending publication blocks new staged readers while running sessions retain
+their leased tree. The next Go sync or launch holding the definition lock
+recovers the records selected by the pointer, then removes the journal. This
+also works if the next invocation uses another staging-root override.
+Existing Library and artifact definition recovery continues first.
+
+`TestRustClaudePublicationGoRecovery` exercises the Go readers and Linux
+SIGKILL checkpoints. Set `AGENTPACK_RUST_PM_PUBLICATION_TEST` to the host unit
+test executable from `cargo test -p ap-host --bin ap-host --no-run` to enable
+the checkpoint cases, along with `AGENTPACK_RUST_HOST` and `AGENTPACK_RUST_PM`.
 
 On Linux, `ap-host pm stage-inventory write GENERATION` creates the canonical
 Go `.staged.json` for a caller-owned, unpublished Claude-only generation. The

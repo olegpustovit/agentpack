@@ -65,6 +65,10 @@ func lockDefinition(ctx context.Context, root string, artifactRecovery bool) (he
 		_ = lock.Close()
 		return ctx, nil, fmt.Errorf("recover interrupted library restore: %w", err)
 	}
+	if err := paths.RecoverStagingPublication(filepath.Dir(path)); err != nil {
+		_ = lock.Close()
+		return ctx, nil, fmt.Errorf("recover interrupted staging publication: %w", err)
+	}
 	return context.WithValue(ctx, key, true), lock.Unlock, nil
 }
 
