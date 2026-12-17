@@ -1302,3 +1302,92 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 		})
 	}
 }
+
+func TestRustGatewayConversationResumeGoParity(t *testing.T) {
+	host, lib := rustHost(t), os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	fixture := filepath.Join(root, "reply.jsonl")
+	writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"resumed"}}}`)
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedLifecycleState(t, goHome, "fixture-cancel-node")
+	store := openCrewThreadStore(t, goHome)
+	folder, err := network.FolderIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+	const operation = "wp06-resume-once"
+	cases := []struct{ id, path, body string }{
+		{"session-reopen-text", "prompt", `{"text":"resume"}`},
+		{"session-reopen-images", "prompt/images", `{"text":"resume","images":[]}`},
+		{"session-reopen-ask", "message", `{"kind":"ask","task":"t_wp06abcdefgh1234","from_session":"session-sender","operation":"wp06-resume-once","text":"resume"}`},
+	}
+	for _, c := range cases {
+		info := session.SessionInfo{ID: c.id, Directory: root, FolderID: folder, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: &actor, StartedAt: time.Now(), LastUsed: time.Now()}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET ended_at=?, conversation_state='idle' WHERE id=?", time.Now().UnixNano(), c.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	for _, tc := range []struct {
+		name, home string
+		node       network.NodeRecord
+	}{{"Go", goHome, g}, {"Rust", rustHome, r}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openCrewThreadStore(t, tc.home)
+			base := "http://" + tc.node.Address
+			for _, c := range cases {
+				t.Run(c.path, func(t *testing.T) {
+					t.Cleanup(func() { _ = network.StopWorker(context.Background(), tc.home, c.id) })
+					for range 2 {
+						req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/api/sessions/"+c.id+"/conversation/"+c.path, strings.NewReader(c.body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+						req.Header.Set("Origin", base)
+						req.Header.Set("Idempotency-Key", operation)
+						res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						res.Body.Close()
+						if res.StatusCode != 200 {
+							t.Fatalf("submit to stopped chat: %d", res.StatusCode)
+						}
+					}
+					deadline := time.Now().Add(3 * time.Second)
+					for {
+						var queued, prompts, ends int
+						err := db.Reader.QueryRow(`SELECT count(*) FILTER(WHERE kind='queued_prompt' AND json_extract(body,'$.payload.queueId')=?), count(*) FILTER(WHERE kind='prompt'), count(*) FILTER(WHERE kind='turn_end') FROM conversation_events WHERE session_id=?`, operation, c.id).Scan(&queued, &prompts, &ends)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if queued == 1 && prompts == 1 && ends == 1 {
+							break
+						}
+						if time.Now().After(deadline) {
+							var state, kinds string
+							_ = db.Reader.QueryRow("SELECT conversation_state, (SELECT group_concat(kind) FROM conversation_events WHERE session_id=s.id) FROM sessions s WHERE id=?", c.id).Scan(&state, &kinds)
+							t.Fatalf("retry delivered %d queued, %d prompts, %d ends, state=%s kinds=%s", queued, prompts, ends, state, kinds)
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				})
+			}
+		})
+	}
+}

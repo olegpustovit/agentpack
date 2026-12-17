@@ -661,30 +661,39 @@ fn handoff(g: &mut Gateway, id: &str) -> Result<Option<std::fs::File>, Failure> 
 }
 
 fn append_starting(
-    db: &mut Handle,
+    g: &mut Gateway,
     id: &str,
     key: &str,
     item: Option<Value>,
 ) -> Result<Reply, Failure> {
     use serde_json::json;
     let session = text_param(id);
-    transaction(db, true, |db| {
-        let (kind, payload, reply) = if let Some(item) = item {
-            let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
-            let seen=integer_query(db,br#"SELECT 1 FROM conversation_events WHERE session_id=?
-                AND json_extract(body,'$.payload.queueId')=? AND kind IN ('prompt','queued_prompt','dequeued_prompt') LIMIT 1"#,
-                &[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
-            if seen.is_some() {
-                return Ok(queued);
-            }
-            ("queued_prompt", item, queued)
-        } else {
-            (
-                "dequeued_prompt",
-                json!({"queueId":key,"reason":"removed"}),
-                json_response("{\"accepted\":true}".into()),
-            )
-        };
+    let (kind, payload, reply) = if let Some(item) = item {
+        let queued = json_response(format!("{}\n", json!({"accepted":true,"queued":key})));
+        // prompt.lock excludes another submitter and the worker's replay-to-live handoff.
+        let state=integer_query(g.db,br#"SELECT CASE WHEN EXISTS(
+            SELECT 1 FROM conversation_events WHERE session_id=?1 AND json_extract(body,'$.payload.queueId')=?2
+            AND kind IN ('prompt','queued_prompt','dequeued_prompt')) THEN 2 ELSE ended_at<>0 END FROM sessions WHERE id=?1"#,
+            &[&session,&text_param(key)]).map_err(|_|HISTORY_ERROR)?;
+        match state {
+            Some(2) => return Ok(queued),
+            Some(1) => match sessions::resume::claim(g, id, "", "", false) {
+                Ok((_, Some(launch))) => launch.spawn(g),
+                Ok((_, None)) | Err((409, _)) => (),
+                Err(e @ (400, _)) => return Err(e),
+                Err(_) => return Err((503, "could not resume the chat to queue the prompt")),
+            },
+            _ => (),
+        }
+        ("queued_prompt", item, queued)
+    } else {
+        (
+            "dequeued_prompt",
+            json!({"queueId":key,"reason":"removed"}),
+            json_response("{\"accepted\":true}".into()),
+        )
+    };
+    transaction(g.db, true, |db| {
         let now = now_ms()?;
         let seq=integer_query(db,br#"UPDATE sessions SET last_seq=last_seq+1,last_event_at=?,title=CASE WHEN title='' THEN ? ELSE title END
             WHERE id=? AND conversation_state='starting' AND ended_at=0 AND archived_at=0
@@ -815,7 +824,7 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
             raw.to_owned()
         };
         item["queueId"] = Value::String(key.clone());
-        append_starting(g.db, &id, &key, Some(item)).map(Some)
+        append_starting(g, &id, &key, Some(item)).map(Some)
     })();
     match result {
         Err(e) => call.finish(req, Err(e)),
@@ -1251,7 +1260,7 @@ impl Message {
         if let Some(_lock) = handoff(g, id)? {
             let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
             item["from"] = from;
-            return append_starting(g.db, id, &self.operation, Some(item));
+            return append_starting(g, id, &self.operation, Some(item));
         }
         let record = WorkerRecord::load(g.archive.home, id)?;
         let mut response = lifecycle::local_client(Duration::from_secs(30))
@@ -1377,7 +1386,7 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
                     Some(_) => None,
                     None => {
                         if let Some(_lock) = handoff(g, &id)? {
-                            Some(append_starting(g.db, &id, &key, None)?)
+                            Some(append_starting(g, &id, &key, None)?)
                         } else {
                             Some(forward(
                                 g,
