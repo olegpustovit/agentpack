@@ -139,6 +139,7 @@ fn sync_with_pm(
         Output::Overlay(path)
         | Output::ClaudeBundle(path)
         | Output::ClaudeLaunch(path, _)
+        | Output::ModeOverlay(path)
         | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
@@ -177,14 +178,6 @@ fn sync_with_pm(
         mode,
         supports_mcp,
     )?;
-    let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
-    if matches!(output, Output::LaunchOverlay(_, _))
-        && !cursor
-        && mode_all
-        && lock.packages.iter().any(|entry| entry.kind == "plugin")
-    {
-        return Err(unsupported("target-specific frozen plugin projection"));
-    }
     let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
@@ -256,8 +249,12 @@ fn sync_with_pm(
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
-                    staged +=
-                        plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, cursor)?;
+                    let layout = match output {
+                        Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
+                        Output::LaunchOverlay(_, _) | Output::ModeOverlay(_) => plugin::Layout::Skills,
+                        _ => plugin::Layout::Claude,
+                    };
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -269,7 +266,7 @@ fn sync_with_pm(
             return Err(rejected("project definition changed during frozen sync"));
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None
         } else {
             let companions = match output {

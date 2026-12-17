@@ -666,6 +666,19 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: Fixture\ndescription: Tests explicit staging\n---\nBody\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
+		pluginSource := t.TempDir()
+		for path, contents := range map[string]string{
+			".claude-plugin/plugin.json":     "{\"name\":\"fixture-plugin\"}",
+			"skills/fixture-plugin/SKILL.md": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\nPlugin body\n",
+		} {
+			path := filepath.Join(pluginSource, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		args := []string{"--workspace", fixture, "--mode", "review", "--no-progress"}
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
 		wantOutput := map[string]string{}
@@ -681,7 +694,14 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			definition := lockfile.EmptyForProject(fixture)
-			definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+			pluginKey, pluginCommit, _, pluginDigest, err := cache.CopyPackageDirToCache(pluginSource, "fixture:explicit-plugin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition.Packages = []lockfile.Package{
+				{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content},
+				{Module: "local/plugin", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "plugin", URL: cache.FileURL(pluginSource), Commit: pluginCommit, CacheKey: pluginKey, ContentHash: pluginDigest},
+			}
 			lock, err := definition.SaveBytes(fixture)
 			if err != nil {
 				t.Fatal(err)

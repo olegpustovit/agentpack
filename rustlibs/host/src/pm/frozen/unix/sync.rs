@@ -62,9 +62,6 @@ pub(in crate::pm::frozen) fn synchronize(
         .filter(|package| package.kind == "skill")
         .count();
     let plugins = lock.packages.len() - skills;
-    if plugins != 0 {
-        return Err(unsupported("target-specific frozen plugin projection"));
-    }
     let cache = builder.home.join("cache");
     if !lock.packages.is_empty() {
         fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
@@ -101,7 +98,7 @@ pub(in crate::pm::frozen) fn synchronize(
         };
         let scratch = tempfile::tempdir_in(root).map_err(|error| super::io_error(root, error))?;
         let overlay = scratch.path().join("skills-overlay");
-        sync_with_pm(definition, workspace, mode, Output::Overlay(&overlay), pm)?;
+        sync_with_pm(definition, workspace, mode, Output::ModeOverlay(&overlay), pm)?;
         let mut harnesses = stage.write(pm, &overlay, |root, companions| {
             super::claude::write_companions(root, Some(companions))
                 .map_err(super::super::launch_error)

@@ -20,6 +20,8 @@ pub(crate) enum Output<'a> {
     ClaudeLaunch(&'a Path, &'a [u8]),
     #[cfg(unix)]
     LaunchOverlay(&'a Path, &'static str),
+    #[cfg(unix)]
+    ModeOverlay(&'a Path),
     CheckGeneration,
 }
 
