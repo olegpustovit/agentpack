@@ -437,23 +437,19 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
             auth && !self.cancelled && self.launch.session["crew_link"]["turn_chat"] != true;
         if !error.is_null() {
             failure("acp.turns", 409, "");
-            let mut notice = json!({"sessionUpdate":"notice","severity":"error","title":"The agent could not run this prompt"});
-            if auth {
-                use crate::gateway::credentials::harnesses::HarnessKind;
-                let target = field(&self.launch.session, "harness");
-                notice["code"] = json!("auth_required");
-                notice["harness"] = json!(target);
-                notice["methods"] = json!(HarnessKind::from_name(target)
-                    .map(|h| h.methods())
-                    .unwrap_or_default());
-                notice["description"] = json!(if target == "opencode" {
-                    "Sign in again or choose a model you are already signed in to."
-                } else {
-                    "Sign in again to continue."
-                });
-            } else if self.cancelled {
-                notice["description"]=json!("The request to the agent was interrupted before it finished. Send the message again.");
-            }
+            let title = "The agent could not run this prompt";
+            let notice = if auth {
+                agent::sign_in_notice(&self.log.harness, title)
+            } else {
+                let mut notice = json!({"sessionUpdate":"notice","severity":"error","title":title});
+                if self.cancelled
+                    || message.contains("context canceled")
+                    || message.contains("Request cancelled")
+                {
+                    notice["description"]=json!("The request to the agent was interrupted before it finished. Send the message again.");
+                }
+                notice
+            };
             self.log.append("notice", notice)?;
         }
         let stop = field(&end, "stopReason").to_owned();

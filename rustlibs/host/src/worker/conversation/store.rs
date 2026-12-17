@@ -61,6 +61,7 @@ struct Feed {
 pub(super) struct Log<'a> {
     pub db: &'a mut Handle,
     pub id: String,
+    pub harness: String,
     pub seq: i64,
     pub fold: reduce::Thread,
     pub queue: VecDeque<Value>,
@@ -79,10 +80,11 @@ impl Drop for Log<'_> {
     }
 }
 impl<'a> Log<'a> {
-    pub fn open(db: &'a mut Handle, id: &str) -> Result<Self> {
+    pub fn open(db: &'a mut Handle, id: &str, harness: &str) -> Result<Self> {
         let mut log = Self {
             db,
             id: id.into(),
+            harness: harness.into(),
             seq: 0,
             fold: Default::default(),
             queue: VecDeque::new(),

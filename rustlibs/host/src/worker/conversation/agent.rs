@@ -12,10 +12,26 @@ enum Frame {
     Oversize,
 }
 pub(super) fn auth_required(error: &Value) -> bool {
-    let message = field(error, "message");
+    fn revoked(message: &str) -> bool {
+        message.contains("access token could not be refreshed")
+            || message.contains("refresh token was revoked")
+    }
     error["code"] == -32000
-        || message.contains("access token could not be refreshed")
-        || message.contains("refresh token was revoked")
+        || revoked(field(error, "message"))
+        || (!error["data"].is_null() && revoked(&error["data"].to_string()))
+}
+
+pub(super) fn sign_in_notice(target: &str, title: &str) -> Value {
+    use crate::gateway::credentials::harnesses::HarnessKind;
+    let methods = HarnessKind::from_name(target)
+        .map(|h| h.methods())
+        .unwrap_or_default();
+    let description = if target == "opencode" {
+        "Sign in again or choose a model you are already signed in to.".into()
+    } else {
+        format!("{} needs you to sign in again.", display_name(target))
+    };
+    json!({"sessionUpdate":"notice","severity":"error","code":"auth_required","title":title,"harness":target,"methods":methods,"description":description})
 }
 fn read_frames(
     reader: impl Read,
@@ -242,6 +258,7 @@ impl Agent {
                             .map(String::as_str)
                             .ok_or("Grok home missing")?;
                         if !options::grok_login(home, Path::new(grok))? {
+                            log.append("notice", sign_in_notice(target, "Sign in to continue"))?;
                             return Err("Grok ACP requires a stored login".into());
                         }
                         let plan = recipe(
@@ -858,7 +875,7 @@ impl Agent {
                     if auth_required(error) {
                         log.append(
                             "notice",
-                            json!({"sessionUpdate":"notice","severity":"error","code":"auth_required","title":"Sign in to continue"}),
+                            sign_in_notice(&log.harness, "Sign in to continue"),
                         )?;
                     }
                     return Err("ACP handshake refused".into());
@@ -956,4 +973,17 @@ fn unterminated_frame_stops_blocked_reader() -> Result<()> {
     assert!(matches!(rx.recv()?, Frame::Oversize));
     assert!(!child.wait()?.success());
     Ok(())
+}
+
+#[test]
+fn expired_sign_in_is_actionable_without_echoing_the_failure() {
+    assert!(auth_required(&json!({"code":-32000})));
+    assert!(auth_required(
+        &json!({"code":-32603,"data":{"reason":"refresh token was revoked"}})
+    ));
+    assert!(!auth_required(&json!({"code":-32603,"message":"timeout"})));
+    let notice = sign_in_notice("codex", "Sign in to continue");
+    assert_eq!(notice["harness"], "codex");
+    assert_eq!(notice["description"], "Codex needs you to sign in again.");
+    assert_eq!(notice["code"], "auth_required");
 }

@@ -26,6 +26,19 @@ const BAD: Error = (400, "invalid request");
 
 use crate::gateway::sessions::valid_operation_id;
 
+pub(in crate::gateway) fn display_name(name: &str) -> &str {
+    match name {
+        "claude" => "Claude Code",
+        "opencode" => "OpenCode",
+        "codex" => "Codex",
+        "agent" | "cursor" => "Cursor",
+        "grok" => "Grok",
+        "omp" => "Oh My Pi",
+        "agy" => "Antigravity",
+        other => other,
+    }
+}
+
 // A probe failure keeps the generation. Only a confirmed idle daemon can be stopped.
 pub(crate) fn can_retire_codex(home: &Path) -> bool {
     let socket = home.join("app-server-control/app-server-control.sock");
@@ -110,7 +123,7 @@ pub(super) fn run(
         let handoff =
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
-        let mut log = Log::open(db, &endpoint.id)?;
+        let mut log = Log::open(db, &endpoint.id, field(&launch.session, "harness"))?;
         let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
         let mut replay = Vec::new();
         if matches!(fixture.as_str(), "1" | "2") {

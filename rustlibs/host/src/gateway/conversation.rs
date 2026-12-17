@@ -1040,16 +1040,7 @@ impl Message {
         } else {
             &self.from_name
         };
-        let agent = match self.from_agent.as_str() {
-            "claude" => "Claude Code",
-            "opencode" => "OpenCode",
-            "codex" => "Codex",
-            "agent" | "cursor" => "Cursor",
-            "grok" => "Grok",
-            "omp" => "Oh My Pi",
-            "agy" => "Antigravity",
-            other => other,
-        };
+        let agent = worker::conversation::display_name(&self.from_agent);
         let who = format!("chat {name:?} ({agent})");
         let task = &self.task;
         let state = &self.state;
