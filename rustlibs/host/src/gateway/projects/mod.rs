@@ -4,7 +4,7 @@ use std::path::Path;
 
 mod apps;
 mod apps_config;
-mod checkout;
+pub(in crate::gateway) mod checkout;
 pub(super) use apps::{apps, environment, logs};
 mod command;
 pub(crate) mod pack;

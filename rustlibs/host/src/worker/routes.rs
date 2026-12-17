@@ -8,10 +8,8 @@ fn authorize(
     g: &mut Gateway,
     call: &Call,
 ) -> Result<(String, saved_sessions::SessionRow), Failure> {
+    // Go authorizes against the stored session first; only a worker record needs a session- ID.
     let id = call.param("id")?;
-    if !valid_id(&id) {
-        return Err(MISSING);
-    }
     let actor = account(g.db, call)?;
     let session = saved_sessions::lookup(g.db, &id, false, "")?.ok_or(MISSING)?;
     if !session.readable(&actor) {
@@ -26,7 +24,9 @@ fn authorize(
     if session.archived_at.is_some() {
         return Err((409, "archived"));
     }
-    if session.transport == "shell" || session.transport == "acp" {
+    // Go checks writes to a shell's terminal, and terminal input to a chat (authorizeACPWriteByID).
+    let input = call.route.pattern.starts_with("POST ");
+    if session.transport == "shell" || session.transport == "acp" && input {
         if !session.writable_by_account(
             &actor.email,
             &actor.incarnation,
@@ -39,7 +39,8 @@ fn authorize(
 }
 fn record(g: &mut Gateway, call: &Call) -> Result<WorkerRecord, Failure> {
     let (id, session) = authorize(g, call)?;
-    if session.ended_at.is_some()
+    if !valid_id(&id)
+        || session.ended_at.is_some()
         || integer_query(
             g.db,
             b"SELECT node_id=? FROM local_node WHERE id=1",

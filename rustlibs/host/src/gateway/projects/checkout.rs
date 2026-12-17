@@ -54,7 +54,7 @@ pub(super) fn worktrees(output: &str) -> impl Iterator<Item = Worktree<'_>> {
     })
 }
 
-pub(super) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
+pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
     let mut pack = None;
     for parent in directory.ancestors() {
         if pack.is_none()
@@ -74,7 +74,7 @@ pub(super) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
     (None, pack)
 }
 
-pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let real = path.canonicalize()?;
     #[cfg(windows)]
     {
@@ -138,7 +138,7 @@ pub(super) fn common_dir(directory: &Path) -> Option<PathBuf> {
     path.is_absolute().then(|| canonical(path).ok()).flatten()
 }
 
-pub(super) fn key(directory: &Path, node: &str) -> Option<String> {
+pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {
     if let Some(origin) = git(directory, &["remote", "get-url", "origin"])
         .as_deref()
         .and_then(normalize_origin)

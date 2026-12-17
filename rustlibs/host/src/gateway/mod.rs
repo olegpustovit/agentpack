@@ -209,6 +209,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             gateway.replication.caught_up(),
         );
     }
+    mcp::tasks::spawn(&mut gateway);
     let stopping = || {
         lifecycle
             .as_ref()

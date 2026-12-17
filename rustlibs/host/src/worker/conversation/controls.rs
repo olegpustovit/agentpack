@@ -12,6 +12,8 @@ fn body(req: &mut Request, path: &str) -> Api<Value> {
     let mut bytes = Vec::new();
     let limit = if path == "/conversation/cancel" {
         4096
+    } else if path == "/exec/script" {
+        7 << 20
     } else {
         1 << 20
     };
@@ -94,6 +96,20 @@ impl Chat<'_> {
                 Err((s, msg)) => return fail(req, s, msg),
             }
         };
+        if method == "POST" && matches!(path.as_str(), "/exec" | "/exec/ask") {
+            return self.exec_command(req, p, path == "/exec/ask");
+        }
+        if method == "POST"
+            && matches!(path.as_str(), "/exec/script" | "/exec/start" | "/exec/done")
+        {
+            return match self.exec_log(&path, &p) {
+                Ok(value) => reply(req, value),
+                Err((status, message)) => {
+                    failure("worker.exec", status.into(), header(&req, "traceparent"));
+                    fail(req, status, message);
+                }
+            };
+        }
         if method == "POST" && path == "/conversation/config" {
             if fields(&p, &["key", "value"]).is_err() {
                 return fail(req, 400, "invalid request");

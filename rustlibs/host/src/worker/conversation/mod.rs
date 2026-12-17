@@ -1,7 +1,7 @@
 use super::*;
 pub(in crate::gateway) mod blobs;
 pub(crate) mod cache;
-mod reduce;
+pub(in crate::gateway) mod reduce;
 mod store;
 mod terminal;
 mod usage;
@@ -9,11 +9,13 @@ mod usage;
 mod agent;
 pub(in crate::gateway) mod controls;
 mod daemon;
+pub(in crate::gateway) mod exec;
 mod goal;
 mod history;
 mod options;
 pub(in crate::gateway) mod prompt;
 mod questions;
+mod relay;
 mod rollout;
 use agent::Agent;
 use std::collections::{BTreeMap, VecDeque};
@@ -163,7 +165,22 @@ pub(super) fn run(
             id => id,
         }
         .to_owned();
+        let tools_relay = if launch.session["tools"] == true
+            && env.is_some()
+            && home.join("network/node.json").is_file()
+        {
+            match relay::Relay::open(home, &endpoint, launch.session["crew_link"].is_object()) {
+                Ok(relay) => Some(relay),
+                Err(_) => {
+                    failure("worker.chat_tools_relay", 500, "");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut chat = Chat {
+            tools_relay,
             log,
             launch: &mut launch,
             home,
@@ -173,6 +190,7 @@ pub(super) fn run(
             session,
             agent: None,
             pending: BTreeMap::new(),
+            exec_commands: exec::Commands::default(),
             current: None,
             steer: None,
             steer_wait: None,
@@ -380,6 +398,8 @@ struct Chat<'a> {
     fixture: String,
     replay: Vec<Value>,
     pending: BTreeMap<String, (Value, questions::Pending)>,
+    exec_commands: exec::Commands,
+    tools_relay: Option<relay::Relay>,
     current: Option<(u64, String)>,
     steer: Option<(u64, Value)>,
     steer_wait: Option<(Request, String, Instant)>,
@@ -406,6 +426,9 @@ struct Chat<'a> {
 impl Chat<'_> {
     fn connect(&mut self) -> Result<()> {
         self.agent = None;
+        if let Some(relay) = &self.tools_relay {
+            relay.revoke();
+        }
         self.pending.clear();
         if let Some((_, req, _)) = self.pause.take() {
             fail(req, 409, "session unavailable");
@@ -427,8 +450,14 @@ impl Chat<'_> {
                 &self.session
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
-            let mut agent =
-                Agent::spawn(self.launch, self.home, env, &self.session, &mut self.log)?;
+            let mut agent = Agent::spawn(
+                self.launch,
+                self.home,
+                env,
+                &self.session,
+                &mut self.log,
+                self.tools_relay.as_ref(),
+            )?;
             native_owner(self.log.db, &self.launch.session, &agent.session, true)?;
             self.session.clone_from(&agent.session);
             caps = agent.capabilities.clone();
@@ -516,6 +545,7 @@ impl Chat<'_> {
     }
     fn serve(&mut self) -> Result<()> {
         while !self.endpoint.stop.load(Ordering::Acquire) {
+            self.exec_tick();
             if let Some(agent) = self.agent.as_mut() {
                 for (id, result) in agent.terminals.completed() {
                     agent.answer(&id, result)?;
@@ -530,6 +560,9 @@ impl Chat<'_> {
                         Err(_) => {
                             failure("worker.acp_agent", 500, "");
                             self.agent = None;
+                            if let Some(relay) = &self.tools_relay {
+                                relay.revoke();
+                            }
                             let interrupted = self.current.take().is_some() && !self.cancelled;
                             self.log.append("agent_exit", json!({}))?;
                             if self.restored || self.session.is_empty() {

@@ -92,7 +92,8 @@ pub(super) struct Agent {
     version: String,
     pub repaired: bool,
     pub prompt_steers: bool,
-    group: Arc<terminal::Group>,
+    pub(super) group: Arc<terminal::Group>,
+    pub(super) shell_env: BTreeMap<String, String>,
     dir: PathBuf,
     _lease: Option<fs::File>,
     pub prepared: crate::launch::PreparedLaunch,
@@ -136,6 +137,7 @@ impl Agent {
         setup: PreparedAgent,
         load: &str,
         log: &mut store::Log,
+        relay: Option<&relay::Relay>,
     ) -> Result<Self> {
         let PreparedAgent {
             mut env,
@@ -149,7 +151,7 @@ impl Agent {
         prepared.before_spawn(home, owner_authorized, &mut env)?;
         let env = &env;
         let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
-        let tools = info["tools"] == true;
+        let tools = info["tools"] == true && relay.is_some();
         let code = tools && info["replace_shell"] == true;
         let replace = (tools && info["keep_native_subagents"] != true).to_string();
         let kind = if code { "code-acp" } else { "acp" };
@@ -345,6 +347,15 @@ impl Agent {
             }
         }
         let names = shared.into_iter().collect::<Vec<_>>().join(",");
+        // Masked project/Vault values remain exclusive to the agent until a chat grants them to commands.
+        let masked = env.get("AGENTPACK_MASKED_ENV");
+        let shell_env = env
+            .iter()
+            .filter(|(key, _)| {
+                !worker_key(key) && !masked.is_some_and(|s| s.split(',').any(|name| name == *key))
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         cmd.env_clear()
             .envs(env.iter().filter(|(k, _)| !worker_key(k)))
             .envs(extra)
@@ -377,6 +388,7 @@ impl Agent {
         });
         let mut agent = Self {
             group,
+            shell_env,
             child,
             harness,
             child_updates,
@@ -405,6 +417,10 @@ impl Agent {
         agent.goals = goal::Support::from_init(&init);
         agent.version = field(&init["agentInfo"], "version").into();
         agent.capabilities = init["agentCapabilities"].clone();
+        if let Some(relay) = relay {
+            params["mcpServers"] =
+                relay.servers(agent.capabilities["mcpCapabilities"]["http"] == true);
+        }
         if let Some(method) = auth {
             if !init["authMethods"]
                 .as_array()
@@ -842,7 +858,7 @@ impl Agent {
             let block = &u["content"];
             u = match field(block, "type") {
                 "image" => {
-                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    use base64::{Engine, engine::general_purpose::STANDARD};
                     let saved = STANDARD
                         .decode(field(block, "data"))
                         .ok()
