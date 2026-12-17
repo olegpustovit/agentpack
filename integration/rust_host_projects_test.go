@@ -1670,6 +1670,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		for _, tc := range []struct {
 			name, folder, item, holder, reason string
+			node                               string
 			pins                               map[string]registry.PackagePin
 			ready                              bool
 		}{
@@ -1677,6 +1678,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			{name: "changed_folder", folder: "changed", reason: "destination folder changed"},
 			{name: "changed_pins", folder: identity, reason: "destination pins changed; review the refreshed diff", ready: true, pins: map[string]registry.PackagePin{"fixture-old": {Commit: "gone", CacheKey: "fixture-old"}}},
 			{name: "missing_cached_package", folder: identity, item: "github.com/fixture/a@234", holder: "other-node", reason: "exact package bytes are available only on other-node"},
+			{name: "offline_destination", folder: identity, node: "offline-node", holder: "other-node", reason: "machine is offline; exact package bytes are available on other-node"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var reviews, states []any
@@ -1685,7 +1687,11 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if item == "" {
 						item = "github.com/fixture/install@" + strings.Repeat("a", 40)
 					}
-					input := registry.DraftInput{Item: item, Node: "local", Directory: workspace, Reason: "fixture", FolderIdentity: tc.folder, ExpectedPins: tc.pins, NeededHolder: tc.holder}
+					node := tc.node
+					if node == "" {
+						node = "local"
+					}
+					input := registry.DraftInput{Item: item, Node: node, Directory: workspace, Reason: "fixture", FolderIdentity: tc.folder, ExpectedPins: tc.pins, NeededHolder: tc.holder}
 					body, err := json.Marshal(input)
 					if err != nil {
 						t.Fatal(err)
