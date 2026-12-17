@@ -233,11 +233,72 @@ pub(in crate::gateway) fn apps(
     }
 }
 
-fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+fn owner(g: &mut Gateway, call: &Call) -> Result<lifecycle::LocalAccount, Failure> {
     let actor = account(g.db, call).map_err(|_| (500, "Cannot verify app access"))?;
     if !actor.owner || actor.incarnation.is_empty() {
         return Err(UNAVAILABLE_APP);
     }
+    Ok(actor)
+}
+
+fn find_instance(
+    g: &mut Gateway,
+    call: &Call,
+    directory: &Path,
+    name: &str,
+    node: &str,
+    owner: &str,
+) -> Result<Option<Instance>, Failure> {
+    let Some(instance) = instance(g.db, directory, name, node)
+        .map_err(|_| (500, "Cannot read app instance"))?
+        .filter(|a| a.account_id == owner)
+    else {
+        return Ok(None);
+    };
+    if call
+        .arg("run_id")
+        .is_some_and(|run| !run.is_empty() && run != instance.run_id)
+    {
+        return Err((409, "App run has been superseded"));
+    }
+    Ok(Some(instance))
+}
+
+fn never_started() -> Result<Reply, Failure> {
+    super::json(json!({"state":"never_started"}))
+}
+
+pub(in crate::gateway) fn logs(g: &mut Gateway, request: Request, call: &Call) {
+    let resolved = (|| {
+        let owner = owner(g, call)?;
+        let name = call.param("name")?;
+        if !apps_config::valid_name(&name) {
+            return Err((400, "Invalid name"));
+        }
+        let node = mesh::node_id(g.db).map_err(|_| (500, "Cannot read app node"))?;
+        let path = call.arg("directory").unwrap_or_default();
+        let directory = instance_checkout(path, &node)?;
+        find_instance(g, call, &directory, &name, &node, &owner.incarnation)
+    })();
+    match resolved {
+        Ok(Some(instance)) => worker::serve_logs(g, request, call, instance),
+        Ok(None) => call.finish(request, never_started()),
+        Err((code, message)) => call.finish(request, failure(g, code, message)),
+    }
+}
+
+fn instance_checkout(directory: &str, node: &str) -> Result<PathBuf, Failure> {
+    match AppProject::resolve(directory, node) {
+        Ok(project) => Ok(project.checkout),
+        Err(_) if Path::new(directory).is_absolute() => {
+            Ok(Path::new(directory).components().collect())
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    let actor = owner(g, call)?;
     let name = call
         .params
         .get("name")
@@ -268,34 +329,18 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     let node = mesh::node_id(g.db).map_err(|_| (500, "Cannot read app node"))?;
     let stop = call.route.pattern.ends_with("/stop");
     let instance_only = !name.is_empty() && (get || stop);
-    let project = match AppProject::resolve(&input.directory, &node) {
-        Ok(project) => project,
-        Err(_) if instance_only && Path::new(&input.directory).is_absolute() => AppProject {
-            checkout: Path::new(&input.directory).components().collect(),
-            ..AppProject::default()
-        },
-        Err(failure) => return Err(failure),
-    };
     if instance_only {
-        let instance = instance(g.db, &project.checkout, &name, &node)
-            .map_err(|_| (500, "Cannot read app instance"))?;
-        let Some(instance) = instance.filter(|a| a.account_id == actor.incarnation) else {
-            return super::json(json!({"state":"never_started"}));
+        let checkout = instance_checkout(&input.directory, &node)?;
+        let Some(instance) = find_instance(g, call, &checkout, &name, &node, &actor.incarnation)?
+        else {
+            return never_started();
         };
-        if call
-            .arg("run_id")
-            .is_some_and(|run| !run.is_empty() && run != instance.run_id)
-        {
-            return Err((409, "App run has been superseded"));
-        }
         if stop {
             return worker::stop_route(g, &instance);
         }
-        if call.route.pattern.ends_with("/logs") {
-            return worker::logs(g, &instance, call);
-        }
         return super::json(instance_view(&instance, &app_host(g, request, call))?);
     }
+    let project = AppProject::resolve(&input.directory, &node)?;
     let restricted = matches!(call.caller, Caller::Mcp)
         || call
             .peer

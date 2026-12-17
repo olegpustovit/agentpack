@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -27,6 +28,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/harness/omp"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
@@ -77,6 +80,18 @@ esac
 	seedProjectPackageSession(t, rustHome, project)
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
 		AgentSettings: &omp.NetworkSettings{},
+		ReadProjectMCP: func(directory, name string) (mcp.ServerInput, error) {
+			definition, err := manifest.Load(directory)
+			if err != nil {
+				return mcp.ServerInput{}, err
+			}
+			if definition != nil {
+				if spec, ok := definition.MCP.Servers[name]; ok && spec.Command != nil && spec.URL == nil {
+					return mcp.ServerInput{Name: name, Command: *spec.Command, Args: spec.Args, Cwd: spec.Cwd}, nil
+				}
+			}
+			return mcp.ServerInput{}, os.ErrNotExist
+		},
 		Packages: func(_ context.Context, directory string) (network.ProjectContents, error) {
 			lock, err := lockfile.LoadFromPath(filepath.Join(directory, "pack.lock"))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -144,6 +159,13 @@ direct = true
 			t.Fatal(err)
 		}
 	}
+	for _, home := range []string{goHome, rustHome} {
+		data, err := os.ReadFile(filepath.Join(home, "omp", "settings.yml"))
+		var overlay map[string]any
+		if err != nil || yaml.Unmarshal(data, &overlay) != nil || !reflect.DeepEqual(overlay, map[string]any{"modelRoles": map[string]any{"default": "fixture/initial"}}) {
+			t.Fatalf("startup OMP overlay: %+v, %v", overlay, err)
+		}
+	}
 	models := check("GET", "/api/omp/models", "", "owner", 200)
 	settings := check("GET", "/api/omp/settings", "", "owner", 200)
 	if runtime.GOOS != "windows" {
@@ -201,7 +223,7 @@ direct = true
 	check("PUT", "/api/projects/app-env/PROJECT_FLAG", appBody(map[string]any{"entry": nil}), "owner", 200)
 	check("GET", apps+query, "", "owner", 200)
 	manifest := filepath.Join(project, "agentpack.toml")
-	const authored = "# Authored settings\n[dependencies]\n"
+	const authored = "# Authored settings\n[dependencies]\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--test']\ncwd = './fixture'\n[mcp.servers.fixture.env]\nTOKEN = 'hidden-fixture'\n"
 	define := appBody(map[string]any{"app": map[string]any{"run": "echo repo", "url_path": "/health"}})
 	plain := appBody(map[string]any{"entry": map[string]any{"value": "from-repo"}})
 	views := make([]any, 0, 2)
@@ -223,6 +245,15 @@ direct = true
 	data, err := os.ReadFile(manifest)
 	if err != nil || !bytes.Contains(data, []byte(authored)) || !reflect.DeepEqual(views[0], views[1]) {
 		t.Fatalf("repo manifest parity or preservation: %v, views %+v, manifest %q", err, views, data)
+	}
+	if os.Getenv("AGENTPACK_RUST_PM") != "" {
+		route := "/api/projects/mcp-command?directory=" + url.QueryEscape(project) + "&name="
+		check("GET", route+"fixture", "", "member", 403)
+		check("GET", route+"missing", "", "owner", 404)
+		view := check("GET", route+"fixture", "", "owner", 200)
+		if !reflect.DeepEqual(view.body, map[string]any{"name": "fixture", "command": "tool-fixture", "args": []any{"--test"}, "cwd": "./fixture"}) {
+			t.Fatal("MCP command exposed unexpected fields")
+		}
 	}
 	if os.Getenv("AGENTPACK_RUST_SECRETS") != "" && runtime.GOOS != "windows" {
 		testSealedAppEnvironment(t, client, project, goURL, goHome, rustURL, rustHome)
@@ -248,6 +279,23 @@ direct = true
 		replayed := request("POST", "/run/start", appBody(map[string]any{"request_id": "same-request"}))
 		if replayed.code != 202 || replayed.body.(map[string]any)["run_id"] != started.body.(map[string]any)["run_id"] {
 			t.Fatalf("app start replay changed the run: %+v, %+v", started, replayed)
+		}
+		stream, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rustURL+apps+"/run/logs"+query+"&follow=1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+		response, err := client.Do(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("app follow response: %s %q", response.Status, response.Header.Get("Content-Type"))
+		}
+		reader := bufio.NewReader(response.Body)
+		if event, err := reader.ReadString('\n'); err != nil || event != "event: line\n" {
+			t.Fatalf("app follow stream first event: %q, %v", event, err)
 		}
 		stopped := request("POST", "/run/stop", appBody(map[string]any{}))
 		if stopped.code != 200 || stopped.body.(map[string]any)["state"] != "stopped" {
@@ -527,6 +575,9 @@ func seedProjectPackageSession(t *testing.T, home, directory string) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if _, err := store.DB.Exec("INSERT INTO omp_settings(key,value) VALUES ('modelRoles.default',?)", `"fixture/initial"`); err != nil {
+		t.Fatal(err)
+	}
 	info := session.SessionInfo{ID: "session-project-fixture", Directory: directory, FolderID: folderID, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), StartedAt: time.Now()}
 	if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
 		t.Fatal(err)

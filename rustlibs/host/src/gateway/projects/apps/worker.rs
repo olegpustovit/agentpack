@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{Ipv4Addr, SocketAddr},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{atomic::AtomicUsize, mpsc, LazyLock},
     thread,
     time::Duration,
 };
@@ -114,17 +114,133 @@ struct Tail {
     truncated: bool,
 }
 
-pub(super) fn logs(g: &Gateway, instance: &Instance, call: &Call) -> Result<Reply, Failure> {
+pub(super) fn serve_logs(g: &Gateway, request: Request, call: &Call, instance: Instance) {
+    static ACTIVE_STREAMS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
     let limit = call
         .arg("max_bytes")
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|limit| (1..=MAX_LOG).contains(limit))
         .unwrap_or(MAX_LOG);
     let home = g.archive.home;
+    let follow = call.arg("follow") == Some("1");
     let live = instance
         .active()
         .then(|| Endpoint::load(home, &instance.run_id))
         .flatten();
+    if let Some(worker) = live.filter(|_| !follow || request.method() == &Method::Get) {
+        let Some(slot) = worker_conversation::DispatchSlot::take(&ACTIVE_STREAMS, 16) else {
+            return call.finish(request, failure(g, 503, "Too many active app log streams"));
+        };
+        let home = home.to_owned();
+        let logs = g.logs.hook.logs();
+        let trace = g
+            .logs
+            .hook
+            .current
+            .borrow()
+            .lock()
+            .unwrap()
+            .trace_id
+            .clone();
+        if thread::Builder::new()
+            .name("app-logs".into())
+            .spawn(move || {
+                let _slot = slot;
+                if follow {
+                    let client = ureq::Agent::config_builder()
+                        .proxy(None)
+                        .max_redirects(0)
+                        .http_status_as_error(false)
+                        .timeout_connect(Some(Duration::from_secs(2)))
+                        .timeout_recv_response(Some(Duration::from_secs(5)))
+                        .build()
+                        .new_agent();
+                    let response = client
+                        .get(format!(
+                            "http://{}/logs?max_bytes={limit}&follow=1",
+                            worker.address
+                        ))
+                        .header("Authorization", format!("Bearer {}", worker.secret))
+                        .call();
+                    if let Ok(response) = response {
+                        if response.status() == 200 {
+                            let body = response.into_body().into_reader();
+                            let _ = forward_log_stream(request, body);
+                            return;
+                        }
+                    }
+                }
+
+                match logs_reply(&home, &instance, (!follow).then_some(worker), limit, follow) {
+                    Ok(reply) => http::respond(request, reply),
+                    Err((status, message)) => {
+                        let mut event = crate::state::obs::Event::new(
+                            &logs.node,
+                            "gateway",
+                            "background",
+                            "project-app-logs",
+                            "",
+                        );
+                        event.trace_id = trace;
+                        event.fail(message);
+                        logs.record(event);
+                        http::respond(request, error(status, message));
+                    }
+                }
+            })
+            .is_err()
+        {
+            record_failure(g, "Cannot start app log stream");
+        }
+        return;
+    }
+    let result = logs_reply(home, &instance, None, limit, follow);
+    call.finish(
+        request,
+        match result {
+            Ok(reply) => Ok(reply),
+            Err((status, message)) => failure(g, status, message),
+        },
+    );
+}
+
+fn forward_log_stream(request: Request, mut body: impl Read) -> std::io::Result<()> {
+    let (mut trace, request) = request.into_upgrade();
+    let mut writer = request.into_writer();
+    let reply = add(
+        Response::from_data(Vec::new()),
+        "Content-Type",
+        "text/event-stream",
+    );
+    let headers = trace
+        .prepare(secure_headers(reply, true))
+        .headers()
+        .to_vec();
+    writer.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n")?;
+    for header in headers {
+        write!(writer, "{}: {}\r\n", header.field, header.value)?;
+    }
+    writer.write_all(b"\r\n")?;
+    writer.flush()?;
+    let mut bytes = [0; 16 << 10];
+    loop {
+        let count = body.read(&mut bytes)?;
+        if count == 0 {
+            return Ok(());
+        }
+        writer.write_all(&bytes[..count])?;
+        writer.flush()?;
+        trace.response_bytes += count as u64;
+    }
+}
+
+fn logs_reply(
+    home: &Path,
+    instance: &Instance,
+    live: Option<Endpoint>,
+    limit: usize,
+    follow: bool,
+) -> Result<Reply, Failure> {
     let tail = live.and_then(|worker| {
         let mut res = lifecycle::local_client(Duration::from_secs(5))
             .get(format!("http://{}/logs?max_bytes={limit}", worker.address))
@@ -159,7 +275,7 @@ pub(super) fn logs(g: &Gateway, instance: &Instance, call: &Call) -> Result<Repl
     tail.text.drain(..cut);
     tail.truncated |= cut > 0;
     tail.run_id = instance.run_id.clone();
-    if call.arg("follow") == Some("1") {
+    if follow {
         let mut sse = String::new();
         if !tail.text.is_empty() {
             sse.push_str("event: line\n");

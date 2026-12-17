@@ -57,9 +57,9 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 148 | 29 | 32 | 0 |
-| routes | 238 | 112 | 27 | 99 | 0 |
+| routes | 238 | 112 | 28 | 98 | 0 |
 | side-routes | 47 | 13 | 0 | 34 | 0 |
-| tasks | 63 | 26 | 2 | 35 | 0 |
+| tasks | 63 | 26 | 3 | 34 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 14 | 5 | 64 | 0 |
 | packages | 45 | 6 | 28 | 7 | 4 |
@@ -568,7 +568,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/projects/apps/{name}/logs` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/logs`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/projects/artifacts` | missing | — | — | WP12 |
 | `GET /api/projects/files` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/files`; `rustlibs/host/src/gateway/projects/files.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
-| `GET /api/projects/mcp-command` | missing | — | — | WP12 |
+| `GET /api/projects/mcp-command` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/mcp-command`; `rustlibs/host/src/gateway/projects/packages.rs#mcp_command` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/push/key` | missing | — | — | WP14 |
 | `GET /api/recent` | missing | — | — | WP07 |
 | `GET /api/sessions` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
@@ -812,7 +812,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.mcp_revoke` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_revoke_all_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.mcp_staged_login` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_start_mcp_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.move_in` | partial | `rustlibs/host/src/gateway/replication/moves.rs#fn receive` | `internal/gateway/rust_replication_test.go#TestRustMoveGoParity` | WP10 |
-| `gateway.omp_settings` | missing | — | — | WP12 |
+| `gateway.omp_settings` | partial | `rustlibs/host/src/gateway/projects/omp.rs#impl Overlay` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `gateway.package_reload` | missing | — | — | WP12 |
 | `gateway.peer_listener` | done | `rustlibs/host/src/gateway/mesh/mod.rs#fn admit` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `gateway.project_origins` | missing | — | — | WP12 |

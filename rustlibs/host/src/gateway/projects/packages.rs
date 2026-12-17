@@ -97,22 +97,89 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
-fn manifest(pm: &mut Handle, dir: &Path, data: &[u8]) -> Result<(), Failure> {
+fn manifest(pm: &mut Handle, dir: &Path, data: &[u8]) -> Result<Value, Failure> {
     let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    let (status, [_]) = pm
-        .invoke::<1>(
+    let (status, [decoded]) = pm
+        .invoke(
             OP_PM_DECODE_PROJECT_MANIFEST,
             &[data, name.as_bytes()],
             LIMIT as usize,
         )
         .map_err(|_| UNAVAILABLE)?;
     if status == ERR_OK {
-        return Ok(());
+        return serde_json::from_slice(&decoded).map_err(|_| UNAVAILABLE);
     }
+    // PM owns the pack schema. Project app tables are host-owned and can be
+    // removed from the manifest view before retrying validation of the pack.
     let raw = std::str::from_utf8(data).map_err(|_| UNAVAILABLE)?;
-    raw.parse::<toml_edit::DocumentMut>()
+    let mut document = raw
+        .parse::<toml_edit::DocumentMut>()
         .map_err(|_| UNAVAILABLE)?;
-    Ok(())
+    let has_apps = document.remove("apps").is_some();
+    let has_env = document.remove("env").is_some();
+    if !has_apps && !has_env {
+        return Err(UNAVAILABLE);
+    }
+    let (status, [decoded]) = pm
+        .invoke(
+            OP_PM_DECODE_PROJECT_MANIFEST,
+            &[document.to_string().as_bytes(), name.as_bytes()],
+            LIMIT as usize,
+        )
+        .map_err(|_| UNAVAILABLE)?;
+    if status != ERR_OK {
+        return Err(UNAVAILABLE);
+    }
+    serde_json::from_slice(&decoded).map_err(|_| UNAVAILABLE)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct McpCommand {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    #[serde(skip_serializing)]
+    url: Option<String>,
+}
+
+pub(in crate::gateway) fn mcp_command(
+    g: &mut Gateway,
+    _: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    const INVALID: Failure = (400, "choose an available project folder and MCP server");
+    const MISSING: Failure = (404, "project MCP command not found");
+    let name = call
+        .arg("name")
+        .filter(|name| !name.is_empty())
+        .ok_or(INVALID)?;
+    let directory = Path::new(call.arg("directory").unwrap_or_default());
+    if !directory.is_absolute() || !recent_directory(g.db, directory)? {
+        return Err(INVALID);
+    }
+    let directory = checkout::canonical(directory).map_err(|_| INVALID)?;
+    let node = mesh::node_id(g.db)?;
+    let definition = definition(g.archive.home, &directory, &node)?;
+    let data = read_optional(&definition.join("agentpack.toml"))?.ok_or(MISSING)?;
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| UNAVAILABLE)?;
+    let manifest = manifest(&mut pm, &definition, &data)?;
+    let server = manifest["mcp"]["servers"]
+        .get(name)
+        .filter(|server| server["command"].is_string())
+        .ok_or(MISSING)?;
+    let mut view: McpCommand = serde_json::from_value(server.clone()).map_err(|_| UNAVAILABLE)?;
+    if view.url.is_some() {
+        return Err(MISSING);
+    }
+    view.name = name.to_owned();
+    super::json(view)
 }
 
 pub(in crate::gateway) fn packages(

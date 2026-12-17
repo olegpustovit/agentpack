@@ -55,6 +55,7 @@ GET /api/projects/apps
 GET /api/projects/apps/{name}/instance
 GET /api/projects/apps/{name}/logs
 GET /api/projects/files
+GET /api/projects/mcp-command
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/agent-env
