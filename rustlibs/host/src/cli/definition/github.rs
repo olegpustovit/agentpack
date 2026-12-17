@@ -1,3 +1,5 @@
+mod catalog;
+
 use super::{
     base, decode_manifest, env, fs, io, io_detail, libraries, lock::Package, package, read, Handle,
     Path, Value, MANIFEST,
@@ -558,6 +560,20 @@ impl<'a> Client<'a> {
         file.seek(SeekFrom::Start(0))
             .map_err(|error| io_detail(&error))?;
         Ok(file)
+    }
+
+    pub fn catalog_plugin(&mut self, pm: &mut Handle, spec: &str, plugin: &str) -> Result<Source, String> {
+        let source = Source::from_spec(spec).map_err(|error| {
+            if spec.trim().starts_with("http://") || spec.trim().starts_with("https://") {
+                format!("--plugin needs a GitHub marketplace repository: {error}")
+            } else {
+                format!("--plugin needs a marketplace repository as owner/repo[@ref], got {spec:?}")
+            }
+        })?;
+        let commit = self.commit(pm, &source, &source.reference, false)?;
+        let archive = self.archive(&source, &commit)?;
+        catalog::select(archive, &source, plugin)
+            .map_err(|error| format!("{}/{}: {error}", source.owner, source.repo))
     }
 
     pub fn package(

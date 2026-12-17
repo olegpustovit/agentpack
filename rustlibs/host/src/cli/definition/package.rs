@@ -92,27 +92,25 @@ pub(super) fn run(
     let mut changed_key = String::new();
     let mut remote = github::Client::new(home);
     if action == "add" {
+        let plugin = inv.flag("plugin");
         if !quiet {
-            if inv.changed("plugin") {
+            if !plugin.is_empty() {
                 println!(
                     "Adding: plugin {} of marketplace {}",
-                    inv.flag("plugin"),
+                    plugin,
                     args[0]
                 );
             } else {
                 println!("Adding: {}", args[0]);
             }
         }
-        let source = fs::canonicalize(root.join(args[0]))
-            .ok()
+        let local = plugin.is_empty().then(|| fs::canonicalize(root.join(args[0])))
+            .and_then(Result::ok)
             .filter(|path| path.is_dir());
         let text = manifest
             .clone()
             .unwrap_or_else(|| stub(base(root), "0.0.1"));
-        if inv.changed("plugin") {
-            return Err("GitHub marketplace selection is unavailable in this Rust host".into());
-        }
-        if let Some(source) = source {
+        if let Some(source) = local {
             changed_key = base(&source).to_owned();
             let relative = relative_path(root, &source)?;
             let spec = format!("{{ path = {} }}", quoted(&relative));
@@ -124,7 +122,11 @@ pub(super) fn run(
                 false,
             )?);
         } else {
-            let source = github::Source::from_spec(args[0])?;
+            let source = if plugin.is_empty() {
+                github::Source::from_spec(args[0])?
+            } else {
+                remote.catalog_plugin(pm, args[0], plugin)?
+            };
             let reference = source.reference.clone();
             let module = source.module();
             let old = previous.packages.iter().find(|p| p.module == module);

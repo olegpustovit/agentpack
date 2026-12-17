@@ -184,6 +184,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		matrix := [][]string{
 			{"init", "--name", "fixture", "--version", "1.2.3"},
 			{"init", "--name", "exists"},
+			{"add", "invalid", "--plugin", "fixture"},
 			{"add", "./fixture"},
 			{"lock", "--update", "--allow-unpinned-mcp"},
 			{"list"},

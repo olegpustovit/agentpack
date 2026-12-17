@@ -330,6 +330,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn existing_handlers_receive_switches_and_literal_arguments() {
+        let cases = [
+            (
+                &["gateway", "main", "archive-ready", "--empty=true"][..],
+                &["gateway", "main", "archive-ready", "--empty"][..],
+            ),
+            (
+                &["mcp-bridge", "fixture", "--", "server", "--help"][..],
+                &["mcp-bridge", "fixture", "--", "server", "--help"][..],
+            ),
+        ];
+        for (input, expected) in cases {
+            let args: Vec<OsString> = input.iter().map(OsString::from).collect();
+            let selected = find(&catalog::COMMANDS[0], &args);
+            let invocation = parse(selected, &args).map_err(|error| error.message).unwrap();
+            assert_eq!(invocation.legacy_args(), expected);
+        }
+    }
+
+    #[test]
     fn launcher_options_keep_harness_arguments() {
         let args = [
             "--debug",
