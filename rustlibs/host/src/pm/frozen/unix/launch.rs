@@ -4,7 +4,7 @@ use super::{
 };
 use ap_abi::{ERR_OK, OP_PM_STAGED_MANIFEST};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use std::{
 pub(crate) struct Prepared {
     pub root: PathBuf,
     pub warm: bool,
-    _lease: File,
+    _lease: crate::launch::files::LockedFile,
 }
 
 const BUNDLE: &str = "plugins/agentpack-bundle";

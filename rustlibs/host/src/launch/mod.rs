@@ -10,7 +10,7 @@ mod codex;
 #[cfg(unix)]
 pub(crate) mod cursor;
 #[cfg(unix)]
-mod files;
+pub(crate) mod files;
 #[cfg(unix)]
 mod grok;
 #[cfg(unix)]

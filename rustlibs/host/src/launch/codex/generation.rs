@@ -1,6 +1,6 @@
 use std::{
     env,
-    fs::{self, DirBuilder, File},
+    fs::{self, DirBuilder},
     io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -8,7 +8,9 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::launch::files::{lock_file, private_dir, read_regular, validate_dir, write_private};
+use crate::launch::files::{
+    lock_file, private_dir, read_regular, validate_dir, write_private, LockedFile,
+};
 
 use crate::gateway::worker::conversation::can_retire_codex;
 
@@ -21,7 +23,7 @@ const LEASE: &str = "lease";
 pub(super) struct Home {
     pub root: PathBuf,
     pointer: PathBuf,
-    _lease: File,
+    _lease: LockedFile,
     published: bool,
 }
 

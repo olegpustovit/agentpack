@@ -1,4 +1,5 @@
 use super::{io_error, libraries, publication, rejected, unsupported, Error};
+use crate::launch::files::LockedFile;
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,17 +14,17 @@ pub(super) struct Builder {
     pub(super) modes: PathBuf,
     pub(super) home: PathBuf,
     pub(super) state: PathBuf,
-    _definition: File,
-    _publisher: File,
+    _definition: LockedFile,
+    _publisher: LockedFile,
     pub(super) owner: u32,
 }
 
 pub(super) struct LeasedPair {
     pub(super) active: PathBuf,
     pub(super) candidate: PathBuf,
-    _active: File,
-    _candidate: Option<File>,
-    _publication_guard: Option<File>,
+    _active: LockedFile,
+    _candidate: Option<LockedFile>,
+    _publication_guard: Option<LockedFile>,
 }
 
 pub(super) const PUBLICATION_JOURNAL: &str = "staging-default.publish";
@@ -31,7 +32,7 @@ pub(super) const PUBLICATION_JOURNAL: &str = "staging-default.publish";
 pub(super) struct Reservation<'a> {
     pub(super) root: PathBuf,
     builder: &'a Builder,
-    _lease: File,
+    _lease: LockedFile,
 }
 
 impl Builder {
@@ -101,7 +102,7 @@ impl Builder {
         })
     }
 
-    pub(super) fn lease(&self, root: &Path) -> Result<Option<File>, Error> {
+    pub(super) fn lease(&self, root: &Path) -> Result<Option<LockedFile>, Error> {
         if root.parent() != Some(self.modes.as_path())
             || !root
                 .file_name()
@@ -147,7 +148,7 @@ impl Builder {
         }
     }
 
-    pub(super) fn publication_guard(&self) -> Result<File, Error> {
+    pub(super) fn publication_guard(&self) -> Result<LockedFile, Error> {
         let path = self.modes.join("default.current.lock");
         let guard = open_lock(&path, self.owner, false)?;
         guard.lock().map_err(|error| io_error(&path, error))?;
@@ -244,8 +245,8 @@ pub(crate) fn lock_publication_reader(
     home: &Path,
     hash: &str,
     owner: u32,
-) -> io::Result<Option<File>> {
-    fn lock(home: &Path, hash: &str, owner: u32) -> Result<Option<File>, Error> {
+) -> io::Result<Option<LockedFile>> {
+    fn lock(home: &Path, hash: &str, owner: u32) -> Result<Option<LockedFile>, Error> {
         let state = home.join("projects").join(hash);
         let lock_path = state.join("mutation.lock");
         let journal = state.join(PUBLICATION_JOURNAL);
@@ -373,7 +374,8 @@ pub(super) fn generation_name(name: &str) -> bool {
 pub(super) fn read_pointer(modes: &Path, owner: u32) -> Result<String, Error> {
     let pointer = modes.join("default.current");
     let mut name = String::new();
-    open_lock(&pointer, owner, false)?
+    let file = open_lock(&pointer, owner, false)?;
+    (&*file)
         .take(1025)
         .read_to_string(&mut name)
         .map_err(|error| io_error(&pointer, error))?;
@@ -384,7 +386,7 @@ pub(super) fn read_pointer(modes: &Path, owner: u32) -> Result<String, Error> {
 }
 
 impl Reservation<'_> {
-    pub(super) fn into_lease(self) -> (PathBuf, File) {
+    pub(super) fn into_lease(self) -> (PathBuf, LockedFile) {
         (self.root, self._lease)
     }
 
@@ -414,14 +416,14 @@ pub(super) fn private_dir(path: &Path, owner: u32) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn exclusive(path: &Path, owner: u32) -> Result<File, Error> {
+pub(super) fn exclusive(path: &Path, owner: u32) -> Result<LockedFile, Error> {
     let lock = open_lock(path, owner, false)?;
     lock.try_lock()
         .map_err(|error| io_error(path, error.into()))?;
     Ok(lock)
 }
 
-fn open_lock(path: &Path, owner: u32, create: bool) -> Result<File, Error> {
+fn open_lock(path: &Path, owner: u32, create: bool) -> Result<LockedFile, Error> {
     let flags = if create {
         OFlags::CREATE | OFlags::EXCL
     } else {
@@ -430,7 +432,7 @@ fn open_lock(path: &Path, owner: u32, create: bool) -> Result<File, Error> {
     open_lock_with(path, owner, flags)
 }
 
-fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<File, Error> {
+fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<LockedFile, Error> {
     let flags = flags | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let fd = openat(CWD, path, flags, Mode::RUSR | Mode::WUSR)
         .map_err(|error| io_error(path, error.into()))?;
@@ -439,7 +441,7 @@ fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<File, Error>
     if !info.is_file() || info.uid() != owner || info.mode() & 0o022 != 0 {
         return Err(rejected(format!("unsafe staging lock {}", path.display())));
     }
-    Ok(file)
+    Ok(LockedFile(file))
 }
 
 #[cfg(test)]
@@ -476,8 +478,10 @@ mod tests {
         reclaim(&modes, &state, owner).unwrap();
         assert!(current.is_dir() && recorded.is_dir() && live.is_dir());
         assert!(!unused.exists() && !unused.with_extension("lease").exists());
+        let inherited_descriptor = lease.try_clone().unwrap();
         drop(lease);
         reclaim(&modes, &state, owner).unwrap();
         assert!(!live.exists());
+        drop(inherited_descriptor);
     }
 }

@@ -1,6 +1,7 @@
 use std::{
     fs::{DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
+    ops::Deref,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
@@ -27,7 +28,24 @@ pub(super) fn private_dir(path: &Path) -> Result<(), String> {
     validate_dir(path)
 }
 
-pub(super) fn lock_file(path: &Path) -> Result<File, String> {
+pub(crate) struct LockedFile(pub(crate) File);
+
+impl Deref for LockedFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        // A fork can keep the descriptor alive until the child execs.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn lock_file(path: &Path) -> Result<LockedFile, String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -43,7 +61,7 @@ pub(super) fn lock_file(path: &Path) -> Result<File, String> {
     {
         return Err(format!("unsafe file lock {}", path.display()));
     }
-    Ok(file)
+    Ok(LockedFile(file))
 }
 
 pub(super) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
