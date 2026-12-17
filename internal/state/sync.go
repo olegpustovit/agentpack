@@ -416,7 +416,7 @@ func (r *Replicator) Acknowledge(ctx context.Context, peer string, origin []byte
 // bodies after their delete reaches every enrolled peer.
 // shortcut: retain ordinary field history until per-origin snapshots can replace it.
 func (s *Store) collectTombstones(ctx context.Context, tx *sql.Tx, peer *string, origin []byte, seq int64) error {
-	if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.collectTombstones && os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
+	if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.collectTombstones && driver.lib.nativeReplication(os.Getenv("AGENTPACK_IMPL_DB_APPLY")) {
 		var ack any
 		if peer != nil {
 			ack = *peer

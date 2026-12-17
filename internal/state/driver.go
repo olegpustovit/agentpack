@@ -67,12 +67,29 @@ type dbLibrary struct {
 	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
 	typedCrewThreadOwner, legacyIncarnation, archiveReads                   bool
 	crewMemoryDecision, batchTransaction                                    bool
-	emptyOriginPage                                                         bool
+	emptyOriginPage, borrowedResults                                        bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
 	close                                                                   func(uintptr)
 	cancel                                                                  func(uintptr, uint8)
+}
+
+// Default dispatch requires the complete typed replication path. An explicit
+// Rust override still permits partial implementations and their SQL fallbacks.
+func (lib *dbLibrary) nativeReplication(mode string) bool {
+	switch mode {
+	case "rust":
+		return true
+	case "":
+		return lib.captureInstall && lib.typedReads && lib.typedApply && lib.completeReplay &&
+			lib.typedEventApply && lib.deferredReplay && lib.batchPersist && lib.pageFinish &&
+			lib.pageTransaction && lib.collectTombstones && lib.typedArchiveJournal && lib.typedFieldWrite &&
+			lib.typedFieldConflict && lib.typedSessionOwner && lib.typedCrewThreadOwner && lib.legacyIncarnation &&
+			lib.archiveReads && lib.crewMemoryDecision && lib.batchTransaction && lib.emptyOriginPage
+	default:
+		return false
+	}
 }
 
 // Supported platforms install their loader at initialization. A validated
@@ -154,6 +171,11 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.crewMemoryDecision = info.minor >= 16 && info.caps&(1<<26) != 0
 	lib.batchTransaction = lib.pageTransaction && info.minor >= 17 && info.caps&(1<<27) != 0
 	lib.emptyOriginPage = info.minor >= 18 && info.caps&(1<<28) != 0
+	lib.borrowedResults = info.minor >= 19 && info.caps&(1<<29) != 0
+	if lib.borrowedResults && !bind(prefix+"call_borrowed", &lib.call) {
+		unload()
+		return nil
+	}
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -712,9 +734,11 @@ func (c *dbConn) call(ctx context.Context, op uint32, input [][]byte, data bool)
 	}
 	status := c.lib.call(c.handle, op, &buffers[0], uintptr(len(buffers)), &output[0], uintptr(n))
 	runtime.KeepAlive(buffers)
-	for _, buf := range output[:n] {
-		if buf.ptr != nil {
-			defer c.lib.free(buf)
+	if !c.lib.borrowedResults {
+		for _, buf := range output[:n] {
+			if buf.ptr != nil {
+				defer c.lib.free(buf)
+			}
 		}
 	}
 	if status != 0 {

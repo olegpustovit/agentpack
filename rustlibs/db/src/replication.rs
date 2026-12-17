@@ -201,10 +201,7 @@ pub(crate) unsafe fn persist_batch(db: *mut Db, args: &[ApBuf]) -> Result<(), Ve
 
 pub(super) enum PageTransaction {
     Idle,
-    Applying {
-        schema: HashMap<String, FieldSchema>,
-        batch_open: bool,
-    },
+    Applying { batch_open: bool },
     Finalized,
 }
 
@@ -215,10 +212,7 @@ impl PageTransaction {
             b"BEGIN" if !active => {
                 *self = Self::Idle;
                 run(db, b"BEGIN IMMEDIATE", &[], None)?;
-                *self = Self::Applying {
-                    schema: HashMap::new(),
-                    batch_open: false,
-                };
+                *self = Self::Applying { batch_open: false };
                 run(db, b"UPDATE sync_meta SET applying=1 WHERE id=1", &[], None)
             }
             b"BEGIN" => Err(b"replication page requires an idle connection".to_vec()),
@@ -245,7 +239,7 @@ impl PageTransaction {
         action: &[u8],
         args: &[ApBuf],
     ) -> Result<(), Vec<u8>> {
-        let Self::Applying { batch_open, .. } = self else {
+        let Self::Applying { batch_open } = self else {
             return Err(b"batch requires an applying replication page".to_vec());
         };
         if sqlite3_get_autocommit(db) != 0 {
@@ -279,13 +273,7 @@ pub(super) unsafe fn finish_page(
     if sqlite3_get_autocommit(db) != 0 {
         return Err(b"page finalization requires a transaction".to_vec());
     }
-    if matches!(
-        page,
-        PageTransaction::Applying {
-            batch_open: true,
-            ..
-        }
-    ) {
+    if matches!(page, PageTransaction::Applying { batch_open: true }) {
         return Err(b"page finalization requires a closed batch".to_vec());
     }
     let [origin, source, next, rejected @ ..] = args else {
@@ -564,7 +552,6 @@ unsafe fn apply_event_sql(
         run(db, body.0, body.1, None)?;
         run(db, clock.0, clock.1, None)?;
     }
-    result.reserve_exact(1);
     result.push(accepted as u8);
     Ok(())
 }
@@ -811,7 +798,8 @@ pub(crate) unsafe fn apply_typed_field(
     db: *mut Db,
     mode: &[u8],
     input: &[ApBuf],
-    page: &mut PageTransaction,
+    page: &PageTransaction,
+    schemas: &mut FieldSchemas,
     reset_sql: &mut Vec<u8>,
     result: &mut Vec<u8>,
 ) -> Result<(), Vec<u8>> {
@@ -839,29 +827,18 @@ pub(crate) unsafe fn apply_typed_field(
         return Err(b"invalid typed field clock arguments".to_vec());
     }
 
-    // The writer lock keeps the schema stable for the lifetime of an apply page.
-    let uncached;
-    let schema = match page {
-        PageTransaction::Applying { schema, .. } => {
-            if !schema.contains_key(table_name) {
-                schema.insert(
-                    table_name.to_owned(),
-                    FieldSchema::read(db, table, table_name)?,
-                );
-            }
-            &schema[table_name]
-        }
-        PageTransaction::Idle => {
-            if query_integer(db, b"SELECT applying FROM sync_meta WHERE id=1", &[])? != 1 {
-                return Err(b"field mutation requires paused capture".to_vec());
-            }
-            uncached = FieldSchema::read(db, table, table_name)?;
-            &uncached
+    match page {
+        PageTransaction::Idle
+            if query_integer(db, b"SELECT applying FROM sync_meta WHERE id=1", &[])? != 1 =>
+        {
+            return Err(b"field mutation requires paused capture".to_vec());
         }
         PageTransaction::Finalized => {
             return Err(b"field mutation after page finalization".to_vec())
         }
-    };
+        _ => (),
+    }
+    let schema = schemas.get(db, table, table_name)?;
     let has_value = !deleted && field != b"-row";
     if row.len() != schema.blob_keys.len() + usize::from(has_value) {
         return Err(b"invalid replicated row arguments".to_vec());
@@ -910,7 +887,38 @@ pub(crate) unsafe fn apply_typed_field(
     finish_field(db, &clock, written, result)
 }
 
-pub(super) struct FieldSchema {
+#[derive(Default)]
+pub(super) struct FieldSchemas {
+    version: Option<i32>,
+    tables: HashMap<String, FieldSchema>,
+}
+
+impl FieldSchemas {
+    pub(super) fn invalidate(&mut self) {
+        self.version = None;
+    }
+
+    unsafe fn get(
+        &mut self,
+        db: *mut Db,
+        table: &ApBuf,
+        name: &str,
+    ) -> Result<&FieldSchema, Vec<u8>> {
+        // The writer transaction pins the schema read by this statement.
+        let version = query_integer(db, b"PRAGMA main.schema_version", &[])? as i32;
+        if self.version != Some(version) {
+            self.tables.clear();
+            self.version = Some(version);
+        }
+        if !self.tables.contains_key(name) {
+            self.tables
+                .insert(name.to_owned(), FieldSchema::read(db, table, name)?);
+        }
+        Ok(&self.tables[name])
+    }
+}
+
+struct FieldSchema {
     blob_keys: Vec<bool>,
     marker: String,
     delete: String,

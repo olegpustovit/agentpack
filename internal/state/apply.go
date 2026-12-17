@@ -127,7 +127,8 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	}
 
 	s := r.s
-	nativeApply := os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust"
+	driver, native := s.DB.Driver().(dbConnector)
+	nativeApply := native && driver.lib.nativeReplication(os.Getenv("AGENTPACK_IMPL_DB_APPLY"))
 	if len(changes) == 0 && originPage {
 		probe := ctx
 		if nativeApply {
@@ -148,7 +149,7 @@ func (r *Replicator) applyPage(ctx context.Context, changes []Change, source []b
 	result := appliedPage{rejected: rejected}
 	if nativeApply {
 		ctx = context.WithValue(ctx, dbApplyKey{}, true)
-		if driver, native := s.DB.Driver().(dbConnector); native && driver.lib.pageTransaction {
+		if driver.lib.pageTransaction {
 			ctx = context.WithValue(ctx, dbPageTransactionKey{}, true)
 		}
 	}
