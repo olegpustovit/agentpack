@@ -19,7 +19,7 @@ const PAGE: i64 = 200;
 
 pub(super) fn list(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     if *request.method() == Method::Post {
-        return respond(write::save(g.db, request, call.hash.as_ref(), None).map(Some));
+        return respond(write::save(g.db, request, call, None).map(Some));
     }
     read(g.db, call, |db, account| {
         #[derive(Serialize)]
@@ -47,13 +47,10 @@ pub(super) fn thread_detail(
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
     match request.method() {
-        Method::Patch => {
-            respond(write::save(g.db, request, call.hash.as_ref(), Some(&id)).map(Some))
+        Method::Patch => respond(write::save(g.db, request, call, Some(&id)).map(Some)),
+        Method::Delete => {
+            respond(write::stop(g.db, request, call, g.archive.home, &id, true).map(|()| None))
         }
-        Method::Delete => respond(
-            write::stop(g.db, request, call.hash.as_ref(), g.archive.home, &id, true)
-                .map(|()| None),
-        ),
         _ => read(g.db, call, |db, account| {
             let mut thread = thread(db, account, &text_param(&id))?;
             thread.enrich(db, account)?;
@@ -69,7 +66,7 @@ pub(super) fn thread_items(
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
     if *request.method() == Method::Post {
-        return respond(write::post(g.db, request, call.hash.as_ref(), &id).map(Some));
+        return respond(write::post(g.db, request, call, &id).map(Some));
     }
     read(g.db, call, |db, account| {
         items(db, account, &text_param(&id), &call.query)
@@ -81,7 +78,7 @@ pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
         write::stop(
             g.db,
             request,
-            call.hash.as_ref(),
+            call,
             g.archive.home,
             &call.param("id")?,
             false,
@@ -111,7 +108,7 @@ fn read(
     action: impl FnOnce(&mut Handle, &[u8]) -> Result<String, Failure>,
 ) -> Result<Reply, Failure> {
     respond(transaction(db, false, |db| {
-        let owner = account(db, call.hash.as_ref())?;
+        let owner = account(db, call)?;
         action(db, &owner).map(Some)
     }))
 }
@@ -137,20 +134,12 @@ fn crew_error(failure: Failure) -> Reply {
 }
 
 // Revalidate authority in the same snapshot as the protected rows.
-fn account(db: &mut Handle, hash: Option<&[u8; 33]>) -> Result<Vec<u8>, Failure> {
-    let account = if let Some(hash) = hash {
-        let browser = browser_auth::authenticate(db, hash, now_ms()?)
-            .map_err(|_| LOGIN)?
-            .ok_or(LOGIN)?;
-        browser.owner.then_some(browser.incarnation)
-    } else {
-        lifecycle::local_account(db)?
-            .filter(|account| account.owner)
-            .map(|account| account.incarnation)
-    };
-    Ok(text_param(
-        &account.filter(|a| !a.is_empty()).ok_or(NOT_FOUND)?,
-    ))
+fn account(db: &mut Handle, call: &Call) -> Result<Vec<u8>, Failure> {
+    let actor = super::account(db, call)?;
+    if !actor.owner || actor.incarnation.is_empty() {
+        return Err(NOT_FOUND);
+    }
+    Ok(text_param(&actor.incarnation))
 }
 
 fn rows<T>(

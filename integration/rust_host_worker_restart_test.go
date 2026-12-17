@@ -106,9 +106,7 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	compare(base+"/restart", first+"{}", "owner", 400, "expected one JSON object\n")
 	compare("/api/sessions/session-cancel-archived/restart", first, "owner", 409, "archived\n")
 	compare("/api/sessions/session-cancel-missing/restart", first, "owner", 502, "restart outcome unavailable; retry with the same operation_id\n")
-	if got := call(rustRecord, "/api/sessions/session-cancel-remote/restart", first, "owner"); got.status != 404 {
-		t.Fatalf("remote restart was accepted: %+v", got)
-	}
+	compare("/api/sessions/session-cancel-remote/restart", first, "owner", 502, "The machine is unavailable. Try again when it reconnects.\n")
 	if got := call(rustRecord, base+"/restart", "{\"operation_id\":\"fixture-restart-001\",\"git_identity\":\"other\"}", "owner"); got.status != 409 {
 		t.Fatalf("unsupported identity change was accepted: %+v", got)
 	}

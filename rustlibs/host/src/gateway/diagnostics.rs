@@ -19,9 +19,9 @@ struct Profile {
 use std::sync::Mutex;
 
 pub(super) struct Hook {
-    logs: Arc<Runtime>,
+    pub(super) logs: Arc<Runtime>,
     metrics: Arc<Mutex<BTreeMap<String, Profile>>>,
-    current: RefCell<Arc<Mutex<Event>>>,
+    pub(super) current: RefCell<Arc<Mutex<Event>>>,
 }
 
 pub(super) struct Logs {
@@ -183,7 +183,7 @@ pub(super) fn issues(
     } else {
         Resolution::default()
     };
-    let actor = account(g.db, call.hash.as_ref())?;
+    let actor = account(g.db, call)?;
     result(
         &g.logs.hook,
         obs::issues::update(
@@ -242,9 +242,8 @@ pub(super) fn peer(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
     ) {
         return Err((403, "replication requires enrollment on both machines"));
     }
-    let remote = request.remote_addr().ok_or(denied)?.ip();
-    let peers = obs::runtime::targets(g.db, true).map_err(|_| UNAVAILABLE)?;
-    if !peers.values().flatten().any(|a| a.ip() == remote) {
+    let peer = call.peer.as_ref().ok_or(denied)?;
+    if !mesh::enrolled(g.db, &peer.node)? {
         return Err(denied);
     }
     if request.method() == &Method::Get {
@@ -258,7 +257,7 @@ pub(super) fn peer(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
             ),
         );
     }
-    if obs::runtime::main_node(g.db).map_err(|_| UNAVAILABLE)? != g.logs.hook.logs.node {
+    if obs::runtime::main_node(g.db).map_err(|_| UNAVAILABLE)? != mesh::node_id(g.db)? {
         return Err((503, "main diagnostics unavailable"));
     }
     let upload: Upload = read(request, BODY_LIMIT)?;
@@ -347,7 +346,7 @@ pub(super) fn telemetry(
     call: &Call,
 ) -> Result<Reply, Failure> {
     let hash = call.hash.ok_or(LOGIN)?;
-    let actor = account(g.db, Some(&hash))?;
+    let actor = account(g.db, call)?;
     let batch: Batch =
         read(request, 64 << 10).map_err(|(code, _)| (code, "invalid telemetry batch"))?;
     let uses = batch.uses.unwrap_or_default();

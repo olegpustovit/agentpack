@@ -28,7 +28,7 @@ impl<R> Write for Half<R> {
 }
 type Reader = WebSocket<Half<Box<dyn Read + Send>>>;
 type Writer = WebSocket<Half<io::Empty>>;
-pub(super) struct Socket {
+pub(in crate::gateway) struct Socket {
     reader: Reader,
     writer: Writer,
     control: TcpStream,
@@ -261,7 +261,14 @@ pub(super) fn connect(worker: &WorkerRecord, since: u64) -> Result<Socket> {
         "Authorization",
         format!("Bearer {}", worker.secret).parse()?,
     );
-    let control = TcpStream::connect_timeout(&worker.address, Duration::from_secs(5))?;
+    dial(worker.address, request)
+}
+
+pub(in crate::gateway) fn dial(
+    address: std::net::SocketAddr,
+    request: tungstenite::http::Request<()>,
+) -> Result<Socket> {
+    let control = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
     control.set_read_timeout(Some(Duration::from_secs(5)))?;
     control.set_write_timeout(Some(Duration::from_secs(5)))?;
     control.set_nodelay(true)?;
@@ -310,18 +317,31 @@ fn copy(mut reader: Reader, mut writer: Writer) -> Result<()> {
         }
     }
 }
-fn still_authorized(hash: &[u8; 33]) -> Result<bool> {
+fn still_authorized(
+    hash: Option<&[u8; 33]>,
+    peer: Option<&crate::gateway::mesh::Identity>,
+) -> Result<bool> {
+    if hash.is_none() && peer.is_none() {
+        return Ok(true);
+    }
     let library = libraries::load_pinned("db")?;
     let mut db = state::open_plain_read_only(
         &library,
         &crate::gateway::lifecycle::home()?.join("state.db"),
     )?;
-    Ok(crate::gateway::browser_auth::authenticate(&mut db, hash, state::now_ms()?)?.is_some())
+    if let Some(peer) = peer {
+        return Ok(peer.account(&mut db).is_ok() && peer.still_allowed(&mut db));
+    }
+    Ok(
+        crate::gateway::browser_auth::authenticate(&mut db, hash.unwrap(), state::now_ms()?)?
+            .is_some(),
+    )
 }
-pub(super) fn relay(
+pub(in crate::gateway) fn relay(
     request: crate::gateway::Request,
     worker: Socket,
     hash: Option<[u8; 33]>,
+    peer: Option<crate::gateway::mesh::Identity>,
 ) -> Result<()> {
     let (mut trace, raw) = request.into_upgrade();
     let browser = upgrade(raw, Some(&mut trace))?;
@@ -339,7 +359,7 @@ pub(super) fn relay(
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             wait.recv_timeout(Duration::from_secs(30))
         {
-            if hash.is_some_and(|h| !still_authorized(&h).unwrap_or(false)) {
+            if !still_authorized(hash.as_ref(), peer.as_ref()).unwrap_or(false) {
                 break;
             }
         }

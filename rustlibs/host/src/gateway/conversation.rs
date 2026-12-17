@@ -28,7 +28,7 @@ struct Page {
 
 pub(super) fn read(
     db: &mut Handle,
-    hash: Option<&[u8; 33]>,
+    call: &Call,
     id: &str,
     query: &[(String, String)],
     request: &Request,
@@ -38,7 +38,8 @@ pub(super) fn read(
         let id = percent_encoding::percent_decode_str(id)
             .decode_utf8()
             .map_err(|_| UNAVAILABLE)?;
-        let info = readable_session(db, hash, &id)?;
+        let viewer = account(db, call)?;
+        let info = readable_session(db, &viewer, &id)?;
         let argument = |key| {
             query
                 .iter()
@@ -82,12 +83,11 @@ pub(super) fn read(
 
 pub(super) fn readable_session(
     db: &mut Handle,
-    hash: Option<&[u8; 33]>,
+    viewer: &lifecycle::LocalAccount,
     id: &str,
 ) -> Result<saved_sessions::SessionRow, Failure> {
-    let viewer = account(db, hash)?;
     let info = saved_sessions::lookup(db, id, false, "")?.ok_or(UNAVAILABLE)?;
-    if !info.readable(&viewer) {
+    if !info.readable(viewer) {
         return Err((404, "session not found"));
     }
     Ok(info)
@@ -360,7 +360,8 @@ fn local(db: &mut Handle, id: &str) -> Result<bool, Failure> {
         == Some(1))
 }
 fn writable(g: &mut Gateway, call: &Call, id: &str) -> Result<bool, Failure> {
-    let info = readable_session(g.db, call.hash.as_ref(), id)?;
+    let viewer = account(g.db, call)?;
+    let info = readable_session(g.db, &viewer, id)?;
     if call
         .arg("node")
         .is_some_and(|s| !s.is_empty() && s != info.node_id)
@@ -373,8 +374,11 @@ fn writable(g: &mut Gateway, call: &Call, id: &str) -> Result<bool, Failure> {
     if info.transport != "acp" || !local(g.db, id)? {
         return Err(MISSING);
     }
-    let viewer = account(g.db, call.hash.as_ref())?;
-    if !info.writable_by_account(&viewer.email, &viewer.incarnation, call.hash.is_none()) {
+    if !info.writable_by_account(
+        &viewer.email,
+        &viewer.incarnation,
+        call.caller == Caller::Cli,
+    ) {
         return Err((403, "read-only session"));
     }
     Ok(info.ended_at.is_some()
@@ -407,7 +411,8 @@ fn session_dir(home: &Path, id: &str) -> Result<PathBuf, Failure> {
 }
 pub(super) fn blob(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let id = session_id(call)?;
-    let info = readable_session(g.db, call.hash.as_ref(), &id)?;
+    let viewer = account(g.db, call)?;
+    let info = readable_session(g.db, &viewer, &id)?;
     if info.transport != "acp" {
         return Err(NO_BLOB);
     }
@@ -454,7 +459,7 @@ pub(super) fn config(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<
     let patch = serde_json::json!({(p["key"].as_str().unwrap()):p["value"]});
     let updated=integer_query(g.db,b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0 AND (ended_at<>0 OR conversation_state='starting') RETURNING 1",&[&text_param(&patch.to_string()),&text_param(&id)]).map_err(|_|HISTORY_ERROR)?;
     if updated.is_none() {
-        worker_conversation::authorize(g.db, &id, call.arg("node"), call.hash.as_ref(), false)?;
+        worker_conversation::authorize(g.db, &id, call.arg("node"), call, false)?;
         return forward(g, &id, req.method(), "/config", &data);
     }
     Ok(json_response("{\"accepted\":true}\n".into()))
@@ -462,7 +467,7 @@ pub(super) fn config(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<
 pub(super) fn control(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
     let id = session_id(call)?;
     let data = body(req)?;
-    worker_conversation::authorize(g.db, &id, call.arg("node"), call.hash.as_ref(), false)?;
+    worker_conversation::authorize(g.db, &id, call.arg("node"), call, false)?;
     let path = if call.route.worker.starts_with("/queue/") {
         let key = call.param("queueId")?;
         if key.is_empty()
@@ -555,12 +560,13 @@ pub(super) fn file(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Repl
                 forwarded: true,
                 account: true
             }
-    ) || !account(g.db, call.hash.as_ref())?.owner
+    ) || !account(g.db, call)?.owner
     {
         return Err((403, "Only the gateway owner can open files from a chat."));
     }
     let id = session_id(call)?;
-    let info = readable_session(g.db, call.hash.as_ref(), &id)?;
+    let viewer = account(g.db, call)?;
+    let info = readable_session(g.db, &viewer, &id)?;
     if info.transport != "acp" || !local(g.db, &id)? {
         return Err((404, "Chat unavailable on this machine."));
     }
@@ -632,10 +638,27 @@ pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
         return conversation_page(g, req, call);
     }
     let since = cursor(call.arg("since").unwrap_or_default()).max(cursor(header("Last-Event-ID")));
-    let hash = call.hash;
+    let (peer, hash) = (call.peer.clone(), call.hash);
+    let auth = move |db: &mut Handle| -> Result<lifecycle::LocalAccount, Failure> {
+        if let Some(peer) = &peer {
+            return peer.account(db);
+        }
+        if let Some(hash) = &hash {
+            let viewer = browser_auth::authenticate(db, hash, now_ms()?)
+                .map_err(|_| LOGIN)?
+                .ok_or(LOGIN)?;
+            return Ok(lifecycle::LocalAccount {
+                owner: viewer.owner,
+                email: viewer.email,
+                incarnation: viewer.incarnation,
+            });
+        }
+        lifecycle::local_account(db)?.ok_or(LOGIN)
+    };
     let prepare = (|| {
         let id = session_id(call)?;
-        let info = readable_session(g.db, hash.as_ref(), &id)?;
+        let viewer = account(g.db, call)?;
+        let info = readable_session(g.db, &viewer, &id)?;
         if info.archived_at.is_some()
             || info.ended_at.is_some()
             || info.transport != "acp"
@@ -681,7 +704,9 @@ pub(super) fn stream(g: &mut Gateway, req: Request, call: &Call) {
             return http::respond(req, error(HISTORY_ERROR.0, HISTORY_ERROR.1));
         };
         let _ = relay(req, response.body_mut().as_reader(), || {
-            readable_session(&mut db, hash.as_ref(), &id).is_ok_and(|s| s.archived_at.is_none())
+            auth(&mut db)
+                .and_then(|viewer| readable_session(&mut db, &viewer, &id))
+                .is_ok_and(|s| s.archived_at.is_none() && s.ended_at.is_none())
         });
     });
 }
