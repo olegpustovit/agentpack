@@ -238,7 +238,10 @@ Accept: `TestRustProjectsGoParity`, `TestRustLibraryGoParity`, the pack cases in
 The first implicit package install, origin promotion and reopening a fresh checkout are covered by
 `TestRustCLIGoParity/first_git_install`. Artifact moves can review the checkout while the shared
 Rust staging path gains the same per-mode projection and drift verification Go requires before
-publishing a move.
+publishing a move. The pack-move fixture compares app-only ejection and staged pack files. The
+CLI status fixture checks a checkout edited after folding against the Library head. Project settings
+cover direct MCP server add, rename, enable and remove. MCP login bindings and pre-restart staging
+verification remain open.
 
 ### WP13 Crew completion
 

@@ -24,6 +24,7 @@ pub(in crate::gateway) use capture::save_agentpack;
 pub(in crate::gateway) use delete::delete_library_item;
 pub(in crate::gateway) use details::{agentpack, agentpacks};
 pub(in crate::gateway) use packages::library_packages;
+pub(super) use preview::compare_checkout;
 pub(in crate::gateway) use preview::restore_preview;
 pub(super) use rename::agentpack as pack_record;
 pub(in crate::gateway) use rename::rename_agentpack;

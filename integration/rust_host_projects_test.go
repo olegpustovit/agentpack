@@ -576,6 +576,72 @@ direct = true
 			})
 		}
 	})
+	t.Run("app_only_pack", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		for _, host := range []struct{ base, home string }{{goURL, goHome}, {rustURL, rustHome}} {
+			checkout := filepath.Join(t.TempDir(), "app-only")
+			if err := os.Mkdir(checkout, 0700); err != nil {
+				t.Fatal(err)
+			}
+			gitRun := func(args ...string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), git, args...)
+				cmd.Dir = checkout
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+				return string(out)
+			}
+			gitRun("init", "-q")
+			gitRun("remote", "add", "origin", "https://github.com/Test/App-Only.git")
+			folder, err := network.FolderIdentity(checkout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := state.Open(host.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			now := time.Now()
+			if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
+				ID: "session-app-only-fixture", Directory: checkout, FolderID: folder,
+				Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: now, StartedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			post := func(method, path string, input any, status int) projectParityResponse {
+				t.Helper()
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := projectParityRequest(t, client, host.base, method, path, string(body), "owner", "")
+				if response.code != status {
+					t.Fatalf("%s %s: %+v, want %d", method, path, response, status)
+				}
+				return response
+			}
+			const command = "printf app-only"
+			post("PUT", "/api/projects/apps/serve", map[string]any{"directory": checkout, "app": map[string]any{"run": command}}, 200)
+			result := post("POST", "/api/projects/pack", projectartifacts.PackAction{Key: "github.com/test/app-only", Directory: checkout, Action: "eject"}, 200)
+			if pack := result.body.(map[string]any)["pack"].(map[string]any); pack["location"] != "repo" || pack["state"] != "ejected" {
+				t.Fatalf("app-only pack: %+v", pack)
+			}
+			definition, err := manifest.Load(checkout)
+			if err != nil || definition == nil || definition.AppConfig.Apps["serve"].Run != command {
+				t.Fatalf("ejected pack lost the app: %v", err)
+			}
+			for _, name := range []string{"agentpack.toml", "pack.lock"} {
+				if !strings.Contains(gitRun("ls-files", "--", name), name) {
+					t.Fatalf("eject did not stage %s", name)
+				}
+			}
+		}
+	})
 	t.Run("pack moves", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
 			t.Skip("requires pinned PM")

@@ -83,6 +83,21 @@ pub(super) fn status(
         (_, None) => "missing_here",
         _ => "ejected",
     };
+    if let ("agentpack", Some(repo), [head]) = (location.as_str(), repo, result.heads.as_slice()) {
+        match super::library::capture::revision(db, head)
+            .and_then(|revision| super::library::compare_checkout(repo, &revision))
+        {
+            Ok((same, [added, changed, removed])) => {
+                if !same {
+                    result.state = "conflict";
+                }
+                result.added = added;
+                result.changed = changed;
+                result.removed = removed;
+            }
+            Err(_) => result.state = "conflict",
+        }
+    }
     result.preview_digest = moves::preview(
         db,
         checkout::definition(directory).0.unwrap_or(directory),
@@ -260,7 +275,7 @@ impl<'a> InitialInstall<'a> {
     }
 
     pub(crate) fn publish(mut self) -> Result<(), String> {
-        use super::library::capture::{Input, capture};
+        use super::library::capture::{capture, Input};
 
         let input = Input {
             directory: self.workspace.to_string_lossy().into_owned(),

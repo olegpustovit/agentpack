@@ -10,7 +10,7 @@ mod package;
 mod preflight;
 mod receipts;
 
-use super::{Failure, parse::Invocation};
+use super::{parse::Invocation, Failure};
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED, OP_PM_DECODE_PROJECT_MANIFEST};
 use serde_json::Value;
@@ -537,6 +537,11 @@ fn stub(name: &str, version: &str) -> String {
         quoted(name),
         quoted(version)
     )
+}
+
+pub(crate) fn write_empty_definition(root: &Path, name: &str) -> Result<(), String> {
+    atomic(&root.join(MANIFEST), &stub(name, "0.0.1"))?;
+    lock::empty(name, "0.0.1").save(root)
 }
 
 fn init(inv: &Invocation) -> Result<(), Failure> {

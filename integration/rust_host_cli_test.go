@@ -203,7 +203,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		git("init", "-q")
 		git("remote", "add", "origin", "https://github.com/fixture/pack.git")
 		args := []string{"--workspace", checkout, "pack"}
-		check := func(location string) {
+		check := func(t *testing.T, location string) {
 			t.Helper()
 			want, got := run(t, goHost, args), run(t, rust, args)
 			if want.code != 0 || !strings.Contains(want.stdout, "Location: "+location+"\n") {
@@ -211,12 +211,12 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			compare(t, args, got, want)
 		}
-		check("none (none)")
+		t.Run("no_pack", func(t *testing.T) { check(t, "none (none)") })
 		manifest := filepath.Join(checkout, "agentpack.toml")
 		if err := os.WriteFile(manifest, []byte("name = 'fixture'\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		check("repo (ejected)")
+		t.Run("repo", func(t *testing.T) { check(t, "repo (ejected)") })
 		if err := os.Remove(manifest); err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +229,33 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := store.PutProjectPack(t.Context(), state.ProjectPack{Key: key, Location: "agentpack", Name: "fixture", AgentpackID: registry.KeyedProjectID(key)}); err != nil {
 			t.Fatal(err)
 		}
-		check("agentpack (folded)")
+		t.Run("folded", func(t *testing.T) { check(t, "agentpack (folded)") })
+		if os.Getenv("AGENTPACK_RUST_PM") != "" {
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(checkout, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("agentpack.toml", "name = 'fixture'\nversion = '0.0.1'\n")
+			write("pack.lock", "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n")
+			lib, err := registry.New(os.Getenv("AGENTPACK_HOME"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lib.Close() })
+			input, err := registry.ProjectCapture(checkout, checkout, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.ID = registry.KeyedProjectID(key)
+			if _, _, err := lib.Capture(input); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("matches_library_head", func(t *testing.T) { check(t, "agentpack (folded)") })
+			write("agentpack.toml", "name = 'edited'\nversion = '0.0.1'\n")
+			t.Run("checkout_conflict", func(t *testing.T) { check(t, "agentpack (conflict)") })
+		}
 	})
 	t.Run("first_git_install", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_DB") == "" {

@@ -1,5 +1,5 @@
 use super::{
-    journal::{self, CHANGED, Fold, Journal, NAMES},
+    journal::{self, Fold, Journal, CHANGED, NAMES},
     *,
 };
 use crate::gateway::projects::{
@@ -126,6 +126,12 @@ pub(super) fn apply(
         return Err(CHANGED);
     }
     if action == "eject" {
+        let state = if state.location == "agentpack" && state.agentpack_id.is_empty() {
+            initialize_app_pack(db, &root, checkout, node, key)?;
+            status(db, home, key, checkout)?
+        } else {
+            state
+        };
         super::eject::eject(db, checkout, &path, key, &state)?;
     } else {
         let current = Snapshot::read(checkout)?;
@@ -160,6 +166,73 @@ pub(super) fn apply(
         }
     }
     status(db, home, key, checkout)
+}
+
+fn initialize_app_pack(
+    db: &mut Handle,
+    root: &Path,
+    checkout: &Path,
+    node: &str,
+    key: &str,
+) -> Result<(), Failure> {
+    let id = keyed_id(key);
+    let name = checkout
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("agentpack");
+    let known = heads(db, &id)?;
+    if known.len() > 1 {
+        return Err(HEADS);
+    }
+    let revision = if let [head] = known.as_slice() {
+        capture::revision(db, head)?
+    } else {
+        clean_mirror(root)?;
+        private_dir(root.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+        let staging =
+            tempfile::tempdir_in(root.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+        crate::cli::definition::write_empty_definition(staging.path(), name)
+            .map_err(|_| UNAVAILABLE)?;
+        let input = Input {
+            directory: checkout.to_string_lossy().into_owned(),
+            name: name.into(),
+            agentpack_id: id.clone(),
+            ..Default::default()
+        };
+        capture::capture(db, staging.path(), node, &input, None)?.revision
+    };
+    if revision.needs_local_configuration {
+        return Err((
+            422,
+            "Move local values to an MCP connection or other local configuration before ejecting",
+        ));
+    }
+    // If initialization was interrupted, only complete an unpublished mirror of this revision.
+    if clean_mirror(root).ok().flatten().as_deref() != Some(&revision.id) {
+        let snapshot = Snapshot::read(root)?;
+        if [
+            (&snapshot.manifest, &revision.manifest),
+            (&snapshot.lock, &revision.lock),
+        ]
+        .iter()
+        .any(|(before, next)| {
+            before
+                .as_deref()
+                .is_some_and(|bytes| bytes != next.as_bytes())
+        }) {
+            return Err(CHANGED);
+        }
+        private_dir(root).map_err(|_| UNAVAILABLE)?;
+        journal::publish(&root.join(NAMES[0]), revision.manifest.as_bytes(), 0o600)?;
+        journal::publish(&root.join(NAMES[1]), revision.lock.as_bytes(), 0o600)?;
+        stamp(root, &revision.id)?;
+    }
+    transaction(db, true, |db| {
+        if heads(db, &id)?.as_slice() != [revision.id.as_str()] {
+            return Err(CHANGED);
+        }
+        exec(db, &[b"INSERT INTO project_packs(key,location,agentpack_id,name) VALUES (?,'agentpack',?,?)", &text_param(key), &text_param(&id), &text_param(name)])
+    })
 }
 
 fn capture_checkout(

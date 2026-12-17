@@ -2,8 +2,8 @@ mod bundle;
 
 use super::{
     atomic, base, decode_manifest, document, ensure_home, fs, has_definition, home, io, io_detail,
-    libraries, lock, no_args, quoted, read, state_dir, stub, Failure, Invocation, Path, PathBuf,
-    Roots, LOCK, MANIFEST,
+    libraries, lock, no_args, quoted, read, state_dir, Failure, Invocation, Path, PathBuf, Roots,
+    LOCK, MANIFEST,
 };
 use std::io::Write;
 
@@ -333,8 +333,7 @@ fn init(inv: &Invocation, mut args: &[&str], home: &Path, quiet: bool) -> Result
     let from = inv.flag("from");
     if from.is_empty() {
         let label = if name.is_empty() { base(&dir) } else { name };
-        atomic(&tmp.path().join(MANIFEST), &stub(label, "0.0.1"))?;
-        lock::empty(label, "0.0.1").save(tmp.path())?;
+        super::write_empty_definition(tmp.path(), label)?;
     } else {
         let source = absolute(Path::new(from))?;
         let mut files = bundle::read_input(&source)?;
