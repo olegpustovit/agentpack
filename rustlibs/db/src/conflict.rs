@@ -140,4 +140,36 @@ mod tests {
         assert!(accepts((3, b"a", 2), (3, b"a", 2)));
         assert!(!accepts((3, b"a", 2), (3, b"a", 8)));
     }
+
+    #[test]
+    fn warm_conflict_exports_allocate_no_rust_bytes() {
+        use crate::{
+            allocations::{measure_rust, SQLITE_TEST},
+            tests::input,
+        };
+
+        let _counts = SQLITE_TEST.lock().unwrap();
+        let field = FieldConflict {
+            current_hlc: 1,
+            current_version: 1,
+            current_revision: 0,
+            current_node: input(b"a"),
+            row_hlc: 1,
+            row_version: 1,
+            row_node: input(b"a"),
+            incoming_hlc: 2,
+            incoming_version: 2,
+            incoming_revision: 0,
+            incoming_node: input(b"b"),
+            effective_hlc: 2,
+            effective_node: input(b"b"),
+            row_deleted: 0,
+        };
+        let decide = || {
+            assert_eq!(unsafe { ap_db_field_conflict(&field) }, 2);
+            assert_eq!(ap_db_session_owner(1, 1, 1, 2), 1);
+        };
+        decide();
+        assert_eq!(measure_rust(decide), (0, 0));
+    }
 }

@@ -1,21 +1,42 @@
 use super::tests::input;
 use super::*;
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::mem::MaybeUninit;
 use std::sync::{Mutex, OnceLock};
 
 pub(super) static SQLITE_TEST: Mutex<()> = Mutex::new(());
 
+struct TestAllocator;
+
 #[global_allocator]
-static ALLOC: ap_mem::Count = ap_mem::Count;
+static ALLOC: TestAllocator = TestAllocator;
 
 thread_local! {
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
     static SQLITE_COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
+unsafe impl GlobalAlloc for TestAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if MEASURING.try_with(Cell::get).unwrap_or_default() {
+            ap_mem::Count.alloc(layout)
+        } else {
+            System.alloc(layout)
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout);
+    }
+}
+
+// Probes hold SQLITE_TEST and ignore unrelated allocations by the test runner.
 pub(super) fn measure_rust(work: impl FnOnce()) -> (u64, u64) {
     let (before_calls, before_bytes) = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+    MEASURING.set(true);
     work();
+    MEASURING.set(false);
     (
         ap_mem::alloc_count() - before_calls,
         ap_mem::alloc_bytes() - before_bytes,
