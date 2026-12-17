@@ -1,5 +1,36 @@
 # Phase 6 QuickJS-NG qualification
 
+The [native AOT qualification](aot.md) measures the same QuickJS-NG image in
+`libap_codemode` under a separate 64 MiB Wasm store limit.
+
+## Native Apple silicon comparison
+
+Run from the checkout root with the pinned Rust and Go toolchains. Use a fresh
+local AOT directory. Only load a library built from this checkout. The Go
+loader exists only in the tagged MCP test binary.
+
+~~~sh
+mkdir -p .build/aot
+export AP_CODEMODE_AOT_DIR="$PWD/.build/aot"
+(
+  cd rustlibs
+  cargo build --locked --release --manifest-path codemode/qualification/Cargo.toml -j 3
+  codemode/qualification/target/release/ap_codemode_precompile aarch64-apple-darwin "$AP_CODEMODE_AOT_DIR"
+  cargo build --locked --release --manifest-path codemode/runtime/Cargo.toml --lib -j 2
+  cargo test --locked --release --manifest-path codemode/runtime/Cargo.toml --lib --no-run -j 2
+)
+CGO_ENABLED=0 go test -p 2 -c -tags codemode_aot -o .build/mcp.test ./internal/gateway/mcp
+lib="$PWD/rustlibs/codemode/runtime/target/release/libap_codemode.dylib"
+GOMAXPROCS=2 AGENTPACK_CODEMODE_ENGINE=quickjs-ng .build/mcp.test -test.timeout=60s -test.v \
+  -code-test-aot-library="$lib" -test.run='^Test(AOTLibraryABI|AOTGuestReentrantExport|CodeCellLinearMemoryLimit|CodeCellHardMemoryLimit|CodeModeSandboxGlobals|CodeToolDispatchRequiresEnabledChat|CodeCellTimersAndExit|CodeCellTerminationCancelsNestedTool|TerminateStopsCell|ConcurrentCodeCellsKeepGuestAndToolsSeparate|WaitCellRejectsOtherChats)$'
+python3 -B rustlibs/codemode/bench/cell-cap.py .build/mcp.test "$lib"
+~~~
+
+Run the Rust test executable printed by Cargo once with `--show-output` and
+again with `--ignored --exact tests::allocations::warm_allocations --test-threads=1 --show-output`
+for isolated process-wide allocation counts. The [Mac results](../../../docs/research/code-mode-runtime.md)
+include measurement boundaries and the signing requirements for release.
+
 ## Selectable gateway engine
 
 The normal build embeds both pinned Wasm images. The original image remains the

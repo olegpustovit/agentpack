@@ -431,7 +431,8 @@ fn authenticates_and_projects_only_git_delivery_fields() {
 fn authenticates_and_projects_only_oauth_delivery_fields() {
     let mut abi = ap_abi::info();
     assert_eq!(unsafe { ap_secrets::libap_secrets_abi(&mut abi) }, ERR_OK);
-    assert_eq!((abi.abi_major, abi.abi_minor), (1, 1));
+    assert_eq!(abi.abi_major, 1);
+    assert!(abi.abi_minor >= 1);
     assert_ne!(abi.caps & (1 << 9), 0);
     let mut handle = ptr::null_mut();
     assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
@@ -490,5 +491,276 @@ fn authenticates_and_projects_only_oauth_delivery_fields() {
         assert_eq!(output.len, 0);
     }
     unsafe { libap_secrets_free(sealed) };
+    libap_secrets_close(handle);
+}
+
+#[test]
+fn authenticates_and_projects_only_static_mcp_delivery_fields() {
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { ap_secrets::libap_secrets_abi(&mut abi) }, ERR_OK);
+    assert_eq!((abi.abi_major, abi.abi_minor), (1, 2));
+    assert_eq!(abi.caps, 0x7ff);
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let key = [73; 32];
+    let aad = b"fixture-owned static MCP record";
+    let nonce = [67; 24];
+    let plaintext = r#"{"client":{"client_id":"","auth_url":"","token_url":""},"state":{"generation":7,"status":"connected","headers":{"X-Fixture":"val-\u0026🦀","X-Null":null},"env":{"API_KEY":"secret-\"value\""},"updated_at":"2026-12-15T11:00:00Z","updated_by":"node-1"}}"#.as_bytes();
+    let (rc, sealed) = call(
+        handle,
+        3,
+        &[
+            descriptor(plaintext),
+            descriptor(&key),
+            descriptor(&nonce),
+            descriptor(aad),
+        ],
+    );
+    assert_eq!(rc, ERR_OK);
+    let project = |aad: &[u8], generation: i64| {
+        call(
+            handle,
+            14,
+            &[
+                descriptor(bytes(&sealed)),
+                descriptor(&key),
+                descriptor(aad),
+                descriptor(&generation.to_le_bytes()),
+            ],
+        )
+    };
+    let (rc, output) = project(aad, 7);
+    assert_eq!(rc, ERR_OK);
+    let mut expected = Vec::new();
+    let push_frame = |dst: &mut Vec<u8>, val: &[u8]| {
+        dst.extend((val.len() as u32).to_le_bytes());
+        dst.extend(val);
+    };
+    push_frame(&mut expected, b"connected");
+    push_frame(&mut expected, br#""2026-12-15T11:00:00Z""#);
+    let mut headers_map = vec![1u8];
+    for (k, v) in [
+        ("X-Fixture".as_bytes(), "val-&🦀".as_bytes()),
+        (b"X-Null", b""),
+    ] {
+        push_frame(&mut headers_map, k);
+        push_frame(&mut headers_map, v);
+    }
+    push_frame(&mut expected, &headers_map);
+    let mut env_map = vec![1u8];
+    push_frame(&mut env_map, b"API_KEY");
+    push_frame(&mut env_map, br#"secret-"value""#);
+    push_frame(&mut expected, &env_map);
+    assert_eq!(bytes(&output), expected);
+    unsafe { libap_secrets_free(output) };
+
+    // Warm call allocates zero Rust bytes.
+    let before_count = libap_secrets_alloc_count();
+    let before_bytes = ap_mem::alloc_bytes();
+    let (rc, output) = project(aad, 7);
+    assert_eq!(rc, ERR_OK);
+    assert_eq!(libap_secrets_alloc_count() - before_count, 0);
+    assert_eq!(ap_mem::alloc_bytes() - before_bytes, 0);
+    assert_eq!(bytes(&output), expected);
+    unsafe { libap_secrets_free(output) };
+
+    for (aad, generation, failure) in [
+        (aad.as_slice(), 6, 5),
+        (b"different owner".as_slice(), 7, ERR_FAILED),
+        (b"".as_slice(), 7, ERR_FAILED),
+    ] {
+        let (rc, output) = project(aad, generation);
+        assert_eq!(rc, failure);
+        assert!(output.ptr.is_null());
+        assert_eq!(output.len, 0);
+    }
+    unsafe { libap_secrets_free(sealed) };
+
+    // Compat fallbacks: non-empty client, non-null token, non-string updated_at.
+    for (idx, compat) in [
+        br#"{"client":{"client_id":"cid"},"state":{"generation":7,"status":"connected"}}"#.as_slice(),
+        br#"{"client":{},"state":{"generation":7,"status":"connected","token":{"access_token":"x"}}}"#,
+        br#"{"client":{},"state":{"generation":7,"status":"connected","updated_at":123}}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut n = nonce;
+        n[0] = 70 + idx as u8;
+        let (rc, sealed) = call(
+            handle,
+            3,
+            &[
+                descriptor(compat),
+                descriptor(&key),
+                descriptor(&n),
+                descriptor(aad),
+            ],
+        );
+        assert_eq!(rc, ERR_OK);
+        let (rc, output) = call(
+            handle,
+            14,
+            &[
+                descriptor(bytes(&sealed)),
+                descriptor(&key),
+                descriptor(aad),
+                descriptor(&7_i64.to_le_bytes()),
+            ],
+        );
+        assert_eq!(rc, 3);
+        assert!(output.ptr.is_null());
+        assert_eq!(output.len, 0);
+        unsafe { libap_secrets_free(sealed) };
+    }
+    libap_secrets_close(handle);
+}
+
+#[test]
+fn every_op_allocates_zero_bytes_on_warm_call() {
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+    let key = [42u8; 32];
+    let nonce = [11u8; 24];
+    let aad = b"warm-alloc-aad";
+    let plain = b"hello-secret-payload";
+
+    let assert_warm_zero = |op: u32, inputs: &[ApBuf]| {
+        let (rc, out) = call(handle, op, inputs);
+        assert_eq!(rc, ERR_OK, "cold call failed for op {op}");
+        unsafe { libap_secrets_free(out) };
+
+        let count_before = libap_secrets_alloc_count();
+        let bytes_before = ap_mem::alloc_bytes();
+        let (rc, out) = call(handle, op, inputs);
+        assert_eq!(rc, ERR_OK, "warm call failed for op {op}");
+        assert_eq!(
+            libap_secrets_alloc_count() - count_before,
+            0,
+            "op {op} allocated on warm call"
+        );
+        assert_eq!(
+            ap_mem::alloc_bytes() - bytes_before,
+            0,
+            "op {op} allocated bytes on warm call"
+        );
+        unsafe { libap_secrets_free(out) };
+    };
+
+    // op 1: seal
+    assert_warm_zero(1, &[descriptor(plain), descriptor(&key), descriptor(&nonce)]);
+    let (rc, sealed1) = call(handle, 1, &[descriptor(plain), descriptor(&key), descriptor(&nonce)]);
+    assert_eq!(rc, ERR_OK);
+    let sealed1_vec = bytes(&sealed1).to_vec();
+    unsafe { libap_secrets_free(sealed1) };
+
+    // op 2: open
+    assert_warm_zero(2, &[descriptor(&sealed1_vec), descriptor(&key)]);
+
+    // op 3: record put
+    assert_warm_zero(
+        3,
+        &[descriptor(plain), descriptor(&key), descriptor(&nonce), descriptor(aad)],
+    );
+    let (rc, sealed3) = call(
+        handle,
+        3,
+        &[descriptor(plain), descriptor(&key), descriptor(&nonce), descriptor(aad)],
+    );
+    assert_eq!(rc, ERR_OK);
+    let sealed3_vec = bytes(&sealed3).to_vec();
+    unsafe { libap_secrets_free(sealed3) };
+
+    // op 4: record get
+    assert_warm_zero(4, &[descriptor(&sealed3_vec), descriptor(&key), descriptor(aad)]);
+
+    // op 5: keychain_modified
+    let attrs = br#""mdat"<timedate>=0xAB  "20261208010814Z\000""#;
+    assert_warm_zero(5, &[descriptor(attrs)]);
+
+    // op 6: oauth_authorization
+    assert_warm_zero(6, &[descriptor(b"Bearer"), descriptor(b"tok-123")]);
+
+    // op 7: github_redaction
+    assert_warm_zero(
+        7,
+        &[
+            descriptor(b"Basic eC1hY2Nlc3MtdG9rZW46eHk= and xy"),
+            descriptor(b"xy"),
+        ],
+    );
+
+    // op 8: mcp_environment
+    assert_warm_zero(8, &[descriptor(b"API_KEY"), descriptor(b"secret")]);
+
+    // op 9: mcp_headers
+    assert_warm_zero(9, &[descriptor(b"Authorization"), descriptor(b"Bearer x")]);
+
+    // op 10: mcp_vault_screen
+    assert_warm_zero(10, &[descriptor(b"hello world"), descriptor(b"secret")]);
+
+    // op 11: agent_sign_in_decode
+    assert_warm_zero(11, &[descriptor(b"Zm9vYmFy")]);
+
+    // op 12: git_delivery (with aliases!)
+    let git_plain = br#"{"ssh_private":"priv","ssh_public":"pub","gh_token":"tok","gh_login":"me","gh_ssh_aliases":["a1","a2"],"generation":7}"#;
+    let (rc, git_sealed) = call(
+        handle,
+        3,
+        &[descriptor(git_plain), descriptor(&key), descriptor(&nonce), descriptor(aad)],
+    );
+    assert_eq!(rc, ERR_OK);
+    let git_sealed_vec = bytes(&git_sealed).to_vec();
+    unsafe { libap_secrets_free(git_sealed) };
+    assert_warm_zero(
+        12,
+        &[
+            descriptor(&git_sealed_vec),
+            descriptor(&key),
+            descriptor(aad),
+            descriptor(&7_i64.to_le_bytes()),
+        ],
+    );
+
+    // op 13: oauth_delivery
+    let oauth_plain = br#"{"client":{"client_secret":"s"},"state":{"generation":7,"status":"connected","renewer":"n1","token":{"access_token":"tok","token_type":"Bearer"}}}"#;
+    let (rc, oauth_sealed) = call(
+        handle,
+        3,
+        &[descriptor(oauth_plain), descriptor(&key), descriptor(&nonce), descriptor(aad)],
+    );
+    assert_eq!(rc, ERR_OK);
+    let oauth_sealed_vec = bytes(&oauth_sealed).to_vec();
+    unsafe { libap_secrets_free(oauth_sealed) };
+    assert_warm_zero(
+        13,
+        &[
+            descriptor(&oauth_sealed_vec),
+            descriptor(&key),
+            descriptor(aad),
+            descriptor(&7_i64.to_le_bytes()),
+        ],
+    );
+
+    // op 14: static_mcp_delivery
+    let static_plain = br#"{"client":{},"state":{"generation":7,"status":"connected","headers":{"X-A":"1","X-B":"2"},"env":{"K":"V"},"updated_at":"2026-12-15T11:00:00Z"}}"#;
+    let (rc, static_sealed) = call(
+        handle,
+        3,
+        &[descriptor(static_plain), descriptor(&key), descriptor(&nonce), descriptor(aad)],
+    );
+    assert_eq!(rc, ERR_OK);
+    let static_sealed_vec = bytes(&static_sealed).to_vec();
+    unsafe { libap_secrets_free(static_sealed) };
+    assert_warm_zero(
+        14,
+        &[
+            descriptor(&static_sealed_vec),
+            descriptor(&key),
+            descriptor(aad),
+            descriptor(&7_i64.to_le_bytes()),
+        ],
+    );
+
     libap_secrets_close(handle);
 }

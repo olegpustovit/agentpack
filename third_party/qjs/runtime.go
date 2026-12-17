@@ -37,10 +37,9 @@ var (
 
 // Runtime wraps a QuickJS WebAssembly runtime with memory management.
 type Runtime struct {
-	wrt      wazero.Runtime
-	module   api.Module
-	malloc   api.Function
-	free     api.Function
+	guest    *Guest
+	malloc   GuestFunction
+	free     GuestFunction
 	mem      *Mem
 	option   Option
 	handle   *Handle
@@ -50,8 +49,21 @@ type Runtime struct {
 	functions map[string]*cellFunction
 }
 
+// Guest is one Wasm instance owned by a Runtime. The factory supplies the
+// host imports and a fresh instance for each call.
+type Guest struct {
+	Memory   Memory
+	Lookup   func(string) GuestFunction
+	Close    func(context.Context)
+	IsClosed func() bool
+}
+
+type GuestFunction interface {
+	Call(context.Context, ...uint64) ([]uint64, error)
+}
+
 type cellFunction struct {
-	fn     api.Function
+	fn     GuestFunction
 	active bool
 }
 
@@ -148,63 +160,63 @@ func contextNanosleep(ctx context.Context) sys.Nanosleep {
 
 // New creates a QuickJS runtime with optional configuration.
 func New(options ...Option) (runtime *Runtime, err error) {
-	var wrt wazero.Runtime
-
+	var guest *Guest
 	defer func() {
-		rerr := AnyToError(recover())
-		if rerr != nil {
+		if cause := AnyToError(recover()); cause != nil {
 			runtime = nil
-			err = fmt.Errorf("failed to create QJS runtime: %w", rerr)
+			err = fmt.Errorf("failed to create QJS runtime: %w", cause)
 		}
-
-		// Release the per-runtime wazero runtime and its host modules on failure.
-		if err != nil && wrt != nil {
-			_ = wrt.Close(context.Background())
+		if err != nil && guest != nil {
+			guest.Close(context.Background())
 		}
 	}()
 
-	proxyRegistry := NewProxyRegistry()
-
-	option, err := getRuntimeOption(proxyRegistry, options...)
+	registry := NewProxyRegistry()
+	option, err := getRuntimeOption(registry, options...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get runtime options: %w", err)
 	}
-
-	compiledModule, runtimeConfig, err := createGlobalCompiledModule(option)
+	factory := option.InstantiateGuest
+	if factory == nil {
+		factory = instantiateWazeroGuest
+	}
+	guest, err = factory(option)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create global compiled module: %w", err)
+		return nil, fmt.Errorf("failed to instantiate QJS guest: %w", err)
 	}
-
-	runtime = &Runtime{
-		option:   option,
-		context:  &Context{Context: option.Context},
-		registry: proxyRegistry,
-	}
+	runtime = &Runtime{option: option, context: &Context{Context: option.Context}, registry: registry, guest: guest}
 	if option.CacheExportedFunctions {
 		runtime.functions = make(map[string]*cellFunction)
 	}
+	runtime.initializeRuntime()
+	return runtime, nil
+}
 
-	wrt = wazero.NewRuntimeWithConfig(
-		option.Context,
-		runtimeConfig,
-	)
-	runtime.wrt = wrt
-
-	if _, err := wsp1.Instantiate(option.Context, runtime.wrt); err != nil {
+func instantiateWazeroGuest(option Option) (_ *Guest, err error) {
+	compiledModule, config, err := createGlobalCompiledModule(option)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create global compiled module: %w", err)
+	}
+	wrt := wazero.NewRuntimeWithConfig(option.Context, config)
+	success := false
+	defer func() {
+		if !success {
+			_ = wrt.Close(context.Background())
+		}
+	}()
+	if _, err := wsp1.Instantiate(option.Context, wrt); err != nil {
 		return nil, fmt.Errorf("failed to instantiate WASI: %w", err)
 	}
-
-	if _, err := runtime.wrt.NewHostModuleBuilder("env").
-		NewFunctionBuilder().
-		WithFunc(option.ProxyFunction).
-		Export("jsFunctionProxy").
-		Instantiate(option.Context); err != nil {
+	proxy := func(ctx context.Context, module api.Module, jsCtx uint32, this uint64, argc, argv uint32) uint64 {
+		return option.ProxyFunction(ctx, module.Memory(), jsCtx, this, argc, argv)
+	}
+	if _, err := wrt.NewHostModuleBuilder("env").NewFunctionBuilder().WithFunc(proxy).
+		Export("jsFunctionProxy").Instantiate(option.Context); err != nil {
 		return nil, fmt.Errorf("failed to setup host module: %w", err)
 	}
-
 	fsConfig := wazero.NewFSConfig()
-	if !runtime.option.NoHostFS {
-		fsConfig = fsConfig.WithDirMount(runtime.option.CWD, "/")
+	if !option.NoHostFS {
+		fsConfig = fsConfig.WithDirMount(option.CWD, "/")
 	}
 	moduleConfig := wazero.NewModuleConfig().
 		WithStartFunctions(option.StartFunctionName).
@@ -221,17 +233,20 @@ func New(options ...Option) (runtime *Runtime, err error) {
 		moduleConfig = moduleConfig.WithSysNanosleep()
 	}
 
-	if runtime.module, err = runtime.wrt.InstantiateModule(
-		option.Context,
-		compiledModule,
-		moduleConfig,
-	); err != nil {
+	module, err := wrt.InstantiateModule(option.Context, compiledModule, moduleConfig)
+	if err != nil {
 		return nil, fmt.Errorf("failed to instantiate module: %w", err)
 	}
-
-	runtime.initializeRuntime()
-
-	return runtime, nil
+	success = true
+	return &Guest{
+		Memory: module.Memory(),
+		Lookup: func(name string) GuestFunction { return module.ExportedFunction(name) },
+		Close: func(ctx context.Context) {
+			_ = module.Close(ctx)
+			_ = wrt.Close(ctx)
+		},
+		IsClosed: module.IsClosed,
+	}, nil
 }
 
 func (r *Runtime) Raw() uint64 {
@@ -271,7 +286,7 @@ func (r *Runtime) Close() {
 
 	// Free QJS runtime handle
 	if r.handle != nil {
-		if r.module != nil && !r.module.IsClosed() {
+		if r.guest != nil && !r.guest.IsClosed() {
 			func() {
 				defer func() { _ = recover() }()
 				r.FreeQJSRuntime()
@@ -295,14 +310,9 @@ func (r *Runtime) Close() {
 		closeCtx = r.context.Context
 	}
 
-	if r.module != nil {
-		_ = r.module.Close(closeCtx)
-		r.module = nil
-	}
-
-	if r.wrt != nil {
-		_ = r.wrt.Close(closeCtx)
-		r.wrt = nil
+	if r.guest != nil {
+		r.guest.Close(closeCtx)
+		r.guest = nil
 	}
 
 	// Clear references
@@ -392,9 +402,9 @@ func (r *Runtime) NewStringHandle(v string) *Handle {
 
 // initializeRuntime sets up the runtime components after module instantiation.
 func (r *Runtime) initializeRuntime() {
-	r.malloc = r.module.ExportedFunction("malloc")
-	r.free = r.module.ExportedFunction("free")
-	r.mem = &Mem{mem: r.module.Memory()}
+	r.malloc = r.guest.Lookup("malloc")
+	r.free = r.guest.Lookup("free")
+	r.mem = &Mem{mem: r.guest.Memory}
 	if r.option.NoHostModules {
 		// Before New_QJS: the flag decides what the context registers.
 		r.Call("QJS_SetNoHostModules", 1)
@@ -412,14 +422,14 @@ func (r *Runtime) initializeRuntime() {
 }
 
 func (r *Runtime) call(name string, args ...uint64) uint64 {
-	var fn api.Function
+	var fn GuestFunction
 	cached := r.functions[name]
 	if cached != nil && !cached.active {
 		fn = cached.fn
 	} else {
 		// A reentrant host callback needs its own call handle while the
 		// first invocation of this export is still on the stack.
-		fn = r.module.ExportedFunction(name)
+		fn = r.guest.Lookup(name)
 		if fn == nil {
 			panic(fmt.Errorf("WASM function %s not found", name))
 		}

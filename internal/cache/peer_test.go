@@ -100,22 +100,30 @@ func TestPeerRestoreFallsBackBeforeInstallingCorruptBytes(t *testing.T) {
 				if kind == "unavailable" {
 					return errors.New("gateway not running")
 				}
-				body := "# Checked"
+				source := verified
 				if kind == "corrupt" {
-					body = "changed"
-					if err := os.WriteFile(filepath.Join(destination, "peer-only"), []byte("discard"), 0644); err != nil {
+					source = t.TempDir()
+					if err := os.WriteFile(filepath.Join(source, "peer-only"), []byte("discard"), 0644); err != nil {
 						return err
 					}
 				}
-				return os.WriteFile(filepath.Join(destination, "SKILL.md"), []byte(body), 0644)
+				var archive bytes.Buffer
+				if err := WritePeerTar(source, &archive); err != nil {
+					return err
+				}
+				return ExtractPeerTar(&archive, destination)
 			})
 			archive := materializeTarball(t, map[string]string{"repo-sha/SKILL.md": "# Checked"})
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				githubCalls++
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(archive)), Request: r}, nil
 			})}
-			out := t.TempDir()
-			if err := GitHubRestore(ctx, client)(pkg, out); err != nil {
+			t.Setenv("AGENTPACK_HOME", t.TempDir())
+			if ready, err := EnsureLockCached(pkg, GitHubRestore(ctx, client)); !ready || err != nil {
+				t.Fatalf("restore cache: ready=%t, %v", ready, err)
+			}
+			out, err := EntryDir(pkg.CacheKey)
+			if err != nil {
 				t.Fatal(err)
 			}
 			wantCalls := 1

@@ -29,7 +29,7 @@ func checkStagingOwnership(path string, info os.FileInfo) error {
 		return fmt.Errorf("staging root must be owned by the current user and not writable by others: %s", path)
 	}
 	// Earlier releases created the root 0755; nobody else could write into it, so tightening it is safe.
-	if info.Mode().Perm() != 0o700 {
+	if info.IsDir() && info.Mode().Perm() != 0o700 {
 		return os.Chmod(path, 0o700)
 	}
 	return nil

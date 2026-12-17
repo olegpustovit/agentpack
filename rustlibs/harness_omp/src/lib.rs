@@ -1,5 +1,7 @@
 use std::ffi::c_void;
 
+use ap_abi::output::{publish, reclaim, Output};
+
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 #[global_allocator]
@@ -12,6 +14,10 @@ const OP_ACCOUNT: u32 = 9;
 const CAP_LAUNCH: u64 = 1;
 const CAP_LOGIN: u64 = 1 << 1;
 const CAP_ACCOUNT: u64 = 1 << 2;
+thread_local! {
+    static PLAN: Output = const { Output::new() };
+}
+
 const PLAN_TAG: &[u8] = b"plan\0";
 const PLAN_LIMIT: usize = 1 << 20;
 const TOOLS: &[u8] = b"--tools=todo,web_search";
@@ -60,7 +66,7 @@ fn login_plan(provider: &[u8]) -> &'static [u8] {
     }
 }
 
-fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
+fn launch_plan(input: &[ApBuf]) -> Option<ApBuf> {
     let [kind, root, overlay, yolo, argv @ ..] = input else {
         return None;
     };
@@ -96,13 +102,14 @@ fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
         let len = len.checked_add(1)?.checked_add(arg.len())?;
         (len <= PLAN_LIMIT && !arg.contains(&0)).then_some(len)
     })?;
-    let mut plan = Vec::with_capacity(len);
+    let mut plan = PLAN.with(Output::take);
+    plan.reserve(len + size_of::<usize>());
     plan.extend_from_slice(b"plan");
     for arg in args() {
         plan.push(0);
         plan.extend_from_slice(arg);
     }
-    Some(plan.into_boxed_slice())
+    Some(publish(plan))
 }
 
 /// # Safety
@@ -125,15 +132,10 @@ pub unsafe extern "C" fn libap_harness_omp_call(
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
     if op == OP_LAUNCH {
-        let Some(mut plan) = launch_plan(input) else {
+        let Some(plan) = launch_plan(input) else {
             return ERR_UNSUPPORTED;
         };
-        let buf = ApBuf {
-            ptr: plan.as_mut_ptr(),
-            len: plan.len(),
-        };
-        let _ = Box::into_raw(plan);
-        unsafe { out.write(buf) };
+        unsafe { out.write(plan) };
         return ERR_OK;
     }
     let output: &[u8] = match (op, input) {
@@ -199,11 +201,8 @@ pub unsafe extern "C" fn libap_harness_omp_free(buf: ApBuf) {
         && !buf.ptr.is_null()
         && unsafe { input_bytes(&buf) }.starts_with(PLAN_TAG)
     {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
+        let plan = unsafe { reclaim(buf) };
+        let _ = PLAN.try_with(|slot| slot.recycle(plan));
     }
 }
 
@@ -224,8 +223,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_omp_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_omp_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[][..]),
         (2, &[input(b"anthropic")]),
@@ -247,22 +249,35 @@ fn warm_calls_do_not_allocate() {
         ),
         (OP_LOGIN, &[input(b"anthropic")]),
         (OP_ACCOUNT, &[]),
+        (OP_LAUNCH, &[input(b"code-acp-with-task"), input(b"/bundle"), input(b"/overlay"), input(b"true")]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_omp_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_omp_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                unsafe { libap_harness_omp_free(out) };
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_omp_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_omp_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        if op >= OP_LAUNCH {
+            covered |= 1 << (op - OP_LAUNCH);
+        }
     }
-    assert_launch_allocates_only_the_owned_response();
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    assert_launch_response();
+    libap_harness_omp_close(handle);
 }
 
 #[cfg(test)]
-fn assert_launch_allocates_only_the_owned_response() {
+fn assert_launch_response() {
     let args = [
         b"code-acp-with-task".as_slice(),
         b"/bundle",
@@ -278,7 +293,6 @@ fn assert_launch_allocates_only_the_owned_response() {
         ptr: std::ptr::null_mut(),
         len: 0,
     };
-    let before = ap_mem::alloc_bytes();
     let status = unsafe {
         libap_harness_omp_call(
             std::ptr::dangling_mut(),
@@ -289,9 +303,7 @@ fn assert_launch_allocates_only_the_owned_response() {
             1,
         )
     };
-    let allocated = ap_mem::alloc_bytes() - before;
     assert_eq!(status, ERR_OK);
     assert_eq!(unsafe { input_bytes(&out) }, expected);
-    assert_eq!(allocated, expected.len() as u64);
     unsafe { libap_harness_omp_free(out) };
 }

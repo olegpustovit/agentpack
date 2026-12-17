@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestSecretCodecNativeInterop(t *testing.T) {
@@ -22,9 +24,10 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	requireAgentSignInDecode := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP11") == "1"
 	requireGitDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP12") == "1"
 	requireSealedOAuthDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP13") == "1"
+	requireSealedStaticMCPDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP14") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
-		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen || requireAgentSignInDecode || requireGitDelivery || requireSealedOAuthDelivery {
+		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen || requireAgentSignInDecode || requireGitDelivery || requireSealedOAuthDelivery || requireSealedStaticMCPDelivery {
 			t.Fatal("strict qualification requires a candidate libap_secrets")
 		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
@@ -83,6 +86,13 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 			t.Fatal("candidate libap_secrets lacks sealed OAuth delivery op 13")
 		}
 		checkSealedOAuthProjection(t, native)
+	})
+	t.Run("sealed static MCP delivery projection", func(t *testing.T) {
+		t.Logf("native sealed static MCP delivery = %t", native.staticMCPDelivery != nil)
+		if requireSealedStaticMCPDelivery && native.staticMCPDelivery == nil {
+			t.Fatal("candidate libap_secrets lacks sealed static MCP delivery op 14")
+		}
+		checkSealedStaticMCPProjection(t, native)
 	})
 	t.Run("GitHub diagnostic redaction", func(t *testing.T) {
 		t.Logf("native GitHub redaction = %t", native.githubRedaction != nil)
@@ -158,7 +168,7 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		}
 		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 		rollback := InstalledSecretCodec()
-		if rollback.callRecord != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil || rollback.mcpVaultScreen != nil || rollback.agentSignInDecode != nil || rollback.gitDelivery != nil || rollback.oauthDelivery != nil {
+		if rollback.callRecord != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil || rollback.mcpVaultScreen != nil || rollback.agentSignInDecode != nil || rollback.gitDelivery != nil || rollback.oauthDelivery != nil || rollback.staticMCPDelivery != nil {
 			t.Fatal("forced Go still selected native secrets")
 		}
 		checkSecretCodec(t, loaded, rollback)
@@ -170,6 +180,8 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		checkSealedOAuthReaderCompatibility(t, rollback)
 		checkSealedOAuthProjection(t, loaded)
 		checkSealedOAuthProjection(t, rollback)
+		checkSealedStaticMCPProjection(t, loaded)
+		checkSealedStaticMCPProjection(t, rollback)
 		checkGitDeliveryProjection(t, loaded)
 		checkGitDeliveryProjection(t, rollback)
 		if (loaded.githubRedaction != nil) != (native.githubRedaction != nil) {
@@ -186,6 +198,44 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		checkAgentSignInDataParity(t, loaded)
 		checkAgentSignInDataParity(t, rollback)
 	})
+}
+
+func TestSecretsABIValidation(t *testing.T) {
+	size := uint32(unsafe.Sizeof(abiInfo{}))
+	for _, valid := range []abiInfo{
+		{size: size, major: 1, minor: 0, caps: 0x1ff},
+		{size: size, major: 1, minor: 1, caps: 0x3ff},
+		{size: size, major: 1, minor: 2, caps: 0x7ff},
+	} {
+		if err := validateSecretsABI(valid); err != nil {
+			t.Errorf("valid ABI %+v rejected: %v", valid, err)
+		}
+	}
+	for _, invalid := range []abiInfo{
+		{size: size, major: 2, minor: 0, caps: 0x1ff},
+		{size: size - 1, major: 1, minor: 0, caps: 0x1ff},
+		{size: size, major: 1, minor: 0, caps: 0},
+		{size: size, major: 1, minor: 0, caps: 0x3ff},
+		{size: size, major: 1, minor: 1, caps: 0x7ff},
+	} {
+		if err := validateSecretsABI(invalid); err == nil {
+			t.Errorf("invalid ABI %+v accepted", invalid)
+		}
+	}
+}
+
+func TestSecretsReleaseGateRequiresCurrentOps(t *testing.T) {
+	script, err := os.ReadFile("../../scripts/qualify-release-lib.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	for op := 6; op <= 14; op++ {
+		flag := fmt.Sprintf("AGENTPACK_TEST_SECRETS_REQUIRE_OP%d=1", op)
+		if !strings.Contains(text, flag) {
+			t.Errorf("qualify-release-lib.sh missing %s", flag)
+		}
+	}
 }
 
 func TestGoKeychainMetadata(t *testing.T) {

@@ -283,6 +283,7 @@ type Server struct {
 	agentTaskSeen  map[string]int64 // last_seq each asked chat had at the last pass; owned by RunTasks
 	agentTaskRetry time.Time        // when undelivered answers are tried again; owned by RunTasks
 
+	tellPostsWake        chan struct{}
 	crewMCP, crewCodeMCP *mcp.Server
 	stdMCP               *mcp.Server
 	codeMCP              *mcp.Server
@@ -296,7 +297,7 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 	if store == nil {
 		return nil, errors.New("gateway state unavailable")
 	}
-	m := &Server{store: store, home: home, loopback: loopback, host: host}
+	m := &Server{store: store, home: home, loopback: loopback, host: host, tellPostsWake: make(chan struct{}, 1)}
 	m.codeMode = newCodeEngine(m)
 	switch os.Getenv("AGENTPACK_CODEMODE_ENGINE") {
 	case "", "shipping":
@@ -306,12 +307,12 @@ func New(store *state.Store, home, loopback string, host Host) (*Server, error) 
 		return nil, errors.New("AGENTPACK_CODEMODE_ENGINE must be shipping or quickjs-ng")
 	}
 	m.stdCat = newCatalog()
-	m.stdMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
+	m.stdMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: appInstructions})
 	m.buildMCPServer(m.stdMCP, m.stdCat, false, false)
 	m.codeCat = newCatalog()
 	m.codeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: codeInstructions})
 	m.buildMCPServer(m.codeMCP, m.codeCat, true, false)
-	m.crewMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, nil)
+	m.crewMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: appInstructions})
 	m.crewCodeMCP = mcp.NewServer(&mcp.Implementation{Name: "agentpack", Version: "1"}, &mcp.ServerOptions{Instructions: codeInstructions})
 	m.buildMCPServer(m.crewMCP, newCatalog(), false, true)
 	m.buildMCPServer(m.crewCodeMCP, newCatalog(), true, true)

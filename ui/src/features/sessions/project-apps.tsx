@@ -21,7 +21,7 @@ import { Row } from "./project-row"
 // `instances` lists every checkout's copy (main and worktrees), `own` marking that same one.
 export type AppState = "preparing" | "starting" | "running" | "stopping" | "stopped" | "failed"
 export type AppInstance = { run_id?: string; state: AppState; port?: number; url?: string; started_at?: number; ended_at?: number; exit_code?: number; error_code?: string; trace_id?: string }
-export type AppSpec = { run: string; prepare?: string[]; cwd?: string; url_path?: string; port?: number; env?: Record<string, string> }
+export type AppSpec = { run: string; prepare?: string[]; cwd?: string; url_path?: string; port?: number; git_identity?: string; env?: Record<string, string> }
 export type AppCopy = AppInstance & { directory: string; branch?: string; own?: boolean }
 export type ProjectApp = Partial<AppSpec> & { name: string; instance?: AppInstance; instances?: AppCopy[] }
 export type ProjectEnv = { name: string; secret?: boolean; optional?: boolean; bound?: boolean; value?: string }
@@ -55,7 +55,7 @@ function useAppChanges(machine: string, machineName: string, directory: string) 
     const put = (route: `/api/${string}`, body: object) => api(route, { machine, method: "PUT", body: { directory, ...body } })
     switch (change.kind) {
       case "save": {
-        const { name, instance: _, ...app } = change.app
+        const { name, instance: _, instances: _copies, ...app } = change.app
         await put(`/api/projects/apps/${path(name)}`, { app })
         return change.previous && change.previous !== name ? put(`/api/projects/apps/${path(change.previous)}`, { app: null }) : undefined
       }

@@ -1,0 +1,1028 @@
+# Rust host parity
+
+Phase 8 moves `cmd/agentpack`, the gateway and the library loader from Go to the Rust host in
+`rustlibs/host`. Exit: a five-target release (Linux amd64 and arm64, macOS amd64 and arm64,
+Windows amd64) contains no Go binary, with the install layout, `release-manifest.json` and
+`libs.lock` unchanged.
+
+This page is the inventory of everything the Go host does and where its Rust counterpart stands.
+Measured on origin/dev2 at 5917124b (December 17, 2026): the Go host is about 133K non-test lines
+in 45 packages; `rustlibs/host/src` holds 16.3K lines, plus the vendored `tiny_http`.
+
+## Keeping it honest
+
+The tables below are generated. Do not edit their first column by hand.
+
+```sh
+scripts/host-parity.py --write   # regenerate the Go goldens and every table, keeping statuses
+scripts/host-parity.py           # check (runs in make ci through scripts/check-host-smoke.sh)
+python3 scripts/test_host_parity.py
+```
+
+| Kind | Source of truth | Pinned by |
+| --- | --- | --- |
+| commands | Cobra tree from `Runner.rootCommand`: every command, alias and local flag | `internal/cli/testdata/commands.txt`, `TestCommandInventory` |
+| routes | the gateway mux built from `routeTable` | `internal/gateway/testdata/registered-routes.txt`, `TestRouteTableCoversMux` |
+| side-routes | literal patterns of the MCP/OAuth handler, the launch presence listener, the session worker, the app worker and the Claude proxy | the script's regular expressions over those files |
+| tasks | every `obs.Go` name and the gateway's background task list | the script's regular expressions over `internal/` |
+| tools | MCP tools of the std, code-mode and Crew servers, by name | `internal/gateway/mcp/testdata/tools.txt`, `TestToolInventory` |
+| harness | each non-test file in `internal/harness/<name>/` | the file system |
+| packages | each Go package under `cmd/` and `internal/` | the file system |
+
+The check fails when a Go item has no row, a row has no Go item, a status is unknown, a
+`done` row lacks a Rust ref or a proof, a `partial` row lacks a Rust ref, a row that is not `done` names no defined work
+package, or a ref is stale. A ref is a repository path, optionally with `#text` that must occur in
+that file. Changing the Go host therefore fails `go test` until the goldens are regenerated, and
+then fails the check until the new row has a status.
+
+Status means:
+
+- **done**: the Rust host serves it with Go's behaviour on loopback, and the proof compares both.
+- **partial**: some of it is in Rust (the ref), the rest is in the named work package. The proof, when
+  present, covers only the Rust part.
+- **missing**: only Go does it.
+- **drop**: Go-only machinery that the named work package deletes or replaces with something that is not a port.
+
+Mesh forwarding (`?node=`, peer callers, routing a session to its owner) is one cross-cutting
+behaviour of the gateway core, so it is tracked once in WP09 rather than making every route partial.
+Rust-only routes (`POST /api/sessions/{id}/conversation/launch` and `/conversation/native-prompt` for
+prepared Claude sessions on Linux) and Rust-only diagnostics commands (`claude-acp`, `pm …`,
+`serve-ui`, `serve-browser`, `state init|inspect`, `verify-installed`, `verify-upgrade`) have no Go
+row; WP15 decides which of them ship.
+
+## Summary
+
+<!-- inventory:summary -->
+| Kind | Items | done | partial | missing | drop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| commands | 209 | 17 | 2 | 190 | 0 |
+| routes | 238 | 17 | 16 | 205 | 0 |
+| side-routes | 47 | 0 | 0 | 47 | 0 |
+| tasks | 63 | 0 | 0 | 63 | 0 |
+| tools | 53 | 0 | 0 | 53 | 0 |
+| harness | 83 | 0 | 9 | 74 | 0 |
+| packages | 45 | 0 | 22 | 19 | 4 |
+<!-- /inventory:summary -->
+
+## Work packages
+
+Each package is one agent's work for a few days. It owns the files listed, adds its routes to the
+route table from WP01 (one line each, the only shared file), and is done when its rows above read
+`done` with a proof and `scripts/host-parity.py` passes. Every package keeps the library rules
+(libraries never call each other; the host carries bytes), records failures through the WP02 obs
+module, and proves parity with a `TestRust…GoParity` integration test against the Go host while Go
+still exists. Startup budgets in `AGENTS.md` apply to WP04 and WP05.
+
+Order: WP01 → WP02 → (WP03, WP05, WP09 in parallel) → WP04, WP06, WP10 → WP07, WP11 → WP08,
+WP12, WP14 → WP13 → WP15.
+
+### WP01 Gateway HTTP core and route table
+
+Replace the hand-matched dispatch in `rustlibs/host/src/state/agent_defaults.rs` with a Rust route
+table that carries Go's `route` fields (policy, peer access, timeout class, session routing, mesh-only,
+ETag, worker forwarding) and the secured handler from `internal/gateway/gateway.go`: security
+headers and CSP, caller kinds (browser, CLI bearer, peer, chat bearer), origin and Host checks, the
+unclaimed gates, owner and CLI policies, conditional ETags, the JSON 404 for `/api/`, `gateway
+whoami` local-account binding, `reset-owner`, `gateway status|restart`. Decide and document the
+concurrency model (today one `server.recv()` loop; streams spawn threads). Move the gateway out of
+`state/agent_defaults/` into `rustlibs/host/src/gateway/` so later packages each own a submodule.
+A host test writes `rustlibs/host/tests/routes.txt` from the table; extend `host-parity.py` to
+require every `done`/`partial` route to appear there.
+Accept: `TestRustGatewayHeadersGoParity` (new; headers, CSP, 404 body, 405 Allow, ETag/304 per
+row), the existing `TestRustAgentDefaultsGoParity`, `TestRustBrowserClaimGoParity`,
+`TestRustGatewayLifecycleGoParity` stay green, `TestRouteTableCoversMux` analogue in Rust.
+
+### WP02 Diagnostics core (obs), logs routes and logs CLI
+
+A Rust `obs` module with Go's event, trace and issue model, credential redaction, day files,
+spool and issue state in `state.db`, plus `/api/logs/*`, `/api/telemetry`, `/api/ui-usage`,
+`/api/debug/timings`, the `ap logs` command tree and `logs bundle`, the log spool, forwarding to
+Main and peer trace reads. Replace `/api/debug/pprof` with a Rust profiling route (it stays CLI-only).
+Owns `rustlibs/host/src/obs/` and `rustlibs/host/src/gateway/diagnostics.rs`.
+Accept: `TestRustLogsGoParity` (new; same day files and issue rows from identical failures, read
+by either CLI), redaction fixture shared with `internal/obs`, trace forwarding against a Go Main.
+
+### WP03 CLI front end and definition commands
+
+The Rust command tree with every command and flag in the commands table: help, version,
+completion, exit codes, usage errors and the product-owned global option extractor (harness
+arguments pass through unchanged, including after `--`). Implement `init`, `lock`, `add`,
+`remove`, `update`, `list`, `sync` (all flags), `preflight`, `probe`, `config compare`,
+`support export`, `mode *`, `env *`, `pack *`, `eject`, `extra sync-claude` and `mcp add|remove|list`
+on the PM library ops (extend `ap_pm` where an op is missing; `github` ref/tag lookups and
+`index.db` caching move with it). Owns `rustlibs/host/src/cli/` and new `rustlibs/pm` ops.
+Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fixture matrix),
+`TestRustPMGoParity`, byte-identical `pack.lock` and `agentpack.toml` after each mutating command.
+
+### WP04 Launchers, staging publication and launch-side helpers
+
+`ap claude|codex|opencode|agent|cursor-agent|omp|grok|agy` with the fast pre-sync, generation
+publication (`modes/<mode>.current`, leases, `selectLaunchGeneration`, housekeeping beside the agent),
+per-harness staging writers (MCP config, hooks renderer, artifacts, overlays, fake homes) as harness
+library ops, `hook-exec`, `mcp-exec`, the launch presence listener and `/api/local/sessions/{id}/presence`,
+and the `--proxy` Claude proxy. Builds on `rustlibs/host/src/pm/frozen/`. Owns
+`rustlibs/host/src/launch/` and staging ops in `rustlibs/harness_*` (new modules per op).
+Accept: `TestRustLaunchGoParity` (new; identical staged trees and `.staged.json` per harness),
+`TestRustStageInventoryGoParity`, `TestRustFrozenSyncGoParity`, and the startup budgets
+(`BenchmarkCodexSetup` cold < 20 ms, warm < 1 ms; `BenchmarkMaterializationHome` < 1 ms) on the
+Linux ARM64 reference host.
+
+### WP05 Session worker and PTY runtime
+
+`ap session-worker` and `session-signal` in Rust: PTY on Unix and ConPTY on Windows, process
+groups, byte-bounded output buffers (thousands of tiny redraws; stalled viewer bound), the worker
+HTTP protocol (`/attach`, `/output`, `/input`, `/state`, `/stop`, `/restart`, `/agent-state`),
+detach and restart semantics, child shells, app workers and their routes, and the gateway routes
+`/api/sessions/{id}/terminal|output|input|shells|detach-shell`. Owns `rustlibs/host/src/worker/`.
+Accept: `TestRustWorkerTerminalGoParity` (new; a Go gateway drives a Rust worker and the reverse),
+the two terminal-buffer regressions ported, Windows ConPTY smoke.
+
+### WP06 ACP conversation runtime
+
+The worker's conversation half for all seven harnesses: ACP client (consider the `agent-client-protocol`
+crate), event persistence and replay tail, queue, steer, goal, revert, config, show, blobs and image
+limits, permission and elicitation, background-wait tracking, resume after dead worker, network-drop
+retries, adapter install and verification (generalising `rustlibs/host/src/claude_acp/`), per-harness
+`acp.go` divergence as harness library ops, and the gateway conversation routes (live SSE included).
+Owns `rustlibs/host/src/worker/conversation/` and `rustlibs/host/src/gateway/conversation.rs`.
+Accept: `testdata/acp/full.jsonl` and `background-*.jsonl` reduce identically in Rust,
+`TestRustWorkerPromptGoParity`, `TestRustWorkerCancellationGoParity`, `TestRustWorkerAnswerGoParity`,
+`TestRustGatewayClaudeLaunch` extended to every harness with a fake adapter.
+
+### WP07 Sessions, events and workspaces
+
+Session lifecycle routes (`POST /api/sessions`, `PATCH`, stop, restart, resume, fork, harness,
+tools, close and reopen), the live session list and detail beyond saved rows, `/api/agent-sessions`,
+`/api/agent-snapshot`, the events hub (`/api/events` topics and table invalidation), reaper,
+auto-resume, start bookkeeping, worktrees, folders and project discovery, recent folders, session
+Git routes (status, commit, PR, merge) and GitHub repo, branch and checkout for clones.
+Owns `rustlibs/host/src/gateway/sessions/`, `events.rs`, `worktrees.rs`.
+Accept: `TestRustSessionLifecycleGoParity` and `TestRustEventsGoParity` (new),
+`TestRustWorkerRestartGoParity`, the UI e2e suite against the Rust gateway.
+
+### WP08 MCP server, OAuth, tools and code mode
+
+`/mcp` with chat bearers and OAuth clients, the OAuth authorization server and metadata, every tool
+in the tools table (consider the official `rmcp` crate), code mode on `ap_codemode` (`execute`,
+`wait_cell`, `tool_search`, `POST /api/exec` and the worker `/exec*` protocol), agent tasks
+(`run_helper`, `send_message`, `reply`, `tasks`, `wait`), the worker chat tools relay and `show`.
+Owns `rustlibs/host/src/gateway/mcp/`; promotes `state/agent_defaults/crew_tool_auth` from test-only.
+Accept: `TestRustMCPGoParity` (new; tool list, schemas and results for a scripted session),
+`TestToolInventory` names served by Rust, OAuth conformance fixture.
+
+### WP09 Mesh, tailnet, public access
+
+Tailscale LocalAPI client (Unix socket, macOS app TCP plus token, Windows pipe; never the
+`tailscale` command), discovery, policy, probes and pairing, enrollment and revocation, peer
+listener and proxy, `?node=` forwarding for every route, `/api/machine`, `/api/nodes`,
+`/api/topology`, `/api/settings` (public and sharing), `gateway sharing *`, `gateway join`,
+public access with the nonce self-probe over verified TLS and `AGENTPACK_PUBLIC_URL`.
+Owns `rustlibs/host/src/gateway/mesh/`.
+Accept: `TestRustMeshGoParity` (new; a Go and a Rust gateway pair, proxy reads and writes both
+ways), public-access probe fixture, older-peer 404 tolerance.
+
+### WP10 Replication, Main, archive and moves
+
+State sync (`/api/sync/log`, `/api/sync/events`, cursors per origin, relays) on `ap_db` replication
+ops, replication effects, Main selection and epoch release (`gateway main set`, `archive-ready`,
+`/api/sync/main/release`), the hourly archive mover and archived reads, content locations and
+`/api/cache/{cache_key}`, session moves, Library replication peers, legacy history restore, and
+Go's schema migrations for homes older than the bootstrap schema.
+Owns `rustlibs/host/src/gateway/replication/`.
+Accept: `TestRustReplicationGoParity` (new; mixed Go/Rust mesh converges), `TestRustCrewArchiveGoParity`,
+`TestRustStateInspectionGoParity`, move handover fixture.
+
+### WP11 Credentials
+
+Agent sign-ins (hidden login terminals, `/api/agents`, shared rows, renewal turns, lending,
+reload after sign-in), MCP connections, logins, approvals, rotation and Vault sealing
+(`/api/mcp/*`, `/mcp-oauth/callback`, `gateway vault-*`, `mcp login|logout|connections|approve`,
+`mcp-bridge`), Git identities and GitHub device login (`/api/git-identit*`, `ap git *`), env
+connections and `/api/sessions/{id}/agent-env`, all through `ap_secrets` ops.
+Owns `rustlibs/host/src/gateway/credentials/` and per-harness login ops.
+Accept: `TestRustCredentialsGoParity` (new; a sign-in made on Go is renewed by Rust and the reverse,
+no double refresh), redaction fixtures, keychain rule (attributes only) on macOS.
+
+### WP12 Projects, packages, Library and apps
+
+`/api/projects*`, `/api/packages`, `/api/library/*` (catalog, packages, agentpacks, drafts),
+project packs and origins, package reload, project apps (definitions, env, bindings, start, stop,
+logs) over WP05 app workers, `/api/settings` panes outside mesh, OMP settings and models.
+Owns `rustlibs/host/src/gateway/projects/`.
+Accept: `TestRustProjectsGoParity` and `TestRustLibraryGoParity` (new), saved-package round trip
+against a Go peer.
+
+### WP13 Crew completion
+
+Crew agents, memories, wakes and wake runs, thread blobs, continue, answer, progress, turn execution
+(today Go runs turns after Rust records the item), relay, Build start across the mesh, and the
+Crew-only MCP tools. Builds on `rustlibs/host/src/state/agent_defaults/crew_threads/`.
+Accept: `TestRustCrewThreadsGoParity`, `TestRustCrewThreadWritesGoParity`, `TestRustCrewPostGoParity`,
+`TestRustCrewWakeOutcomesGoParity` extended to scheduling, a full turn with a fake adapter.
+
+### WP14 Usage, limits, push and updates
+
+`/api/usage`, `/api/limits` and refresh, limits after turns, per-harness limits and account
+readers as harness library ops, Web Push keys, subscriptions and delivery (VAPID, RFC 8291),
+`/api/version/latest`, `/api/node/update`, `gateway restart-after-update`.
+Owns `rustlibs/host/src/gateway/usage.rs`, `push.rs`, `update.rs`.
+Accept: `TestRustUsageGoParity` and `TestRustPushGoParity` (new; encrypted payload decrypts with a
+test subscription), limits fixtures per harness.
+
+### WP15 Release cutover
+
+Build the five targets from Cargo (cargo-zigbuild for Linux glibc 2.17) and drop Go from
+GoReleaser, the installers, `scripts/local-release.sh`, the DMG and Sparkle scripts and the release
+workflow (WAL and state-exchange checks run against the Rust host). Keep the install layout,
+manifest and `libs.lock` unchanged; `verify-installed` already reads them. Convert every
+`TestRust…GoParity` into Rust tests over recorded Go fixtures before deleting `cmd/agentpack`,
+`internal/`, `integration/` Go parity harnesses and `gateway deploy` (replaced by a script).
+Accept: the release workflow green on all five targets with no Go toolchain, installed
+`ap --version` and a state exchange on each, `scripts/host-parity.py` shows no `missing` rows.
+
+## Commands
+
+<!-- inventory:commands -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `ap` | done | `rustlibs/host/src/main.rs#entrypoint::open()` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
+| `ap --debug` | missing | — | — | WP03 |
+| `ap --definition-root` | missing | — | — | WP03 |
+| `ap --env` | missing | — | — | WP03 |
+| `ap --mode` | missing | — | — | WP03 |
+| `ap --no-progress` | missing | — | — | WP03 |
+| `ap --project-root` | missing | — | — | WP03 |
+| `ap --proxy` | missing | — | — | WP03 |
+| `ap --quiet` | missing | — | — | WP03 |
+| `ap --strict-external` | missing | — | — | WP03 |
+| `ap --version` | done | `rustlibs/host/src/main.rs#"--version"` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
+| `ap --workspace` | missing | — | — | WP03 |
+| `ap --yolo` | missing | — | — | WP03 |
+| `ap add` | missing | — | — | WP03 |
+| `ap add --plugin` | missing | — | — | WP03 |
+| `ap agent` | missing | — | — | WP04 |
+| `ap agy` | missing | — | — | WP04 |
+| `ap ap` | partial | `rustlibs/host/src/main.rs#command == "ap"` | — | WP03 |
+| `ap claude` | missing | — | — | WP04 |
+| `ap codex` | missing | — | — | WP04 |
+| `ap config` | missing | — | — | WP03 |
+| `ap config compare` | missing | — | — | WP03 |
+| `ap config compare --json` | missing | — | — | WP03 |
+| `ap cursor-agent` | missing | — | — | WP04 |
+| `ap deploy` | missing | — | — | WP15 |
+| `ap deploy --binary` | missing | — | — | WP15 |
+| `ap deploy --dry-run` | missing | — | — | WP15 |
+| `ap eject` | missing | — | — | WP03 |
+| `ap eject --remove` | missing | — | — | WP03 |
+| `ap env` | missing | — | — | WP03 |
+| `ap env bind` | missing | — | — | WP03 |
+| `ap env bind --project` | missing | — | — | WP03 |
+| `ap env export` | missing | — | — | WP03 |
+| `ap env export --from` | missing | — | — | WP03 |
+| `ap env import` | missing | — | — | WP03 |
+| `ap env import --dir` | missing | — | — | WP03 |
+| `ap env import --name` | missing | — | — | WP03 |
+| `ap env init` | missing | — | — | WP03 |
+| `ap env init --dir` | missing | — | — | WP03 |
+| `ap env init --from` | missing | — | — | WP03 |
+| `ap env init --name` | missing | — | — | WP03 |
+| `ap env list` | missing | — | — | WP03 |
+| `ap env restore` | missing | — | — | WP03 |
+| `ap env status` | missing | — | — | WP03 |
+| `ap env unuse` | missing | — | — | WP03 |
+| `ap env use` | missing | — | — | WP03 |
+| `ap env use --project` | missing | — | — | WP03 |
+| `ap extra` | missing | — | — | WP03 |
+| `ap extra sync-claude` | missing | — | — | WP03 |
+| `ap extra sync-claude --dry-run` | missing | — | — | WP03 |
+| `ap gateway` | missing | — | — | WP03 |
+| `ap gateway desktop-enable` | partial | `rustlibs/host/src/state/agent_defaults/lifecycle.rs#fn desktop_enable` | — | WP01 |
+| `ap gateway desktop-url` | done | `rustlibs/host/src/main.rs#"desktop-url"`; `rustlibs/host/src/state/agent_defaults/lifecycle.rs#fn desktop_url` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
+| `ap gateway install` | done | `rustlibs/host/src/main.rs#action == "install"`; `rustlibs/host/src/state/agent_defaults/service.rs`; `rustlibs/host/src/state/agent_defaults/launchd.rs`; `rustlibs/host/src/state/agent_defaults/scheduler.rs` | `integration/rust_host_registration_linux_test.go#TestRustGatewayRegistrationGoParity`; `integration/rust_host_registration_darwin_test.go#TestRustGatewayLaunchAgentGoParity`; `integration/rust_host_scheduler_windows_test.go#TestRustGatewayTaskSchedulerGoParity` | — |
+| `ap gateway join` | missing | — | — | WP09 |
+| `ap gateway main` | missing | — | — | WP10 |
+| `ap gateway main archive-ready` | missing | — | — | WP10 |
+| `ap gateway main archive-ready --empty` | missing | — | — | WP10 |
+| `ap gateway main set` | missing | — | — | WP10 |
+| `ap gateway passwd` | done | `rustlibs/host/src/main.rs#action == "passwd"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
+| `ap gateway reset-owner` | missing | — | — | WP01 |
+| `ap gateway restart` | missing | — | — | WP01 |
+| `ap gateway restart-after-update` | missing | — | — | WP14 |
+| `ap gateway serve` | done | `rustlibs/host/src/main.rs#action == "serve"` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
+| `ap gateway serve --listen` | done | `rustlibs/host/src/main.rs#"--listen"` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
+| `ap gateway sharing` | missing | — | — | WP09 |
+| `ap gateway sharing allow` | missing | — | — | WP09 |
+| `ap gateway sharing off` | missing | — | — | WP09 |
+| `ap gateway sharing on` | missing | — | — | WP09 |
+| `ap gateway sharing revoke` | missing | — | — | WP09 |
+| `ap gateway sharing status` | missing | — | — | WP09 |
+| `ap gateway start` | done | `rustlibs/host/src/main.rs#action == "start"`; `rustlibs/host/src/state/agent_defaults/entrypoint.rs` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
+| `ap gateway status` | missing | — | — | WP01 |
+| `ap gateway stop` | done | `rustlibs/host/src/main.rs#action == "stop"`; `rustlibs/host/src/state/agent_defaults/lifecycle.rs` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
+| `ap gateway stop-agents` | missing | — | — | WP07 |
+| `ap gateway uninstall` | done | `rustlibs/host/src/main.rs#action == "uninstall"`; `rustlibs/host/src/state/agent_defaults/service.rs`; `rustlibs/host/src/state/agent_defaults/launchd.rs`; `rustlibs/host/src/state/agent_defaults/scheduler.rs` | `integration/rust_host_registration_linux_test.go#TestRustGatewayRegistrationGoParity`; `integration/rust_host_registration_darwin_test.go#TestRustGatewayLaunchAgentGoParity`; `integration/rust_host_scheduler_windows_test.go#TestRustGatewayTaskSchedulerGoParity` | — |
+| `ap gateway user` | missing | — | — | WP01 |
+| `ap gateway user add` | done | `rustlibs/host/src/main.rs#action == "add"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
+| `ap gateway user disable` | done | `rustlibs/host/src/main.rs#action == "disable"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
+| `ap gateway user list` | done | `rustlibs/host/src/main.rs#action == "list"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
+| `ap gateway vault-finish-login` | missing | — | — | WP11 |
+| `ap gateway vault-finish-rotation` | missing | — | — | WP11 |
+| `ap gateway vault-init` | missing | — | — | WP11 |
+| `ap gateway vault-seal-mcp` | missing | — | — | WP11 |
+| `ap gateway whoami` | missing | — | — | WP01 |
+| `ap git` | missing | — | — | WP11 |
+| `ap git bind` | missing | — | — | WP11 |
+| `ap git identity` | missing | — | — | WP11 |
+| `ap git identity add` | missing | — | — | WP11 |
+| `ap git identity add --email` | missing | — | — | WP11 |
+| `ap git identity add --key` | missing | — | — | WP11 |
+| `ap git identity add --name` | missing | — | — | WP11 |
+| `ap git identity add --no-key` | missing | — | — | WP11 |
+| `ap git identity default` | missing | — | — | WP11 |
+| `ap git identity delete` | missing | — | — | WP11 |
+| `ap git identity delete --yes` | missing | — | — | WP11 |
+| `ap git identity list` | missing | — | — | WP11 |
+| `ap git unbind` | missing | — | — | WP11 |
+| `ap git which` | missing | — | — | WP11 |
+| `ap grok` | missing | — | — | WP04 |
+| `ap hook-exec` | missing | — | — | WP04 |
+| `ap hook-exec --event` | missing | — | — | WP04 |
+| `ap hook-exec --file` | missing | — | — | WP04 |
+| `ap hook-exec --session` | missing | — | — | WP04 |
+| `ap hook-exec --spec` | missing | — | — | WP04 |
+| `ap hook-exec --specs-dir` | missing | — | — | WP04 |
+| `ap hook-exec --state` | missing | — | — | WP04 |
+| `ap hook-exec --target` | missing | — | — | WP04 |
+| `ap init` | missing | — | — | WP03 |
+| `ap init --name` | missing | — | — | WP03 |
+| `ap init --version` | missing | — | — | WP03 |
+| `ap lib` | missing | — | — | WP03 |
+| `ap lib upgrade` | done | `rustlibs/host/src/libraries/upgrade.rs` | `integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity` | — |
+| `ap list` | missing | — | — | WP03 |
+| `ap lock` | missing | — | — | WP03 |
+| `ap lock --allow-unpinned-mcp` | missing | — | — | WP03 |
+| `ap lock --update` | missing | — | — | WP03 |
+| `ap logs` | missing | — | — | WP02 |
+| `ap logs --json` | missing | — | — | WP02 |
+| `ap logs bundle` | missing | — | — | WP02 |
+| `ap logs bundle --output` | missing | — | — | WP02 |
+| `ap logs ignore` | missing | — | — | WP02 |
+| `ap logs issues` | missing | — | — | WP02 |
+| `ap logs issues --status` | missing | — | — | WP02 |
+| `ap logs query` | missing | — | — | WP02 |
+| `ap logs query --grep` | missing | — | — | WP02 |
+| `ap logs query --kind` | missing | — | — | WP02 |
+| `ap logs query --level` | missing | — | — | WP02 |
+| `ap logs query --limit` | missing | — | — | WP02 |
+| `ap logs query --node` | missing | — | — | WP02 |
+| `ap logs query --session` | missing | — | — | WP02 |
+| `ap logs query --since` | missing | — | — | WP02 |
+| `ap logs query --trace` | missing | — | — | WP02 |
+| `ap logs reopen` | missing | — | — | WP02 |
+| `ap logs resolve` | missing | — | — | WP02 |
+| `ap logs resolve --note` | missing | — | — | WP02 |
+| `ap logs resolve --version` | missing | — | — | WP02 |
+| `ap logs show` | missing | — | — | WP02 |
+| `ap logs trace` | missing | — | — | WP02 |
+| `ap logs trace --all-nodes` | missing | — | — | WP02 |
+| `ap logs ui-usage` | missing | — | — | WP02 |
+| `ap logs ui-usage --all-nodes` | missing | — | — | WP02 |
+| `ap logs ui-usage --days` | missing | — | — | WP02 |
+| `ap mcp` | missing | — | — | WP03 |
+| `ap mcp add` | missing | — | — | WP03 |
+| `ap mcp add --allow-unpinned` | missing | — | — | WP03 |
+| `ap mcp add --command` | missing | — | — | WP03 |
+| `ap mcp add --env` | missing | — | — | WP03 |
+| `ap mcp add --header` | missing | — | — | WP03 |
+| `ap mcp add --type` | missing | — | — | WP03 |
+| `ap mcp add --url` | missing | — | — | WP03 |
+| `ap mcp approve` | missing | — | — | WP11 |
+| `ap mcp connections` | missing | — | — | WP11 |
+| `ap mcp list` | missing | — | — | WP03 |
+| `ap mcp login` | missing | — | — | WP11 |
+| `ap mcp login --client-id` | missing | — | — | WP11 |
+| `ap mcp login --header` | missing | — | — | WP11 |
+| `ap mcp login --label` | missing | — | — | WP11 |
+| `ap mcp login --var` | missing | — | — | WP11 |
+| `ap mcp logout` | missing | — | — | WP11 |
+| `ap mcp remove` | missing | — | — | WP03 |
+| `ap mcp-bridge` | missing | — | — | WP11 |
+| `ap mcp-bridge --header` | missing | — | — | WP11 |
+| `ap mcp-bridge --sse` | missing | — | — | WP11 |
+| `ap mcp-bridge --url` | missing | — | — | WP11 |
+| `ap mcp-exec` | missing | — | — | WP04 |
+| `ap mcp-exec --spec` | missing | — | — | WP04 |
+| `ap mode` | missing | — | — | WP03 |
+| `ap mode base` | missing | — | — | WP03 |
+| `ap mode create` | missing | — | — | WP03 |
+| `ap mode delete` | missing | — | — | WP03 |
+| `ap mode disable` | missing | — | — | WP03 |
+| `ap mode enable` | missing | — | — | WP03 |
+| `ap mode list` | missing | — | — | WP03 |
+| `ap mode show` | missing | — | — | WP03 |
+| `ap omp` | missing | — | — | WP04 |
+| `ap opencode` | missing | — | — | WP04 |
+| `ap pack` | missing | — | — | WP03 |
+| `ap pack eject` | missing | — | — | WP03 |
+| `ap pack fold` | missing | — | — | WP03 |
+| `ap preflight` | missing | — | — | WP03 |
+| `ap preflight --agent` | missing | — | — | WP03 |
+| `ap preflight --contract` | missing | — | — | WP03 |
+| `ap preflight --json` | missing | — | — | WP03 |
+| `ap preflight --policy` | missing | — | — | WP03 |
+| `ap preflight --receipt` | missing | — | — | WP03 |
+| `ap preflight --target` | missing | — | — | WP03 |
+| `ap probe` | missing | — | — | WP03 |
+| `ap probe --agent` | missing | — | — | WP03 |
+| `ap probe --json` | missing | — | — | WP03 |
+| `ap probe --policy` | missing | — | — | WP03 |
+| `ap probe --target` | missing | — | — | WP03 |
+| `ap remove` | missing | — | — | WP03 |
+| `ap service` | missing | — | — | WP03 |
+| `ap service run` | done | `rustlibs/host/src/main.rs#action == "run"`; `rustlibs/host/src/state/agent_defaults.rs#fn serve_service` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
+| `ap session-signal` | missing | — | — | WP05 |
+| `ap session-worker` | missing | — | — | WP05 |
+| `ap state-cutover-status` | done | `rustlibs/host/src/state.rs#fn cutover_status` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | — |
+| `ap state-selfcheck` | done | `rustlibs/host/src/state/selfcheck.rs` | `integration/rust_host_state_test.go#TestRustStateSelfcheckGoParity` | — |
+| `ap support` | missing | — | — | WP03 |
+| `ap support export` | missing | — | — | WP03 |
+| `ap support export --json` | missing | — | — | WP03 |
+| `ap support export --output` | missing | — | — | WP03 |
+| `ap sync` | missing | — | — | WP03 |
+| `ap sync --dry-run` | missing | — | — | WP03 |
+| `ap sync --repair` | missing | — | — | WP03 |
+| `ap sync --update-lock` | missing | — | — | WP03 |
+| `ap sync --verify-only` | missing | — | — | WP03 |
+| `ap update` | missing | — | — | WP03 |
+<!-- /inventory:commands -->
+
+## Gateway routes
+
+<!-- inventory:routes -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `/` | done | `rustlibs/host/src/ui.rs` | `integration/rust_host_test.go#TestRustStaticGoParity` | — |
+| `/api/` | partial | `rustlibs/host/src/state/agent_defaults.rs#(404, "not found")` | — | WP01 |
+| `/api/library/` | missing | — | — | WP12 |
+| `DELETE /api/agents/{harness}/login/{id}` | missing | — | — | WP11 |
+| `DELETE /api/crew/agents/{id}` | missing | — | — | WP13 |
+| `DELETE /api/crew/threads/{id}` | done | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#Self::Thread`; `rustlibs/host/src/state/agent_defaults/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
+| `DELETE /api/crew/wakes/{id}` | missing | — | — | WP13 |
+| `DELETE /api/git-identities/github/login/{step}` | missing | — | — | WP11 |
+| `DELETE /api/git-identities/{id}` | missing | — | — | WP11 |
+| `DELETE /api/git-identities/{id}/github` | missing | — | — | WP11 |
+| `DELETE /api/git-identity-bindings` | missing | — | — | WP11 |
+| `DELETE /api/git-identity-bindings/target` | missing | — | — | WP11 |
+| `DELETE /api/library/agentpacks/{id}` | missing | — | — | WP12 |
+| `DELETE /api/library/drafts/{id}` | missing | — | — | WP12 |
+| `DELETE /api/library/packages/{id}` | missing | — | — | WP12 |
+| `DELETE /api/library/replication/peers/{peer}` | missing | — | — | WP10 |
+| `DELETE /api/local/sessions/{id}/presence` | missing | — | — | WP04 |
+| `DELETE /api/mcp/credentials/{id}` | missing | — | — | WP11 |
+| `DELETE /api/mcp/credentials/{id}/approvals` | missing | — | — | WP11 |
+| `DELETE /api/omp/settings/{key}` | missing | — | — | WP12 |
+| `DELETE /api/packages` | missing | — | — | WP12 |
+| `DELETE /api/projects/checkouts` | missing | — | — | WP12 |
+| `DELETE /api/push/subscription` | missing | — | — | WP14 |
+| `DELETE /api/recent` | missing | — | — | WP07 |
+| `DELETE /api/sessions/{id}/conversation/goal` | missing | — | — | WP06 |
+| `DELETE /api/sessions/{id}/conversation/queue/{queueId}` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::Dequeue` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | WP06 |
+| `GET /api/agent-sessions` | missing | — | — | WP07 |
+| `GET /api/agent-snapshot` | missing | — | — | WP07 |
+| `GET /api/agents` | missing | — | — | WP11 |
+| `GET /api/agents/defaults` | done | `rustlibs/host/src/state/agent_defaults.rs#"/api/agents/defaults"` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
+| `GET /api/agents/shared` | missing | — | — | WP11 |
+| `GET /api/agents/{harness}/login/{id}` | missing | — | — | WP11 |
+| `GET /api/cache/{cache_key}` | missing | — | — | WP10 |
+| `GET /api/config` | done | `rustlibs/host/src/state/agent_defaults.rs#"/api/config"` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
+| `GET /api/crew/agents` | missing | — | — | WP13 |
+| `GET /api/crew/memories` | missing | — | — | WP13 |
+| `GET /api/crew/threads` | done | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#COLLECTION` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity` | — |
+| `GET /api/crew/threads/{id}` | done | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#Self::Thread` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity` | — |
+| `GET /api/crew/threads/{id}/blobs/{sha}` | missing | — | — | WP13 |
+| `GET /api/crew/threads/{id}/items` | done | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#Self::Items` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity` | — |
+| `GET /api/crew/threads/{id}/progress` | missing | — | — | WP13 |
+| `GET /api/crew/threads/{id}/turns/{turn}/receipt` | partial | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#Self::Receipt` | — | WP13 |
+| `GET /api/crew/wakes` | missing | — | — | WP13 |
+| `GET /api/crew/wakes/{id}/runs` | missing | — | — | WP13 |
+| `GET /api/debug/pprof/{name...}` | missing | — | — | WP02 |
+| `GET /api/debug/timings` | missing | — | — | WP02 |
+| `GET /api/events` | partial | `rustlibs/host/src/state/agent_defaults/claude_launch.rs#fn browser_events` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP07 |
+| `GET /api/folders` | missing | — | — | WP07 |
+| `GET /api/folders/found` | missing | — | — | WP07 |
+| `GET /api/git-identities` | missing | — | — | WP11 |
+| `GET /api/git-identities/github/login/{step}` | missing | — | — | WP11 |
+| `GET /api/git-identities/github/login/{step}/profile` | missing | — | — | WP11 |
+| `GET /api/git-identities/scan` | missing | — | — | WP11 |
+| `GET /api/git-identities/scan/key` | missing | — | — | WP11 |
+| `GET /api/git-identity` | missing | — | — | WP11 |
+| `GET /api/github/accounts` | missing | — | — | WP07 |
+| `GET /api/github/branches` | missing | — | — | WP07 |
+| `GET /api/github/checkout` | missing | — | — | WP07 |
+| `GET /api/github/repos` | missing | — | — | WP07 |
+| `GET /api/identity` | done | `rustlibs/host/src/state/agent_defaults/lifecycle.rs#IDENTITY` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
+| `GET /api/library/agentpacks` | missing | — | — | WP12 |
+| `GET /api/library/agentpacks/{id}` | missing | — | — | WP12 |
+| `GET /api/library/agentpacks/{id}/conflict` | missing | — | — | WP12 |
+| `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | missing | — | — | WP12 |
+| `GET /api/library/catalog` | missing | — | — | WP12 |
+| `GET /api/library/drafts` | missing | — | — | WP12 |
+| `GET /api/library/packages` | missing | — | — | WP12 |
+| `GET /api/library/replication/peers` | missing | — | — | WP10 |
+| `GET /api/library/replication/vault-readiness` | missing | — | — | WP11 |
+| `GET /api/limits` | missing | — | — | WP14 |
+| `GET /api/local/app-runs/{run}/env` | missing | — | — | WP12 |
+| `GET /api/logs/issues` | missing | — | — | WP02 |
+| `GET /api/logs/issues/{fingerprint}` | missing | — | — | WP02 |
+| `GET /api/logs/trace/{trace}` | missing | — | — | WP02 |
+| `GET /api/logs/traces/{trace}` | missing | — | — | WP02 |
+| `GET /api/machine` | missing | — | — | WP09 |
+| `GET /api/mcp/credentials` | missing | — | — | WP11 |
+| `GET /api/mcp/credentials/{id}/secret` | missing | — | — | WP11 |
+| `GET /api/mcp/logins/{login}` | missing | — | — | WP11 |
+| `GET /api/mesh/moves/{id}/bundle` | missing | — | — | WP10 |
+| `GET /api/node/update` | missing | — | — | WP14 |
+| `GET /api/nodes` | missing | — | — | WP09 |
+| `GET /api/omp/models` | missing | — | — | WP12 |
+| `GET /api/omp/settings` | missing | — | — | WP12 |
+| `GET /api/packages` | missing | — | — | WP12 |
+| `GET /api/projects` | missing | — | — | WP12 |
+| `GET /api/projects/apps` | missing | — | — | WP12 |
+| `GET /api/projects/apps/{name}/instance` | missing | — | — | WP12 |
+| `GET /api/projects/apps/{name}/logs` | missing | — | — | WP12 |
+| `GET /api/projects/artifacts` | missing | — | — | WP12 |
+| `GET /api/projects/files` | missing | — | — | WP12 |
+| `GET /api/projects/mcp-command` | missing | — | — | WP12 |
+| `GET /api/push/key` | missing | — | — | WP14 |
+| `GET /api/recent` | missing | — | — | WP07 |
+| `GET /api/sessions` | partial | `rustlibs/host/src/state/agent_defaults/saved_sessions.rs#COLLECTION` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
+| `GET /api/sessions/{id}` | partial | `rustlibs/host/src/state/agent_defaults/saved_sessions.rs#fn detail_path` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
+| `GET /api/sessions/{id}/agent-env` | missing | — | — | WP11 |
+| `GET /api/sessions/{id}/blobs/{sha}` | missing | — | — | WP06 |
+| `GET /api/sessions/{id}/blobs/{sha}/held` | missing | — | — | WP06 |
+| `GET /api/sessions/{id}/conversation` | partial | `rustlibs/host/src/state/agent_defaults/conversation.rs`; `rustlibs/host/src/state/agent_defaults/claude_launch.rs#fn follow` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP06 |
+| `GET /api/sessions/{id}/conversation/file` | missing | — | — | WP06 |
+| `GET /api/sessions/{id}/git` | missing | — | — | WP07 |
+| `GET /api/sessions/{id}/git-identity` | missing | — | — | WP11 |
+| `GET /api/sessions/{id}/output` | missing | — | — | WP05 |
+| `GET /api/sessions/{id}/shells` | missing | — | — | WP05 |
+| `GET /api/sessions/{id}/terminal` | missing | — | — | WP05 |
+| `GET /api/settings` | missing | — | — | WP09 |
+| `GET /api/status` | partial | `rustlibs/host/src/state/agent_defaults/browser_auth.rs#fn status` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP09 |
+| `GET /api/sync/events` | missing | — | — | WP10 |
+| `GET /api/sync/log` | missing | — | — | WP10 |
+| `GET /api/topology` | missing | — | — | WP09 |
+| `GET /api/ui-usage` | missing | — | — | WP02 |
+| `GET /api/usage` | missing | — | — | WP14 |
+| `GET /api/version/latest` | missing | — | — | WP14 |
+| `GET /api/worktrees` | missing | — | — | WP07 |
+| `GET /api/worktrees/settings` | missing | — | — | WP07 |
+| `GET /healthz` | done | `rustlibs/host/src/state/agent_defaults.rs#"/healthz"` | `integration/rust_host_agent_defaults_test.go#TestRustBrowserStartupGoParity` | — |
+| `GET /mcp-oauth/callback` | missing | — | — | WP11 |
+| `PATCH /api/crew/agents/{id}` | missing | — | — | WP13 |
+| `PATCH /api/crew/memories/{id}` | missing | — | — | WP13 |
+| `PATCH /api/crew/threads/{id}` | done | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#Self::Thread`; `rustlibs/host/src/state/agent_defaults/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
+| `PATCH /api/crew/wakes/{id}` | missing | — | — | WP13 |
+| `PATCH /api/git-identities/{id}` | missing | — | — | WP11 |
+| `PATCH /api/library/agentpacks/{id}` | missing | — | — | WP12 |
+| `PATCH /api/sessions/{id}` | missing | — | — | WP07 |
+| `PATCH /api/sessions/{id}/conversation/goal` | missing | — | — | WP06 |
+| `PATCH /api/sessions/{id}/conversation/queue/{queueId}` | missing | — | — | WP06 |
+| `POST /api/agents/{harness}/login` | missing | — | — | WP11 |
+| `POST /api/agents/{harness}/login/{id}` | missing | — | — | WP11 |
+| `POST /api/agents/{harness}/logout` | missing | — | — | WP11 |
+| `POST /api/claim` | done | `rustlibs/host/src/state/agent_defaults/browser_auth/claim.rs` | `integration/rust_host_agent_defaults_test.go#TestRustBrowserClaimGoParity` | — |
+| `POST /api/crew/agents` | missing | — | — | WP13 |
+| `POST /api/crew/memories` | missing | — | — | WP13 |
+| `POST /api/crew/threads` | done | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#COLLECTION`; `rustlibs/host/src/state/agent_defaults/crew_threads/write.rs` | `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | — |
+| `POST /api/crew/threads/{id}/blobs` | missing | — | — | WP13 |
+| `POST /api/crew/threads/{id}/continue` | missing | — | — | WP13 |
+| `POST /api/crew/threads/{id}/items` | partial | `rustlibs/host/src/state/agent_defaults/crew_threads/write/post.rs` | `integration/rust_host_crew_post_test.go#TestRustCrewPostGoParity` | WP13 |
+| `POST /api/crew/threads/{id}/items/{seq}/answer` | missing | — | — | WP13 |
+| `POST /api/crew/threads/{id}/stop` | partial | `rustlibs/host/src/state/agent_defaults/crew_threads.rs#Self::Stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity` | WP13 |
+| `POST /api/crew/wakes` | missing | — | — | WP13 |
+| `POST /api/crew/wakes/{id}/run` | missing | — | — | WP13 |
+| `POST /api/debug/timings` | missing | — | — | WP02 |
+| `POST /api/exec` | missing | — | — | WP08 |
+| `POST /api/folders` | missing | — | — | WP07 |
+| `POST /api/git-identities` | missing | — | — | WP11 |
+| `POST /api/git-identities/github/login` | missing | — | — | WP11 |
+| `POST /api/git-identities/import` | missing | — | — | WP11 |
+| `POST /api/git-identities/{id}/github/keys` | missing | — | — | WP11 |
+| `POST /api/git-identities/{id}/key` | missing | — | — | WP11 |
+| `POST /api/library/agentpacks` | missing | — | — | WP12 |
+| `POST /api/library/agentpacks/{id}/resolve` | missing | — | — | WP12 |
+| `POST /api/library/agentpacks/{id}/revisions/{revision}/restore` | missing | — | — | WP12 |
+| `POST /api/library/draft-state` | missing | — | — | WP12 |
+| `POST /api/library/drafts` | missing | — | — | WP12 |
+| `POST /api/library/drafts/{id}/review` | missing | — | — | WP12 |
+| `POST /api/library/latest` | missing | — | — | WP12 |
+| `POST /api/library/packages` | missing | — | — | WP12 |
+| `POST /api/library/replication/peers` | missing | — | — | WP10 |
+| `POST /api/library/replication/sync` | missing | — | — | WP10 |
+| `POST /api/limits/refresh` | missing | — | — | WP14 |
+| `POST /api/local/sessions/{id}/presence` | missing | — | — | WP04 |
+| `POST /api/login` | done | `rustlibs/host/src/state/agent_defaults/browser_auth.rs#fn login` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
+| `POST /api/logout` | done | `rustlibs/host/src/state/agent_defaults/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
+| `POST /api/logout-all` | done | `rustlibs/host/src/state/agent_defaults/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
+| `POST /api/logs/ingest` | missing | — | — | WP02 |
+| `POST /api/logs/issues/{fingerprint}/ignore` | missing | — | — | WP02 |
+| `POST /api/logs/issues/{fingerprint}/reopen` | missing | — | — | WP02 |
+| `POST /api/logs/issues/{fingerprint}/resolve` | missing | — | — | WP02 |
+| `POST /api/mcp/credentials` | missing | — | — | WP11 |
+| `POST /api/mcp/credentials/revoke-all` | missing | — | — | WP11 |
+| `POST /api/mcp/credentials/{id}/approvals` | missing | — | — | WP11 |
+| `POST /api/mcp/credentials/{id}/finish-rotation` | missing | — | — | WP11 |
+| `POST /api/mcp/credentials/{id}/refresh` | missing | — | — | WP11 |
+| `POST /api/mcp/credentials/{id}/seal` | missing | — | — | WP11 |
+| `POST /api/mcp/logins` | missing | — | — | WP11 |
+| `POST /api/mcp/logins/{login}/finish` | missing | — | — | WP11 |
+| `POST /api/mcp/servers` | missing | — | — | WP11 |
+| `POST /api/mesh/crew-builds` | missing | — | — | WP13 |
+| `POST /api/mesh/moves` | missing | — | — | WP10 |
+| `POST /api/mesh/moves/{id}/failed` | missing | — | — | WP10 |
+| `POST /api/mesh/moves/{id}/ready` | missing | — | — | WP10 |
+| `POST /api/node/stop` | done | `rustlibs/host/src/state/agent_defaults/lifecycle.rs#STOP` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
+| `POST /api/node/stop-agents` | missing | — | — | WP07 |
+| `POST /api/node/update` | missing | — | — | WP14 |
+| `POST /api/packages` | missing | — | — | WP12 |
+| `POST /api/projects/apps/{name}/start` | missing | — | — | WP12 |
+| `POST /api/projects/apps/{name}/stop` | missing | — | — | WP12 |
+| `POST /api/projects/artifacts/extract` | missing | — | — | WP12 |
+| `POST /api/projects/artifacts/put-back` | missing | — | — | WP12 |
+| `POST /api/projects/pack` | missing | — | — | WP12 |
+| `POST /api/push/subscription` | missing | — | — | WP14 |
+| `POST /api/push/test` | missing | — | — | WP14 |
+| `POST /api/sessions` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/conversation/blobs` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/cancel` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::Cancel`; `rustlibs/host/src/state/agent_defaults/claude_launch.rs#fn cancel_route` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/config` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/elicitation` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::Elicitation`; `rustlibs/host/src/state/agent_defaults/claude_launch.rs#fn answer_route` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/goal` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/message` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/permission` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::Permission`; `rustlibs/host/src/state/agent_defaults/claude_launch.rs#fn answer_route` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/prompt` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::Prompt` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/prompt/images` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/revert` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/show` | missing | — | — | WP08 |
+| `POST /api/sessions/{id}/detach-shell` | missing | — | — | WP05 |
+| `POST /api/sessions/{id}/fork` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/git/commit` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/git/merge` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/git/pr` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/harness` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/input` | missing | — | — | WP05 |
+| `POST /api/sessions/{id}/move` | missing | — | — | WP10 |
+| `POST /api/sessions/{id}/restart` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs#Action::Restart` | `integration/rust_host_worker_restart_test.go#TestRustWorkerRestartGoParity` | WP07 |
+| `POST /api/sessions/{id}/resume` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/stop` | missing | — | — | WP07 |
+| `POST /api/sessions/{id}/tools` | missing | — | — | WP07 |
+| `POST /api/settings/public` | missing | — | — | WP09 |
+| `POST /api/settings/sharing` | missing | — | — | WP09 |
+| `POST /api/sync/main/release` | missing | — | — | WP10 |
+| `POST /api/sync/vault/mcp-proof` | missing | — | — | WP11 |
+| `POST /api/telemetry` | missing | — | — | WP02 |
+| `POST /api/worktrees/clean` | missing | — | — | WP07 |
+| `POST /api/worktrees/push` | missing | — | — | WP07 |
+| `POST /api/worktrees/remove` | missing | — | — | WP07 |
+| `PUT /api/agents/defaults` | done | `rustlibs/host/src/state/agent_defaults.rs#"/api/agents/defaults"` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
+| `PUT /api/git-identities/default` | missing | — | — | WP11 |
+| `PUT /api/git-identities/{id}/github` | missing | — | — | WP11 |
+| `PUT /api/git-identities/{id}/github/aliases` | missing | — | — | WP11 |
+| `PUT /api/git-identity-bindings` | missing | — | — | WP11 |
+| `PUT /api/git-identity-bindings/target` | missing | — | — | WP11 |
+| `PUT /api/omp/settings/{key}` | missing | — | — | WP12 |
+| `PUT /api/projects/app-env/{name}` | missing | — | — | WP12 |
+| `PUT /api/projects/app-env/{name}/binding` | missing | — | — | WP12 |
+| `PUT /api/projects/apps/{name}` | missing | — | — | WP12 |
+| `PUT /api/projects/mcp-login` | missing | — | — | WP11 |
+| `PUT /api/projects/settings` | missing | — | — | WP12 |
+| `PUT /api/worktrees/settings` | missing | — | — | WP07 |
+<!-- /inventory:routes -->
+
+## Side listeners
+
+<!-- inventory:side-routes -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `app-worker: GET /logs` | missing | — | — | WP05 |
+| `app-worker: GET /state` | missing | — | — | WP05 |
+| `app-worker: POST /stop` | missing | — | — | WP05 |
+| `mcp: /mcp` | missing | — | — | WP08 |
+| `mcp: GET /.well-known/oauth-authorization-server` | missing | — | — | WP08 |
+| `mcp: GET /.well-known/oauth-authorization-server/mcp` | missing | — | — | WP08 |
+| `mcp: GET /.well-known/oauth-protected-resource` | missing | — | — | WP08 |
+| `mcp: GET /.well-known/oauth-protected-resource/mcp` | missing | — | — | WP08 |
+| `mcp: GET /oauth/authorize` | missing | — | — | WP08 |
+| `mcp: POST /oauth/authorize` | missing | — | — | WP08 |
+| `mcp: POST /oauth/register` | missing | — | — | WP08 |
+| `mcp: POST /oauth/revoke` | missing | — | — | WP08 |
+| `mcp: POST /oauth/token` | missing | — | — | WP08 |
+| `presence: GET /attach` | missing | — | — | WP04 |
+| `presence: GET /state` | missing | — | — | WP04 |
+| `presence: POST /stop` | missing | — | — | WP04 |
+| `proxy: /` | missing | — | — | WP04 |
+| `worker: DELETE /conversation/crew-attempts/{attempt}` | missing | — | — | WP06 |
+| `worker: DELETE /conversation/goal` | missing | — | — | WP06 |
+| `worker: DELETE /conversation/queue/{queueId}` | missing | — | — | WP06 |
+| `worker: GET /attach` | missing | — | — | WP05 |
+| `worker: GET /blobs/{sha}` | missing | — | — | WP06 |
+| `worker: GET /conversation` | missing | — | — | WP06 |
+| `worker: GET /output` | missing | — | — | WP05 |
+| `worker: GET /state` | missing | — | — | WP05 |
+| `worker: PATCH /conversation/goal` | missing | — | — | WP06 |
+| `worker: PATCH /conversation/queue/{queueId}` | missing | — | — | WP06 |
+| `worker: POST /agent-state` | missing | — | — | WP05 |
+| `worker: POST /conversation/blobs` | missing | — | — | WP06 |
+| `worker: POST /conversation/cancel` | missing | — | — | WP06 |
+| `worker: POST /conversation/config` | missing | — | — | WP06 |
+| `worker: POST /conversation/elicitation` | missing | — | — | WP06 |
+| `worker: POST /conversation/goal` | missing | — | — | WP06 |
+| `worker: POST /conversation/permission` | missing | — | — | WP06 |
+| `worker: POST /conversation/prompt` | missing | — | — | WP06 |
+| `worker: POST /conversation/prompt/images` | missing | — | — | WP06 |
+| `worker: POST /conversation/queue/{queueId}/steer` | missing | — | — | WP06 |
+| `worker: POST /conversation/revert` | missing | — | — | WP06 |
+| `worker: POST /conversation/show` | missing | — | — | WP06 |
+| `worker: POST /exec` | missing | — | — | WP08 |
+| `worker: POST /exec/ask` | missing | — | — | WP08 |
+| `worker: POST /exec/done` | missing | — | — | WP08 |
+| `worker: POST /exec/script` | missing | — | — | WP08 |
+| `worker: POST /exec/start` | missing | — | — | WP08 |
+| `worker: POST /input` | missing | — | — | WP05 |
+| `worker: POST /restart` | missing | — | — | WP05 |
+| `worker: POST /stop` | missing | — | — | WP05 |
+<!-- /inventory:side-routes -->
+
+## Background tasks
+
+<!-- inventory:tasks -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `acp.adapt_later` | missing | — | — | WP06 |
+| `acp.deliver` | missing | — | — | WP06 |
+| `acp.goal_pause` | missing | — | — | WP06 |
+| `acp.goal_publish` | missing | — | — | WP06 |
+| `acp.persist` | missing | — | — | WP06 |
+| `acp.steer_prompt` | missing | — | — | WP06 |
+| `acp.turns` | missing | — | — | WP06 |
+| `app.read_output` | missing | — | — | WP05 |
+| `app.reap_child` | missing | — | — | WP05 |
+| `app.worker_http` | missing | — | — | WP05 |
+| `crew.turn` | missing | — | — | WP13 |
+| `gateway.agent_credentials` | missing | — | — | WP11 |
+| `gateway.agent_login` | missing | — | — | WP11 |
+| `gateway.agent_tasks` | missing | — | — | WP08 |
+| `gateway.archive` | missing | — | — | WP10 |
+| `gateway.auto_resume` | missing | — | — | WP07 |
+| `gateway.close_stop` | missing | — | — | WP07 |
+| `gateway.content_locations` | missing | — | — | WP10 |
+| `gateway.crew` | missing | — | — | WP13 |
+| `gateway.crew_relay` | missing | — | — | WP13 |
+| `gateway.crew_wakes` | missing | — | — | WP13 |
+| `gateway.events.*` | missing | — | — | WP07 |
+| `gateway.events.nodes` | missing | — | — | WP07 |
+| `gateway.events.peer` | missing | — | — | WP07 |
+| `gateway.folders` | missing | — | — | WP07 |
+| `gateway.follow_conversation` | missing | — | — | WP07 |
+| `gateway.github_login` | missing | — | — | WP11 |
+| `gateway.limits_after_turn` | missing | — | — | WP14 |
+| `gateway.limits_refresh` | missing | — | — | WP14 |
+| `gateway.log_forwarding` | missing | — | — | WP02 |
+| `gateway.log_spool` | missing | — | — | WP02 |
+| `gateway.mcp_credentials` | missing | — | — | WP11 |
+| `gateway.mcp_login` | missing | — | — | WP11 |
+| `gateway.mcp_revoke` | missing | — | — | WP11 |
+| `gateway.mcp_staged_login` | missing | — | — | WP11 |
+| `gateway.move_in` | missing | — | — | WP10 |
+| `gateway.omp_settings` | missing | — | — | WP12 |
+| `gateway.package_reload` | missing | — | — | WP12 |
+| `gateway.peer_listener` | missing | — | — | WP09 |
+| `gateway.project_origins` | missing | — | — | WP12 |
+| `gateway.project_packs` | missing | — | — | WP12 |
+| `gateway.push` | missing | — | — | WP14 |
+| `gateway.reaper` | missing | — | — | WP07 |
+| `gateway.reload_sessions` | missing | — | — | WP11 |
+| `gateway.reload_signed_out_chats` | missing | — | — | WP11 |
+| `gateway.replication_effects` | missing | — | — | WP10 |
+| `gateway.restore_legacy_history` | missing | — | — | WP10 |
+| `gateway.start_session` | missing | — | — | WP07 |
+| `gateway.state_peer` | missing | — | — | WP10 |
+| `gateway.state_sync` | missing | — | — | WP10 |
+| `gateway.tailnet_sharing` | missing | — | — | WP09 |
+| `gateway.trace_peer` | missing | — | — | WP02 |
+| `gateway.ui_usage` | missing | — | — | WP02 |
+| `gateway.update` | missing | — | — | WP14 |
+| `gateway.worktrees` | missing | — | — | WP07 |
+| `mcp.first_prompt` | missing | — | — | WP08 |
+| `worker.acp_agent` | missing | — | — | WP06 |
+| `worker.chat_tools_relay` | missing | — | — | WP08 |
+| `worker.http` | missing | — | — | WP05 |
+| `worker.record_environment` | missing | — | — | WP05 |
+| `worker.replace_lost_agent` | missing | — | — | WP05 |
+| `worker.restart_when_idle` | missing | — | — | WP05 |
+| `worker.watch` | missing | — | — | WP05 |
+<!-- /inventory:tasks -->
+
+## MCP tools
+
+<!-- inventory:tools -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `answer_question` | missing | — | — | WP08 |
+| `ask_agent` | missing | — | — | WP13 |
+| `ask_owner` | missing | — | — | WP13 |
+| `cancel` | missing | — | — | WP08 |
+| `define_app` | missing | — | — | WP08 |
+| `execute` | missing | — | — | WP08 |
+| `forget` | missing | — | — | WP13 |
+| `fork_session` | missing | — | — | WP08 |
+| `get_attention` | missing | — | — | WP08 |
+| `get_issue` | missing | — | — | WP08 |
+| `get_limits` | missing | — | — | WP08 |
+| `get_trace` | missing | — | — | WP08 |
+| `get_usage` | missing | — | — | WP08 |
+| `handoff` | missing | — | — | WP13 |
+| `install_package` | missing | — | — | WP08 |
+| `list_apps` | missing | — | — | WP08 |
+| `list_chat_options` | missing | — | — | WP08 |
+| `list_issues` | missing | — | — | WP08 |
+| `list_nodes` | missing | — | — | WP08 |
+| `list_packages` | missing | — | — | WP08 |
+| `list_project_artifacts` | missing | — | — | WP08 |
+| `list_recent_folders` | missing | — | — | WP08 |
+| `list_secrets` | missing | — | — | WP08 |
+| `list_sessions` | missing | — | — | WP08 |
+| `post_update` | missing | — | — | WP13 |
+| `read_app_logs` | missing | — | — | WP08 |
+| `read_conversation` | missing | — | — | WP08 |
+| `read_terminal` | missing | — | — | WP08 |
+| `recall` | missing | — | — | WP13 |
+| `remember` | missing | — | — | WP13 |
+| `reply` | missing | — | — | WP08 |
+| `report_progress` | missing | — | — | WP13 |
+| `resolve_issue` | missing | — | — | WP08 |
+| `respond_permission` | missing | — | — | WP08 |
+| `restart_session` | missing | — | — | WP08 |
+| `run_helper` | missing | — | — | WP08 |
+| `save_project_package` | missing | — | — | WP08 |
+| `save_skill` | missing | — | — | WP13 |
+| `send_message` | missing | — | — | WP08 |
+| `set_project_env` | missing | — | — | WP08 |
+| `show` | missing | — | — | WP08 |
+| `start_app` | missing | — | — | WP08 |
+| `start_build` | missing | — | — | WP13 |
+| `start_session` | missing | — | — | WP08 |
+| `stop_app` | missing | — | — | WP08 |
+| `stop_session` | missing | — | — | WP08 |
+| `tasks` | missing | — | — | WP08 |
+| `tell_agent` | missing | — | — | WP13 |
+| `tool_search` | missing | — | — | WP08 |
+| `update_charter` | missing | — | — | WP13 |
+| `wait` | missing | — | — | WP08 |
+| `wait_cell` | missing | — | — | WP08 |
+| `write_terminal` | missing | — | — | WP08 |
+<!-- /inventory:tools -->
+
+## Harness files
+
+<!-- inventory:harness -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `agy/acp.go` | missing | — | — | WP06 |
+| `agy/artifacts.go` | missing | — | — | WP04 |
+| `agy/harness.go` | missing | — | — | WP04 |
+| `agy/hooks.go` | missing | — | — | WP04 |
+| `agy/limits.go` | missing | — | — | WP14 |
+| `agy/login.go` | missing | — | — | WP11 |
+| `agy/mcp.go` | missing | — | — | WP04 |
+| `agy/native.go` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]`; `internal/harness/agy/native_test.go` | WP04 |
+| `claude/acp.go` | partial | `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/state/agent_defaults/claude_launch.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter` | WP06 |
+| `claude/guidance.go` | missing | — | — | WP04 |
+| `claude/harness.go` | missing | — | — | WP04 |
+| `claude/hooks.go` | missing | — | — | WP04 |
+| `claude/limits.go` | missing | — | — | WP14 |
+| `claude/login.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP11 |
+| `claude/lsp.go` | missing | — | — | WP04 |
+| `claude/mcp.go` | missing | — | — | WP04 |
+| `claude/native.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP04 |
+| `claude/probe.go` | missing | — | — | WP03 |
+| `claude/settings.go` | missing | — | — | WP04 |
+| `codex/acp.go` | missing | — | — | WP06 |
+| `codex/artifacts.go` | missing | — | — | WP04 |
+| `codex/auth.go` | missing | — | — | WP11 |
+| `codex/auth_keyring_other.go` | missing | — | — | WP11 |
+| `codex/auth_keyring_windows.go` | missing | — | — | WP11 |
+| `codex/daemon.go` | missing | — | — | WP06 |
+| `codex/generation.go` | missing | — | — | WP04 |
+| `codex/harness.go` | missing | — | — | WP04 |
+| `codex/history.go` | missing | — | — | WP06 |
+| `codex/hooks.go` | missing | — | — | WP04 |
+| `codex/limits.go` | missing | — | — | WP14 |
+| `codex/login.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP11 |
+| `codex/mcp.go` | missing | — | — | WP04 |
+| `codex/mcp_auth.go` | missing | — | — | WP11 |
+| `codex/native.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
+| `codex/probe.go` | missing | — | — | WP03 |
+| `codex/probe_prompt.go` | missing | — | — | WP03 |
+| `codex/retry.go` | missing | — | — | WP06 |
+| `codex/rollout.go` | missing | — | — | WP06 |
+| `codex/rollout_repair.go` | missing | — | — | WP06 |
+| `cursor/acp.go` | missing | — | — | WP06 |
+| `cursor/artifacts.go` | missing | — | — | WP04 |
+| `cursor/fake_home.go` | missing | — | — | WP04 |
+| `cursor/harness.go` | missing | — | — | WP04 |
+| `cursor/hooks.go` | missing | — | — | WP04 |
+| `cursor/limits.go` | missing | — | — | WP14 |
+| `cursor/login.go` | missing | — | — | WP11 |
+| `cursor/manifests.go` | missing | — | — | WP04 |
+| `cursor/mcp.go` | missing | — | — | WP04 |
+| `cursor/overlay.go` | missing | — | — | WP04 |
+| `grok/acp.go` | missing | — | — | WP06 |
+| `grok/auth.go` | partial | `rustlibs/harness_grok/src/lib.rs` | `rustlibs/harness_grok/src/lib.rs#[test]` | WP11 |
+| `grok/harness.go` | missing | — | — | WP04 |
+| `grok/history.go` | missing | — | — | WP06 |
+| `grok/home.go` | missing | — | — | WP04 |
+| `grok/limits.go` | missing | — | — | WP14 |
+| `grok/login.go` | missing | — | — | WP11 |
+| `grok/lsp.go` | missing | — | — | WP04 |
+| `grok/mcp.go` | missing | — | — | WP04 |
+| `grok/refresh.go` | missing | — | — | WP11 |
+| `omp/acp.go` | missing | — | — | WP06 |
+| `omp/artifacts.go` | missing | — | — | WP04 |
+| `omp/borrow.go` | partial | `rustlibs/harness_omp/src/lib.rs` | `rustlibs/harness_omp/src/lib.rs#[test]` | WP11 |
+| `omp/config.go` | missing | — | — | WP04 |
+| `omp/harness.go` | missing | — | — | WP04 |
+| `omp/hooks.go` | missing | — | — | WP04 |
+| `omp/limits.go` | missing | — | — | WP14 |
+| `omp/login.go` | missing | — | — | WP11 |
+| `omp/lsp.go` | missing | — | — | WP04 |
+| `omp/mcp.go` | missing | — | — | WP04 |
+| `omp/network_settings.go` | missing | — | — | WP12 |
+| `omp/settings.go` | missing | — | — | WP12 |
+| `opencode/acp.go` | missing | — | — | WP06 |
+| `opencode/artifacts.go` | missing | — | — | WP04 |
+| `opencode/harness.go` | missing | — | — | WP04 |
+| `opencode/hooks.go` | missing | — | — | WP04 |
+| `opencode/limits.go` | missing | — | — | WP14 |
+| `opencode/login.go` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP11 |
+| `opencode/lsp.go` | missing | — | — | WP04 |
+| `opencode/mcp.go` | missing | — | — | WP04 |
+| `opencode/native_config.go` | missing | — | — | WP04 |
+| `opencode/pack_content.go` | missing | — | — | WP04 |
+| `opencode/probe.go` | missing | — | — | WP03 |
+| `registry/registry.go` | missing | — | — | WP04 |
+<!-- /inventory:harness -->
+
+## Go packages
+
+<!-- inventory:packages -->
+| Go item | Rust | Rust ref | Proof | WP |
+| --- | --- | --- | --- | --- |
+| `cmd/agentpack` | drop | — | — | WP15 |
+| `internal/acp` | partial | `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/state/agent_defaults/claude_launch/stream.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP06 |
+| `internal/acp/acptest` | drop | — | — | WP06 |
+| `internal/artifacts` | missing | — | — | WP04 |
+| `internal/cache` | partial | `rustlibs/host/src/pm.rs`; `rustlibs/pm/src/tree.rs` | `integration/rust_host_test.go#TestRustPMGoParity` | WP03 |
+| `internal/cache/indexdb` | missing | — | — | WP03 |
+| `internal/cli` | partial | `rustlibs/host/src/main.rs` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | WP03 |
+| `internal/crew` | missing | — | — | WP13 |
+| `internal/eject` | missing | — | — | WP03 |
+| `internal/environment` | missing | — | — | WP03 |
+| `internal/environment/definitions` | missing | — | — | WP03 |
+| `internal/gateway` | partial | `rustlibs/host/src/state/agent_defaults.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | WP01 |
+| `internal/gateway/crew` | partial | `rustlibs/host/src/state/agent_defaults/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | WP13 |
+| `internal/gateway/mcp` | missing | — | — | WP08 |
+| `internal/gateway/mesh` | missing | — | — | WP09 |
+| `internal/gateway/projectartifacts` | missing | — | — | WP12 |
+| `internal/github` | missing | — | — | WP03 |
+| `internal/harness` | missing | — | — | WP04 |
+| `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
+| `internal/harness/claude` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]` | WP04 |
+| `internal/harness/codex` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]` | WP04 |
+| `internal/harness/cursor` | partial | `rustlibs/harness_cursor/src/lib.rs` | `rustlibs/harness_cursor/src/lib.rs#[test]` | WP04 |
+| `internal/harness/grok` | partial | `rustlibs/harness_grok/src/lib.rs` | `rustlibs/harness_grok/src/lib.rs#[test]` | WP04 |
+| `internal/harness/omp` | partial | `rustlibs/harness_omp/src/lib.rs` | `rustlibs/harness_omp/src/lib.rs#[test]` | WP04 |
+| `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
+| `internal/harness/registry` | missing | — | — | WP04 |
+| `internal/hooks` | missing | — | — | WP04 |
+| `internal/lockfile` | partial | `rustlibs/pm/src/lock.rs`; `rustlibs/pm/src/project_lock.rs` | `integration/rust_host_frozen_sync_linux_test.go#TestRustFrozenSyncGoParity` | WP03 |
+| `internal/manifest` | partial | `rustlibs/pm/src/project_manifest.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP03 |
+| `internal/mcp` | missing | — | — | WP03 |
+| `internal/mode` | missing | — | — | WP03 |
+| `internal/native` | partial | `rustlibs/host/src/libraries.rs`; `rustlibs/host/src/libraries/upgrade.rs` | `rustlibs/host/tests/host.rs#verified_product_and_local_layouts`; `integration/rust_host_lib_test.go#TestRustLibraryUpgradeGoParity` | WP11 |
+| `internal/network` | partial | `rustlibs/host/src/state/agent_defaults/worker_conversation.rs` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity` | WP05 |
+| `internal/obs` | missing | — | — | WP02 |
+| `internal/paths` | partial | `rustlibs/host/src/state/agent_defaults/lifecycle.rs#fn home` | — | WP03 |
+| `internal/proxy` | missing | — | — | WP04 |
+| `internal/registry` | missing | — | — | WP12 |
+| `internal/resolve` | partial | `rustlibs/pm/src/resolve.rs` | `integration/rust_host_test.go#TestRustPMGoParity` | WP03 |
+| `internal/session` | partial | `rustlibs/host/src/state/agent_defaults/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
+| `internal/sqlite` | drop | — | — | WP15 |
+| `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/linux.rs` | `integration/rust_host_frozen_sync_linux_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_linux_test.go#TestRustStageInventoryGoParity` | WP04 |
+| `internal/state` | partial | `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
+| `internal/state/statetest` | drop | — | — | WP15 |
+| `internal/sync` | partial | `rustlibs/host/src/pm/frozen/linux.rs` | `integration/rust_host_frozen_sync_linux_test.go#TestRustFrozenSyncGoParity` | WP04 |
+| `internal/vaultfence` | missing | — | — | WP11 |
+<!-- /inventory:packages -->

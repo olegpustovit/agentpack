@@ -411,9 +411,6 @@ func (g *Gateway) resolveGitIdentity(ctx context.Context, account string, info s
 }
 
 func gitIdentityEnv(ctx context.Context, home, directory, remote string, identity state.GitIdentityDelivery) (native.GitProcessEnvironment, error) {
-	if !native.ValidGitIdentityText(identity.Name) || !native.ValidGitIdentityEmail(identity.Email) {
-		return native.GitProcessEnvironment{}, errors.New("invalid stored git identity")
-	}
 	var prefixes []string
 	if identity.Material.Token.Valid() {
 		prefixes = []string{"git@github.com:", "ssh://git@github.com/", "ssh://git@ssh.github.com:443/"}

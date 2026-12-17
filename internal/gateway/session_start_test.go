@@ -23,6 +23,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/acp"
 	gatewaymcp "github.com/olegpustovit/agentpack/internal/gateway/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -405,6 +406,83 @@ func TestMessageToAStoppedChatResumesItAndQueuesTheMessage(t *testing.T) {
 	case got := <-launched:
 		t.Fatalf("retry started the chat again: %+v", got)
 	default:
+	}
+}
+
+func TestPromptReportsWorkerRecordReadFailure(t *testing.T) {
+	home := t.TempDir()
+	launched := make(chan session.SessionInfo, 1)
+	g, _ := identityGateway(t, home, func(_ context.Context, info session.SessionInfo, _ string) (string, error) {
+		launched <- info
+		return info.ID, nil
+	})
+	const id = "session-unreadable-worker"
+	stuckChat(t, g, seedFolder(t, home), id)
+	owner := session.BrowserActor(testBrowserEmail)
+	if _, err := g.store.DB.Exec("UPDATE sessions SET started_by=? WHERE id=?", string(network.MustRawJSON(owner)), id); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := filepath.Join(home, "network", "sessions", id, "worker.json")
+	if err := os.MkdirAll(endpoint, 0700); err != nil {
+		t.Fatal(err)
+	}
+	send := func() (*httptest.ResponseRecorder, *obs.Event) {
+		r := httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"/conversation/prompt", strings.NewReader(`{"text":"continue"}`))
+		ctx, event := obs.Start(session.WithActor(r.Context(), owner), "http", "prompt")
+		defer event.End()
+		r = r.WithContext(ctx)
+		r.SetPathValue("id", id)
+		r.Header.Set("Idempotency-Key", "retry-unreadable-worker")
+		w := httptest.NewRecorder()
+		g.ServePrompt(w, r)
+		return w, event
+	}
+	w, event := send()
+	if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != "could not read the chat's worker record" {
+		t.Fatalf("unreadable endpoint: %d %q", w.Code, w.Body.String())
+	}
+	if event.Level != "error" || !strings.Contains(string(network.MustRawJSON(event.Attrs)), "worker.json") {
+		t.Fatalf("missing underlying worker read error in diagnostics: %+v", event.Attrs)
+	}
+	if seen, err := network.StoredPromptID(t.Context(), g.store, id, "retry-unreadable-worker"); err != nil || seen || len(launched) != 0 {
+		t.Fatalf("failed request queued or launched: seen=%v err=%v launches=%d", seen, err, len(launched))
+	}
+	if err := os.Remove(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := send(); w.Code != http.StatusOK {
+		t.Fatalf("retry after clearing fixture: %d %q", w.Code, w.Body.String())
+	}
+	g.starting.Wait()
+	if seen, err := network.StoredPromptID(t.Context(), g.store, id, "retry-unreadable-worker"); err != nil || !seen || len(launched) != 1 {
+		t.Fatalf("retry failed to queue or launch: seen=%v err=%v launches=%d", seen, err, len(launched))
+	}
+}
+
+func TestPromptReportsInaccessibleWorkspace(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Symlink("loop", filepath.Join(home, "loop")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	g, _ := identityGateway(t, home, nil)
+	const id = "session-inaccessible-workspace"
+	stuckChat(t, g, seedFolder(t, home), id)
+	owner := session.BrowserActor(testBrowserEmail)
+	if _, err := g.store.DB.Exec("UPDATE sessions SET directory=?, started_by=? WHERE id=?", filepath.Join(home, "loop"), string(network.MustRawJSON(owner)), id); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"/conversation/prompt", strings.NewReader(`{"text":"continue"}`))
+	ctx, event := obs.Start(session.WithActor(r.Context(), owner), "http", "prompt")
+	defer event.End()
+	r = r.WithContext(ctx)
+	r.SetPathValue("id", id)
+	w := httptest.NewRecorder()
+	g.ServePrompt(w, r)
+	if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != "could not resume the chat to queue the prompt" {
+		t.Fatalf("inaccessible workspace: %d %q", w.Code, w.Body.String())
+	}
+	if event.Level != "error" || !strings.Contains(string(network.MustRawJSON(event.Attrs)), "stat chat workspace") {
+		t.Fatalf("missing underlying workspace error in diagnostics: %+v", event.Attrs)
 	}
 }
 

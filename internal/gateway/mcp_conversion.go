@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
-	"golang.org/x/oauth2"
 )
 
 const mcpConvertRoute = "POST /api/mcp/credentials/{id}/seal"
@@ -140,16 +138,15 @@ func (g *Gateway) convertLegacyMCP(ctx context.Context, account, id string, targ
 	if snapshot.Row.Sealed {
 		return nil
 	}
-	legacy, err := g.decodeMCPCredential(snapshot.Row)
+	meta, err := native.CheckLegacyMCPConversion(snapshot.Row.Client, snapshot.Row.State)
 	if err != nil {
 		return err
 	}
-	style := oauth2.AuthStyle(legacy.Client.AuthStyle)
-	if legacy.State.Generation <= 0 || legacy.State.Generation == math.MaxInt64 || legacy.State.Token == nil || legacy.State.Token.RefreshToken == "" || (style != oauth2.AuthStyleInHeader && style != oauth2.AuthStyleInParams) {
+	if !meta.Convertible {
 		return errMCPConversionUnsupported
 	}
 	err = g.withVaultReader(func(codec vaultCodec) error {
-		sealed, err := sealLegacyMCP(codec, snapshot.Row, legacy)
+		sealed, err := sealLegacyMCP(codec, snapshot.Row, meta)
 		if err != nil {
 			return err
 		}
@@ -166,7 +163,7 @@ func (g *Gateway) convertLegacyMCP(ctx context.Context, account, id string, targ
 }
 
 // Preserve the stored OAuth and token JSON, including fields this reader does not interpret.
-func sealLegacyMCP(codec vaultCodec, row state.MCPCredential, legacy mcpCredential) (string, error) {
+func sealLegacyMCP(codec vaultCodec, row state.MCPCredential, meta native.LegacyMCPConversionMetadata) (string, error) {
 	record := mcpSealRecord(row)
 	record.Revision = 1
 	payload, err := codec.codec.SealLegacyMCPRecord(record, codec.key, row.Client, row.State)
@@ -174,8 +171,7 @@ func sealLegacyMCP(codec vaultCodec, row state.MCPCredential, legacy mcpCredenti
 		return "", err
 	}
 	envelope := vaultEnvelope{Format: vaultSealFormat, Revision: record.Revision, Payload: payload}
-	info := legacy.info()
-	cell := mcpSealedCell{vaultEnvelope: envelope, Generation: legacy.State.Generation, Status: info.Status, Issuer: info.Issuer, ExpiresAt: info.ExpiresAt, Names: info.Names}
+	cell := mcpSealedCell{vaultEnvelope: envelope, Generation: meta.Generation, Status: meta.Status, Issuer: meta.Issuer, ExpiresAt: meta.ExpiresAt, Names: meta.Names}
 	encoded, err := json.Marshal(cell)
 	return string(encoded), err
 }

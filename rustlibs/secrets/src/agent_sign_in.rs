@@ -1,4 +1,4 @@
-use super::{buffer, wipe};
+use super::{buffer, recycle};
 
 const DIGITS: [u8; 256] = {
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -24,7 +24,7 @@ pub(super) fn decode(input: &[u8]) -> Option<Box<[u8]>> {
     };
     let mut output = buffer(input.len() / 4 * 3 - padding)?;
     if decode_into(input, &mut output).is_none() {
-        wipe(&mut output);
+        recycle(output);
         return None;
     }
     Some(output)

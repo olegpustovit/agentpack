@@ -177,8 +177,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_opencode_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_opencode_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[][..]),
         (2, &[input(b"2")]),
@@ -193,14 +196,26 @@ fn warm_calls_do_not_allocate() {
         (OP_CHILD_UPDATES, &[input(b"true")]),
         (OP_CODE_MODE_TOOLS, &[]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_opencode_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_opencode_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                libap_harness_opencode_free(out);
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_opencode_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_opencode_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        if op >= OP_LAUNCH {
+            covered |= 1 << (op - OP_LAUNCH);
+        }
     }
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    libap_harness_opencode_close(handle);
 }

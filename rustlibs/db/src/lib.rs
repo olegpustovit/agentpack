@@ -46,11 +46,28 @@ mod conflict;
 mod migrations;
 mod replication;
 
+use ap_abi::output::{publish, reclaim, Output};
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{null, null_mut};
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[global_allocator]
+static ALLOC: ap_mem::Count = ap_mem::Count;
+
+thread_local! {
+    static RESULT: Output = const { Output::new() };
+    static PATH: Output = const { Output::new() };
+}
+
+#[no_mangle]
+pub extern "C" fn ap_db_alloc_count() -> u64 {
+    #[cfg(test)]
+    return ap_mem::thread_counts().0;
+    #[cfg(not(test))]
+    ap_mem::alloc_count()
+}
 
 const SQLITE_INTEGER: u8 = 1;
 const SQLITE_FLOAT: u8 = 2;
@@ -270,7 +287,12 @@ unsafe fn call(
     let handle = h.cast::<Handle>();
     let db = (*handle).db;
     let input = slice::from_raw_parts(input, nin);
-    let mut result = std::mem::take(&mut (*handle).result);
+    let mut result = if borrowed {
+        std::mem::take(&mut (*handle).result)
+    } else {
+        RESULT.with(Output::take)
+    };
+    result.fill(0);
     result.clear();
     // Raw SQL can replace a schema and restore its version within a transaction.
     if matches!(op, 2 | 3 | 32..=35 | 37..=39) {
@@ -421,11 +443,16 @@ unsafe fn call(
                     len: result.len(),
                 }
             } else {
-                owned_buf(result.to_vec())
+                publish(std::mem::take(&mut result))
             };
         }
+        if borrowed {
+            (*handle).result = result;
+        } else {
+            result.fill(0);
+            RESULT.with(|slot| slot.recycle(result));
+        }
     }
-    (*handle).result = result;
     status_code
 }
 
@@ -474,6 +501,7 @@ unsafe fn buf_bytes(buf: &ApBuf) -> Option<&[u8]> {
     Some(slice::from_raw_parts(buf.ptr, buf.len))
 }
 
+#[cfg(test)]
 fn owned_buf(bytes: Vec<u8>) -> ApBuf {
     if bytes.is_empty() {
         return ApBuf {
@@ -481,18 +509,20 @@ fn owned_buf(bytes: Vec<u8>) -> ApBuf {
             len: 0,
         };
     }
-    let len = bytes.len();
-    ApBuf {
-        ptr: Box::into_raw(bytes.into_boxed_slice()).cast(),
-        len,
-    }
+    publish(bytes)
 }
 
 unsafe fn open_database(handle: *mut Handle, path: &[u8], flags: c_int) -> Result<(), Vec<u8>> {
-    let path = CString::new(path).map_err(|_| b"NUL in database path".to_vec())?;
+    if path.contains(&0) {
+        return Err(b"NUL in database path".to_vec());
+    }
+    let mut path_storage = PATH.with(Output::take);
+    path_storage.extend_from_slice(path);
+    path_storage.push(0);
     // READWRITE | CREATE (the caller may also use :memory:).
     let mut db = null_mut();
-    let rc = sqlite3_open_v2(path.as_ptr(), &mut db, flags, null());
+    let rc = sqlite3_open_v2(path_storage.as_ptr().cast(), &mut db, flags, null());
+    PATH.with(|slot| slot.recycle(path_storage));
     if rc == 0 && sqlite3_busy_timeout(db, 30_000) == 0 {
         sqlite3_progress_handler(db, 1000, canceled, (&raw mut (*handle).canceled).cast());
         let token = (&raw mut (*handle).token).cast();
@@ -803,9 +833,9 @@ unsafe fn cell(db: *mut Db, stmt: *mut Stmt, col: c_int, out: &mut Vec<u8>) -> R
 #[no_mangle]
 pub unsafe extern "C" fn ap_db_free(buf: ApBuf) {
     if !buf.ptr.is_null() {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-            buf.ptr, buf.len,
-        )));
+        let mut bytes = reclaim(buf);
+        bytes.fill(0);
+        let _ = RESULT.try_with(|slot| slot.recycle(bytes));
     }
 }
 

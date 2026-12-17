@@ -61,14 +61,18 @@ func (c SecretCodec) redactGitHubDiagnostic(value, token string) string {
 // RunGit scopes the credential to the expected host and keeps it out of argv and Git config.
 func (t GitHubToken) RunGit(command *exec.Cmd, remoteURL, expectedURL string) error {
 	if prefix := gitHubConfigScope(remoteURL, expectedURL); prefix != "" && t.Valid() {
-		auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + t.value))
 		env := command.Env
-		command.Env = append(slices.Clone(env), "GIT_CONFIG_COUNT=2",
-			"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=http."+prefix+".extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic "+auth)
+		command.Env = append(slices.Clone(env), t.gitConfig(prefix)...)
 		defer func() { command.Env = env }()
 	}
 	return command.Run()
+}
+
+func (t GitHubToken) gitConfig(prefix string) []string {
+	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + t.value))
+	return []string{"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=http." + prefix + ".extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic " + auth}
 }
 
 func gitHubConfigScope(raw, expected string) string {
@@ -217,8 +221,28 @@ func (e GitProcessEnvironment) Merge(base map[string]string) map[string]string {
 	return merged
 }
 
+// PrepareAppEnvironment scopes HTTPS credentials to GitHub and leaves SSH URLs intact.
+func (d GitIdentityDelivery) PrepareAppEnvironment(home, id, name, email string) (MCPEnvironment, error) {
+	if !d.Token.Valid() {
+		return MCPEnvironment{}, errors.New("invalid stored GitHub token")
+	}
+	git, err := d.PrepareEnvironment(home, id, name, email, nil)
+	if err != nil {
+		return MCPEnvironment{}, err
+	}
+	values := map[string]string{"GH_TOKEN": d.Token.value, "GITHUB_TOKEN": d.Token.value}
+	for _, pair := range d.Token.gitConfig("https://github.com/") {
+		key, value, _ := strings.Cut(pair, "=")
+		values[key] = value
+	}
+	if ssh := git.values["GIT_SSH_COMMAND"]; ssh != "" {
+		values["GIT_SSH_COMMAND"] = ssh
+	}
+	return NewMCPEnvironment(values), nil
+}
+
 func (d GitIdentityDelivery) PrepareEnvironment(home, id, name, email string, prefixes []string) (GitProcessEnvironment, error) {
-	if d.Token.value != "" && !d.Token.Valid() {
+	if !ValidGitIdentityText(name) || !ValidGitIdentityEmail(email) || d.Token.Present() && !d.Token.Valid() {
 		return GitProcessEnvironment{}, errors.New("invalid stored git identity")
 	}
 	env := map[string]string{

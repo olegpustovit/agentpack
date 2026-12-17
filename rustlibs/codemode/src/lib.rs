@@ -50,3 +50,20 @@ pub extern "C" fn libap_codemode_close(_h: *mut c_void) {}
 pub extern "C" fn libap_codemode_alloc_count() -> u64 {
     ap_mem::alloc_count()
 }
+
+#[test]
+fn unsupported_guest_keeps_wazero_fallback_allocation_free() {
+    use std::ptr::{null, null_mut};
+
+    let mut info = ap_abi::info();
+    assert_eq!(libap_codemode_abi(&mut info), ap_abi::ERR_OK);
+    assert_eq!(info.caps, 0);
+    let mut handle = null_mut();
+    assert_eq!(libap_codemode_open(&mut handle), ap_abi::ERR_OK);
+    let call = || libap_codemode_call(handle, 1, null(), 0, null_mut(), 0);
+    assert_eq!(call(), ap_abi::ERR_UNSUPPORTED);
+    let before = ap_mem::alloc_bytes();
+    assert_eq!(call(), ap_abi::ERR_UNSUPPORTED);
+    assert_eq!(ap_mem::alloc_bytes(), before);
+    libap_codemode_close(handle);
+}

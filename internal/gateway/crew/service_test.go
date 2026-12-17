@@ -614,7 +614,9 @@ func TestCrewChainCapContinueAndCycle(t *testing.T) {
 	}
 }
 
-func TestCrewForwardToThreadOwnerWithoutBounce(t *testing.T) {
+// The host refuses requests that already arrived over the mesh (TestForwardCrewRefusesOnlyPeerTransport);
+// a chat a peer started still reaches the owner from its own tools.
+func TestCrewForwardToThreadOwner(t *testing.T) {
 	s, h, mux, thread, _ := fixture(t, 1)
 	_, err := s.store.DB.Exec("UPDATE crew_threads SET node_id='remote' WHERE id=?", thread.ID)
 	ok(t, err)
@@ -630,10 +632,9 @@ func TestCrewForwardToThreadOwnerWithoutBounce(t *testing.T) {
 	status(t, request(mux, "GET", p, "", "owner", "browser"), 200)
 	status(t, request(mux, "GET", p+"/progress", "", "owner", "browser"), 204)
 	status(t, request(mux, "POST", p+"/stop", "", "owner", "browser"), 204)
-	w := request(mux, "POST", p+"/stop", "", "owner", "peer")
-	status(t, w, 503)
-	if count != 2 || !strings.Contains(w.Body.String(), "thread_offline") {
-		t.Fatalf("count=%d body=%s", count, w.Body.String())
+	status(t, request(mux, "POST", p+"/stop", "", "owner", "peer"), 204)
+	if count != 3 {
+		t.Fatalf("count=%d", count)
 	}
 }
 

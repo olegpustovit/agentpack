@@ -94,13 +94,12 @@ unsafe fn execute(db: *mut Db, phase: SchemaPhase, scripts: &[ApBuf]) -> Result<
             let version = u64::from(current) + offset as u64 + 1;
             let number = name
                 .strip_prefix("migrations/")
-                .and_then(|path| path.split_once('_'));
-            if !name.ends_with(".sql")
-                || !number.is_some_and(|(digits, _)| {
-                    digits.len() == 4.max(version.ilog10() as usize + 1)
-                        && digits.bytes().all(|b| b.is_ascii_digit())
-                        && digits.parse() == Ok(version)
-                })
+                .and_then(|name| name.split_once('_'));
+            if !number.is_some_and(|(number, _)| {
+                number.len() == version.ilog10().max(3) as usize + 1
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+                    && number.parse() == Ok(version)
+            }) || !name.ends_with(".sql")
             {
                 return Err(format!("state migrations must be contiguous: {name}").into_bytes());
             }

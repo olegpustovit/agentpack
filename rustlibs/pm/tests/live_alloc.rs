@@ -1,9 +1,10 @@
 use ap_abi::{
     ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_HEADER, OP_PM_CACHE_VERIFY,
-    OP_PM_DECODE_PROJECT_LOCK, OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST,
+    OP_PM_DECODE_PROJECT_LOCK, OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_NORMALIZE_TREE,
+    OP_PM_PEER_ARCHIVE_ENTRY,
 };
 use ap_pm::{
-    ap_pm_call, ap_pm_close, ap_pm_free, ap_pm_open, tree_files_digest, ERR_CACHE_MISMATCH,
+    ERR_CACHE_MISMATCH, ap_pm_call, ap_pm_close, ap_pm_free, ap_pm_open, tree_files_digest,
 };
 use std::{fs, path::PathBuf, ptr};
 
@@ -20,6 +21,95 @@ fn input(data: &[u8]) -> ApBuf {
         ptr: data.as_ptr().cast_mut(),
         len: data.len(),
     }
+}
+
+#[test]
+fn warm_peer_archive_entry_allocates_nothing() {
+    let mut handle = ptr::null_mut();
+    let inputs = [input(b"2bin/run"), input(b"../scripts/run")];
+    unsafe {
+        assert_eq!(ap_pm_open(&mut handle), ERR_OK);
+        for _ in 0..2 {
+            let mut out = input(&[]);
+            ap_mem::reset();
+            let status = ap_pm_call(
+                handle,
+                OP_PM_PEER_ARCHIVE_ENTRY,
+                inputs.as_ptr(),
+                2,
+                &mut out,
+                1,
+            );
+            let allocated = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+            assert_eq!(status, ERR_OK);
+            assert_eq!(allocated, (0, 0));
+            assert_eq!(std::slice::from_raw_parts(out.ptr, out.len), &[3]);
+            ap_pm_free(out);
+        }
+        ap_pm_close(handle);
+    }
+}
+
+#[test]
+fn warm_normalized_vendor_tree_allocates_nothing() {
+    let root = std::env::temp_dir().join(format!("ap-pm-vendor-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let fixture = Fixture(root);
+    let mut handle = ptr::null_mut();
+    unsafe { assert_eq!(ap_pm_open(&mut handle), ERR_OK) };
+    for (index, vendor) in [".cursor-plugin", ".codex-plugin"].into_iter().enumerate() {
+        let package = fixture.0.join(index.to_string());
+        let manifest_dir = package.join(vendor);
+        fs::create_dir_all(&manifest_dir).unwrap();
+        fs::write(manifest_dir.join("plugin.json"), br#"{"name":"demo"}"#).unwrap();
+        fs::write(package.join(".mcp.json"), b"{}").unwrap();
+        let inputs = [input(package.as_os_str().as_encoded_bytes()), input(b"")];
+        let mut out = input(&[]);
+        for round in 0..2 {
+            ap_mem::reset();
+            let status = unsafe {
+                ap_pm_call(
+                    handle,
+                    OP_PM_NORMALIZE_TREE,
+                    inputs.as_ptr(),
+                    1,
+                    &mut out,
+                    1,
+                )
+            };
+            let allocated = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+            assert_eq!(status, ERR_OK);
+            assert!(out.ptr.is_null());
+            if round == 1 {
+                assert_eq!(allocated, (0, 0), "{vendor}");
+            }
+        }
+        assert!(package.join(".claude-plugin/plugin.json").is_file());
+        assert_eq!(fs::read(package.join("mcp.json")).unwrap(), b"{}");
+        #[cfg(target_os = "linux")]
+        for round in 0..2 {
+            let mut out = input(&[]);
+            ap_mem::reset();
+            let status = unsafe {
+                ap_pm_call(
+                    handle,
+                    ap_abi::OP_PM_PREPARE_TREE,
+                    inputs.as_ptr(),
+                    2,
+                    &mut out,
+                    1,
+                )
+            };
+            let allocated = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
+            assert_eq!(status, ERR_OK);
+            assert_eq!(unsafe { *out.ptr }, 2);
+            unsafe { ap_pm_free(out) };
+            if round == 1 {
+                assert_eq!(allocated, (0, 0), "{vendor}");
+            }
+        }
+    }
+    unsafe { ap_pm_close(handle) };
 }
 
 #[test]

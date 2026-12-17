@@ -89,7 +89,7 @@ func StartSession(command *exec.Cmd, rows, columns uint16) (*Session, error) {
 	if !validSize(rows, columns) {
 		return nil, errors.New("terminal size must be between 1 and 1000 rows and columns")
 	}
-	terminal, err := startTerminal(command, rows, columns)
+	terminal, err := startTerminal(command, rows, columns, true)
 	if err != nil {
 		return nil, fmt.Errorf("start terminal: %w", err)
 	}

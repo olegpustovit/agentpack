@@ -14,6 +14,7 @@ import (
 
 	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestTreeDigestFollowsTheDocumentedRecordFormat(t *testing.T) {
@@ -118,6 +119,11 @@ func TestTreeDigestOfNormalizedPluginIsPinned(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "hooks", "run.sh"), "#!/bin/sh\n")
 	if err := os.Chmod(filepath.Join(root, "hooks", "run.sh"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("AGENTPACK_TEST_PM_NORMALIZE_TREE") == "native" {
+		if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root)); !handled || err != nil {
+			t.Fatalf("native normalization = %t, %v", handled, err)
+		}
 	}
 	if err := NormalizePluginLayout(root); err != nil {
 		t.Fatal(err)

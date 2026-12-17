@@ -424,3 +424,33 @@ func TestBuildNeedsYouWakesOnceAndFinishFreesSlot(t *testing.T) {
 		t.Fatal(next)
 	}
 }
+
+func TestBuildThatNeverStartedFreesSlotAfterDeadline(t *testing.T) {
+	_, s, binding, _ := buildFixture(t, "auto")
+	service := New(s, nil, func(context.Context, string, state.CrewBuild) error { return errors.New("target unreachable") })
+	stuck, _ := toolBuild(t, service, binding, buildInput)
+	ctx := t.Context()
+	other := json.RawMessage(strings.Replace(buildInput, "Ship this", "Another thing", 1))
+	if _, err := service.CallCrewTool(ctx, binding, "start_build", other); !errors.Is(err, state.ErrCrewBuildLimit) {
+		t.Fatal(err)
+	}
+	buildOK(t, service.builds.Reconcile(ctx, false))
+	if item, err := s.CrewItem(ctx, binding.AccountID, binding.ThreadID, stuck.Seq); err != nil || !strings.Contains(string(item.Body), `"state":"unknown"`) {
+		t.Fatal("reconciled before the deadline", err)
+	}
+	_, err := s.DB.Exec("UPDATE crew_items SET at=1 WHERE id=?", stuck.ID)
+	buildOK(t, err)
+	buildOK(t, service.builds.Reconcile(ctx, false))
+	item, err := s.CrewItem(ctx, binding.AccountID, binding.ThreadID, stuck.Seq)
+	buildOK(t, err)
+	var build state.CrewBuild
+	buildOK(t, json.Unmarshal(item.Body, &build))
+	turns, err := s.CrewTurns(ctx, binding.AccountID, binding.ThreadID, "queued")
+	buildOK(t, err)
+	if build.State != "failed" || len(turns) != 1 {
+		t.Fatal(build.State, turns)
+	}
+	if _, err := service.CallCrewTool(ctx, binding, "start_build", other); err != nil {
+		t.Fatal(err)
+	}
+}

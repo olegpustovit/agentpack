@@ -25,6 +25,8 @@ var appToolSchema []byte
 
 const projectAppsAPI = "/api/projects/apps"
 
+const appInstructions = "For browser work, use list_apps to find the app, define_app if it is missing, start_app in the target checkout or worktree, and read_app_logs to diagnose failures. Use the URL and checkout returned by start_app. Never start unmanaged dev servers from the shell."
+
 type appToolInput struct {
 	Directory string          `json:"directory"`
 	Node      string          `json:"node"`
@@ -37,6 +39,7 @@ type appToolInput struct {
 }
 
 type appStartResult struct {
+	Directory      string `json:"directory,omitempty"`
 	RunID          string `json:"run_id,omitempty"`
 	State          string `json:"state"`
 	URL            string `json:"url,omitempty"`
@@ -231,14 +234,14 @@ func (m *Server) waitForApp(ctx context.Context, node, base string, query url.Va
 			if ctx.Err() != nil {
 				return a, ctx.Err()
 			}
-			return appStartResult{RunID: a.RunID, State: "starting"}, nil
+			return appStartResult{RunID: a.RunID, State: "starting", Directory: a.Directory}, nil
 		case <-ticker.C:
 		case <-events:
 		}
 		next, err := callAPI[appStartResult](wait, m, node, "GET", base+"/instance?"+query.Encode(), nil)
 		if err != nil {
 			if wait.Err() != nil && ctx.Err() == nil {
-				return appStartResult{RunID: a.RunID, State: "starting"}, nil
+				return appStartResult{RunID: a.RunID, State: "starting", Directory: a.Directory}, nil
 			}
 			return a, err
 		}

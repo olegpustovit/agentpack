@@ -4,7 +4,9 @@ Use Apps on a project page to save and run a development server in the current c
 
 ## Start, Restart and Stop
 
-Run is one foreground shell command. Set a URL path that answers with a 2xx status. If the app has a separate readiness endpoint, set `ready_path` so the worker checks both paths. Start runs each Prepare command in order before running the app. Restart replaces the process and skips Prepare. Stop ends the app's process group. The Logs panel follows new output while it is open.
+Run is one foreground shell command. Set a URL path that answers with a 2xx status. If the app has a separate readiness endpoint, set `ready_path` so the worker checks both paths. Start runs each Prepare command in order before running the app. Restart waits for the old process group to exit and skips Prepare. On macOS and Linux, Stop sends SIGTERM to the group and waits up to five seconds before sending SIGKILL. The Logs panel follows new output while it is open.
+
+Foreground `docker compose up` handles SIGTERM by stopping its containers. Set Compose's shutdown timeout below five seconds to leave time for it to finish. Docker Engine owns the containers, so they can keep running if Compose is killed before cleanup completes. Use `docker compose down` in the same project to remove its containers, including containers left stopped by `up`.
 
 Each app copy gets ten consecutive ports beginning at `$PORT`. Configure the foreground server to listen on `$PORT` and derive additional ports with shell arithmetic such as `$((PORT+1))`. Port pins the beginning of the block in the main checkout. Worktrees always use allocated blocks. Configure strict port binding so a collision is visible to the supervisor. For Open from another machine, bind the app to a tailnet-reachable interface and use the direct app address from a device on the tailnet.
 
@@ -16,20 +18,24 @@ Add plain variables in the project's Environment section. For a secret, declare 
 
 The Vault sends values directly to the local app worker. The worker redacts exact secret values before retaining or streaming logs. Keep application debug output free of encoded or transformed secrets.
 
+Set `git_identity` to a connected GitHub identity ID from `list_secrets` or Vault. Prepare and Run receive `GH_TOKEN` and `GITHUB_TOKEN`. Git uses the token for HTTPS on `github.com` and the identity's SSH key for SSH URLs, including submodules. Connect a key to the identity before using SSH dependencies.
+
+If the project's `.npmrc` expects `NODE_AUTH_TOKEN`, set it from `GITHUB_TOKEN` in Prepare using an identity with package read access.
+
 Project-level environment is shared across worktrees. To opt in to separate databases or resource names, derive them in Run from `AGENTPACK_WORKTREE`, which is empty in the main checkout. For example, use `DB_NAME=satdb_${AGENTPACK_WORKTREE:-main}`. Agentpack leaves database lifecycle to the project.
 
 ## satDB
 
-Give `GITHUB_TOKEN` package read access through a Vault env connection. This example starts satDB's Turbo tasks in streaming mode, assigns the frontend and backend adjacent ports, and shares the Compose project across worktrees. Start Docker first. The initial import can take several minutes.
+Choose a Vault GitHub identity with package read access. This example starts satDB's Turbo tasks in streaming mode, assigns the frontend and backend adjacent ports, and shares the Compose project across worktrees. Start Docker first. The initial import can take several minutes.
 
 ```toml
 [env]
-GITHUB_TOKEN = { secret = true }
 OPENAI_API_KEY = { secret = true, optional = true }
 VITE_SATELLITE_CACHE_STALE_MS = "300000"
 COMPOSE_PROJECT_NAME = "satdb"
 
 [apps.satdb]
+git_identity = "giti-your-identity-id"
 prepare = ["bun install --frozen-lockfile"]
 run = '''
 export SATDB_PORT=$PORT SATDB_BACKEND_PORT=$((PORT+1))
@@ -47,10 +53,8 @@ When signing in over the tailnet, set satDB's auth base URL and trusted origins 
 Install Bun, uv and Git LFS. Configure access to the project's packages and private assets before preparing it. The Lagrange UI and API use the same port block, so both can run in multiple worktrees.
 
 ```toml
-[env]
-GITHUB_TOKEN = { secret = true }
-
 [apps.lagrange]
+git_identity = "giti-your-identity-id"
 prepare = ["uv sync --frozen --extra dev", "bun install --frozen-lockfile"]
 run = '''
 export LAGRANGE_PORT=$PORT LAGRANGE_API_PORT=$((PORT+1))
@@ -83,4 +87,4 @@ Both projects' usual development command enables Turbo's terminal UI. Run the un
 
 ## Use apps from a chat
 
-Call `list_apps` to see the project's definitions, environment names and running copies. `define_app` saves or removes a definition. `set_project_env` declares a secret by name or sets a plain value. `start_app`, `stop_app` and `read_app_logs` use the chat's checkout by default. `start_app` waits for readiness or failure for up to two minutes and returns `starting` if setup is still underway. Call it again to join the same run. A failed result includes the trace ID for `ap logs trace <id>`.
+Call `list_apps` to see the project's definitions, environment names and running copies. `define_app` saves or removes a definition. `set_project_env` declares a secret by name or sets a plain value. `start_app`, `stop_app` and `read_app_logs` use the chat's checkout by default. For browser work, open the URL `start_app` returns and use its reported checkout for edits. Never start an unmanaged dev server from the shell. `start_app` waits for readiness or failure for up to two minutes and returns `starting` if setup is still underway. Call it again to join the same run. A failed result includes the trace ID for `ap logs trace <id>`.

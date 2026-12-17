@@ -3,6 +3,7 @@ package cache
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,6 +41,26 @@ func TestPackageRootDetectorsRecognizeEveryManifest(t *testing.T) {
 				t.Fatalf("RepoDirIsPackageRoot() missed %s", relative)
 			}
 		})
+	}
+}
+
+func TestTempGitRepoIgnoresInheritedGitDirectory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	decoy := t.TempDir()
+	if output, err := exec.Command("git", "-C", decoy, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("init decoy: %v: %s", err, output)
+	}
+	gitDir := filepath.Join(decoy, ".git")
+	index := filepath.Join(gitDir, "index")
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSourceFilesRespectsGitignoreForTrackedAndUntrackedFiles$")
+	command.Env = append(os.Environ(), "GIT_DIR="+gitDir, "GIT_INDEX_FILE="+index)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Errorf("temp repository test: %v: %s", err, output)
+	}
+	if _, err := os.Stat(index); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("decoy index should remain absent: %v", err)
 	}
 }
 

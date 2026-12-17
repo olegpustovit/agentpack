@@ -4,15 +4,25 @@ import (
 	"bytes"
 	"math"
 	"sync"
-
-	"github.com/tetratelabs/wazero/api"
 )
 
+// Memory exposes checked operations within the current Wasm instance.
+type Memory interface {
+	Size() uint32
+	Grow(uint32) (uint32, bool)
+	Read(uint32, uint32) ([]byte, bool)
+	Write(uint32, []byte) bool
+	ReadUint32Le(uint32) (uint32, bool)
+	ReadUint64Le(uint32) (uint64, bool)
+	WriteUint32Le(uint32, uint32) bool
+	WriteUint64Le(uint32, uint64) bool
+}
+
 // Mem provides a safe interface for WebAssembly memory operations.
-// It wraps the underlying wazero api.Memory with bounds checking and error handling.
+// It wraps the underlying guest memory with bounds checking and error handling.
 type Mem struct {
 	mu  sync.Mutex
-	mem api.Memory
+	mem Memory
 }
 
 // Size returns the current size of the WebAssembly memory in bytes.
@@ -85,17 +95,15 @@ func (m *Mem) MustRead(addr uint32, size uint64) []byte {
 }
 
 // Write copies the contents of byte slice b to WebAssembly memory starting at the given address.
-// Uses Read to validate address and bounds before writing.
 func (m *Mem) Write(addr uint32, b []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Validates address and bounds through Read call
-	buf, err := m.Read(addr, uint64(len(b)))
-	if err != nil {
+	if err := m.validateMemoryAccess(addr, uint64(len(b))); err != nil {
 		return err
 	}
-
-	copy(buf, b)
+	if len(b) != 0 && !m.mem.Write(addr, b) {
+		return ErrIndexOutOfRange
+	}
 
 	return nil
 }
@@ -110,17 +118,11 @@ func (m *Mem) MustWrite(addr uint32, b []byte) {
 
 // ReadUint8 reads a single byte from WebAssembly memory at the specified address.
 func (m *Mem) ReadUint8(ptr uint32) (uint8, error) {
-	err := m.validatePointer(ptr)
+	data, err := m.Read(ptr, 1)
 	if err != nil {
 		return 0, err
 	}
-
-	v, ok := m.mem.ReadByte(ptr)
-	if !ok {
-		return 0, ErrIndexOutOfRange
-	}
-
-	return v, nil
+	return data[0], nil
 }
 
 // ReadUint32 reads a 32-bit unsigned integer from WebAssembly memory at the specified address.
@@ -165,16 +167,7 @@ func (m *Mem) ReadFloat64(ptr uint32) (float64, error) {
 
 // WriteUint8 writes a single byte to WebAssembly memory at the specified address.
 func (m *Mem) WriteUint8(ptr uint32, v uint8) error {
-	err := m.validatePointer(ptr)
-	if err != nil {
-		return err
-	}
-
-	if ok := m.mem.WriteByte(ptr, v); !ok {
-		return ErrIndexOutOfRange
-	}
-
-	return nil
+	return m.Write(ptr, []byte{v})
 }
 
 // WriteUint32 writes a 32-bit unsigned integer to WebAssembly memory at the specified address.

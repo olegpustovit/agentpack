@@ -219,6 +219,8 @@ func TestWakeRunOutcomesAndInterval(t *testing.T) {
 
 func TestWakeOnceDisablesAfterFinishing(t *testing.T) {
 	s, now, a, thread := wakeFixture(t)
+	claims := 0
+	s.OnClaim = func() { claims++ }
 	due := now.Add(time.Hour)
 	w := createWake(t, s, a, thread, "once", state.CrewWakeSchedule{Time: due.Format(time.RFC3339Nano)})
 	*now = due.Add(time.Hour)
@@ -226,6 +228,9 @@ func TestWakeOnceDisablesAfterFinishing(t *testing.T) {
 	finishWake(t, s, w, "needs_you", false)
 	tickWake(t, s)
 	wakeRuns(t, s, w, 1)
+	if claims != 1 {
+		t.Fatalf("got %d wake claim callbacks, want 1", claims)
+	}
 	if w = currentWake(t, s, w.ID); w.Enabled || w.SilentRuns != 0 || w.LastStatus != "needs_you" {
 		t.Fatalf("once completion: %+v", w)
 	}

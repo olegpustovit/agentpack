@@ -1,5 +1,5 @@
-use super::{io_error, libraries, rejected, unsupported, Error};
-use rustix::fs::{openat, Mode, OFlags, CWD};
+use super::{Error, io_error, libraries, publication, rejected, unsupported};
+use rustix::fs::{CWD, Mode, OFlags, openat};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File},
@@ -22,8 +22,11 @@ pub(super) struct LeasedPair {
     pub(super) active: PathBuf,
     pub(super) candidate: PathBuf,
     _active: File,
-    _candidate: File,
+    _candidate: Option<File>,
+    _publication_guard: Option<File>,
 }
+
+pub(super) const PUBLICATION_JOURNAL: &str = "staging-default.publish";
 
 pub(super) struct Reservation<'a> {
     pub(super) root: PathBuf,
@@ -46,13 +49,9 @@ impl Builder {
             private_dir(path, owner)?;
         }
         let definition = exclusive(&state.join("mutation.lock"), owner)?;
-        let journal = home
-            .join("registry/transactions")
-            .join(format!("{hash}.json"));
-        if super::exists(&journal)? {
-            return Err(unsupported("project has a pending Go definition journal"));
-        }
+        check_definition_journal(&home, &hash)?;
         let publisher = exclusive(&state.join("staging-default.lock"), owner)?;
+        publication::recover(&state, owner)?;
         let root = match std::env::var_os("AGENTPACK_STAGING_ROOT") {
             Some(path) if Path::new(&path).is_absolute() => {
                 PathBuf::from(path).join("projects").join(&hash)
@@ -73,33 +72,27 @@ impl Builder {
         })
     }
 
-    pub(super) fn lease_pair(&self, candidate: &std::ffi::OsStr) -> Result<LeasedPair, Error> {
-        fn generation_name(name: &str) -> bool {
-            name.strip_prefix("default-g-").is_some_and(|suffix| {
-                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        }
+    pub(super) fn lease_pair(
+        &self,
+        candidate: &std::ffi::OsStr,
+        publish: bool,
+    ) -> Result<LeasedPair, Error> {
         let candidate = candidate
             .to_str()
             .filter(|name| generation_name(name))
             .ok_or_else(|| rejected("invalid default-mode generation name"))?;
         let guard_path = self.modes.join("default.current.lock");
         let guard = open_lock(&guard_path, self.owner, false)?;
-        guard
-            .try_lock_shared()
-            .map_err(|error| io_error(&guard_path, error.into()))?;
-        let pointer = self.modes.join("default.current");
-        let mut active_name = String::new();
-        open_lock(&pointer, self.owner, false)?
-            .take(1025)
-            .read_to_string(&mut active_name)
-            .map_err(|error| io_error(&pointer, error))?;
-        if active_name.len() > 1024 || !generation_name(active_name.trim()) {
-            return Err(rejected("invalid default-mode generation pointer"));
+        if publish {
+            guard.try_lock()
+        } else {
+            guard.try_lock_shared()
         }
-        let active = self.modes.join(active_name.trim());
+        .map_err(|error| io_error(&guard_path, error.into()))?;
+        let active_name = read_pointer(&self.modes, self.owner)?;
+        let active = self.modes.join(active_name);
         let candidate = self.modes.join(candidate);
-        if active == candidate {
+        if !publish && active == candidate {
             return Err(rejected(
                 "materialization record requires an inactive generation",
             ));
@@ -111,12 +104,15 @@ impl Builder {
         active_file
             .try_lock_shared()
             .map_err(|error| io_error(&active_lease, error.into()))?;
-        let candidate_file = exclusive(&candidate.with_extension("lease"), self.owner)?;
+        let candidate_file = (active != candidate)
+            .then(|| exclusive(&candidate.with_extension("lease"), self.owner))
+            .transpose()?;
         Ok(LeasedPair {
             active,
             candidate,
             _active: active_file,
             _candidate: candidate_file,
+            _publication_guard: publish.then_some(guard),
         })
     }
 
@@ -161,6 +157,68 @@ impl Builder {
     }
 }
 
+pub(crate) fn lock_publication_reader(
+    home: &Path,
+    hash: &str,
+    owner: u32,
+) -> io::Result<Option<File>> {
+    fn lock(home: &Path, hash: &str, owner: u32) -> Result<Option<File>, Error> {
+        let state = home.join("projects").join(hash);
+        let lock_path = state.join("mutation.lock");
+        let journal = state.join(PUBLICATION_JOURNAL);
+        if !super::exists(&lock_path)? {
+            if super::exists(&journal)? {
+                return Err(rejected("staging publication is missing its mutation lock"));
+            }
+            return Ok(None);
+        }
+        let definition = open_lock(&lock_path, owner, false)?;
+        definition
+            .try_lock_shared()
+            .map_err(|error| io_error(&lock_path, error.into()))?;
+        if !super::exists(&journal)? {
+            return Ok(Some(definition));
+        }
+        drop(definition);
+        let definition = exclusive(&lock_path, owner)?;
+        check_definition_journal(home, hash)?;
+        publication::recover(&state, owner)?;
+        Ok(Some(definition))
+    }
+    lock(home, hash, owner).map_err(|error| match error {
+        Error::Unsupported(message) | Error::Refused(message) => io::Error::other(message),
+    })
+}
+
+fn check_definition_journal(home: &Path, hash: &str) -> Result<(), Error> {
+    let journal = home
+        .join("registry/transactions")
+        .join(format!("{hash}.json"));
+    if super::exists(&journal)? {
+        return Err(unsupported("project has a pending Go definition journal"));
+    }
+    Ok(())
+}
+
+pub(super) fn generation_name(name: &str) -> bool {
+    name.strip_prefix("default-g-").is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+pub(super) fn read_pointer(modes: &Path, owner: u32) -> Result<String, Error> {
+    let pointer = modes.join("default.current");
+    let mut name = String::new();
+    open_lock(&pointer, owner, false)?
+        .take(1025)
+        .read_to_string(&mut name)
+        .map_err(|error| io_error(&pointer, error))?;
+    if name.len() > 1024 || !generation_name(name.trim()) {
+        return Err(rejected("invalid default-mode generation pointer"));
+    }
+    Ok(name.trim().to_owned())
+}
+
 impl Reservation<'_> {
     pub(super) fn discard(self) -> Result<(), Error> {
         fs::remove_dir_all(&self.root).map_err(|error| io_error(&self.root, error))?;
@@ -175,7 +233,7 @@ impl Reservation<'_> {
     }
 }
 
-fn private_dir(path: &Path, owner: u32) -> Result<(), Error> {
+pub(super) fn private_dir(path: &Path, owner: u32) -> Result<(), Error> {
     let info = path
         .symlink_metadata()
         .map_err(|error| io_error(path, error))?;
@@ -188,7 +246,7 @@ fn private_dir(path: &Path, owner: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn exclusive(path: &Path, owner: u32) -> Result<File, Error> {
+pub(super) fn exclusive(path: &Path, owner: u32) -> Result<File, Error> {
     let lock = open_lock(path, owner, false)?;
     lock.try_lock()
         .map_err(|error| io_error(path, error.into()))?;

@@ -21,6 +21,7 @@ func TestGoOAuthDelivery(t *testing.T) {
 	checkOAuthDelivery(t, SecretCodec{})
 	checkSealedOAuthReaderCompatibility(t, SecretCodec{})
 	checkSealedOAuthProjection(t, SecretCodec{})
+	checkSealedStaticMCPProjection(t, SecretCodec{})
 }
 
 func TestGoMCPHeaderJSON(t *testing.T) {
@@ -187,5 +188,95 @@ func checkSealedOAuthProjection(t *testing.T, codec SecretCodec) {
 	sealed[len(sealed)-1] ^= 1
 	if got, err := direct.SealedOAuthDelivery(record, &key, sealed, 3); err == nil || !reflect.DeepEqual(got, OAuthDelivery{}) {
 		t.Fatal("tampering returned OAuth delivery")
+	}
+}
+
+func checkSealedStaticMCPProjection(t *testing.T, codec SecretCodec) {
+	t.Helper()
+	goCodec := SecretCodec{}
+	key := [32]byte{19, 31}
+	record := SecretRecord{Table: "mcp_credentials", Account: "fixture-owner", Row: "fixture-static", Revision: 5}
+	direct := codec
+	if direct.staticMCPDelivery != nil {
+		direct.callRecord = func(uint32, []byte, []byte, []byte, []byte, func([]byte) error) error {
+			t.Error("sealed native static MCP unexpectedly opened the full record")
+			return errors.New("unexpected fallback")
+		}
+	}
+	for _, fixture := range []struct {
+		name, payload string
+		generation    int64
+	}{
+		{"headers", `{"client":{"client_id":"","auth_url":"","token_url":""},"state":{"generation":3,"status":"connected","headers":{"Authorization":"Bearer fake-\u0026🦀","X-Null":null},"updated_at":"2026-12-15T11:00:00Z","updated_by":"node-1"}}`, 3},
+		{"env", `{"client":{"client_id":"","auth_url":"","token_url":""},"state":{"generation":3,"status":"connected","env":{"API_KEY":"fixture-\"val\"","OTHER":"v2"},"updated_at":"0001-01-01T00:00:00Z"}}`, 3},
+		{"empty maps", `{"client":{},"state":{"generation":3,"status":"connected","headers":{},"env":{},"token":null,"renewer":null,"updated_at":null,"updated_by":null}}`, 3},
+		{"null maps", `{"client":null,"state":{"generation":3,"status":"connected","headers":null,"env":null}}`, 3},
+		{"null state at zero", `{"client":{},"state":null}`, 0},
+		{"duplicate inner map key", `{"client":{},"state":{"generation":3,"status":"connected","headers":{"X-Dup":"first","X-Dup":"second"}}}`, 3},
+		{"invalid updated_at string", `{"client":{},"state":{"generation":3,"status":"connected","updated_at":"not-a-time"}}`, 3},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			sealed, err := goCodec.Seal(record, &key, []byte(fixture.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantErr := goCodec.SealedStaticMCPDelivery(record, &key, sealed, fixture.generation)
+			got, gotErr := direct.SealedStaticMCPDelivery(record, &key, sealed, fixture.generation)
+			if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("Rust and Go static projection differed: got=(%+v, %v) want=(%+v, %v)", got, gotErr, want, wantErr)
+			}
+			if wantErr == nil {
+				wantStatus, wantStatusErr := goCodec.SealedMCPStatus(record, &key, sealed, fixture.generation)
+				gotStatus, gotStatusErr := direct.SealedMCPStatus(record, &key, sealed, fixture.generation)
+				if fmt.Sprint(wantStatusErr) != fmt.Sprint(gotStatusErr) || gotStatus != wantStatus {
+					t.Fatalf("Rust and Go status differed: got=(%q, %v) want=(%q, %v)", gotStatus, gotStatusErr, wantStatus, wantStatusErr)
+				}
+			}
+		})
+	}
+	for _, fixture := range []struct {
+		name, payload string
+		generation    int64
+	}{
+		{"surrogate escaped value", `{"client":{},"state":{"generation":3,"status":"connected","env":{"K":"v-\ud83e\udd80"}}}`, 3},
+		{"oversized record", `{"client":{},"state":{"generation":3,"status":"connected","env":{"K":"` + strings.Repeat("a", 64*1024) + `"}}}`, 3},
+		{"non-empty client", `{"client":{"client_id":"cid","auth_url":"https://a","token_url":"https://t"},"state":{"generation":3,"status":"connected"}}`, 3},
+		{"token present", `{"client":{},"state":{"generation":3,"status":"connected","token":{"access_token":"tok"}}}`, 3},
+		{"case folded state", `{"STATE":{"generation":3,"status":"connected","env":{"K":"V"}}}`, 3},
+		{"non-string updated_at", `{"client":{},"state":{"generation":3,"status":"connected","updated_at":123}}`, 3},
+		{"invalid generation float", `{"client":{},"state":{"generation":3e0}}`, 3},
+	} {
+		t.Run("compat "+fixture.name, func(t *testing.T) {
+			sealed, err := goCodec.Seal(record, &key, []byte(fixture.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantErr := goCodec.SealedStaticMCPDelivery(record, &key, sealed, fixture.generation)
+			got, gotErr := codec.SealedStaticMCPDelivery(record, &key, sealed, fixture.generation)
+			if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("Rust and Go static compat differed: got=(%+v, %v) want=(%+v, %v)", got, gotErr, want, wantErr)
+			}
+		})
+	}
+	sealed, err := goCodec.Seal(record, &key, []byte(`{"client":{},"state":{"generation":3,"status":"connected","env":{"K":"V"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := direct.SealedStaticMCPDelivery(record, &key, sealed, 4); !errors.Is(err, errSealedStaticMCPGeneration) || !reflect.DeepEqual(got, StaticMCPDelivery{}) {
+		t.Fatalf("generation mismatch returned delivery or wrong error: got=%+v err=%v", got, err)
+	}
+	for _, changed := range []SecretRecord{
+		{Table: "other-table", Account: record.Account, Row: record.Row, Revision: record.Revision},
+		{Table: record.Table, Account: "other-account", Row: record.Row, Revision: record.Revision},
+		{Table: record.Table, Account: record.Account, Row: "other-row", Revision: record.Revision},
+		{Table: record.Table, Account: record.Account, Row: record.Row, Revision: record.Revision + 1},
+	} {
+		if got, err := direct.SealedStaticMCPDelivery(changed, &key, sealed, 3); err == nil || !reflect.DeepEqual(got, StaticMCPDelivery{}) {
+			t.Fatal("AAD mismatch returned static MCP delivery")
+		}
+	}
+	sealed[len(sealed)-1] ^= 1
+	if got, err := direct.SealedStaticMCPDelivery(record, &key, sealed, 3); err == nil || !reflect.DeepEqual(got, StaticMCPDelivery{}) {
+		t.Fatal("tampering returned static MCP delivery")
 	}
 }

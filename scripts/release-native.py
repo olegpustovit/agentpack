@@ -59,13 +59,13 @@ def asset(root, target, name):
     return root / f"libap_{name}-{target.replace('/', '_')}{TARGETS[target]}"
 
 
-def pin(root, name, version):
+def pin(root, name, version, targets=TARGETS):
     manifest = {
         "abi_major": ABI_MAJOR,
         "libraries": [{
             "name": name,
             "version": version,
-            "sha256": {target: digest(asset(root, target, name)) for target in TARGETS},
+            "sha256": {target: digest(asset(root, target, name)) for target in targets},
         }],
     }
     (root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

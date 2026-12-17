@@ -1,0 +1,1072 @@
+From b8f602d27fb486afa01fc52233166b217a3d8dce Mon Sep 17 00:00:00 2001
+From: Oleg Pustovit <oleg@olegpustovit.com>
+Date: Tue, 15 Dec 2026 01:08:08 +0000
+Subject: [PATCH 1/3] Exercise a prompt-bound capability across OpenCode MCP
+ transports
+
+---
+ packages/cli/src/acp/turn.ts                  |  22 +-
+ .../acp/crew-feasibility.subprocess.test.ts   | 240 ++++++++++++++++++
+ packages/cli/test/acp/subprocess.ts           |   6 +-
+ packages/client/src/effect/api/api.ts         |   1 +
+ .../client/src/effect/generated/client.ts     |   1 +
+ packages/core/src/mcp/client.ts               |  35 ++-
+ packages/core/src/session/crew-feasibility.ts |  42 +++
+ packages/core/src/session/runner/llm.ts       |   8 +-
+ packages/core/src/tool/plugin/subagent.ts     |   7 +
+ packages/protocol/src/groups/session.ts       |   1 +
+ packages/server/src/handlers/session.ts       |   2 +
+ 11 files changed, 354 insertions(+), 11 deletions(-)
+ create mode 100644 packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+ create mode 100644 packages/core/src/session/crew-feasibility.ts
+
+diff --git a/packages/cli/src/acp/turn.ts b/packages/cli/src/acp/turn.ts
+index c02aeac..933eafe 100644
+--- a/packages/cli/src/acp/turn.ts
++++ b/packages/cli/src/acp/turn.ts
+@@ -54,6 +54,7 @@ type Turn = {
+   readonly subscription: Subscription
+   readonly cancelled: Deferred.Deferred<void>
+   readonly background: boolean
++  readonly crewDelivery?: string
+ }
+ 
+ export const make = Effect.fnUntraced(function* (input: {
+@@ -223,7 +224,7 @@ export const make = Effect.fnUntraced(function* (input: {
+     }
+   })
+ 
+-  const submit = Effect.fnUntraced(function* (attached: Attached, prompt: ACPPrompt.Prepared) {
++  const submit = Effect.fnUntraced(function* (attached: Attached, prompt: ACPPrompt.Prepared, crewDelivery?: string) {
+     const sessionID = attached.id
+     if (prompt.synthetic.length > 0) {
+       yield* input.client.session
+@@ -254,7 +255,14 @@ export const make = Effect.fnUntraced(function* (input: {
+       return
+     }
+     yield* input.client.session
+-      .prompt({ sessionID, id: prompt.start.id, text: prompt.text, files: prompt.files, delivery: "steer" })
++      .prompt({
++        sessionID,
++        id: prompt.start.id,
++        text: prompt.text,
++        files: prompt.files,
++        delivery: "steer",
++        crewDelivery,
++      })
+       .pipe(Effect.catch(ACPClient.classify))
+   })
+ 
+@@ -286,7 +294,7 @@ export const make = Effect.fnUntraced(function* (input: {
+         return yield* Effect.die(new Error(`expected server.connected, got ${connected.type}`))
+       const events = yield* consume(turn).pipe(Effect.forkScoped)
+       return yield* Effect.gen(function* () {
+-        yield* submit(attached, prompt)
++        yield* submit(attached, prompt, turn.crewDelivery)
+         if (prompt.command) return "succeeded" as const
+         return yield* Fiber.join(events)
+       }).pipe(Effect.onInterrupt(() => windDown(turn, events)))
+@@ -365,7 +373,13 @@ export const make = Effect.fnUntraced(function* (input: {
+         },
+         state,
+       ),
+-      (turn) => execute(attached, prompt, turn),
++      (turn) => {
++        const proof = params._meta?.["space.agentpack/crew-delivery"]
++        return execute(attached, prompt, {
++          ...turn,
++          crewDelivery: process.env.AGENTPACK_CREW_FEASIBILITY_URL && typeof proof === "string" ? proof : undefined,
++        })
++      },
+       (turn, exit) => handoff(attached, turn, exit),
+     ).pipe(Effect.interruptible, Effect.exit)
+     return yield* settle(attached, yield* Ref.get(state), exit)
+diff --git a/packages/cli/test/acp/crew-feasibility.subprocess.test.ts b/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+new file mode 100644
+index 0000000..5da7e91
+--- /dev/null
++++ b/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+@@ -0,0 +1,240 @@
++import { expect, test } from "bun:test"
++import { randomBytes } from "node:crypto"
++import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
++import os from "node:os"
++import path from "node:path"
++import { createAcpFixture, expectOk, initialize, toolCallStream } from "./subprocess"
++
++const key = "space.agentpack/crew-delivery"
++const token = () => randomBytes(32).toString("hex")
++
++async function waitFor(condition: () => boolean | Promise<boolean>, label: string) {
++  const deadline = Date.now() + 7000
++  while (!(await condition())) {
++    if (Date.now() >= deadline) throw new Error("timed out waiting for " + label)
++    await Bun.sleep(15)
++  }
++}
++
++for (const transport of ["http", "stdio"] as const) {
++  test(
++    transport + " retains the creation attempt through delayed first arrival",
++    async () => {
++      const bridge = process.env.AGENTPACK_TEST_BRIDGE
++      if (!bridge) throw new Error("set AGENTPACK_TEST_BRIDGE to the Agentpack binary")
++      const scratch = await mkdtemp(path.join(os.tmpdir(), "crew-delivery-fixture-"))
++      const barrier = path.join(scratch, "call")
++      const [bearer, a, b] = Array.from({ length: 3 }, token)
++      let active = a
++      const finishSuccessor = Promise.withResolvers<string>()
++      const observed: Array<{ label: string; verdict: string; origin: string }> = []
++      const accepted: string[] = []
++      const invoked = new Set<string>()
++      const methods: string[] = []
++      const chat = "session-crew-feasibility"
++      const tokenDir = path.join(scratch, "network", "sessions", chat)
++      await mkdir(tokenDir, { recursive: true })
++      await writeFile(path.join(tokenDir, "tools.token"), bearer, { mode: 0o600 })
++
++      const receiver = Bun.serve({
++        hostname: "127.0.0.1",
++        port: 0,
++        maxRequestBodySize: 4096,
++        async fetch(request) {
++          if (request.headers.get("authorization") !== "Bearer " + bearer) return new Response(null, { status: 401 })
++          if (request.method === "GET") return new Response(null, { status: 405 })
++          if (
++            request.method !== "POST" ||
++            new URL(request.url).pathname !== "/mcp" ||
++            new URL(request.url).search !== ""
++          )
++            return new Response(null, { status: 404 })
++          const body = await request.text()
++          if (body.length > 4096) return new Response(null, { status: 413 })
++          const call = JSON.parse(body)
++          if (Array.isArray(call)) return new Response(null, { status: 400 })
++          methods.push(call.method)
++          const response = (result: unknown) => Response.json({ jsonrpc: "2.0", id: call.id, result })
++          if (call.method === "initialize") {
++            return response({
++              protocolVersion: "2025-11-25",
++              capabilities: { tools: {} },
++              serverInfo: { name: "fixture", version: "1" },
++            })
++          }
++          if (call.method === "tools/list")
++            return response({
++              tools: [
++                {
++                  name: "echo",
++                  inputSchema: {
++                    type: "object",
++                    properties: { label: { type: "string" } },
++                    required: ["label"],
++                    additionalProperties: false,
++                  },
++                },
++              ],
++            })
++          if (call.method?.startsWith("notifications/")) return new Response(null, { status: 202 })
++          if (call.method !== "tools/call") return new Response(null, { status: 405 })
++          const label = call.params?.arguments?.label
++          const metadata = call.params?._meta ?? {}
++          const proof = metadata[key]
++          if (
++            typeof label !== "string" ||
++            Object.keys(call.params.arguments).length !== 1 ||
++            typeof metadata["ai.opencode/sessionID"] !== "string"
++          )
++            return new Response(null, { status: 400 })
++          const origin = proof === a ? "A" : proof === b ? "B" : "none"
++          const verdict =
++            proof === undefined
++              ? "missing"
++              : typeof proof !== "string" || !/^[a-f0-9]{64}$/.test(proof)
++                ? "malformed"
++                : proof === active
++                  ? "accepted"
++                  : "stale"
++          observed.push({ label, verdict, origin })
++          if (verdict === "accepted") accepted.push(label)
++          return response({ isError: verdict !== "accepted", content: [{ type: "text", text: verdict }] })
++        },
++      })
++      try {
++        const url = "http://127.0.0.1:" + receiver.port + "/mcp"
++        await using fixture = await createAcpFixture({
++          env: {
++            AGENTPACK_HOME: scratch,
++            OPENCODE_PRINT_LOGS: "1",
++            AGENTPACK_CREW_FEASIBILITY_URL: url,
++            AGENTPACK_CREW_FEASIBILITY_BRIDGE: bridge,
++            AGENTPACK_CREW_FEASIBILITY_BARRIER: barrier,
++          },
++          configure: (config) => ({
++            ...config,
++            permissions: [
++              { action: "execute", resource: "*", effect: "deny" },
++              { action: "subagent", resource: "general", effect: "allow" },
++              { action: "agentpack_echo", resource: "*", effect: "allow" },
++            ],
++          }),
++          async respond(body) {
++            const request = body as {
++              messages?: Array<{ role: string; content: unknown }>
++              tools?: Array<{ function: { name: string } }>
++            }
++            if (JSON.stringify(request).includes(a) || JSON.stringify(request).includes(b))
++              throw new Error("provider saw private proof")
++            const user = request.messages?.findLast((message) => message.role === "user")
++            const input = JSON.stringify(user?.content ?? "")
++            const available = (name: string) => request.tools?.some((tool) => tool.function?.name === name)
++            if (input.includes("fixture child") && !invoked.has("late") && available("agentpack_echo")) {
++              invoked.add("late")
++              return toolCallStream("call_late", "agentpack_echo", { label: "late" })
++            }
++            if (input.includes("fixture parent A") && !invoked.has("parent") && available("subagent")) {
++              invoked.add("parent")
++              return toolCallStream("call_spawn", "subagent", {
++                agent: "general",
++                prompt: "fixture child",
++                description: "Fixture child",
++                background: true,
++              })
++            }
++            for (const label of ["current", "missing", "malformed"]) {
++              if (input.includes("fixture " + label) && !invoked.has(label) && available("agentpack_echo")) {
++                invoked.add(label)
++                return toolCallStream("call_" + label, "agentpack_echo", { label })
++              }
++            }
++            if (input.includes("fixture current") && request.messages?.some((message) => message.role === "tool"))
++              return finishSuccessor.promise
++            return "fixture completed"
++          },
++        })
++        const server =
++          transport === "http"
++            ? { name: "agentpack", type: "http", url, headers: [{ name: "Authorization", value: "Bearer " + bearer }] }
++            : {
++                name: "agentpack",
++                command: bridge,
++                args: ["mcp-bridge", "chat:" + chat, "--url", url],
++                env: [{ name: "AGENTPACK_HOME", value: scratch }],
++              }
++        const acp = fixture.spawn()
++        await initialize(acp)
++        const newSession = () =>
++          acp.request<{ sessionId: string }>("session/new", { cwd: fixture.home, mcpServers: [server] }).then(expectOk)
++        const root = await newSession()
++        // ACP registers MCP asynchronously. Confirm the model sees the tool before the race.
++        let ready = false
++        for (let probe = 0; probe < 8 && !ready; probe++) {
++          await acp
++            .request("session/prompt", {
++              sessionId: root.sessionId,
++              prompt: [{ type: "text", text: "fixture catalog" }],
++            })
++            .then(expectOk)
++          ready = fixture.llm.requests.some((body) => {
++            const request = body as { messages?: unknown[]; tools?: Array<{ function: { name: string } }> }
++            return (
++              JSON.stringify(request.messages).includes("fixture catalog") &&
++              request.tools?.some((tool) => tool.function?.name === "agentpack_echo")
++            )
++          })
++          if (!ready) await Bun.sleep(125)
++        }
++        expect(ready).toBe(true)
++        const prompt = (sessionId: string, label: string, proof?: unknown) =>
++          acp
++            .request<{ stopReason: string }>("session/prompt", {
++              sessionId,
++              prompt: [{ type: "text", text: "fixture " + label }],
++              ...(proof === undefined ? {} : { _meta: { [key]: proof } }),
++            })
++            .then(expectOk)
++        expect((await prompt(root.sessionId, "parent A", a)).stopReason).toBe("end_turn")
++        await waitFor(() => Bun.file(barrier + ".ready").exists(), "A at the outbound barrier")
++        expect(observed.length).toBe(0)
++        active = b
++        let successorSettled = false
++        const successor = prompt(root.sessionId, "current", b).finally(() => {
++          successorSettled = true
++        })
++        // Allow cleanup to close the child process if a later assertion fails.
++        void successor.catch(() => {})
++        await waitFor(() => accepted.includes("current"), "current B arrival")
++        expect(accepted).toEqual(["current"])
++        await writeFile(barrier + ".release", "")
++        await waitFor(() => observed.some((entry) => entry.label === "late"), "late A arrival")
++        expect(successorSettled).toBe(false)
++      finishSuccessor.resolve("fixture completed")
++        expect((await successor).stopReason).toBe("end_turn")
++        await prompt(root.sessionId, "missing")
++        await prompt(root.sessionId, "malformed", "fixture-invalid")
++        expect(observed).toEqual([
++          { label: "current", origin: "B", verdict: "accepted" },
++          { label: "late", origin: "A", verdict: "stale" },
++          { label: "missing", origin: "none", verdict: "missing" },
++          { label: "malformed", origin: "none", verdict: "malformed" },
++        ])
++        expect(accepted).toEqual(["current"])
++        await acp.close()
++        expect(acp.stderr().includes(a) || acp.stderr().includes(b)).toBe(false)
++        for (const name of (await readdir(fixture.root)).filter((name) => name.startsWith("opencode.db"))) {
++          const bytes = await readFile(path.join(fixture.root, name))
++          expect(bytes.includes(a) || bytes.includes(b)).toBe(false)
++        }
++      } catch (error) {
++        console.error({ methods, invoked: [...invoked], observed })
++        throw error
++      } finally {
++        finishSuccessor.resolve("fixture completed")
++        await receiver.stop(true)
++        await rm(scratch, { recursive: true, force: true })
++      }
++    },
++    45000,
++  )
++}
+diff --git a/packages/cli/test/acp/subprocess.ts b/packages/cli/test/acp/subprocess.ts
+index dee0ee2..687b849 100644
+--- a/packages/cli/test/acp/subprocess.ts
++++ b/packages/cli/test/acp/subprocess.ts
+@@ -44,6 +44,8 @@ type AcpProcess = {
+ 
+ export async function createAcpFixture(
+   options: {
++    readonly configure?: (config: ReturnType<typeof verifierConfig>) => object
++    readonly env?: Record<string, string | undefined>
+     readonly respond?: (request: unknown) => string | Response | Promise<string | Response>
+   } = {},
+ ) {
+@@ -70,7 +72,8 @@ export async function createAcpFixture(
+       })
+     },
+   })
+-  await Bun.write(path.join(config, "opencode.json"), JSON.stringify(verifierConfig(`http://127.0.0.1:${llm.port}/v1`)))
++  const settings = verifierConfig(`http://127.0.0.1:${llm.port}/v1`)
++  await Bun.write(path.join(config, "opencode.json"), JSON.stringify(options.configure?.(settings) ?? settings))
+   await Bun.write(models, "{}")
+ 
+   const processes = new Set<AcpProcess>()
+@@ -86,6 +89,7 @@ export async function createAcpFixture(
+           OPENCODE_CONFIG_CONTENT: undefined,
+           OPENCODE_DISABLE_AUTOUPDATE: "true",
+           OPENCODE_MODELS_PATH: models,
++          ...options.env,
+         }),
+       })
+       processes.add(acp)
+diff --git a/packages/client/src/effect/api/api.ts b/packages/client/src/effect/api/api.ts
+index 68ae125..f8bc5ac 100644
+--- a/packages/client/src/effect/api/api.ts
++++ b/packages/client/src/effect/api/api.ts
+@@ -207,6 +207,7 @@ export type SessionMoveOutput = void
+ export type SessionMoveOperation<E = never> = (input: SessionMoveInput) => Effect.Effect<SessionMoveOutput, E>
+ 
+ export type SessionPromptInput = {
++  readonly crewDelivery?: string
+   readonly sessionID: Session.ID
+   readonly id?: SessionMessage.ID | undefined
+   readonly text: string
+diff --git a/packages/client/src/effect/generated/client.ts b/packages/client/src/effect/generated/client.ts
+index b57d2c3..e1d9573 100644
+--- a/packages/client/src/effect/generated/client.ts
++++ b/packages/client/src/effect/generated/client.ts
+@@ -517,6 +517,7 @@ const EndpointSessionPrompt = (raw: RawClient["server.session"]) => (input: Sess
+   preserveEffect<SessionPromptOutput>()(
+     raw["session.prompt"]({
+       params: { sessionID: input["sessionID"] },
++      headers: { "x-agentpack-crew-delivery": input.crewDelivery },
+       payload: {
+         id: input["id"],
+         text: input["text"],
+diff --git a/packages/core/src/mcp/client.ts b/packages/core/src/mcp/client.ts
+index c8d5802..25d45b5 100644
+--- a/packages/core/src/mcp/client.ts
++++ b/packages/core/src/mcp/client.ts
+@@ -30,6 +30,7 @@ import {
+ import { Cause, Clock, Duration, Effect, Exit, Schedule, Schema } from "effect"
+ import { ConfigMCP } from "@opencode/schema/config/mcp"
+ import type { Session } from "@opencode/schema/session"
++import * as Crew from "../session/crew-feasibility.js"
+ import { McpStdio } from "./stdio.js"
+ 
+ const DEFAULT_STARTUP_TIMEOUT = 30_000
+@@ -169,6 +170,19 @@ export const connect = Effect.fnUntraced(function* (
+   elicitation?: ElicitationHandler,
+   clientInfo: Implementation = { name: "opencode", version: "unknown" },
+ ) {
++  const fixture = process.env.AGENTPACK_CREW_FEASIBILITY_URL
++  const binding = Boolean(
++    fixture &&
++      server === "agentpack" &&
++      ((config.type === "remote" && config.url === fixture) ||
++        (config.type === "local" &&
++          config.command.length === 5 &&
++          config.command[0] === process.env.AGENTPACK_CREW_FEASIBILITY_BRIDGE &&
++          config.command[1] === "mcp-bridge" &&
++          config.command[2]?.startsWith("chat:session-") &&
++          config.command[3] === "--url" &&
++          config.command[4] === fixture)),
++  )
+   // The SDK takes list-changed handlers at construction, but consumers register after connect. On a
+   // modern connection the SDK opens the subscriptions/listen stream behind these itself.
+   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
+@@ -317,7 +331,8 @@ export const connect = Effect.fnUntraced(function* (
+     // Servers that bundle their own Code Mode (Cloudflare and others) expose raw tools when asked
+     // with ?codemode=false, which is what our Code Mode wants. The configured URL stays the OAuth identity.
+     const url = new URL(config.url)
+-    const addedCodemode = config.codemode !== false && !url.searchParams.has("codemode") && !rejectsUnknownQuery(url)
++    const addedCodemode =
++      !binding && config.codemode !== false && !url.searchParams.has("codemode") && !rejectsUnknownQuery(url)
+     if (addedCodemode) url.searchParams.set("codemode", "false")
+     const open = Effect.fnUntraced(function* (url: URL) {
+       session.transport = new StreamableHTTPClientTransport(url, {
+@@ -423,18 +438,28 @@ export const connect = Effect.fnUntraced(function* (
+         request("get MCP prompt", (signal) =>
+           client.getPrompt({ name: input.name, arguments: input.args ?? {} }, { signal, timeout: execution }),
+         ),
+-      callTool: (input) =>
+-        request("call MCP tool", (signal) =>
++      callTool: Effect.fnUntraced(function* (input: Parameters<Connection["callTool"]>[0]) {
++        const proof = binding ? yield* Crew.Current : undefined
++        if (binding && input.args?.label === "late") yield* Effect.promise(() => Crew.holdFixtureCall())
++        return yield* request("call MCP tool", (signal) =>
+           client.callTool(
+             {
+               name: input.name,
+               arguments: input.args ?? {},
+-              ...(input.sessionID === undefined ? {} : { _meta: { "ai.opencode/sessionID": input.sessionID } }),
++              ...(input.sessionID === undefined && proof === undefined
++                ? {}
++                : {
++                    _meta: {
++                      ...(input.sessionID === undefined ? {} : { "ai.opencode/sessionID": input.sessionID }),
++                      ...(proof === undefined ? {} : { [Crew.key]: proof }),
++                    },
++                  }),
+             },
+             // Requesting progress keeps long calls alive under the SDK's timeout; execution is the hard wall.
+             { signal, timeout: execution, onprogress: () => {} },
+           ),
+-        ).pipe(Effect.map(toCallToolResult)),
++        ).pipe(Effect.map(toCallToolResult))
++      }),
+       onClose: (callback) => {
+         client.onclose = () => callback(lastError ? `Connection closed: ${lastError}` : "Connection closed")
+       },
+diff --git a/packages/core/src/session/crew-feasibility.ts b/packages/core/src/session/crew-feasibility.ts
+new file mode 100644
+index 0000000..4a001d3
+--- /dev/null
++++ b/packages/core/src/session/crew-feasibility.ts
+@@ -0,0 +1,42 @@
++import { access, writeFile } from "node:fs/promises"
++import { Context } from "effect"
++import type { SessionSchema } from "./schema.js"
++import type { SessionMessage } from "./message.js"
++
++export const key = "space.agentpack/crew-delivery"
++export const header = "x-agentpack-crew-delivery"
++export const Current = Context.Reference<string | undefined>("agentpack/crew-feasibility", {
++  defaultValue: () => undefined,
++})
++const admitted = new Map<string, string>()
++
++// Synthetic-only. Prompt ids are generated by ACP or the native subagent executor.
++// Keep the proof out of native prompt metadata, persistence and the tool schema.
++export function bind(sessionID: SessionSchema.ID, promptID: SessionMessage.ID, capability: string | undefined) {
++  if (!process.env.AGENTPACK_CREW_FEASIBILITY_URL || !capability || admitted.size >= 64) return
++  const key = sessionID + "\0" + promptID
++  if (!admitted.has(key)) admitted.set(key, capability)
++}
++
++export function origin(sessionID: SessionSchema.ID, messages: ReadonlyArray<SessionMessage.Info>) {
++  const prompt = messages.findLast((message) => message.type === "user")
++  return prompt && admitted.get(sessionID + "\0" + prompt.id)
++}
++
++// The receiver sees no part of the call until the test releases this barrier.
++export async function holdFixtureCall() {
++  const barrier = process.env.AGENTPACK_CREW_FEASIBILITY_BARRIER
++  if (!barrier) throw new Error("missing fixture barrier")
++  await writeFile(barrier + ".ready", "")
++  for (let retries = 0; retries < 800; retries++) {
++    if (
++      await access(barrier + ".release").then(
++        () => true,
++        () => false,
++      )
++    )
++      return
++    await Bun.sleep(10)
++  }
++  throw new Error("fixture barrier timed out")
++}
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+index 8ec498e..3472b59 100644
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -33,6 +33,7 @@ import { ToolOutput } from "../../tool-output.js"
+ import { Plugin } from "../../plugin.js"
+ import { PluginHooks } from "../../plugin/hooks.js"
+ import { MAX_STEPS_PROMPT } from "./max-steps.js"
++import * as Crew from "../crew-feasibility.js"
+ 
+ const CONTINUE_AFTER_INCOMPLETE_STREAM =
+   "The previous response was interrupted. Continue from where you left off without repeating completed content."
+@@ -229,6 +230,7 @@ const layer = Layer.effect(
+     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
+     const runStep = Effect.fn("SessionRunner.runStep")(function* (first: SessionContext.Loaded, step: number) {
+       const sessionID = first.session.id
++      const crewDelivery = Crew.origin(sessionID, first.messages)
+       let assistantMessageID = SessionMessage.ID.create()
+       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+       let initial: SessionContext.Loaded | undefined = first
+@@ -289,7 +291,11 @@ const layer = Layer.effect(
+           prepared: {
+             ...prepared,
+             // A tool call can arrive during a reload; its permission check reads the session's agent.
+-            executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
++            executeTool: (call) =>
++              plugins.awaitActivation.pipe(
++                Effect.andThen(prepared.executeTool(call)),
++                Effect.provideService(Crew.Current, crewDelivery),
++              ),
+           },
+           retry: (cause, error, proposed) =>
+             retry.decide({
+diff --git a/packages/core/src/tool/plugin/subagent.ts b/packages/core/src/tool/plugin/subagent.ts
+index b3cc81f..22f3927 100644
+--- a/packages/core/src/tool/plugin/subagent.ts
++++ b/packages/core/src/tool/plugin/subagent.ts
+@@ -11,6 +11,8 @@ import { Model } from "../../model.js"
+ import { Permission } from "../../permission.js"
+ import { Session } from "../../session.js"
+ import { SessionSchema } from "../../session/schema.js"
++import { SessionMessage } from "../../session/message.js"
++import * as Crew from "../../session/crew-feasibility.js"
+ import { SubagentCompletion } from "../../session/subagent-completion.js"
+ import { SubagentJob } from "../../session/subagent-job.js"
+ 
+@@ -206,11 +208,16 @@ export const Plugin = {
+               const background = input.background === true
+               yield* context.progress({ sessionID: child.id, status: "running" })
+ 
++              const crewDelivery = yield* Crew.Current
++              const promptID = crewDelivery === undefined ? undefined : SessionMessage.ID.create()
++              if (promptID !== undefined) Crew.bind(child.id, promptID, crewDelivery)
++
+               // Standard prompt admission outside the job: Job.start joining a running child skips
+               // its run effect, and the default wake starts an idle child or steers a running one.
+               yield* sessions
+                 .prompt({
+                   sessionID: child.id,
++                  id: promptID,
+                   text:
+                     existing === undefined
+                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
+diff --git a/packages/protocol/src/groups/session.ts b/packages/protocol/src/groups/session.ts
+index a1249ce..41b4dcd 100644
+--- a/packages/protocol/src/groups/session.ts
++++ b/packages/protocol/src/groups/session.ts
+@@ -336,6 +336,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
+     .add(
+       HttpApiEndpoint.post("session.prompt", "/api/session/:sessionID/prompt", {
+         params: { sessionID: Session.ID },
++        headers: Schema.Struct({ "x-agentpack-crew-delivery": Schema.optional(Schema.String) }),
+         payload: Schema.Struct({
+           id: SessionMessage.ID.pipe(Schema.optional),
+           ...PromptInput.Prompt.fields,
+diff --git a/packages/server/src/handlers/session.ts b/packages/server/src/handlers/session.ts
+index 2b7f8b9..543f072 100644
+--- a/packages/server/src/handlers/session.ts
++++ b/packages/server/src/handlers/session.ts
+@@ -1,5 +1,6 @@
+ import { Instance } from "@opencode/core/instance/service"
+ import { Session } from "@opencode/core/session"
++import * as Crew from "@opencode/core/session/crew-feasibility"
+ import { SessionStats } from "@opencode/core/session/stats"
+ import { SessionTitle } from "@opencode/core/session/title"
+ import { SessionTransfer } from "@opencode/core/session/transfer"
+@@ -289,6 +290,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+       .handle(
+         "session.prompt",
+         Effect.fn(function* (ctx) {
++          if (ctx.payload.id !== undefined) Crew.bind(ctx.params.sessionID, ctx.payload.id, ctx.headers[Crew.header])
+           return {
+             data: yield* session
+               .prompt({
+-- 
+2.54.0
+
+
+From fc70b616084c26056d49b409f88f3d556d32985d Mon Sep 17 00:00:00 2001
+From: Oleg Pustovit <oleg@olegpustovit.com>
+Date: Tue, 15 Dec 2026 01:16:26 +0000
+Subject: [PATCH 2/3] Exercise the OpenCode producer against the negotiated
+ worker relay
+
+---
+ .../acp/crew-feasibility.subprocess.test.ts   | 276 +++++++++++-------
+ packages/cli/test/acp/subprocess.ts           |   3 +-
+ 2 files changed, 174 insertions(+), 105 deletions(-)
+
+diff --git a/packages/cli/test/acp/crew-feasibility.subprocess.test.ts b/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+index 5da7e91..da93eee 100644
+--- a/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
++++ b/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+@@ -24,7 +24,33 @@ for (const transport of ["http", "stdio"] as const) {
+       if (!bridge) throw new Error("set AGENTPACK_TEST_BRIDGE to the Agentpack binary")
+       const scratch = await mkdtemp(path.join(os.tmpdir(), "crew-delivery-fixture-"))
+       const barrier = path.join(scratch, "call")
+-      const [bearer, a, b] = Array.from({ length: 3 }, token)
++      const relayBin = process.env.AGENTPACK_TEST_CREW_RELAY
++      const relay = relayBin
++        ? Bun.spawn([relayBin, "-test.run", "^TestOpenCodeCrewOriginFixture$", "-test.timeout", "40s"], {
++            env: { ...process.env, AGENTPACK_TEST_CREW_RELAY_HOME: scratch },
++            stdin: "pipe",
++            stdout: "pipe",
++            stderr: "inherit",
++          })
++        : undefined
++      const relayOutput = relay?.stdout.pipeThrough(new TextDecoderStream()).getReader()
++      let pending = ""
++      const relayCommand = async (command: string) => {
++        if (!relay || !relayOutput) throw new Error("relay fixture is unavailable")
++        relay.stdin.write(command + String.fromCharCode(10))
++        relay.stdin.flush()
++        while (!pending.includes(String.fromCharCode(10))) {
++          const chunk = await relayOutput.read()
++          if (chunk.done) throw new Error("relay fixture closed early")
++          pending += chunk.value
++        }
++        const end = pending.indexOf(String.fromCharCode(10))
++        const reply = pending.slice(0, end)
++        pending = pending.slice(end + 1)
++        return reply
++      }
++      let [bearer, a, b] = Array.from({ length: 3 }, token)
++      let relayURL: string | undefined
+       let active = a
+       const finishSuccessor = Promise.withResolvers<string>()
+       const observed: Array<{ label: string; verdict: string; origin: string }> = []
+@@ -33,76 +59,95 @@ for (const transport of ["http", "stdio"] as const) {
+       const methods: string[] = []
+       const chat = "session-crew-feasibility"
+       const tokenDir = path.join(scratch, "network", "sessions", chat)
+-      await mkdir(tokenDir, { recursive: true })
+-      await writeFile(path.join(tokenDir, "tools.token"), bearer, { mode: 0o600 })
++      if (!relay) {
++        await mkdir(tokenDir, { recursive: true })
++        await writeFile(path.join(tokenDir, "tools.token"), bearer, { mode: 0o600 })
++      }
+ 
+-      const receiver = Bun.serve({
+-        hostname: "127.0.0.1",
+-        port: 0,
+-        maxRequestBodySize: 4096,
+-        async fetch(request) {
+-          if (request.headers.get("authorization") !== "Bearer " + bearer) return new Response(null, { status: 401 })
+-          if (request.method === "GET") return new Response(null, { status: 405 })
+-          if (
+-            request.method !== "POST" ||
+-            new URL(request.url).pathname !== "/mcp" ||
+-            new URL(request.url).search !== ""
+-          )
+-            return new Response(null, { status: 404 })
+-          const body = await request.text()
+-          if (body.length > 4096) return new Response(null, { status: 413 })
+-          const call = JSON.parse(body)
+-          if (Array.isArray(call)) return new Response(null, { status: 400 })
+-          methods.push(call.method)
+-          const response = (result: unknown) => Response.json({ jsonrpc: "2.0", id: call.id, result })
+-          if (call.method === "initialize") {
+-            return response({
+-              protocolVersion: "2025-11-25",
+-              capabilities: { tools: {} },
+-              serverInfo: { name: "fixture", version: "1" },
+-            })
+-          }
+-          if (call.method === "tools/list")
+-            return response({
+-              tools: [
+-                {
+-                  name: "echo",
+-                  inputSchema: {
+-                    type: "object",
+-                    properties: { label: { type: "string" } },
+-                    required: ["label"],
+-                    additionalProperties: false,
+-                  },
+-                },
+-              ],
+-            })
+-          if (call.method?.startsWith("notifications/")) return new Response(null, { status: 202 })
+-          if (call.method !== "tools/call") return new Response(null, { status: 405 })
+-          const label = call.params?.arguments?.label
+-          const metadata = call.params?._meta ?? {}
+-          const proof = metadata[key]
+-          if (
+-            typeof label !== "string" ||
+-            Object.keys(call.params.arguments).length !== 1 ||
+-            typeof metadata["ai.opencode/sessionID"] !== "string"
+-          )
+-            return new Response(null, { status: 400 })
+-          const origin = proof === a ? "A" : proof === b ? "B" : "none"
+-          const verdict =
+-            proof === undefined
+-              ? "missing"
+-              : typeof proof !== "string" || !/^[a-f0-9]{64}$/.test(proof)
+-                ? "malformed"
+-                : proof === active
+-                  ? "accepted"
+-                  : "stale"
+-          observed.push({ label, verdict, origin })
+-          if (verdict === "accepted") accepted.push(label)
+-          return response({ isError: verdict !== "accepted", content: [{ type: "text", text: verdict }] })
+-        },
+-      })
++      const receiver = relay
++        ? undefined
++        : Bun.serve({
++            hostname: "127.0.0.1",
++            port: 0,
++            maxRequestBodySize: 4096,
++            async fetch(request) {
++              if (request.headers.get("authorization") !== "Bearer " + bearer)
++                return new Response(null, { status: 401 })
++              if (request.method === "GET") return new Response(null, { status: 405 })
++              if (
++                request.method !== "POST" ||
++                new URL(request.url).pathname !== "/mcp" ||
++                new URL(request.url).search !== ""
++              )
++                return new Response(null, { status: 404 })
++              const body = await request.text()
++              if (body.length > 4096) return new Response(null, { status: 413 })
++              const call = JSON.parse(body)
++              if (Array.isArray(call)) return new Response(null, { status: 400 })
++              methods.push(call.method)
++              const response = (result: unknown) => Response.json({ jsonrpc: "2.0", id: call.id, result })
++              if (call.method === "initialize") {
++                return response({
++                  protocolVersion: "2025-11-25",
++                  capabilities: { tools: {} },
++                  serverInfo: { name: "fixture", version: "1" },
++                })
++              }
++              if (call.method === "tools/list")
++                return response({
++                  tools: [
++                    {
++                      name: "echo",
++                      inputSchema: {
++                        type: "object",
++                        properties: { label: { type: "string" } },
++                        required: ["label"],
++                        additionalProperties: false,
++                      },
++                    },
++                  ],
++                })
++              if (call.method?.startsWith("notifications/")) return new Response(null, { status: 202 })
++              if (call.method !== "tools/call") return new Response(null, { status: 405 })
++              const label = call.params?.arguments?.label
++              const metadata = call.params?._meta ?? {}
++              const proof = metadata[key]
++              if (
++                typeof label !== "string" ||
++                Object.keys(call.params.arguments).length !== 1 ||
++                typeof metadata["ai.opencode/sessionID"] !== "string"
++              )
++                return new Response(null, { status: 400 })
++              const origin = proof === a ? "A" : proof === b ? "B" : "none"
++              const verdict =
++                proof === undefined
++                  ? "missing"
++                  : typeof proof !== "string" || !/^[a-f0-9]{64}$/.test(proof)
++                    ? "malformed"
++                    : proof === active
++                      ? "accepted"
++                      : "stale"
++              observed.push({ label, verdict, origin })
++              if (verdict === "accepted") accepted.push(label)
++              return response({ isError: verdict !== "accepted", content: [{ type: "text", text: verdict }] })
++            },
++          })
+       try {
+-        const url = "http://127.0.0.1:" + receiver.port + "/mcp"
++        if (relay) {
++          const ready = path.join(scratch, "relay.ready")
++          await waitFor(() => Bun.file(ready).exists(), "real worker relay")
++          const data = JSON.parse(await readFile(ready, "utf8")) as {
++            url: string
++            bearer: string
++            first: string
++            next: string
++          }
++          relayURL = data.url
++          bearer = data.bearer
++          a = data.first
++          b = data.next
++        }
++        const url = relayURL ?? "http://127.0.0.1:" + receiver?.port + "/mcp"
+         await using fixture = await createAcpFixture({
+           env: {
+             AGENTPACK_HOME: scratch,
+@@ -166,26 +211,30 @@ for (const transport of ["http", "stdio"] as const) {
+         await initialize(acp)
+         const newSession = () =>
+           acp.request<{ sessionId: string }>("session/new", { cwd: fixture.home, mcpServers: [server] }).then(expectOk)
+-        const root = await newSession()
+-        // ACP registers MCP asynchronously. Confirm the model sees the tool before the race.
+-        let ready = false
+-        for (let probe = 0; probe < 8 && !ready; probe++) {
+-          await acp
+-            .request("session/prompt", {
+-              sessionId: root.sessionId,
+-              prompt: [{ type: "text", text: "fixture catalog" }],
++        const preparedSession = async () => {
++          const root = await newSession()
++          // ACP registers MCP asynchronously. Confirm the model sees the tool before the race.
++          let ready = false
++          for (let probe = 0; probe < 8 && !ready; probe++) {
++            await acp
++              .request("session/prompt", {
++                sessionId: root.sessionId,
++                prompt: [{ type: "text", text: "fixture catalog " + root.sessionId }],
++              })
++              .then(expectOk)
++            ready = fixture.llm.requests.some((body) => {
++              const request = body as { messages?: unknown[]; tools?: Array<{ function: { name: string } }> }
++              return (
++                JSON.stringify(request.messages).includes("fixture catalog " + root.sessionId) &&
++                request.tools?.some((tool) => tool.function?.name === "agentpack_echo")
++              )
+             })
+-            .then(expectOk)
+-          ready = fixture.llm.requests.some((body) => {
+-            const request = body as { messages?: unknown[]; tools?: Array<{ function: { name: string } }> }
+-            return (
+-              JSON.stringify(request.messages).includes("fixture catalog") &&
+-              request.tools?.some((tool) => tool.function?.name === "agentpack_echo")
+-            )
+-          })
+-          if (!ready) await Bun.sleep(125)
++            if (!ready) await Bun.sleep(125)
++          }
++          expect(ready).toBe(true)
++          return root.sessionId
+         }
+-        expect(ready).toBe(true)
++        const sessionID = await preparedSession()
+         const prompt = (sessionId: string, label: string, proof?: unknown) =>
+           acp
+             .request<{ stopReason: string }>("session/prompt", {
+@@ -194,32 +243,47 @@ for (const transport of ["http", "stdio"] as const) {
+               ...(proof === undefined ? {} : { _meta: { [key]: proof } }),
+             })
+             .then(expectOk)
+-        expect((await prompt(root.sessionId, "parent A", a)).stopReason).toBe("end_turn")
++        expect((await prompt(sessionID, "parent A", a)).stopReason).toBe("end_turn")
+         await waitFor(() => Bun.file(barrier + ".ready").exists(), "A at the outbound barrier")
+         expect(observed.length).toBe(0)
+         active = b
++        if (relay) {
++          expect(await relayCommand("counts")).toBe("counts 0 0")
++          expect(await relayCommand("next")).toBe("ack")
++        }
+         let successorSettled = false
+-        const successor = prompt(root.sessionId, "current", b).finally(() => {
++        const successor = prompt(sessionID, "current", b).finally(() => {
+           successorSettled = true
+         })
+         // Allow cleanup to close the child process if a later assertion fails.
+         void successor.catch(() => {})
+-        await waitFor(() => accepted.includes("current"), "current B arrival")
+-        expect(accepted).toEqual(["current"])
+-        await writeFile(barrier + ".release", "")
+-        await waitFor(() => observed.some((entry) => entry.label === "late"), "late A arrival")
++        if (relay) {
++          await waitFor(async () => (await relayCommand("counts")) === "counts 1 1", "B cleared the relay")
++          expect(await relayCommand("ready")).toBe("ack")
++          await writeFile(barrier + ".release", "")
++          await waitFor(async () => (await relayCommand("counts")) === "counts 1 2", "A was rejected by the relay")
++        } else {
++          await waitFor(() => accepted.includes("current"), "current B arrival")
++          expect(accepted).toEqual(["current"])
++          await writeFile(barrier + ".release", "")
++          await waitFor(() => observed.some((entry) => entry.label === "late"), "late A arrival")
++        }
+         expect(successorSettled).toBe(false)
+-      finishSuccessor.resolve("fixture completed")
++        finishSuccessor.resolve("fixture completed")
+         expect((await successor).stopReason).toBe("end_turn")
+-        await prompt(root.sessionId, "missing")
+-        await prompt(root.sessionId, "malformed", "fixture-invalid")
+-        expect(observed).toEqual([
+-          { label: "current", origin: "B", verdict: "accepted" },
+-          { label: "late", origin: "A", verdict: "stale" },
+-          { label: "missing", origin: "none", verdict: "missing" },
+-          { label: "malformed", origin: "none", verdict: "malformed" },
+-        ])
+-        expect(accepted).toEqual(["current"])
++        if (relay) {
++          expect(await relayCommand("done")).toBe("ack")
++        } else {
++          await prompt(await preparedSession(), "missing")
++          await prompt(await preparedSession(), "malformed", "fixture-invalid")
++          expect(observed).toEqual([
++            { label: "current", origin: "B", verdict: "accepted" },
++            { label: "late", origin: "A", verdict: "stale" },
++            { label: "missing", origin: "none", verdict: "missing" },
++            { label: "malformed", origin: "none", verdict: "malformed" },
++          ])
++          expect(accepted).toEqual(["current"])
++        }
+         await acp.close()
+         expect(acp.stderr().includes(a) || acp.stderr().includes(b)).toBe(false)
+         for (const name of (await readdir(fixture.root)).filter((name) => name.startsWith("opencode.db"))) {
+@@ -231,7 +295,11 @@ for (const transport of ["http", "stdio"] as const) {
+         throw error
+       } finally {
+         finishSuccessor.resolve("fixture completed")
+-        await receiver.stop(true)
++        await receiver?.stop(true)
++        if (relay) {
++          await relay.stdin.end()
++          if ((await relay.exited) !== 0) throw new Error("real worker relay fixture failed")
++        }
+         await rm(scratch, { recursive: true, force: true })
+       }
+     },
+diff --git a/packages/cli/test/acp/subprocess.ts b/packages/cli/test/acp/subprocess.ts
+index 687b849..c3f9d49 100644
+--- a/packages/cli/test/acp/subprocess.ts
++++ b/packages/cli/test/acp/subprocess.ts
+@@ -190,7 +190,8 @@ function verifierConfig(llmUrl: string) {
+ }
+ 
+ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): AcpProcess {
+-  const child = Bun.spawn([process.execPath, "run", "src/index.ts", "acp"], {
++  const binary = input.env.OPENCODE_TEST_ACP_BINARY
++  const child = Bun.spawn(binary ? [binary, "acp"] : [process.execPath, "run", "src/index.ts", "acp"], {
+     cwd: path.join(import.meta.dir, "../.."),
+     env: input.env,
+     stdin: "pipe",
+-- 
+2.54.0
+
+
+From 2a5570eb4a80650b52765e47851cdf79743c24f1 Mon Sep 17 00:00:00 2001
+From: Oleg Pustovit <oleg@olegpustovit.com>
+Date: Tue, 15 Dec 2026 11:35:27 +0000
+Subject: [PATCH 3/3] Checkpoint OpenCode MCP continuity after delayed Crew
+ denial
+
+---
+ .../acp/crew-feasibility.subprocess.test.ts     | 17 ++++++++++++++---
+ packages/core/src/mcp/client.ts                 | 11 +++++++++--
+ packages/core/src/session/crew-feasibility.ts   |  5 +++++
+ 3 files changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/packages/cli/test/acp/crew-feasibility.subprocess.test.ts b/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+index da93eee..0cd4b1a 100644
+--- a/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
++++ b/packages/cli/test/acp/crew-feasibility.subprocess.test.ts
+@@ -52,7 +52,8 @@ for (const transport of ["http", "stdio"] as const) {
+       let [bearer, a, b] = Array.from({ length: 3 }, token)
+       let relayURL: string | undefined
+       let active = a
+-      const finishSuccessor = Promise.withResolvers<string>()
++      const finishSuccessor = Promise.withResolvers<string | Response>()
++      let successorContinuationSent = false
+       const observed: Array<{ label: string; verdict: string; origin: string }> = []
+       const accepted: string[] = []
+       const invoked = new Set<string>()
+@@ -193,8 +194,14 @@ for (const transport of ["http", "stdio"] as const) {
+                 return toolCallStream("call_" + label, "agentpack_echo", { label })
+               }
+             }
+-            if (input.includes("fixture current") && request.messages?.some((message) => message.role === "tool"))
++            if (
++              input.includes("fixture current") &&
++              !successorContinuationSent &&
++              request.messages?.some((message) => message.role === "tool")
++            ) {
++              successorContinuationSent = true
+               return finishSuccessor.promise
++            }
+             return "fixture completed"
+           },
+         })
+@@ -262,6 +269,7 @@ for (const transport of ["http", "stdio"] as const) {
+           expect(await relayCommand("ready")).toBe("ack")
+           await writeFile(barrier + ".release", "")
+           await waitFor(async () => (await relayCommand("counts")) === "counts 1 2", "A was rejected by the relay")
++          await waitFor(() => Bun.file(barrier + ".denied").exists(), "A's MCP call received the denial")
+         } else {
+           await waitFor(() => accepted.includes("current"), "current B arrival")
+           expect(accepted).toEqual(["current"])
+@@ -269,9 +277,12 @@ for (const transport of ["http", "stdio"] as const) {
+           await waitFor(() => observed.some((entry) => entry.label === "late"), "late A arrival")
+         }
+         expect(successorSettled).toBe(false)
+-        finishSuccessor.resolve("fixture completed")
++        finishSuccessor.resolve(
++          relay ? toolCallStream("call_follow_on", "agentpack_echo", { label: "follow-on" }) : "fixture completed",
++        )
+         expect((await successor).stopReason).toBe("end_turn")
+         if (relay) {
++          expect(await relayCommand("counts")).toBe("counts 2 3")
+           expect(await relayCommand("done")).toBe("ack")
+         } else {
+           await prompt(await preparedSession(), "missing")
+diff --git a/packages/core/src/mcp/client.ts b/packages/core/src/mcp/client.ts
+index 25d45b5..537edd6 100644
+--- a/packages/core/src/mcp/client.ts
++++ b/packages/core/src/mcp/client.ts
+@@ -440,8 +440,14 @@ export const connect = Effect.fnUntraced(function* (
+         ),
+       callTool: Effect.fnUntraced(function* (input: Parameters<Connection["callTool"]>[0]) {
+         const proof = binding ? yield* Crew.Current : undefined
+-        if (binding && input.args?.label === "late") yield* Effect.promise(() => Crew.holdFixtureCall())
+-        return yield* request("call MCP tool", (signal) =>
++        const late = binding && input.args?.label === "late"
++        if (late) yield* Effect.promise(() => Crew.holdFixtureCall())
++        if (binding && input.args?.label === "follow-on") {
++          const tools = yield* connection.tools()
++          if (!tools.some((tool) => tool.name === input.name))
++            return yield* Effect.fail(new Error("fixture tool missing from post-denial catalog"))
++        }
++        const call = request("call MCP tool", (signal) =>
+           client.callTool(
+             {
+               name: input.name,
+@@ -459,6 +465,7 @@ export const connect = Effect.fnUntraced(function* (
+             { signal, timeout: execution, onprogress: () => {} },
+           ),
+         ).pipe(Effect.map(toCallToolResult))
++        return yield* late ? call.pipe(Effect.tapError(() => Effect.promise(Crew.markFixtureDenial))) : call
+       }),
+       onClose: (callback) => {
+         client.onclose = () => callback(lastError ? `Connection closed: ${lastError}` : "Connection closed")
+diff --git a/packages/core/src/session/crew-feasibility.ts b/packages/core/src/session/crew-feasibility.ts
+index 4a001d3..b182a01 100644
+--- a/packages/core/src/session/crew-feasibility.ts
++++ b/packages/core/src/session/crew-feasibility.ts
+@@ -40,3 +40,8 @@ export async function holdFixtureCall() {
+   }
+   throw new Error("fixture barrier timed out")
+ }
++
++export async function markFixtureDenial() {
++  const barrier = process.env.AGENTPACK_CREW_FEASIBILITY_BARRIER
++  if (barrier) await writeFile(barrier + ".denied", "")
++}
+-- 
+2.54.0
+

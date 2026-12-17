@@ -23,6 +23,7 @@ const (
 	secretAgentSignInDecode  = 11
 	secretGitDelivery        = 12
 	secretOAuthDelivery      = 13
+	secretStaticMCPDelivery  = 14
 	secretFormatVersion      = 1
 	secretHeaderSize         = 1 + 16
 )
@@ -48,6 +49,7 @@ type SecretCodec struct {
 	agentSignInDecode  func([]byte) ([]byte, error)
 	gitDelivery        func(payload, key, aad []byte, generation int64) (GitIdentityDelivery, bool, error)
 	oauthDelivery      func(payload, key, aad []byte, generation int64) (OAuthDelivery, bool, error)
+	staticMCPDelivery  func(payload, key, aad []byte, generation int64) (StaticMCPDelivery, bool, error)
 }
 
 // Seal returns version || key ID || nonce || ciphertext || tag.
