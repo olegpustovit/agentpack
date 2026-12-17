@@ -213,6 +213,8 @@ pub unsafe extern "C" fn libap_codemode_guest_memory(
                 .ok_or_else(|| format_err!("invalid guest memory"))?;
             match operation {
                 1 => Ok(memory.data_size(&store) as i64),
+                // Refuse predictable over-cap requests before Wasmtime allocates an error.
+                2 if memory.size(&store) + u64::from(size) > super::PAGES => Ok(-1),
                 2 => Ok(memory.grow(&mut store, size.into())? as i64),
                 3 if size == 0 => Ok(0),
                 4 if size == 0 => Ok(0),

@@ -34,7 +34,9 @@ MANIFEST = NATIVE["MANIFEST"]
 CHECKSUMS = "checksums.txt"
 AOT = ("qjs.cwasm", "wasi_wait.cwasm")
 COMPILER_CRATES = {"cranelift-codegen", "wasmtime-internal-cranelift", "wasmtime-internal-winch", "winch-codegen", "wat"}
+ALLOCATION_TEST = "tests::allocations::warm_allocations"
 RUST_TESTS = (
+    ALLOCATION_TEST,
     "bridge::synthetic_prelude_and_out_of_order_replies",
     "tests::cancellation_is_cell_local",
     "tests::fresh_guest_and_memory_cap",
@@ -238,6 +240,8 @@ def qualify(target, work):
     report = work / "qualification.log"
     report.write_text(signature + "\n", encoding="utf-8")
     run_fixture(report, str(rust_test), "--show-output", timeout=30)
+    run_fixture(report, str(rust_test), ALLOCATION_TEST, "--exact", "--ignored", "--test-threads=1",
+                "--show-output", timeout=5)
     run_fixture(report, str(go_test), "-test.count=1", "-test.v", "-test.timeout=90s",
                 "-test.run", "^(" + "|".join(GO_TESTS) + ")$",
                 "-code-test-aot-library=" + str(library), timeout=120, env=os.environ | {"GOMAXPROCS": "2"})
