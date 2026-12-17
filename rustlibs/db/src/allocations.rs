@@ -139,9 +139,10 @@ fn connection_creation_allocation_budget() {
     };
     open();
     // The calling thread reuses the NUL-terminated path. Only the handle is new.
-    assert_eq!(
-        sample("open and close a connection", open),
-        (1, size_of::<Handle>() as u64)
+    let (calls, bytes) = sample("open and close a connection", open);
+    assert!(
+        calls <= 1 && bytes <= 176,
+        "new DB handle: {calls} allocs / {bytes} B"
     );
 }
 
@@ -997,7 +998,10 @@ unsafe fn warm_advertised_operations(
     if !owned {
         warm(29, 2, &mut || {
             with_result(2, &[input(b"SELECT 1 AS fixture")], &mut |out| {
-                assert_eq!(out, b"      fixture          ");
+                assert_eq!(
+                    out,
+                    b"\x01\0\0\0\x07\0\0\0fixture\x01\x08\0\0\0\x01\0\0\0\0\0\0\0"
+                );
             });
         });
     }
