@@ -101,7 +101,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         .map_err(|error| format!("start Codex: {error}"))?;
     launch_home
         .home
-        .reclaim_alongside_launch(launch_home.credentials.clone(), generation::daemon_absent);
+        .reclaim_alongside_launch(launch_home.credentials.clone());
     let status = super::presence::wait(child, &workspace, "codex")?;
     if let Err(error) = launch_home.credentials.finish_auth(
         &launch_home.home.root,
