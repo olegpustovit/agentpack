@@ -7,23 +7,70 @@ use std::time::{Duration, Instant};
 
 // Capture the request's trace context in the callback. A worker can finish it
 // after the receiver has begun handling another request.
-pub(super) type Finish = Box<dyn FnOnce(u16, Duration) + Send>;
+pub(super) type Finish = Box<dyn FnOnce(u16, Duration, u64) + Send>;
+
+pub(super) struct Observation {
+    pub headers: Vec<Header>,
+    pub finish: Finish,
+}
 
 pub(super) trait Diagnostics {
-    fn start(&self, request: &tiny_http::Request, method: &str, pattern: &'static str) -> Finish;
+    fn start(
+        &self,
+        request: &tiny_http::Request,
+        method: &str,
+        pattern: &'static str,
+    ) -> Observation;
 }
 
 pub(super) struct Trace {
     started: Instant,
     status: u16,
-    finish: Option<Finish>,
+    observation: Option<Observation>,
+    pub response_bytes: u64,
 }
 
 impl Drop for Trace {
     fn drop(&mut self) {
-        if let Some(finish) = self.finish.take() {
-            finish(self.status, self.started.elapsed());
+        if let Some(observation) = self.observation.take() {
+            (observation.finish)(self.status, self.started.elapsed(), self.response_bytes);
         }
+    }
+}
+
+struct Body<'a, R> {
+    reader: R,
+    bytes: &'a mut u64,
+}
+
+impl<R: Read> Read for Body<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        *self.bytes += n as u64;
+        Ok(n)
+    }
+}
+
+impl Trace {
+    pub(super) fn prepare<'a, R: Read + 'a>(
+        &'a mut self,
+        reply: Response<R>,
+    ) -> Response<impl Read + 'a> {
+        let status = reply.status_code();
+        self.status = status.0;
+        let len = reply.data_length();
+        let threshold = reply.chunked_threshold();
+        let mut headers = reply.headers().to_vec();
+        if let Some(obs) = self.observation.as_mut() {
+            // A proxied response may already carry the downstream observer's headers.
+            headers.retain(|h| !obs.headers.iter().any(|own| own.field == h.field));
+            headers.append(&mut obs.headers);
+        }
+        let body = Body {
+            reader: reply.into_reader(),
+            bytes: &mut self.response_bytes,
+        };
+        Response::new(status, headers, body, len, None).with_chunked_threshold(threshold)
     }
 }
 
@@ -42,19 +89,18 @@ impl Request {
             started: Instant::now(),
             // tiny_http sends 500 when a handler drops an unanswered request.
             status: 500,
-            finish: diagnostics.map(|d| d.start(&raw, raw.method().as_str(), pattern)),
+            response_bytes: 0,
+            observation: diagnostics.map(|d| d.start(&raw, raw.method().as_str(), pattern)),
         };
         Self { raw, trace }
     }
 
     pub(super) fn respond<R: Read>(mut self, reply: Response<R>) -> std::io::Result<()> {
-        self.trace.status = reply.status_code().0;
-        self.raw.respond(reply)
+        self.raw.respond(self.trace.prepare(reply))
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn into_stream(mut self, status: u16) -> (Trace, Box<dyn Write + Send>) {
-        self.trace.status = status;
+    pub(super) fn into_stream(self) -> (Trace, Box<dyn Write + Send>) {
         (self.trace, self.raw.into_writer())
     }
 }
@@ -392,12 +438,20 @@ mod tests {
 
     #[test]
     fn trace_follows_the_response() {
-        struct Log(std::sync::mpsc::Sender<u16>);
+        struct Log(std::sync::mpsc::Sender<(u16, u64)>);
         impl Diagnostics for Log {
-            fn start(&self, _: &tiny_http::Request, method: &str, pattern: &'static str) -> Finish {
+            fn start(
+                &self,
+                _: &tiny_http::Request,
+                method: &str,
+                pattern: &'static str,
+            ) -> Observation {
                 assert_eq!((method, pattern), ("GET", "GET /api/sessions/{id}"));
                 let sender = self.0.clone();
-                Box::new(move |status, _| sender.send(status).unwrap())
+                Observation {
+                    headers: vec![Header::from_bytes("X-Request-ID", "local").unwrap()],
+                    finish: Box::new(move |status, _, bytes| sender.send((status, bytes)).unwrap()),
+                }
             }
         }
         let (sender, received) = std::sync::mpsc::channel();
@@ -410,11 +464,25 @@ mod tests {
             )
         };
         let request = start();
-        std::thread::spawn(move || request.respond(Response::empty(304)))
+        std::thread::spawn(move || request.respond(Response::from_string("abc")))
             .join()
             .unwrap()
             .unwrap();
+        start()
+            .respond(Response::from_string("hidden").with_status_code(304))
+            .unwrap();
+        let mut request = start();
+        let reply = request.trace.prepare(
+            Response::empty(204).with_header(Header::from_bytes("X-Request-ID", "remote").unwrap()),
+        );
+        assert_eq!(reply.headers().len(), 1);
+        assert_eq!(reply.headers()[0].value.as_str(), "local");
+        request.raw.respond(reply).unwrap();
+        drop(request.trace);
         drop(start());
-        assert_eq!(received.try_iter().collect::<Vec<_>>(), [304, 500]);
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [(200, 3), (304, 0), (204, 0), (500, 0)]
+        );
     }
 }
