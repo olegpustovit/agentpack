@@ -19,10 +19,17 @@ struct Stamp {
 pub(super) struct Events {
     current: Mutex<Stamp>,
     changed: Condvar,
+    // Plain /api/events streams are served by the gateway's events hub.
+    pub(super) hub: std::sync::OnceLock<events::Hub>,
 }
 
 impl Events {
     pub(super) fn publish(&self, refresh_sessions: bool) {
+        if let Some(hub) = self.hub.get().filter(|_| refresh_sessions) {
+            let mut message = events::Message::topic("state");
+            message.tables = Some(vec!["sessions".into(), "conversation_events".into()]);
+            hub.emit(message);
+        }
         let mut current = self.current.lock().unwrap();
         current.events = current.events.wrapping_add(1);
         if refresh_sessions {

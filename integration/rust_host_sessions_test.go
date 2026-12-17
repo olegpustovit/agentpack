@@ -1,0 +1,328 @@
+package integration
+
+import (
+	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+)
+
+// isolateUserHomes points every user and agent home at scratch, so no gateway or worker the
+// test starts can read or replace a real sign-in.
+func isolateUserHomes(t *testing.T, root string) {
+	t.Helper()
+	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "OPENCODE_DATA_DIR"} {
+		dir := filepath.Join(root, "user", strings.ToLower(name))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(name, dir)
+	}
+}
+
+func TestRustSessionLifecycleGoParity(t *testing.T) {
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shared managed gateway fixture checks Unix file modes")
+	}
+	root := t.TempDir()
+	isolateUserHomes(t, root)
+	fixture := filepath.Join(root, "replay.jsonl")
+	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedWorkerCancellation(t, goHome)
+	folders := seedRecentFolders(t, root, goHome)
+	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
+	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
+
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	t.Cleanup(client.CloseIdleConnections)
+	type reply struct {
+		status     int
+		body, mime string
+	}
+	call := func(record network.NodeRecord, method, path, body, who, key string) reply {
+		t.Helper()
+		origin := "http://" + record.Address
+		r, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Origin", origin)
+		if who != "" {
+			r.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
+		}
+		if key != "" {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		response, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}
+	}
+	compare := func(method, path, body, who, key string, status int) string {
+		t.Helper()
+		want, got := call(goRecord, method, path, body, who, key), call(rustRecord, method, path, body, who, key)
+		if want.status != status || got != want {
+			t.Fatalf("%s %s %s: expected %d, Go %+v, Rust %+v", method, path, body, status, want, got)
+		}
+		return got.body
+	}
+	const chat = "/api/sessions/" + cancelFixtureID
+
+	// Recent folders: availability, account visibility, and forgetting.
+	compare("GET", "/api/recent", "", "", "", 401)
+	recent := compare("GET", "/api/recent", "", "owner", "", 200)
+	for _, want := range []string{folders.available, "Folder is missing or inaccessible", "Folder changed since its last local launch", "Machine is offline"} {
+		if !strings.Contains(recent, want) {
+			t.Fatalf("recent folders lack %q: %s", want, recent)
+		}
+	}
+	if strings.Contains(recent, "member-only") || strings.Contains(recent, "hidden-folder") {
+		t.Fatalf("recent folders leaked a private or hidden launch: %s", recent)
+	}
+	if !strings.Contains(compare("GET", "/api/recent", "", "member", "", 200), "member-only") {
+		t.Fatal("member's private folder is missing")
+	}
+	compare("GET", "/api/recent?node=foreign-fixture", "", "owner", "", 502)
+	compare("DELETE", "/api/recent", "{\"directory\":1}", "owner", "", 400)
+	compare("DELETE", "/api/recent", "{\"folder\":\"x\"}", "owner", "", 400)
+	compare("DELETE", "/api/recent", "{}{}", "owner", "", 400)
+	compare("DELETE", "/api/recent", "{\"directory\":\""+folders.available+"/./\",\"harness\":\"codex\"}", "owner", "", 200)
+	if after := compare("GET", "/api/recent", "", "owner", "", 200); strings.Contains(after, "\""+folders.available+"\",\"harness\":\"codex\"") || !strings.Contains(after, "\""+folders.available+"\",\"harness\":\"claude\"") {
+		t.Fatalf("forgotten folder is still listed: %s", after)
+	}
+
+	// Folder creation for the New session sheet.
+	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
+		parent := filepath.Join(root, "new", []string{"go", "rust"}[i])
+		if err := os.MkdirAll(filepath.Join(parent, "taken"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			body   string
+			status int
+			want   string
+		}{
+			{"{\"parent\":\"relative\",\"name\":\"x\"}", 400, "folder path must be absolute\n"},
+			{"{\"parent\":\"" + parent + "\",\"name\":\"..\"}", 400, "Enter a single folder name.\n"},
+			{"{\"parent\":\"" + parent + "\",\"name\":\"a/b\"}", 400, "Enter a single folder name.\n"},
+			{"{\"parent\":\"" + parent + "\",\"name\":\" \"}", 400, "Enter a single folder name.\n"},
+			{"{\"parent\":\"" + parent + "\",\"name\":\"taken\"}", 409, "That name is already in use.\n"},
+			{"{\"parent\":\"" + parent + "/missing\",\"name\":\"x\"}", 404, "Parent folder not found.\n"},
+			{"{\"parent\":\"" + parent + "/\",\"name\":\"made <x>\"}", 200, "{\"path\":\"" + parent + "/made \\u003cx\\u003e\"}\n"},
+		} {
+			if got := call(record, "POST", "/api/folders", c.body, "owner", ""); got.status != c.status || got.body != c.want {
+				t.Fatalf("%s POST /api/folders %s: got %+v, want %d %q", record.Address, c.body, got, c.status, c.want)
+			}
+		}
+		if info, err := os.Stat(filepath.Join(parent, "made <x>")); err != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("created folder: %v %v", info, err)
+		}
+	}
+
+	// Agent snapshots and resumable agent sessions from replicated rows.
+	for _, db := range []*sql.DB{goStore.DB, rustStore.DB} {
+		for _, row := range [][]any{
+			{"fixture-cancel-node", "codex", "/p", "default", "1", "{ \"commands\": [\"<a>\"] }", 2},
+			{"fixture-cancel-node", "codex", "/other", "default", "1", "{\"config\":{\"configOptions\":[{\"id\":\"model\"}]}}", 1},
+		} {
+			if _, err := db.Exec("INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot,updated_at) VALUES(?,?,?,?,?,?,?)", row...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.Exec("UPDATE sessions SET agent_session_id='native-1',name='Named' WHERE id IN ('session-recent-app','session-recent-app-old','session-recent-remote')"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{
+		"/api/agent-snapshot?harness=codex&definition_root=/p",
+		"/api/agent-snapshot?harness=codex&definition_root=/p&model_fallback=1",
+		"/api/agent-snapshot?harness=codex&definition_root=/none",
+		"/api/agent-snapshot?owner=local&harness=codex&definition_root=/other&mode=default",
+		"/api/agent-sessions",
+		"/api/agent-sessions?harness=codex&directory=" + folders.available + "/.",
+		"/api/agent-sessions?harness=claude",
+	} {
+		compare("GET", path, "", "owner", "", 200)
+	}
+
+	// PATCH validation, authority and rename.
+	compare("PATCH", chat, "{\"name\":\"x\"}", "", "", 401)
+	compare("PATCH", chat, "not json", "owner", "", 400)
+	compare("PATCH", chat, "{\"name\":\"x\"}{}", "owner", "", 400)
+	compare("PATCH", chat, "{\"title\":\"x\"}", "owner", "", 400)
+	compare("PATCH", chat, "{}", "owner", "", 400)
+	compare("PATCH", chat, "{\"name\":\""+strings.Repeat("é", 81)+"\"}", "owner", "", 400)
+	compare("PATCH", chat, "{\"name\":\"bad\\u0007\"}", "owner", "", 400)
+	compare("PATCH", chat, "{\"name\":\"x\"}", "member", "", 403)
+	compare("PATCH", "/api/sessions/session-cancel-private", "{\"name\":\"x\"}", "member", "", 404)
+	compare("PATCH", "/api/sessions/session-cancel-archived", "{\"name\":\"x\"}", "owner", "", 409)
+	compare("PATCH", "/api/sessions/session-unknown", "{\"name\":\"x\"}", "owner", "", 404)
+	renamed := compare("PATCH", chat, "{\"name\":\"  Renamed <chat>  \"}", "owner", "", 200)
+	if !strings.Contains(renamed, "\"name\":\"Renamed \\u003cchat\\u003e\"") {
+		t.Fatalf("rename reply: %s", renamed)
+	}
+
+	// Close and reopen record closed_at; closing twice keeps the first stamp.
+	closedAt := func(db *sql.DB) int64 {
+		t.Helper()
+		var stamp int64
+		if err := db.QueryRow("SELECT closed_at FROM sessions WHERE id=?", cancelFixtureID).Scan(&stamp); err != nil {
+			t.Fatal(err)
+		}
+		return stamp
+	}
+	compare("PATCH", chat, "{\"closed\":true}", "owner", "", 200)
+	first := []int64{closedAt(goStore.Reader), closedAt(rustStore.Reader)}
+	if first[0] == 0 || first[1] == 0 {
+		t.Fatalf("close did not record closed_at: %v", first)
+	}
+	compare("PATCH", chat, "{\"closed\":true}", "owner", "", 200)
+	if again := []int64{closedAt(goStore.Reader), closedAt(rustStore.Reader)}; again[0] != first[0] || again[1] != first[1] {
+		t.Fatalf("second close moved closed_at: %v then %v", first, again)
+	}
+	compare("PATCH", chat, "{\"closed\":false}", "owner", "", 200)
+	if closedAt(goStore.Reader) != 0 || closedAt(rustStore.Reader) != 0 {
+		t.Fatal("reopen kept closed_at")
+	}
+
+	// Stop: validation, a missing worker, and a live worker stopped once per request ID.
+	compare("POST", chat+"/stop", "", "owner", "short", 400)
+	compare("POST", chat+"/stop", "", "member", "", 403)
+	compare("POST", chat+"/stop", "", "owner", "", 200)
+	const live = "session-lifecycle-live"
+	for _, home := range []string{goHome, rustHome} {
+		seedLiveChat(t, home, live)
+		startReplayWorker(t, home, live)
+	}
+	const stopKey = "fixture-stop-request-001"
+	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	for _, home := range []string{goHome, rustHome} {
+		waitWorkerGone(t, home, live)
+	}
+	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+
+	// Closing a chat with a live worker stops it in the background.
+	const closing = "session-lifecycle-close"
+	for _, home := range []string{goHome, rustHome} {
+		seedLiveChat(t, home, closing)
+		startReplayWorker(t, home, closing)
+	}
+	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
+	for _, home := range []string{goHome, rustHome} {
+		waitWorkerGone(t, home, closing)
+	}
+}
+
+type recentFixture struct{ available string }
+
+func seedRecentFolders(t *testing.T, root, home string) recentFixture {
+	t.Helper()
+	store := openCrewThreadStore(t, home)
+	available := filepath.Join(root, "projects", "app")
+	changed := filepath.Join(root, "projects", "changed")
+	for _, dir := range []string{available, changed} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity, err := network.FolderIdentity(available)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
+	member := session.Actor{Kind: "browser", User: "member@example.com", Incarnation: "member-fixture"}
+	for i, row := range []struct {
+		id, directory, folder, harness, transport string
+		actor                                     session.Actor
+		private                                   bool
+	}{
+		{"session-recent-app", available, identity, "codex", "acp", owner, false},
+		{"session-recent-app-old", available, identity, "codex", "acp", owner, false},
+		{"session-recent-app-claude", available, identity, "claude", "acp", owner, false},
+		{"session-recent-missing", filepath.Join(root, "projects", "gone"), "1", "codex", "acp", owner, false},
+		{"session-recent-changed", changed, "not-the-inode", "codex", "acp", owner, false},
+		{"session-recent-remote", "/srv/remote <x>", "2", "codex", "acp", owner, false},
+		{"session-recent-member", filepath.Join(root, "member-only"), "3", "codex", "acp", member, true},
+		{"session-recent-hidden", filepath.Join(root, "hidden-folder"), "4", "codex", "acp", owner, false},
+		{"session-recent-shell", filepath.Join(root, "shell-only"), "5", "codex", "shell", owner, false},
+	} {
+		actor := row.actor
+		info := session.SessionInfo{ID: row.id, Directory: row.directory, FolderID: row.folder, Harness: row.harness, Mode: "default", Transport: row.transport, StartedBy: &actor, AccountPrivate: row.private, LastUsed: time.Unix(1700000000+int64(i), 0)}
+		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{
+		"UPDATE sessions SET node_id='foreign-fixture' WHERE id='session-recent-remote'",
+		"UPDATE sessions SET hidden=1 WHERE id='session-recent-hidden'",
+	} {
+		if _, err := store.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return recentFixture{available: available}
+}
+
+func seedLiveChat(t *testing.T, home, id string) {
+	t.Helper()
+	store := openCrewThreadStore(t, home)
+	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
+	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: id, Transport: "acp", Harness: "codex", Mode: "default", StartedBy: &owner}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitWorkerGone(t *testing.T, home, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		record, err := network.ReadWorkerRecord(home, id)
+		if err != nil {
+			return
+		}
+		response, err := network.WorkerRequest(t.Context(), record, "GET", "/state", "")
+		if err != nil {
+			return
+		}
+		var state session.TerminalState
+		_ = json.NewDecoder(response.Body).Decode(&state)
+		response.Body.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("worker %s in %s still answers: %+v", id, home, state)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

@@ -346,7 +346,7 @@ pub(in crate::gateway) fn set_public(g: &mut Gateway, mut request: Request, call
         check_only: bool,
     }
     let mut prepare = || -> Result<_, Failure> {
-        let body: Input = input(&mut request)?;
+        let body: Input = read_input(&mut request)?;
         if g.mesh.public.pinned {
             return Err((409, "public access is set by AGENTPACK_PUBLIC_URL"));
         }
