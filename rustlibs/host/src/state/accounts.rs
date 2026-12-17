@@ -55,13 +55,18 @@ pub(crate) fn run(command: Command<'_>) -> Result<(), String> {
         Command::Bind(input) => {
             let email = text_param(&normalize_email(input)?);
             write_transaction(&mut db, |db| {
-                if !changed(db, b"UPDATE local_node SET account_email=? WHERE id=1
-                    AND EXISTS(SELECT 1 FROM users WHERE email=? AND disabled=0) RETURNING 1", &[&email, &email])? {
+                if !changed(
+                    db,
+                    b"UPDATE local_node SET account_email=? WHERE id=1
+                    AND EXISTS(SELECT 1 FROM users WHERE email=? AND disabled=0) RETURNING 1",
+                    &[&email, &email],
+                )? {
                     return Err("choose an enabled gateway account".into());
                 }
                 Ok(())
             })?;
-            writeln!(io::stdout().lock(), "Local gateway actions now use {input}").map_err(|error| error.to_string())
+            writeln!(io::stdout().lock(), "Local gateway actions now use {input}")
+                .map_err(|error| error.to_string())
         }
         Command::Add(input) | Command::Password(input) => {
             let password = read_password()?;
@@ -110,11 +115,19 @@ pub(crate) fn run(command: Command<'_>) -> Result<(), String> {
 }
 
 fn reset_owner(db: &mut Handle, home: &Path) -> Result<(), String> {
-    write!(io::stderr().lock(), "Type reset to remove every gateway account and revoke all logins: ")
-        .map_err(|error| error.to_string())?;
+    write!(
+        io::stderr().lock(),
+        "Type reset to remove every gateway account and revoke all logins: "
+    )
+    .map_err(|error| error.to_string())?;
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer).map_err(|error| error.to_string())?;
-    if !answer.ends_with('\n') || answer.trim() != "reset" {
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| error.to_string())?;
+    if !answer.ends_with('\n') {
+        return Err("EOF".into());
+    }
+    if answer.trim() != "reset" {
         return Err("owner reset cancelled".into());
     }
     write_transaction(db, |db| {
@@ -132,7 +145,11 @@ fn reset_owner(db: &mut Handle, home: &Path) -> Result<(), String> {
             DELETE FROM users"])
     }).map_err(|error| format!("reset gateway owner: {error}"))?;
     remove_legacy(home).map_err(|error| format!("remove legacy account file: {error}"))?;
-    writeln!(io::stdout().lock(), "Owner reset. Open the gateway to claim it again.").map_err(|error| error.to_string())
+    writeln!(
+        io::stdout().lock(),
+        "Owner reset. Open the gateway to claim it again."
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn remove_legacy(home: &Path) -> io::Result<()> {

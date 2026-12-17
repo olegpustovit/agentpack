@@ -80,7 +80,8 @@ printf '%s|%s\n' "$1" "${ENTRYPOINT_FIXTURE_SECRET:+inherited}" > "$ENTRYPOINT_B
 			if _, err := os.Stat(home); !os.IsNotExist(err) {
 				t.Fatalf("bare command without a terminal touched its home: %v", err)
 			}
-			if out, err := exec.CommandContext(t.Context(), impl.executable, "gateway", "status").Output(); err == nil || string(out) != "{\"running\":false}\n" {
+			status := exec.CommandContext(t.Context(), impl.executable, "gateway", "status")
+			if out, err := status.Output(); err == nil || status.ProcessState == nil || status.ProcessState.ExitCode() != 1 || string(out) != "{\"running\":false}\n" {
 				t.Fatalf("missing gateway status: %v %q", err, out)
 			}
 			version, err := run("--version")
