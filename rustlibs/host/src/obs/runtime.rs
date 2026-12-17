@@ -113,14 +113,6 @@ impl Drop for Runtime {
     }
 }
 
-pub(crate) fn enrolled(db: &mut Handle, node: &str) -> Result<bool, String> {
-    Ok(scalar(
-        db,
-        "SELECT node_id FROM registry_peers WHERE mesh=1 AND removed=0 AND node_id=?",
-        &[&text_param(node)],
-    )?
-    .is_some())
-}
 pub(crate) fn main_node(db: &mut Handle) -> Result<String, String> {
     Ok(scalar(
         db,

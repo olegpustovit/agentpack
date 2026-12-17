@@ -150,7 +150,9 @@ pub(super) fn publish(state: &mut Handle, db: &mut Handle, day: &str) -> Result<
 pub(crate) struct Count {
     pub node_id: String,
     pub count: i64,
+    #[serde(serialize_with = "timestamp")]
     pub first_seen: DateTime<Utc>,
+    #[serde(serialize_with = "timestamp")]
     pub last_seen: DateTime<Utc>,
     pub last_version: String,
     pub last_trace: String,
@@ -162,10 +164,15 @@ pub(crate) struct Issue {
     pub title: String,
     pub status: String,
     pub regressed: bool,
+    #[serde(serialize_with = "timestamp")]
     pub first_seen: DateTime<Utc>,
+    #[serde(serialize_with = "timestamp")]
     pub last_seen: DateTime<Utc>,
     pub count: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_time"
+    )]
     pub resolved_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub resolved_by: String,
@@ -178,6 +185,12 @@ pub(crate) struct Issue {
     pub sample: Option<Event>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_traces: Vec<String>,
+}
+fn optional_time<S: serde::Serializer>(t: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
+    match t {
+        Some(time) => timestamp(time, s),
+        None => s.serialize_none(),
+    }
 }
 fn millis(at: i64) -> Result<DateTime<Utc>, String> {
     DateTime::from_timestamp_millis(at).ok_or_else(|| "invalid issue time".into())

@@ -214,9 +214,9 @@ impl Event {
 
 mod store;
 use store::*;
-mod issues;
+pub(crate) mod issues;
 mod spool;
-mod trace;
+pub(crate) mod trace;
 use trace::Position;
 
 mod bundle;
