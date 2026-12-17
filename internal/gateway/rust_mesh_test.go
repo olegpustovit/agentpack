@@ -28,7 +28,7 @@ import (
 )
 
 // Exercise the real Go peer dispatcher and proxy. Only the daemon and workers are fixtures.
-func rustMeshPair(t *testing.T, workers bool) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
+func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
 	t.Helper()
 	host, db := os.Getenv("AGENTPACK_RUST_HOST"), os.Getenv("AGENTPACK_RUST_DB")
 	if host == "" || db == "" {
@@ -55,6 +55,12 @@ func rustMeshPair(t *testing.T, workers bool) (goNode, rustNode *Gateway, owner 
 	check(os.MkdirAll(filepath.Dir(lib), 0700))
 	hash := sha256.Sum256(copyFile(db, lib))
 	manifest := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, hash)
+	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" && len(prepare) > 0 {
+		path := filepath.Join(root, "agentpack-libs", "pm", "1.2.3", filepath.Base(pm))
+		check(os.MkdirAll(filepath.Dir(path), 0700))
+		digest := sha256.Sum256(copyFile(pm, path))
+		manifest = strings.TrimSuffix(manifest, "]}") + fmt.Sprintf(`,{"name":"pm","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+	}
 	check(os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(manifest), 0600))
 	goNode, _ = registryGateway(t, "go-node", "rust-node")
 	rustNode, _ = identityGateway(t, t.TempDir(), nil)
@@ -104,6 +110,9 @@ func rustMeshPair(t *testing.T, workers bool) (goNode, rustNode *Gateway, owner 
 		check(err)
 		_, err = rustNode.store.DB.Exec(`INSERT INTO conversation_events(session_id,seq,body) VALUES('saved',1,'{"seq":1,"kind":"prompt"}')`)
 		check(err)
+	}
+	for _, seed := range prepare {
+		seed(rustNode)
 	}
 	peer := httptest.NewUnstartedServer(nil)
 	handler := goNode.tailnet.PeerHandler(goNode.store, goNode, &mesh.Peer{ID: "go-node", HostName: "go", UserID: 7}, peer.Listener.Addr().String())
