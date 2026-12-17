@@ -451,7 +451,10 @@ fn cookie(request: &Request) -> Option<&str> {
     None
 }
 
-fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str>, ()> {
+fn unique_header<'a>(
+    request: &'a tiny_http::Request,
+    name: &'static str,
+) -> Result<Option<&'a str>, ()> {
     let mut matching = request
         .headers()
         .iter()
