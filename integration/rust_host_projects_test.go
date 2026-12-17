@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
 	"github.com/olegpustovit/agentpack/internal/harness/omp"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -222,6 +224,9 @@ direct = true
 	if err != nil || !bytes.Contains(data, []byte(authored)) || !reflect.DeepEqual(views[0], views[1]) {
 		t.Fatalf("repo manifest parity or preservation: %v, views %+v, manifest %q", err, views, data)
 	}
+	if os.Getenv("AGENTPACK_RUST_SECRETS") != "" && runtime.GOOS != "windows" {
+		testSealedAppEnvironment(t, client, project, goURL, goHome, rustURL, rustHome)
+	}
 	if runtime.GOOS != "windows" {
 		request := func(method, path, body string) projectParityResponse {
 			return projectParityRequest(t, client, rustURL, method, apps+path, body, "owner", "")
@@ -254,6 +259,167 @@ direct = true
 			t.Fatalf("completed worker logs: %+v", logs)
 		}
 	}
+}
+
+func testSealedAppEnvironment(t *testing.T, client *http.Client, project string, goURL, goHome, rustURL, rustHome string) {
+	t.Helper()
+	const run = "session-appparity-vault"
+	const workerKey = "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd"
+	const variable = "APP_PARITY_VALUE"
+	const fixtureValue = "fixture-delivered"
+	const fixtureToken = "fixture-github-token"
+	const fixtureKey = "fixture-ssh-key"
+	const workerScript = `test "$APP_PARITY_VALUE" = fixture-delivered && test "$GITHUB_TOKEN" = fixture-github-token && test -n "$GIT_SSH_COMMAND" && printf 'sealed-worker-ok\n' && sleep 60`
+	checkoutKey := "local:projects-node:" + filepath.Join(project, ".git")
+	folder := filepath.Join(project, "agentpack.toml")
+	manifest := "[env]\n" + variable + " = { secret = true }\n[apps.secure]\nrun = 'echo fixture'\ngit_identity = 'fixture-git'\n[apps.sealed-worker]\nrun = " + strconv.Quote(workerScript) + "\ngit_identity = 'fixture-git'\n"
+	if err := os.WriteFile(folder, []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(folder)
+	for _, home := range []string{goHome, rustHome} {
+		keyDir := filepath.Join(home, "vault-keys")
+		if err := os.Mkdir(keyDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		key := sha256.Sum256([]byte("project parity fixture"))
+		if err := os.WriteFile(filepath.Join(keyDir, "mesh.key"), key[:], 0600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		for _, entry := range []struct{ id, email, value string }{{"fixture-env", "owner@example.com", fixtureValue}, {"fixture-ambiguous", "owner@example.com", "second"}, {"fixture-other", "member@example.com", "other-account"}} {
+			record := native.SecretRecord{Table: "mcp_credentials", Account: entry.email, Row: entry.id, Revision: 1}
+			body, err := (native.SecretCodec{}).SealMCPRecord(record, &key, native.MCPRecord{State: native.MCPCredentialState{
+				Generation: 1, Status: "connected", Env: native.NewMCPEnvironment(map[string]string{variable: entry.value}),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sealed, err := json.Marshal(map[string]any{"seal_format": 1, "seal_revision": 1, "sealed_payload": body, "generation": 1, "status": "connected", "names": []string{variable}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.DB.Exec("INSERT INTO mcp_credentials(id,kind,account,state) VALUES (?,'env',?,?)", entry.id, entry.email, string(sealed)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		identity := native.SecretRecord{Table: "git_identities", Account: "owner@example.com", Row: "fixture-git", Revision: 1}
+		body, err := (native.SecretCodec{}).SealGitIdentitySecret(identity, &key, native.GitIdentitySecret{
+			SSHPrivate: native.NewSSHPrivateKey(fixtureKey), SSHPublic: "ssh-ed25519 fixture-key",
+			GHToken: native.NewGitHubToken(fixtureToken), Generation: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := json.Marshal(map[string]any{"seal_format": 1, "seal_revision": 1, "sealed_payload": body, "generation": 1, "gh_connected": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("INSERT INTO git_identities(id,account,name,email,secret) VALUES (?,?,'Fixture Owner','owner@example.com',?)", identity.Row, identity.Account, string(sealed)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("INSERT INTO app_instances(node_id,directory,name,project_key,run_id,account_id,state,port,url_path,started_at,updated_at) VALUES ('projects-node',?,'secure',?,?,'owner-fixture','starting',0,'/',1,1)", project, checkoutKey, run); err != nil {
+			t.Fatal(err)
+		}
+		worker := filepath.Join(home, "network", "apps", run)
+		if err := os.MkdirAll(worker, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(worker, "worker.json"), []byte(`{"id":"`+run+`","secret":"`+workerKey+`","address":"127.0.0.1:41234"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, g := range []struct{ base, home string }{{goURL, goHome}, {rustURL, rustHome}} {
+		node, err := network.LoadNode(g.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(workerSecret, suffix string, status int) map[string]string {
+			t.Helper()
+			path := g.base + "/api/local/app-runs/" + run + "/env?git_identity=fixture-git" + suffix
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+node.Secret)
+			req.Header.Set("Idempotency-Key", workerSecret)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != status {
+				t.Fatalf("worker env got status %d, want %d", resp.StatusCode, status)
+			}
+			if status != 200 {
+				return nil
+			}
+			if resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatal("worker env is cacheable")
+			}
+			var env map[string]string
+			if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+				t.Fatal("decode app environment")
+			}
+			return env
+		}
+		read("wrong-worker-secret", "", 404)
+		read(workerKey, "&node=", 404)
+		read(workerKey, "", 409)
+		bind := func(id string, status int) {
+			t.Helper()
+			body, err := json.Marshal(map[string]string{"directory": project, "credential_id": id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := projectParityRequest(t, client, g.base, "PUT", "/api/projects/app-env/"+variable+"/binding", string(body), "owner", ""); got.code != status {
+				t.Fatalf("app binding got status %d, want %d", got.code, status)
+			}
+		}
+		bind("fixture-other", 404)
+		bind("fixture-env", 200)
+		env := read(workerKey, "", 200)
+		if env[variable] != fixtureValue || env["GITHUB_TOKEN"] != fixtureToken || env["GH_TOKEN"] != fixtureToken || env["GIT_CONFIG_KEY_1"] != "http.https://github.com/.extraHeader" {
+			t.Fatal("worker did not receive bound credentials")
+		}
+		digest := sha256.Sum256([]byte(fixtureKey))
+		key := filepath.Join(g.home, "git-identities", "fixture-git", fmt.Sprintf("%x", digest), "id_ed25519")
+		data, err := os.ReadFile(key)
+		if err != nil || string(data) != fixtureKey || !strings.Contains(env["GIT_SSH_COMMAND"], key) {
+			t.Fatal("worker identity key missing or invalid")
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(key)
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatal("worker identity key permissions")
+			}
+		}
+	}
+	const app = "/api/projects/apps/sealed-worker"
+	body, err := json.Marshal(map[string]string{"directory": project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := projectParityRequest(t, client, rustURL, "POST", app+"/start", string(body), "owner", "")
+	if started.code != 202 && started.code != 200 {
+		t.Fatalf("sealed app worker start returned %d", started.code)
+	}
+	defer projectParityRequest(t, client, rustURL, "POST", app+"/stop", string(body), "owner", "")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		res := projectParityRequest(t, client, rustURL, "GET", app+"/logs?directory="+url.QueryEscape(project), "", "owner", "")
+		if data, ok := res.body.(map[string]any); ok {
+			if log, ok := data["text"].(string); ok && strings.Contains(log, "sealed-worker-ok") {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("sealed app worker did not report successful credential delivery")
 }
 
 func TestRustLibraryGoParity(t *testing.T) {
@@ -338,8 +504,16 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" {
 		installProjectParityLibrary(t, root, "pm", pm)
 	}
-	rustURL := startRustBrowser(t, binary, rustHome)
-	return goURL, rustURL
+	if secrets := os.Getenv("AGENTPACK_RUST_SECRETS"); secrets != "" && runtime.GOOS != "windows" {
+		installProjectParityLibrary(t, root, "secrets", secrets)
+		login, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rustURL, _ := startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
+		return goURL, rustURL
+	}
+	return goURL, startRustBrowser(t, binary, rustHome)
 }
 
 func seedProjectPackageSession(t *testing.T, home, directory string) {
@@ -398,6 +572,7 @@ func projectParityHomes(t *testing.T) (root, goHome, rustHome, host, db string) 
 	}
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_ACTIVE_PROBES", "0")
 	var err error
 	root, err = filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

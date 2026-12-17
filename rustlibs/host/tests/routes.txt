@@ -35,6 +35,7 @@ GET /api/identity
 GET /api/library/drafts
 GET /api/library/replication/peers
 GET /api/library/replication/vault-readiness
+GET /api/local/app-runs/{run}/env
 GET /api/logs/issues
 GET /api/logs/issues/{fingerprint}
 GET /api/logs/trace/{trace}
@@ -125,5 +126,6 @@ PUT /api/git-identity-bindings
 PUT /api/git-identity-bindings/target
 PUT /api/omp/settings/{key}
 PUT /api/projects/app-env/{name}
+PUT /api/projects/app-env/{name}/binding
 PUT /api/projects/apps/{name}
 PUT /api/projects/mcp-login

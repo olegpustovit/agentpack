@@ -5,7 +5,7 @@ use std::path::Path;
 mod apps;
 mod apps_config;
 mod checkout;
-pub(super) use apps::apps;
+pub(super) use apps::{apps, environment};
 mod command;
 mod packages;
 pub(super) use packages::packages;

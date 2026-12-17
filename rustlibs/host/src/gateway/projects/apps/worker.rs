@@ -240,16 +240,26 @@ pub(super) fn start(
         .apps
         .get(name)
         .ok_or((404, "App definition not found"))?;
-    if !spec.git_identity.is_empty() {
-        return Err(CREDENTIAL_NEEDED);
+    let identity = vault::git(g, &actor.email, &spec.git_identity)?;
+    let (_, missing) = vault::values(
+        g,
+        project,
+        &config,
+        &actor.email,
+        &actor.incarnation,
+        identity.is_some(),
+    )?;
+    if !missing.is_empty() {
+        return failure(
+            g,
+            409,
+            &format!(
+                "Bind required Vault variables in the project Environment section: {}",
+                missing.join(", ")
+            ),
+        );
     }
-    if config
-        .env
-        .values()
-        .any(|entry| entry.secret && !entry.optional)
-    {
-        return Err((409, "App Vault environment unavailable"));
-    }
+    drop(identity);
     let cwd = checkout::canonical(&project.checkout.join(&spec.cwd))
         .map_err(|_| (400, "app directory unavailable"))?;
     if !cwd.starts_with(&project.checkout) {
@@ -285,10 +295,19 @@ pub(super) fn start(
         .iter()
         .filter_map(|(name, entry)| entry.value.as_ref().map(|value| (name, value)))
         .collect();
+    let mut secrets: BTreeMap<_, _> = config
+        .env
+        .iter()
+        .filter(|(_, entry)| entry.secret)
+        .map(|(name, entry)| (name.as_str(), entry.optional))
+        .collect();
+    if !spec.git_identity.is_empty() {
+        secrets.extend([("GH_TOKEN", false), ("GITHUB_TOKEN", false)]);
+    }
     let run = run_id()?;
     let launch = json!({"transport":"app","app":{
         "RunID":run,"FolderID":project.folder_id,"CwdID":cwd_id,"Checkout":project.checkout,
-        "Worktree":worktree,"Spec":spec,"Plain":plain,"Secrets":{},"SkipPrepare":input.restart,
+        "Worktree":worktree,"Spec":spec,"Plain":plain,"Secrets":secrets,"SkipPrepare":input.restart,
     }});
     let trace = g
         .logs

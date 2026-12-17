@@ -108,6 +108,8 @@ static ROUTES: &[Route] = &[
     route!("GET /api/projects/apps", Serve(projects::apps), peer: Read),
     route!("PUT /api/projects/apps/{name}", Serve(projects::apps), peer: Write),
     route!("PUT /api/projects/app-env/{name}", Serve(projects::apps), peer: Write),
+    route!("PUT /api/projects/app-env/{name}/binding", Serve(projects::apps), peer: Write),
+    route!("GET /api/local/app-runs/{run}/env", Serve(projects::environment), policy: Policy::Cli, no_etag: true),
     route!("GET /api/projects/apps/{name}/instance", Serve(projects::apps), peer: Read, no_etag: true),
     route!("GET /api/projects/apps/{name}/logs", Serve(projects::apps), peer: Read, no_etag: true),
     route!("POST /api/projects/apps/{name}/start", Serve(projects::apps), peer: Write, timeout: Long),

@@ -6,7 +6,9 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
 
+mod vault;
 mod worker;
+pub(in crate::gateway) use vault::environment;
 
 const UNAVAILABLE_APP: Failure = (404, "Project apps unavailable");
 const CREDENTIAL_NEEDED: Failure = (
@@ -22,8 +24,8 @@ struct Input {
     app: Option<Value>,
     #[serde(deserialize_with = "present")]
     entry: Option<Value>,
-    #[serde(rename = "credential_id", deserialize_with = "present")]
-    _credential: Option<Value>,
+    #[serde(deserialize_with = "present")]
+    credential_id: Option<Value>,
     restart: bool,
     request_id: String,
 }
@@ -188,13 +190,17 @@ fn list(
         }
         row["instances"].as_array_mut().unwrap().push(copy);
     }
+    let bindings = vault::bindings(g.db, project, &actor.incarnation)?;
     let env: Vec<_> = config
         .env
         .iter()
         .map(|(name, entry)| {
             let mut view =
                 json!({"name":name,"secret":entry.secret,"optional":entry.optional,"bound":false});
-            if !matches!(call.caller, Caller::Mcp)
+            if entry.secret {
+                let id = bindings.get(name).map(String::as_str).unwrap_or_default();
+                view["bound"] = json!(vault::value(g, &actor.email, id, name).is_some());
+            } else if !matches!(call.caller, Caller::Mcp)
                 && call.peer.as_ref().is_none_or(|peer| peer.agent.is_empty())
             {
                 if let Some(value) = &entry.value {
@@ -209,7 +215,7 @@ fn list(
     )
 }
 
-fn failure(g: &Gateway, status: u16, message: &'static str) -> Result<Reply, Failure> {
+fn failure(g: &Gateway, status: u16, message: &str) -> Result<Reply, Failure> {
     let context = g.logs.hook.current.borrow();
     let mut context = context.lock().unwrap();
     context.fail(message);
@@ -307,6 +313,17 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     if call.route.pattern.ends_with("/start") {
         return worker::start(g, request, call, &project, &node, &actor, &name, &input);
     }
+    if env && call.route.pattern.ends_with("/binding") {
+        if matches!(call.caller, Caller::Mcp)
+            || call
+                .peer
+                .as_ref()
+                .is_some_and(|peer| !peer.agent.is_empty())
+        {
+            return Err((404, "Vault binding unavailable"));
+        }
+        return vault::bind(g, &project, &actor, &name, input.credential_id);
+    }
     if env {
         let entry = serde_json::from_value::<Option<Entry>>(
             input.entry.ok_or((400, "Invalid environment entry"))?,
@@ -328,6 +345,13 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
         let mut view =
             json!({"name":name,"secret":entry.secret,"optional":entry.optional,"bound":false});
         if entry.secret {
+            let bindings = vault::bindings(g.db, &project, &actor.incarnation)
+                .map_err(|_| (500, "Cannot read Vault binding"))?;
+            let id = bindings.get(&name).map(String::as_str).unwrap_or_default();
+            if vault::value(g, &actor.email, id, &name).is_some() {
+                view["bound"] = json!(true);
+                return super::json(view);
+            }
             view["next"] = json!(format!("The owner adds an env connection providing {name} in Settings → Vault; it is used here automatically when it is the only one providing {name}, otherwise they bind one in the project Environment section."));
         }
         return super::json(view);
@@ -335,11 +359,8 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     let spec =
         serde_json::from_value::<Option<Spec>>(input.app.ok_or((400, "Invalid app definition"))?)
             .map_err(|_| (400, "Invalid app definition"))?;
-    if spec
-        .as_ref()
-        .is_some_and(|spec| !spec.git_identity.is_empty())
-    {
-        return Err(CREDENTIAL_NEEDED);
+    if let Some(spec) = &spec {
+        vault::git(g, &actor.email, &spec.git_identity)?;
     }
     project.edit(g.db, g.archive.home, |config| match &spec {
         Some(spec) => {
