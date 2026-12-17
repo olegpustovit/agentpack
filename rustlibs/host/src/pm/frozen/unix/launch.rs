@@ -123,7 +123,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 
 fn direct_mcp<'a>(manifest: Option<&'a super::Manifest>, mode: &str) -> Option<&'a serde_json::Value> {
     let manifest = manifest?;
-    if manifest.modes.get(mode).is_some_and(|definition| definition.base != "all") {
+    if !super::ModeSelection(manifest.modes.get(mode)).all() {
         return None;
     }
     manifest.mcp.as_ref()
@@ -237,7 +237,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -249,7 +249,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         inherited,
         &[],
         |root, _| Ok(verify(root)),
-        |root, _, pm, _| {
+        |root, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -257,7 +257,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root)?;
+            render(root, direct_mcp(manifest, mode))?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -408,6 +408,7 @@ fn prepare_target<T>(
         super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+    let authored = super::authored::Skills::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -415,7 +416,14 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
-        write_inventory(&mut pm, workspace, root, [(target, bundle.as_path())])?;
+        let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
+        if target == "claude" && selected.all() {
+            if let Some(authored) = &authored {
+                authored.write(&bundle)?;
+            }
+        }
+        write_inventory(&mut pm, project, root, [(target, bundle.as_path())])?;
+        super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
@@ -476,11 +484,11 @@ fn prepare_target<T>(
 
 pub(super) fn write_inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    workspace: &Path,
+    definition: &Path,
     generation: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<(), Error> {
-    let data = inventory(pm, workspace, roots)?;
+    let data = inventory(pm, definition, roots)?;
     let path = generation.join(".staged.json");
     OpenOptions::new()
         .create_new(true)
@@ -493,7 +501,7 @@ pub(super) fn write_inventory<'a>(
 
 pub(super) fn inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    workspace: &Path,
+    definition: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<Vec<u8>, Error> {
     let mut fields = Vec::new();
@@ -502,7 +510,7 @@ pub(super) fn inventory<'a>(
         fields.extend_from_slice(root.as_os_str().as_encoded_bytes());
         fields.push(0);
     }
-    let agents = workspace.join(".agents");
+    let agents = definition.join(".agents");
     let (status, [data]) = pm.invoke(
         OP_PM_STAGED_MANIFEST,
         &[agents.as_os_str().as_encoded_bytes(), &fields],

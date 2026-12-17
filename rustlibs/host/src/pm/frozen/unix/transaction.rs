@@ -73,10 +73,10 @@ impl PreparedMode {
         &self.harnesses.as_ref().unwrap().roots
     }
 
-    fn verify(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
+    fn verify(&self, pm: &mut Handle, definition: &Path) -> Result<(), Error> {
         let inventory = launch::inventory(
             pm,
-            workspace,
+            definition,
             self.roots()
                 .iter()
                 .map(|(target, path)| (*target, path.as_path())),
@@ -110,7 +110,7 @@ impl Drop for PreparedMode {
 }
 
 pub(crate) struct PreparedPublication {
-    workspace: PathBuf,
+    definition_root: PathBuf,
     definition: Vec<PublicationFile>,
     modes: Vec<PreparedMode>,
 }
@@ -166,7 +166,7 @@ fn prepare(
             )?,
             PublicationFile::capture(definition.join("pack.lock"), proposed.lock.to_vec(), 0o644)?,
         ],
-        workspace,
+        definition_root: definition.clone(),
         modes: Vec::with_capacity(modes.len()),
     };
     for ((_, mode), builder) in ordered.into_iter().zip(builders) {
@@ -182,7 +182,7 @@ fn prepare(
         };
         let stage = ModeStage {
             definition: &definition,
-            workspace: &publication.workspace,
+            workspace: &workspace,
             mode: &candidate.mode,
             state: &candidate.builder.state,
             root: &candidate.root,
@@ -249,7 +249,7 @@ impl PreparedPublication {
                 format!("{name}\n").into_bytes(),
                 0o600,
             )?);
-            candidate.verify(&mut pm, &self.workspace)?;
+            candidate.verify(&mut pm, &self.definition_root)?;
             publication::sync_tree(&candidate.root)?;
             publication::sync_directory(&candidate.builder.modes)?;
             publication::sync_tree(home.root())?;
@@ -264,7 +264,7 @@ impl PreparedPublication {
         let result = (|| {
             apply_checkout(files)?;
             for candidate in &self.modes {
-                candidate.verify(&mut pm, &self.workspace)?;
+                candidate.verify(&mut pm, &self.definition_root)?;
             }
             for file in files {
                 file.ensure_unchanged()?;

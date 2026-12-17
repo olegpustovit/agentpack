@@ -23,18 +23,23 @@ import (
 func TestRustLaunchGoParity(t *testing.T) {
 	testRustLaunchModeGoParity(t, "default")
 	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
-	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false) })
-	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true) })
+	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false, false) })
+	t.Run("claude_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, false, true) })
+	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false) })
+	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true) })
 	t.Run("agy_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true)
 	})
 	t.Run("omp_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", true)
 	})
+	t.Run("opencode_direct_mcp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", true)
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
-	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false) })
+	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false, false) })
 	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
 	t.Run("cursor", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false)
@@ -53,7 +58,7 @@ func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	})
 }
 
-func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external bool) {
+func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external, authored bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
@@ -76,6 +81,7 @@ func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	t.Setenv("AGENTPACK_DOT_AGENTS", "")
 	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_FULL_VERIFY", "")
@@ -129,6 +135,13 @@ disabled = false
 			t.Fatal(err)
 		}
 		args = append(args, "--env", project, "--strict-external")
+	}
+	authoredSkill := filepath.Join(workspace, ".agents", "skills", "authored", "SKILL.md")
+	if authored {
+		if err := os.MkdirAll(filepath.Dir(authoredSkill), 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(authoredSkill, "---\nname: authored\ndescription: Tests the authored workspace overlay\n---\nBody\n", 0644)
 	}
 	args = append(args, "claude", "--workspace", workspace, "--mode", mode, "--yolo", "fixture", "--", "--mode=child")
 	var goOut, goErr bytes.Buffer
@@ -216,6 +229,27 @@ disabled = false
 	}
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	}
+	if authored {
+		original, err := os.Stat(authoredSkill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := os.Stat(filepath.Join(rustBundle, "skills", "authored", "SKILL.md"))
+		if err != nil || !os.SameFile(original, linked) {
+			t.Fatalf("expected the authored workspace skill to be hard-linked: %v", err)
+		}
+		if own := inventory(rustBundle)["claude"]["skills/authored/SKILL.md"]["project"] == true; own == external {
+			t.Fatalf("incorrect project ownership for authored skill, external=%t", external)
+		}
+		t.Setenv("AGENTPACK_DOT_AGENTS", "0")
+		if disabled := run(false); disabled == rustBundle {
+			t.Fatal("disabling authored overlays reused the old generation")
+		} else if _, err := os.Stat(filepath.Join(disabled, "skills", "authored", "SKILL.md")); !os.IsNotExist(err) {
+			t.Fatalf("disabled authored overlay still appears in staging: %v", err)
+		}
+		t.Setenv("AGENTPACK_DOT_AGENTS", "")
+		rustBundle = run(false)
 	}
 	if mode != "default" && !external {
 		assertRustPreflightMaterialization(t, binary, project, mode, "claude")

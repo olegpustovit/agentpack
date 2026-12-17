@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 39 | 10 | 14 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
-| harness | 83 | 30 | 25 | 28 | 0 |
+| harness | 83 | 30 | 26 | 27 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
 
@@ -1009,7 +1009,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `opencode/limits.go` | missing | — | — | WP14 |
 | `opencode/login.go` | done | `rustlibs/harness_opencode/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#borrow_opencode` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `opencode/lsp.go` | missing | — | — | WP04 |
-| `opencode/mcp.go` | missing | — | — | WP04 |
+| `opencode/mcp.go` | partial | `rustlibs/harness_opencode/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/native_config.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn configure` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/pack_content.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn setup` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/probe.go` | missing | — | — | WP03 |

@@ -818,9 +818,19 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.Mkdir(fixture, 0700); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv("AGENTPACK_DOT_AGENTS", "")
+		workspaceSkill := filepath.Join(fixture, ".agents", "skills", "authored", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(workspaceSkill), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(workspaceSkill, []byte("---\nname: authored\ndescription: Tests staged authored skills\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 		for name, data := range map[string]string{
-			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n",
-			"opencode-stub":  "#!/bin/sh\nexit 1\n",
+			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n" +
+				"[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n" +
+				"[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n",
+			"opencode-stub": "#!/bin/sh\nexit 1\n",
 		} {
 			if err := os.WriteFile(filepath.Join(fixture, name), []byte(data), 0700); err != nil {
 				t.Fatal(err)
@@ -932,12 +942,43 @@ func TestRustCLIGoParity(t *testing.T) {
 			if len(inventory) != len(targets) {
 				t.Fatalf("%s published %d targets, want %d", candidate.name, len(inventory), len(targets))
 			}
+			if inventory["claude"]["skills/authored/SKILL.md"]["project"] != true {
+				t.Fatalf("%s omitted the authored workspace skill", candidate.name)
+			}
 			for _, files := range inventory {
 				for _, metadata := range files {
 					delete(metadata, "mtime")
 				}
 			}
 			stageSnapshots[candidate.name] = inventory
+			for _, selected := range []struct {
+				name, present, absent string
+			}{
+				{"include-skill", "fixture", "fixture-plugin"},
+				{"exclude-skill", "fixture-plugin", "fixture"},
+			} {
+				if result := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", selected.name, "--no-progress", "sync"}); result.code != 0 {
+					t.Fatalf("%s %s: %+v", candidate.name, selected.name, result)
+				}
+				stage, err := paths.StagingRootForMode(fixture, selected.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var inventory map[string]map[string]json.RawMessage
+				if err := json.Unmarshal(data, &inventory); err != nil {
+					t.Fatal(err)
+				}
+				for target := range targets {
+					files := inventory[target]
+					if files["skills/"+selected.present+"/SKILL.md"] == nil || files["skills/"+selected.absent+"/SKILL.md"] != nil {
+						t.Fatalf("%s %s selected wrong skills for %s: %v", candidate.name, selected.name, target, files)
+					}
+				}
+			}
 		}
 		if !reflect.DeepEqual(stageSnapshots["rust"], stageSnapshots["go"]) {
 			t.Errorf("Rust staged inventory %v; Go staged inventory %v", stageSnapshots["rust"], stageSnapshots["go"])

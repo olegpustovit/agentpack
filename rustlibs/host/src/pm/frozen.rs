@@ -209,7 +209,7 @@ pub(crate) fn prepare_opencode(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, String> {
     unix::launch::prepare_opencode(project, workspace, mode, strict_external, inherited, verify, render)
         .map_err(launch_error)

@@ -146,7 +146,7 @@ pub(crate) fn fingerprints_for(
             "{portable_staged}\0ambient\0{ambient}\0attribution\0{attribution}"
         )))
     );
-    Ok((staged, materialized))
+    Ok((launch_overlay_digest(staged), materialized))
 }
 
 pub(super) fn staged_for(
@@ -160,7 +160,15 @@ pub(super) fn staged_for(
     inherited: &[PathBuf],
 ) -> Result<String, &'static str> {
     let base = staged_base(home, state, definition, workspace, stage, mode, target)?;
-    launch_digest(base, target, inherited)
+    launch_digest(base, target, inherited).map(launch_overlay_digest)
+}
+
+fn launch_overlay_digest(staged: String) -> String {
+    if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
+        hex(&Sha256::digest(format!("{staged}\0dot-agents=0")))
+    } else {
+        staged
+    }
 }
 
 fn launch_digest(base: Sha256, target: &str, inherited: &[PathBuf]) -> Result<String, &'static str> {
