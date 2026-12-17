@@ -27,7 +27,7 @@ pub(in crate::pm::frozen) fn synchronize(
     let mut lock = read_lock(pm, lock_bytes.as_deref())?;
     check_pins(pm, &lock.packages)?;
     check_dot_agents(workspace)?;
-    staging_profile(definition, manifest.as_ref(), &lock, mode, false)?;
+    staging_profile(workspace, manifest.as_ref(), &lock, mode, false)?;
     if !frozen
         && manifest
             .as_ref()
@@ -43,7 +43,7 @@ pub(in crate::pm::frozen) fn synchronize(
         lock = read_lock(pm, Some(&written))?;
         lock_bytes = Some(written);
         check_pins(pm, &lock.packages)?;
-        staging_profile(definition, manifest.as_ref(), &lock, mode, false)?;
+        staging_profile(workspace, manifest.as_ref(), &lock, mode, false)?;
     }
     if lock_bytes.is_none() {
         return Err(rejected(format!("missing {}", lock_path.display())));
@@ -80,7 +80,7 @@ pub(in crate::pm::frozen) fn synchronize(
         };
         let scratch = tempfile::tempdir_in(root).map_err(|error| super::io_error(root, error))?;
         let overlay = scratch.path().join("skills-overlay");
-        sync_with_pm(definition, mode, Output::Overlay(&overlay), pm)?;
+        sync_with_pm(definition, workspace, mode, Output::Overlay(&overlay), pm)?;
         let mut harnesses = stage.write(pm, &overlay, |root, companions| {
             super::claude::write_companions(root, Some(companions))
                 .map_err(super::super::launch_error)

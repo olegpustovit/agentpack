@@ -13,6 +13,7 @@ use std::{
 pub(crate) struct Prepared {
     pub root: PathBuf,
     pub warm: bool,
+    pub stamp: String,
     _lease: crate::launch::files::LockedFile,
 }
 
@@ -20,6 +21,7 @@ const BUNDLE: &str = "plugins/agentpack-bundle";
 
 pub(in crate::pm::frozen) fn prepare(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     companions: &[u8],
@@ -27,6 +29,7 @@ pub(in crate::pm::frozen) fn prepare(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        workspace,
         mode,
         strict_external,
         "claude",
@@ -37,6 +40,7 @@ pub(in crate::pm::frozen) fn prepare(
         |bundle, _, pm, manifest| {
             super::sync_with_pm(
                 project,
+                workspace,
                 mode,
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
@@ -67,6 +71,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        project,
         mode,
         strict_external,
         "omp",
@@ -76,6 +81,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
         |_, _| Ok(true),
         |root, _, pm, _| {
             super::sync_with_pm(
+                project,
                 project,
                 mode,
                 super::super::Output::LaunchOverlay(root, "omp"),
@@ -99,6 +105,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        project,
         mode,
         strict_external,
         "agy",
@@ -108,6 +115,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
+                project,
                 project,
                 mode,
                 super::super::Output::LaunchOverlay(root, "agy"),
@@ -130,6 +138,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        project,
         mode,
         strict_external,
         "codex",
@@ -139,6 +148,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
+                project,
                 project,
                 mode,
                 super::super::Output::LaunchOverlay(root, "codex"),
@@ -161,6 +171,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        project,
         mode,
         strict_external,
         "grok",
@@ -170,6 +181,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
+                project,
                 project,
                 mode,
                 super::super::Output::LaunchOverlay(root, "grok"),
@@ -191,6 +203,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        project,
         mode,
         false,
         "cursor",
@@ -200,6 +213,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
         verify,
         |root, state, pm, _| {
             super::sync_with_pm(
+                project,
                 project,
                 mode,
                 super::super::Output::LaunchOverlay(root, "cursor"),
@@ -221,6 +235,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
+        project,
         mode,
         strict_external,
         "opencode",
@@ -230,6 +245,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         |root, _| Ok(verify(root)),
         |root, _, pm, _| {
             super::sync_with_pm(
+                project,
                 project,
                 mode,
                 super::super::Output::LaunchOverlay(root, "opencode"),
@@ -244,6 +260,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
 
 fn prepare_target<T>(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     target: &str,
@@ -275,7 +292,7 @@ fn prepare_target<T>(
     let executable = std::env::current_exe().map_err(|error| rejected(error.to_string()))?;
     let mut raw_lock = document(&project.join("pack.lock"))?;
     let raw_manifest = document(&project.join("agentpack.toml"))?;
-    super::check_dot_agents(project)?;
+    super::check_dot_agents(workspace)?;
     let cache = builder.home.join("cache");
     let executable = launch_state::executable_stamp(&executable)?;
     let records_for = |root: &Path, stamp: &str| {
@@ -283,17 +300,18 @@ fn prepare_target<T>(
             &builder.home,
             &builder.state,
             project,
-            project,
+            workspace,
             root,
             mode,
             target,
             inherited,
         )
         .map_err(rejected)?;
-        let launch = launch_state::encode(&staged, stamp, &executable, root)?;
+        let stamp = launch_state::digest(&staged, stamp, &executable);
+        let launch = launch_state::encode_digest(&stamp, root)?;
         let materialized = serde_json::to_string(&provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;
-        Ok::<_, Error>((materialized, launch))
+        Ok::<_, Error>((materialized, launch, stamp))
     };
     let saved = publication::private_record(&builder.state.join(record), builder.owner)?;
     if let Some((saved, root)) = saved.as_deref().and_then(|saved| {
@@ -301,27 +319,22 @@ fn prepare_target<T>(
     }) {
         // A matching launch record binds these exact input bytes to a previously checked lock.
         // Decode only the metadata needed to check the cache, before loading the PM library.
-        let packages = match raw_lock.as_deref() {
-            Some(lock) => std::str::from_utf8(lock)
-                .ok()
-                .and_then(|text| crate::cli::definition::document::decode_lock(text).ok())
-                .and_then(|value| serde_json::from_value::<super::Lock>(value).ok()),
-            None => Some(super::Lock::default()),
-        };
+        let packages = launch_state::lock_metadata(raw_lock.as_deref()).ok();
         if let (Some(packages), Some(lease)) = (packages, builder.lease(&root)?) {
             if let Ok(stamp) = launch_state::cache_stamp(&cache, &packages.packages) {
                 let staged = provenance::staged_for(
                     &builder.home,
                     &builder.state,
                     project,
-                    project,
+                    workspace,
                     &root,
                     mode,
                     target,
                     inherited,
                 )
                 .map_err(rejected)?;
-                let expected = launch_state::encode(&staged, &stamp, &executable, &root)?;
+                let stamp = launch_state::digest(&staged, &stamp, &executable);
+                let expected = launch_state::encode_digest(&stamp, &root)?;
                 if (!active_cursor || target == "cursor" || strict_external)
                     && saved == expected
                     && document(&project.join("pack.lock"))? == raw_lock
@@ -355,6 +368,7 @@ fn prepare_target<T>(
                     return Ok(Prepared {
                         root,
                         warm: true,
+                        stamp,
                         _lease: lease,
                     });
                 }
@@ -368,7 +382,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    super::staging_profile(project, manifest.as_ref(), &lock, mode, target == "claude")?;
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, target == "claude")?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -382,7 +396,7 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(project, manifest.as_ref(), &lock, mode, target == "claude")?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, target == "claude")?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
@@ -392,7 +406,7 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
-        write_inventory(&mut pm, project, root, [(target, bundle.as_path())])?;
+        write_inventory(&mut pm, workspace, root, [(target, bundle.as_path())])?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
@@ -401,7 +415,7 @@ fn prepare_target<T>(
                 "project definition or cache changed during staging",
             ));
         }
-        let (materialized, launch) = records_for(root, &stamp)?;
+        let (materialized, launch, stamp) = records_for(root, &stamp)?;
         if target == "codex" {
             finish(staged)?;
             publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
@@ -421,21 +435,25 @@ fn prepare_target<T>(
             finish(staged)?;
         }
         if active_cursor && target != "cursor" && !strict_external {
-            crate::launch::cursor::clear_overlay(&builder.state, project)?;
+            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
         }
-        Ok(())
+        Ok(stamp)
     })();
-    if let Err(error) = result {
-        if !publication::referenced(&builder, &reservation.root, record) {
-            reservation.discard()?;
+    let stamp = match result {
+        Ok(stamp) => stamp,
+        Err(error) => {
+            if !publication::referenced(&builder, &reservation.root, record) {
+                reservation.discard()?;
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     let (root, lease) = reservation.into_lease();
     builder.reclaim_alongside_launch(target);
     Ok(Prepared {
         root,
         warm: false,
+        stamp,
         _lease: lease,
     })
 }

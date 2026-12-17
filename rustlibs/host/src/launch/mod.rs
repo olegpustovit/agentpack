@@ -24,7 +24,127 @@ mod process;
 #[cfg(unix)]
 pub(crate) mod staging;
 
-use std::{ffi::OsString, process::ExitCode};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+pub(crate) struct SelectedEnvironment {
+    pub(crate) digest: String,
+    pub(crate) items: Vec<String>,
+}
+
+pub(crate) struct PreparedLaunch {
+    pub(crate) staged: PathBuf,
+    pub(crate) plugin_dir: PathBuf,
+    pub(crate) harness_home: Option<PathBuf>,
+    pub(crate) environment: BTreeMap<OsString, OsString>,
+    pub(crate) stamp: String,
+    pub(crate) selected: SelectedEnvironment,
+    #[cfg(unix)]
+    _generation: crate::pm::frozen::Prepared,
+}
+
+pub(crate) fn prepare_for_worker(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<PreparedLaunch, String> {
+    worker_target(target)?;
+    #[cfg(unix)]
+    {
+        let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
+        let strict = definition != workspace;
+        if strict && definition.join("contract.json").symlink_metadata().is_ok() {
+            return Err("frozen staging cannot check environment contracts".into());
+        }
+        let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
+        let prepared = claude::prepare(&mut library, &definition, &workspace, mode, strict)?;
+        let selected = crate::pm::frozen::selected_environment(&definition, &workspace, mode)?;
+        let stamp = crate::pm::frozen::launch_stamp(&definition, &workspace, mode)?;
+        if stamp != prepared.stamp {
+            return Err("launch inputs changed while preparing the worker".into());
+        }
+        Ok(PreparedLaunch {
+            staged: prepared.root.clone(),
+            plugin_dir: prepared.root.join("plugins/agentpack-bundle"),
+            harness_home: None,
+            environment: BTreeMap::new(),
+            stamp,
+            selected,
+            _generation: prepared,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (definition, workspace, mode);
+        Err("worker staging is unavailable on this platform".into())
+    }
+}
+
+pub(crate) fn current_launch_stamp(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<String, String> {
+    worker_target(target)?;
+    #[cfg(unix)]
+    {
+        let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
+        crate::pm::frozen::launch_stamp(&definition, &workspace, mode)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (definition, workspace, mode);
+        Err("worker launch fingerprints are unavailable on this platform".into())
+    }
+}
+
+pub(crate) fn selected_environment(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<SelectedEnvironment, String> {
+    worker_target(target)?;
+    #[cfg(unix)]
+    {
+        let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
+        crate::pm::frozen::selected_environment(&definition, &workspace, mode)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (definition, workspace, mode);
+        Err("selected worker environments are unavailable on this platform".into())
+    }
+}
+
+fn worker_target(target: &str) -> Result<(), String> {
+    if target == "claude" {
+        Ok(())
+    } else {
+        Err(format!("worker staging for {target} is unavailable"))
+    }
+}
+
+#[cfg(unix)]
+fn worker_roots<'a>(
+    definition: &Path,
+    workspace: &Path,
+    mode: &'a str,
+) -> Result<(PathBuf, PathBuf, &'a str), String> {
+    let (definition, workspace) = roots(
+        None,
+        Some(definition.as_os_str()),
+        Some(workspace.as_os_str()),
+    )?;
+    let mode = if mode.is_empty() { "default" } else { mode };
+    Ok((definition, workspace, mode))
+}
 
 pub(crate) struct Invocation {
     pub(crate) target: &'static str,
@@ -41,10 +161,7 @@ pub(crate) struct Invocation {
 }
 
 #[cfg(unix)]
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::{env, fs};
 
 #[cfg(unix)]
 impl Invocation {

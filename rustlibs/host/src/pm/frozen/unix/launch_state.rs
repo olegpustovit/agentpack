@@ -13,6 +13,15 @@ use std::{
 
 pub(super) const RECORD: &str = "launch-sync-default.claude-c857d09d.state";
 
+pub(super) fn lock_metadata(input: Option<&[u8]>) -> Result<super::Lock, Error> {
+    let Some(input) = input else {
+        return Ok(super::Lock::default());
+    };
+    let text = std::str::from_utf8(input).map_err(|_| rejected("pack.lock must be UTF-8"))?;
+    let value = crate::cli::definition::document::decode_lock(text)?;
+    serde_json::from_value(value).map_err(|_| rejected("invalid pack.lock metadata"))
+}
+
 pub(super) fn cache_stamp(cache: &Path, packages: &[Package]) -> Result<String, Error> {
     let mut stamp = Sha256::new();
     for package in packages {
@@ -95,14 +104,21 @@ pub(super) fn encode(
     executable: &str,
     root: &Path,
 ) -> Result<String, Error> {
+    encode_digest(&digest(staged, cache, executable), root)
+}
+
+pub(super) fn digest(staged: &str, cache: &str, executable: &str) -> String {
+    provenance::hex(&Sha256::digest(format!(
+        "{staged}\0cache\0{cache}\0binary\0{executable}"
+    )))
+}
+
+pub(super) fn encode_digest(digest: &str, root: &Path) -> Result<String, Error> {
     #[derive(serde::Serialize)]
     struct LaunchState<'a> {
-        digest: String,
+        digest: &'a str,
         root: &'a str,
     }
-    let digest = provenance::hex(&Sha256::digest(format!(
-        "{staged}\0cache\0{cache}\0binary\0{executable}"
-    )));
     let root = root
         .to_str()
         .ok_or_else(|| unsupported("non-UTF-8 staging generation"))?;

@@ -3,6 +3,8 @@ mod unix;
 #[cfg(unix)]
 pub(crate) use unix::launch::Prepared;
 #[cfg(unix)]
+pub(crate) use unix::worker::{launch_stamp, selected_environment};
+#[cfg(unix)]
 pub(crate) use unix::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
@@ -106,12 +108,14 @@ pub(crate) fn stage_record(
 #[cfg(unix)]
 pub(crate) fn prepare_claude(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     strict_external: bool,
     companions: &[u8],
     render_mcp: impl FnOnce(&Path, &serde_json::Value) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare(project, mode, strict_external, companions, render_mcp).map_err(launch_error)
+    unix::launch::prepare(project, workspace, mode, strict_external, companions, render_mcp)
+        .map_err(launch_error)
 }
 
 #[cfg(unix)]

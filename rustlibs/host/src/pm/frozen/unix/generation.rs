@@ -47,14 +47,8 @@ impl Builder {
 
     fn open_with(project: &Path, component: &str, create: bool) -> Result<Self, Error> {
         let owner = rustix::process::geteuid().as_raw();
-        let hash: String = Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let home = libraries::agentpack_home()
-            .ok_or_else(|| rejected("cannot find the Agentpack home"))?;
-        let projects = home.join("projects");
-        let state = projects.join(&hash);
+        let (home, state, modes) = locations(project)?;
+        let projects = state.parent().unwrap();
         let directory = |path: &Path| {
             if create {
                 DirBuilder::new()
@@ -73,25 +67,21 @@ impl Builder {
             file.lock().map_err(|error| io_error(path, error))?;
             Ok(file)
         };
-        for path in [&projects, &state] {
+        for path in [projects, &state] {
             directory(path)?;
         }
         let definition = lock(&state.join("mutation.lock"))?;
-        check_definition_journal(&home, &hash)?;
+        check_definition_journal(&home, state.file_name().unwrap().to_str().unwrap())?;
         let publisher = lock(&state.join(format!("staging-{component}.lock")))?;
         publication::recover(&state, owner)?;
-        let root = match std::env::var_os("AGENTPACK_STAGING_ROOT") {
-            Some(path) if Path::new(&path).is_absolute() => {
-                PathBuf::from(path).join("projects").join(&hash)
-            }
-            Some(_) => return Err(unsupported("staging root must be absolute")),
-            None => std::env::temp_dir().join(format!("agentpack-{hash}")),
-        };
-        directory(&root)?;
-        let modes = root.join("modes");
+        directory(modes.parent().unwrap())?;
         directory(&modes)?;
         if create {
-            open_lock_with(&modes.join(format!("{component}.current.lock")), owner, OFlags::CREATE)?;
+            open_lock_with(
+                &modes.join(format!("{component}.current.lock")),
+                owner,
+                OFlags::CREATE,
+            )?;
         }
         Ok(Self {
             modes,
@@ -105,21 +95,7 @@ impl Builder {
     }
 
     pub(super) fn lease(&self, root: &Path) -> Result<Option<LockedFile>, Error> {
-        if root.parent() != Some(self.modes.as_path())
-            || !root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| matches_generation(name, &self.component))
-            || !super::exists(root)?
-        {
-            return Ok(None);
-        }
-        let guard_path = self.pointer().with_extension("current.lock");
-        let guard = open_lock(&guard_path, self.owner, false)?;
-        guard
-            .lock_shared()
-            .map_err(|error| io_error(&guard_path, error))?;
-        lease_root(root, self.owner)
+        lease_recorded(&self.modes, &self.component, root, self.owner)
     }
 
     pub(super) fn reclaim_alongside_launch(&self, target: &str) {
@@ -206,9 +182,11 @@ impl Builder {
         for _ in 0..8 {
             let mut random = [0; 8];
             getrandom::fill(&mut random).map_err(|error| rejected(error.to_string()))?;
-            let root = self
-                .modes
-                .join(format!("{}-g-{}", self.component, u64::from_ne_bytes(random)));
+            let root = self.modes.join(format!(
+                "{}-g-{}",
+                self.component,
+                u64::from_ne_bytes(random)
+            ));
             match DirBuilder::new().mode(0o700).create(&root) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -235,6 +213,44 @@ impl Builder {
         }
         Err(rejected("could not reserve a unique staging generation"))
     }
+}
+
+pub(super) fn locations(project: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Error> {
+    let hash = super::provenance::hex(&Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]);
+    let home =
+        libraries::agentpack_home().ok_or_else(|| rejected("cannot find the Agentpack home"))?;
+    let state = home.join("projects").join(&hash);
+    let root = match std::env::var_os("AGENTPACK_STAGING_ROOT") {
+        Some(path) if Path::new(&path).is_absolute() => {
+            PathBuf::from(path).join("projects").join(&hash)
+        }
+        Some(_) => return Err(unsupported("staging root must be absolute")),
+        None => std::env::temp_dir().join(format!("agentpack-{hash}")),
+    };
+    Ok((home, state, root.join("modes")))
+}
+
+pub(super) fn lease_recorded(
+    modes: &Path,
+    component: &str,
+    root: &Path,
+    owner: u32,
+) -> Result<Option<LockedFile>, Error> {
+    if root.parent() != Some(modes)
+        || !root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| matches_generation(name, component))
+        || !super::exists(root)?
+    {
+        return Ok(None);
+    }
+    let guard_path = modes.join(format!("{component}.current.lock"));
+    let guard = open_lock(&guard_path, owner, false)?;
+    guard
+        .lock_shared()
+        .map_err(|error| io_error(&guard_path, error))?;
+    lease_root(root, owner)
 }
 
 fn lease_root(root: &Path, owner: u32) -> Result<Option<LockedFile>, Error> {
@@ -272,7 +288,9 @@ fn published(
     private_dir(modes, owner)?;
     let guard_path = pointer.with_extension("current.lock");
     let guard = open_lock(&guard_path, owner, false)?;
-    guard.lock_shared().map_err(|error| io_error(&guard_path, error))?;
+    guard
+        .lock_shared()
+        .map_err(|error| io_error(&guard_path, error))?;
     if component == "default" && super::exists(&state.join(PUBLICATION_JOURNAL))? {
         return Err(rejected("staging publication is pending recovery"));
     }
@@ -323,7 +341,10 @@ fn reclaim(modes: &Path, state: &Path, owner: u32, component: &str) -> Result<()
     for entry in fs::read_dir(modes).map_err(|error| io_error(modes, error))? {
         let entry = entry.map_err(|error| io_error(modes, error))?;
         let name = entry.file_name();
-        let Some(name) = name.to_str().filter(|name| matches_generation(name, component)) else {
+        let Some(name) = name
+            .to_str()
+            .filter(|name| matches_generation(name, component))
+        else {
             continue;
         };
         let root = entry.path();
@@ -387,7 +408,8 @@ fn named_by_record(state: &Path, root: &Path, component: &str) -> Result<bool, E
         let filename = entry.file_name();
         let filename = filename.to_string_lossy();
         if filename != format!("synced-{component}.json")
-            && !(filename.starts_with(&format!("launch-sync-{component}.")) && filename.ends_with(".state"))
+            && !(filename.starts_with(&format!("launch-sync-{component}."))
+                && filename.ends_with(".state"))
         {
             continue;
         }
@@ -416,16 +438,22 @@ pub(super) fn generation_name(name: &str) -> bool {
 }
 
 pub(super) fn matches_generation(name: &str, component: &str) -> bool {
-    name.strip_prefix(component).and_then(|suffix| suffix.strip_prefix("-g-")).is_some_and(|suffix| {
-        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-    })
+    name.strip_prefix(component)
+        .and_then(|suffix| suffix.strip_prefix("-g-"))
+        .is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 pub(super) fn read_pointer(modes: &Path, owner: u32) -> Result<String, Error> {
     read_pointer_file(&modes.join("default.current"), owner, "default")
 }
 
-pub(super) fn read_pointer_file(pointer: &Path, owner: u32, component: &str) -> Result<String, Error> {
+pub(super) fn read_pointer_file(
+    pointer: &Path,
+    owner: u32,
+    component: &str,
+) -> Result<String, Error> {
     let mut name = String::new();
     let file = open_lock(pointer, owner, false)?;
     (&*file)
@@ -433,7 +461,10 @@ pub(super) fn read_pointer_file(pointer: &Path, owner: u32, component: &str) -> 
         .read_to_string(&mut name)
         .map_err(|error| io_error(pointer, error))?;
     if name.len() > 1024 || !matches_generation(name.trim(), component) {
-        return Err(rejected(format!("invalid staging generation pointer {}", pointer.display())));
+        return Err(rejected(format!(
+            "invalid staging generation pointer {}",
+            pointer.display()
+        )));
     }
     Ok(name.trim().to_owned())
 }
@@ -508,14 +539,21 @@ mod tests {
         let owner = rustix::process::geteuid().as_raw();
         let root = directory.join("debug-0b8e9e99-g-1");
         fs::create_dir(&root).unwrap();
-        fs::write(directory.join("debug-0b8e9e99.current"), b"debug-0b8e9e99-g-1\n").unwrap();
+        fs::write(
+            directory.join("debug-0b8e9e99.current"),
+            b"debug-0b8e9e99-g-1\n",
+        )
+        .unwrap();
         open_lock(&directory.join("debug-0b8e9e99.current.lock"), owner, true).unwrap();
         let reclaimer = open_lock(&root.with_extension("lease"), owner, true).unwrap();
         let (selected, lease) = lease_published(directory, directory, "debug-0b8e9e99")
             .unwrap()
             .unwrap();
         assert_eq!(selected, root);
-        assert!(matches!(reclaimer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        assert!(matches!(
+            reclaimer.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
         drop(lease);
         reclaimer.try_lock().unwrap();
     }

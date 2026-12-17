@@ -10,6 +10,7 @@ pub(crate) mod provenance;
 mod publication;
 pub(super) mod records;
 pub(super) mod sync;
+pub(super) mod worker;
 
 use super::super::{digest, valid_digest, verify};
 use crate::libraries::{self, Handle};
@@ -78,6 +79,7 @@ struct Config {
 #[serde(default, rename_all = "camelCase")]
 struct Package {
     module: String,
+    name: String,
     kind: String,
     url: String,
     owner: String,
@@ -135,11 +137,12 @@ fn staging_pm() -> Result<Handle, Error> {
 }
 
 pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_json::Value, Error> {
-    sync_with_pm(project, "default", output, &mut staging_pm()?)
+    sync_with_pm(project, project, "default", output, &mut staging_pm()?)
 }
 
 fn sync_with_pm(
     project: &Path,
+    workspace: &Path,
     mode: &str,
     output: super::Output<'_>,
     pm: &mut Handle,
@@ -177,7 +180,7 @@ fn sync_with_pm(
         .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
     let mode_all = staging_profile(
-        &project,
+        workspace,
         manifest.as_ref(),
         &lock,
         mode,

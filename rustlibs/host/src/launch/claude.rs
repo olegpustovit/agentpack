@@ -13,13 +13,12 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     }
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
-    let (keep_attribution, companions) = companions(&mut library)?;
-    let prepared = crate::pm::frozen::prepare_claude(
+    let prepared = prepare(
+        &mut library,
         &definition,
+        &workspace,
         mode,
         launch.strict_external,
-        &companions,
-        |bundle, mcp| stage_direct_mcp(&mut library, bundle, keep_attribution, mcp),
     )?;
     if launch.debug {
         eprintln!(
@@ -61,7 +60,27 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(-1) as u8))
 }
 
-pub(super) fn companions(library: &mut crate::libraries::Handle) -> Result<(bool, Vec<u8>), String> {
+pub(super) fn prepare(
+    library: &mut crate::libraries::Handle,
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    strict_external: bool,
+) -> Result<crate::pm::frozen::Prepared, String> {
+    let (attribution, companions) = companions(library)?;
+    crate::pm::frozen::prepare_claude(
+        definition,
+        workspace,
+        mode,
+        strict_external,
+        &companions,
+        |bundle, mcp| stage_direct_mcp(library, bundle, attribution, mcp),
+    )
+}
+
+pub(super) fn companions(
+    library: &mut crate::libraries::Handle,
+) -> Result<(bool, Vec<u8>), String> {
     let keep_attribution = matches!(
         env::var("AGENTPACK_KEEP_ATTRIBUTION")
             .unwrap_or_default()
