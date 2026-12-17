@@ -144,7 +144,7 @@ impl ClientConnection {
         std::mem::swap(&mut self.next_header_source, &mut data_source);
 
         // building the next reader
-        let upgrade_socket = if headers.iter().any(|h| h.field.equiv("Upgrade")) {
+        let upgrade_socket = if crate::request::blob_upload(&path) || headers.iter().any(|h| h.field.equiv("Upgrade")) {
             data_source
                 .current()
                 .and_then(|r| r.get_ref().tcp())

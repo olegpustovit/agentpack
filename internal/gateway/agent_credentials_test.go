@@ -608,7 +608,11 @@ func (r *refusedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 // A gateway in a temporary home leaves the sign-ins under the user's home alone: test gateways once
 // spent a developer's real Codex refresh token and deleted ~/.codex/auth.json.
 func TestTemporaryGatewayLeavesUserSignInsAlone(t *testing.T) {
-	user := t.TempDir()
+	root := t.TempDir()
+	temp, user := filepath.Join(root, "tmp"), filepath.Join(root, "user") // the decoy stands outside the temporary directory, like a real home
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
 	t.Setenv("HOME", user)
 	t.Setenv("USERPROFILE", user)
 	long := time.Now().Add(-30 * 24 * time.Hour) // both sign-ins are due for renewal
@@ -640,7 +644,11 @@ func TestTemporaryGatewayLeavesUserSignInsAlone(t *testing.T) {
 	http.DefaultTransport = network
 	t.Cleanup(func() { http.DefaultTransport = saved })
 
-	g, _ := identityGateway(t, t.TempDir(), nil)
+	home := filepath.Join(temp, "gateway")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := identityGateway(t, home, nil)
 	done := make(chan struct{})
 	go func() { g.runAgentCredentials(t.Context(), time.Hour); close(done) }()
 	select {

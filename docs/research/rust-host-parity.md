@@ -57,11 +57,11 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 148 | 29 | 32 | 0 |
-| routes | 238 | 112 | 29 | 97 | 0 |
-| side-routes | 47 | 13 | 0 | 34 | 0 |
-| tasks | 63 | 26 | 4 | 33 | 0 |
+| routes | 238 | 125 | 28 | 85 | 0 |
+| side-routes | 47 | 24 | 7 | 16 | 0 |
+| tasks | 63 | 26 | 14 | 23 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
-| harness | 83 | 14 | 5 | 64 | 0 |
+| harness | 83 | 14 | 16 | 53 | 0 |
 | packages | 45 | 6 | 28 | 7 | 4 |
 <!-- /inventory:summary -->
 
@@ -501,8 +501,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `DELETE /api/projects/checkouts` | missing | — | — | WP12 |
 | `DELETE /api/push/subscription` | missing | — | — | WP14 |
 | `DELETE /api/recent` | missing | — | — | WP07 |
-| `DELETE /api/sessions/{id}/conversation/goal` | missing | — | — | WP06 |
-| `DELETE /api/sessions/{id}/conversation/queue/{queueId}` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Dequeue` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | WP06 |
+| `DELETE /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
+| `DELETE /api/sessions/{id}/conversation/queue/{queueId}` | done | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Dequeue` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
 | `GET /api/agent-sessions` | missing | — | — | WP07 |
 | `GET /api/agent-snapshot` | missing | — | — | WP07 |
 | `GET /api/agents` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agents` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -574,10 +574,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/sessions` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `GET /api/sessions/{id}` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `GET /api/sessions/{id}/agent-env` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_session_agent_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
-| `GET /api/sessions/{id}/blobs/{sha}` | missing | — | — | WP06 |
-| `GET /api/sessions/{id}/blobs/{sha}/held` | missing | — | — | WP06 |
+| `GET /api/sessions/{id}/blobs/{sha}` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}/blobs/{sha}` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | WP06 |
+| `GET /api/sessions/{id}/blobs/{sha}/held` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}/blobs/{sha}/held` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `GET /api/sessions/{id}/conversation` | partial | `rustlibs/host/src/gateway/conversation.rs`; `rustlibs/host/src/gateway/claude_launch.rs#fn follow` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP06 |
-| `GET /api/sessions/{id}/conversation/file` | missing | — | — | WP06 |
+| `GET /api/sessions/{id}/conversation/file` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}/conversation/file` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `GET /api/sessions/{id}/git` | missing | — | — | WP07 |
 | `GET /api/sessions/{id}/git-identity` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_session_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/sessions/{id}/output` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
@@ -602,8 +602,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `PATCH /api/git-identities/{id}` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_update_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `PATCH /api/library/agentpacks/{id}` | missing | — | — | WP12 |
 | `PATCH /api/sessions/{id}` | missing | — | — | WP07 |
-| `PATCH /api/sessions/{id}/conversation/goal` | missing | — | — | WP06 |
-| `PATCH /api/sessions/{id}/conversation/queue/{queueId}` | missing | — | — | WP06 |
+| `PATCH /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
+| `PATCH /api/sessions/{id}/conversation/queue/{queueId}` | done | `rustlibs/host/src/gateway/routes.rs#PATCH /api/sessions/{id}/conversation/queue/{queueId}` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/agents/{harness}/login` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_start` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/agents/{harness}/login/{id}` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_login_input` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/agents/{harness}/logout` | done | `rustlibs/host/src/gateway/credentials/agent_login.rs#serve_agent_logout` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -670,17 +670,17 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/push/subscription` | missing | — | — | WP14 |
 | `POST /api/push/test` | missing | — | — | WP14 |
 | `POST /api/sessions` | missing | — | — | WP07 |
-| `POST /api/sessions/{id}/conversation/blobs` | missing | — | — | WP06 |
-| `POST /api/sessions/{id}/conversation/cancel` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/cancel` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | WP06 |
-| `POST /api/sessions/{id}/conversation/config` | missing | — | — | WP06 |
-| `POST /api/sessions/{id}/conversation/elicitation` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/elicitation` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | WP06 |
-| `POST /api/sessions/{id}/conversation/goal` | missing | — | — | WP06 |
-| `POST /api/sessions/{id}/conversation/message` | missing | — | — | WP06 |
-| `POST /api/sessions/{id}/conversation/permission` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/permission` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | WP06 |
-| `POST /api/sessions/{id}/conversation/prompt` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Prompt` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity` | WP06 |
-| `POST /api/sessions/{id}/conversation/prompt/images` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity` | WP06 |
-| `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | missing | — | — | WP06 |
-| `POST /api/sessions/{id}/conversation/revert` | missing | — | — | WP06 |
+| `POST /api/sessions/{id}/conversation/blobs` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/blobs` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
+| `POST /api/sessions/{id}/conversation/cancel` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/cancel` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
+| `POST /api/sessions/{id}/conversation/config` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/config` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/elicitation` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/elicitation` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | — |
+| `POST /api/sessions/{id}/conversation/goal` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/goal` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
+| `POST /api/sessions/{id}/conversation/message` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/message` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/permission` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/permission` | `integration/rust_host_worker_answer_test.go#TestRustWorkerAnswerGoParity` | — |
+| `POST /api/sessions/{id}/conversation/prompt` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::Prompt` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/prompt/images` | partial | `rustlibs/host/src/gateway/worker_conversation.rs#Action::PromptImages` | `integration/rust_host_worker_prompt_test.go#TestRustWorkerPromptGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/queue/{queueId}/steer` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
+| `POST /api/sessions/{id}/conversation/revert` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/revert` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/show` | missing | — | — | WP08 |
 | `POST /api/sessions/{id}/detach-shell` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `POST /api/sessions/{id}/fork` | missing | — | — | WP07 |
@@ -739,28 +739,28 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `presence: GET /state` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
 | `presence: POST /stop` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
 | `proxy: /` | missing | — | — | WP04 |
-| `worker: DELETE /conversation/crew-attempts/{attempt}` | missing | — | — | WP06 |
-| `worker: DELETE /conversation/goal` | missing | — | — | WP06 |
-| `worker: DELETE /conversation/queue/{queueId}` | missing | — | — | WP06 |
+| `worker: DELETE /conversation/crew-attempts/{attempt}` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn action` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
+| `worker: DELETE /conversation/goal` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn goal` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
+| `worker: DELETE /conversation/queue/{queueId}` | done | `rustlibs/host/src/worker/conversation/prompt.rs#fn queue` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
 | `worker: GET /attach` | done | `rustlibs/host/src/worker/socket.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
-| `worker: GET /blobs/{sha}` | missing | — | — | WP06 |
-| `worker: GET /conversation` | missing | — | — | WP06 |
+| `worker: GET /blobs/{sha}` | done | `rustlibs/host/src/worker/conversation/blobs.rs` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
+| `worker: GET /conversation` | done | `rustlibs/host/src/worker/conversation/store.rs#fn serve` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
 | `worker: GET /output` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker: GET /state` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
-| `worker: PATCH /conversation/goal` | missing | — | — | WP06 |
-| `worker: PATCH /conversation/queue/{queueId}` | missing | — | — | WP06 |
+| `worker: PATCH /conversation/goal` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn goal` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | WP06 |
+| `worker: PATCH /conversation/queue/{queueId}` | done | `rustlibs/host/src/worker/conversation/prompt.rs#fn queue` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
 | `worker: POST /agent-state` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
-| `worker: POST /conversation/blobs` | missing | — | — | WP06 |
-| `worker: POST /conversation/cancel` | missing | — | — | WP06 |
-| `worker: POST /conversation/config` | missing | — | — | WP06 |
-| `worker: POST /conversation/elicitation` | missing | — | — | WP06 |
-| `worker: POST /conversation/goal` | missing | — | — | WP06 |
-| `worker: POST /conversation/permission` | missing | — | — | WP06 |
-| `worker: POST /conversation/prompt` | missing | — | — | WP06 |
-| `worker: POST /conversation/prompt/images` | missing | — | — | WP06 |
-| `worker: POST /conversation/queue/{queueId}/steer` | missing | — | — | WP06 |
-| `worker: POST /conversation/revert` | missing | — | — | WP06 |
-| `worker: POST /conversation/show` | missing | — | — | WP06 |
+| `worker: POST /conversation/blobs` | done | `rustlibs/host/src/worker/conversation/blobs.rs` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
+| `worker: POST /conversation/cancel` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn action` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `worker: POST /conversation/config` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn save_config` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `worker: POST /conversation/elicitation` | done | `rustlibs/host/src/worker/conversation/questions.rs#fn answer` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
+| `worker: POST /conversation/goal` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn goal` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `worker: POST /conversation/permission` | done | `rustlibs/host/src/worker/conversation/questions.rs#fn answer` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
+| `worker: POST /conversation/prompt` | partial | `rustlibs/host/src/worker/conversation/prompt.rs#fn submit` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `worker: POST /conversation/prompt/images` | partial | `rustlibs/host/src/worker/conversation/prompt.rs#fn submit` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `worker: POST /conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/worker/conversation/prompt.rs#fn queue` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
+| `worker: POST /conversation/revert` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn revert` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | WP06 |
+| `worker: POST /conversation/show` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn show` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
 | `worker: POST /exec` | missing | — | — | WP08 |
 | `worker: POST /exec/ask` | missing | — | — | WP08 |
 | `worker: POST /exec/done` | missing | — | — | WP08 |
@@ -776,13 +776,13 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 <!-- inventory:tasks -->
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
-| `acp.adapt_later` | missing | — | — | WP06 |
-| `acp.deliver` | missing | — | — | WP06 |
-| `acp.goal_pause` | missing | — | — | WP06 |
-| `acp.goal_publish` | missing | — | — | WP06 |
-| `acp.persist` | missing | — | — | WP06 |
-| `acp.steer_prompt` | missing | — | — | WP06 |
-| `acp.turns` | missing | — | — | WP06 |
+| `acp.adapt_later` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn adapt` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `acp.deliver` | partial | `rustlibs/host/src/worker/conversation/prompt.rs#fn deliver` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `acp.goal_pause` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn pause_goal` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `acp.goal_publish` | partial | `rustlibs/host/src/worker/conversation/controls.rs#fn finish_goal` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `acp.persist` | partial | `rustlibs/host/src/worker/conversation/store.rs#fn record` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `acp.steer_prompt` | partial | `rustlibs/host/src/worker/conversation/prompt.rs#fn inject` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `acp.turns` | partial | `rustlibs/host/src/worker/conversation/prompt.rs#fn finish` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `app.read_output` | done | `rustlibs/host/src/worker/app.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerAppGoParity` | — |
 | `app.reap_child` | done | `rustlibs/host/src/worker/app.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerAppGoParity` | — |
 | `app.worker_http` | done | `rustlibs/host/src/worker/app.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerAppGoParity` | — |
@@ -832,11 +832,11 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.update` | missing | — | — | WP14 |
 | `gateway.worktrees` | missing | — | — | WP07 |
 | `mcp.first_prompt` | missing | — | — | WP08 |
-| `worker.acp_agent` | missing | — | — | WP06 |
+| `worker.acp_agent` | partial | `rustlibs/host/src/worker/conversation/mod.rs#fn serve` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `worker.chat_tools_relay` | missing | — | — | WP08 |
 | `worker.http` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
-| `worker.record_environment` | missing | — | — | WP06 |
-| `worker.replace_lost_agent` | missing | — | — | WP06 |
+| `worker.record_environment` | partial | `rustlibs/host/src/worker/conversation/mod.rs#fn record_environment` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `worker.replace_lost_agent` | partial | `rustlibs/host/src/worker/conversation/mod.rs#fn connect` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `worker.restart_when_idle` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker.watch` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 <!-- /inventory:tasks -->
@@ -906,7 +906,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 <!-- inventory:harness -->
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
-| `agy/acp.go` | missing | — | — | WP06 |
+| `agy/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `agy/artifacts.go` | missing | — | — | WP04 |
 | `agy/harness.go` | missing | — | — | WP04 |
 | `agy/hooks.go` | missing | — | — | WP04 |
@@ -914,7 +914,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `agy/login.go` | done | `rustlibs/harness_agy/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `agy/mcp.go` | missing | — | — | WP04 |
 | `agy/native.go` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]`; `internal/harness/agy/native_test.go` | WP04 |
-| `claude/acp.go` | partial | `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter` | WP06 |
+| `claude/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn`; `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter` | WP06 |
 | `claude/guidance.go` | missing | — | — | WP04 |
 | `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/hooks.go` | missing | — | — | WP04 |
@@ -925,7 +925,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `claude/native.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP04 |
 | `claude/probe.go` | missing | — | — | WP03 |
 | `claude/settings.go` | missing | — | — | WP04 |
-| `codex/acp.go` | missing | — | — | WP06 |
+| `codex/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `codex/artifacts.go` | missing | — | — | WP04 |
 | `codex/auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_codex` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/auth_keyring_other.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
@@ -933,7 +933,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `codex/daemon.go` | missing | — | — | WP06 |
 | `codex/generation.go` | missing | — | — | WP04 |
 | `codex/harness.go` | missing | — | — | WP04 |
-| `codex/history.go` | missing | — | — | WP06 |
+| `codex/history.go` | partial | `rustlibs/host/src/worker/conversation/history.rs#fn link` | `rustlibs/host/src/worker/conversation/history.rs#fn native_history_links` | WP06 |
 | `codex/hooks.go` | missing | — | — | WP04 |
 | `codex/limits.go` | missing | — | — | WP14 |
 | `codex/login.go` | done | `rustlibs/harness_codex/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
@@ -942,10 +942,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `codex/native.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
 | `codex/probe.go` | missing | — | — | WP03 |
 | `codex/probe_prompt.go` | missing | — | — | WP03 |
-| `codex/retry.go` | missing | — | — | WP06 |
-| `codex/rollout.go` | missing | — | — | WP06 |
-| `codex/rollout_repair.go` | missing | — | — | WP06 |
-| `cursor/acp.go` | missing | — | — | WP06 |
+| `codex/retry.go` | partial | `rustlibs/host/src/worker/conversation/history.rs#fn retry_wait` | `rustlibs/host/src/worker/conversation/history.rs#fn codex_retry_durations`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `codex/rollout.go` | partial | `rustlibs/host/src/worker/conversation/rollout.rs#fn indexed` | `rustlibs/host/src/worker/conversation/rollout.rs#fn enforce_native_root_and_writer_lock`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `codex/rollout_repair.go` | partial | `rustlibs/host/src/worker/conversation/rollout.rs#fn repair_line` | `rustlibs/host/src/worker/conversation/rollout.rs#fn enforce_native_root_and_writer_lock`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
+| `cursor/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `cursor/artifacts.go` | missing | — | — | WP04 |
 | `cursor/fake_home.go` | missing | — | — | WP04 |
 | `cursor/harness.go` | missing | — | — | WP04 |
@@ -955,17 +955,17 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `cursor/manifests.go` | missing | — | — | WP04 |
 | `cursor/mcp.go` | missing | — | — | WP04 |
 | `cursor/overlay.go` | missing | — | — | WP04 |
-| `grok/acp.go` | missing | — | — | WP06 |
+| `grok/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `grok/auth.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#sync_local_grok_sign_in` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `grok/harness.go` | missing | — | — | WP04 |
-| `grok/history.go` | missing | — | — | WP06 |
+| `grok/history.go` | partial | `rustlibs/host/src/worker/conversation/history.rs#fn link` | `rustlibs/host/src/worker/conversation/history.rs#fn native_history_links` | WP06 |
 | `grok/home.go` | missing | — | — | WP04 |
 | `grok/limits.go` | missing | — | — | WP14 |
 | `grok/login.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `grok/lsp.go` | missing | — | — | WP04 |
 | `grok/mcp.go` | missing | — | — | WP04 |
 | `grok/refresh.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_grok` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `omp/acp.go` | missing | — | — | WP06 |
+| `omp/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `omp/artifacts.go` | missing | — | — | WP04 |
 | `omp/borrow.go` | done | `rustlibs/harness_omp/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#borrow_omp` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/config.go` | missing | — | — | WP04 |
@@ -977,7 +977,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `omp/mcp.go` | missing | — | — | WP04 |
 | `omp/network_settings.go` | missing | — | — | WP12 |
 | `omp/settings.go` | missing | — | — | WP12 |
-| `opencode/acp.go` | missing | — | — | WP06 |
+| `opencode/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `opencode/artifacts.go` | missing | — | — | WP04 |
 | `opencode/harness.go` | missing | — | — | WP04 |
 | `opencode/hooks.go` | missing | — | — | WP04 |
@@ -997,7 +997,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
 | `cmd/agentpack` | drop | — | — | WP15 |
-| `internal/acp` | partial | `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch/stream.rs` | `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP06 |
+| `internal/acp` | partial | `rustlibs/host/src/worker/conversation/reduce.rs`; `rustlibs/host/src/worker/conversation/agent.rs` | `rustlibs/host/src/worker/conversation/reduce.rs#fn go_reducer_fixtures`; `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `internal/acp/acptest` | drop | — | — | WP06 |
 | `internal/artifacts` | missing | — | — | WP04 |
 | `internal/cache` | partial | `rustlibs/host/src/cli/definition/package.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
