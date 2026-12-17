@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 51 | 9 | 0 |
-| routes | 238 | 138 | 31 | 69 | 0 |
+| routes | 238 | 138 | 32 | 68 | 0 |
 | side-routes | 47 | 24 | 7 | 16 | 0 |
 | tasks | 63 | 28 | 14 | 21 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
@@ -633,7 +633,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/git-identities/import` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_import_git_identities` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/git-identities/{id}/github/keys` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_upload_git_identity_keys` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/git-identities/{id}/key` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_replace_git_identity_key` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
-| `POST /api/library/agentpacks` | missing | — | — | WP12 |
+| `POST /api/library/agentpacks` | partial | `rustlibs/host/src/gateway/projects/library/capture.rs#fn save_agentpack` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/library/agentpacks/{id}/resolve` | missing | — | — | WP12 |
 | `POST /api/library/agentpacks/{id}/revisions/{revision}/restore` | missing | — | — | WP12 |
 | `POST /api/library/draft-state` | missing | — | — | WP12 |

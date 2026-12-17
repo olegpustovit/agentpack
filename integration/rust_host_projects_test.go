@@ -35,6 +35,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestRustProjectsGoParity(t *testing.T) {
@@ -694,6 +695,18 @@ func TestRustLibraryGoParity(t *testing.T) {
 	}
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{Library: projectartifacts.LibraryOptions{
 		Store: library,
+		Save: func(ctx context.Context, input projectartifacts.SaveAgentpackInput) (projectartifacts.SavedAgentpack, error) {
+			capture, err := registry.ProjectCapture(input.Directory, input.Directory, "projects-node", input.Mode)
+			if err != nil {
+				return projectartifacts.SavedAgentpack{}, err
+			}
+			capture.ID, capture.Name, capture.Label = input.AgentpackID, input.Name, input.Label
+			pack, revision, err := library.Capture(capture)
+			if err == nil {
+				err = library.SetCapture(input.Directory, pack.ID, input.AutoCapture)
+			}
+			return projectartifacts.SavedAgentpack{Agentpack: pack, Revision: revision}, err
+		},
 		Preview: func(_ context.Context, id, revision, directory string) (registry.DiffResult, error) {
 			_, diff, err := library.Preview(id, revision, directory)
 			return diff, err
@@ -808,6 +821,55 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		if second := compare(); first["preview_digest"] == second["preview_digest"] {
 			t.Fatalf("restore preview digest did not change after a file edit: %+v", second)
+		}
+	})
+	t.Run("capture redacts local values", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM")
+		}
+		const authored = "name = 'fixture'\n[mcp.servers.fixture]\ncommand = 'tool-fixture'\nargs = ['--token', 'synthetic-argument']\n[mcp.servers.fixture.env]\nPRIVATE = 'synthetic-env'\n"
+		if err := os.WriteFile(filepath.Join(workspace, "agentpack.toml"), []byte(authored), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "pack.lock"), []byte("lockfile_version = 2\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		const id = "a7333333333333333333333333333333"
+		body, err := json.Marshal(projectartifacts.SaveAgentpackInput{Directory: workspace, Name: "Capture fixture", AgentpackID: id, AutoCapture: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifests []map[string]any
+		for i, base := range []string{goURL, rustURL} {
+			res := projectParityRequest(t, client, base, "POST", "/api/library/agentpacks", string(body), "owner", "")
+			if res.code != 200 {
+				t.Fatalf("capture: %+v", res)
+			}
+			store := []*registry.Store{library, rustLibrary}[i]
+			pack, revisions, err := store.Get(id)
+			if err != nil || len(revisions) != 1 || pack.Name != "Capture fixture" {
+				t.Fatalf("Go rejected capture: %+v, %+v, %v", pack, revisions, err)
+			}
+			revision := revisions[0]
+			if revision.ID != res.body.(map[string]any)["revision"].(map[string]any)["id"] || !revision.NeedsLocalConfiguration || strings.Contains(revision.Manifest, "synthetic-") {
+				t.Fatal("public revision retained a local value or differed from its response")
+			}
+			var manifestValue map[string]any
+			if err := toml.Unmarshal([]byte(revision.Manifest), &manifestValue); err != nil {
+				t.Fatal(err)
+			}
+			manifests = append(manifests, manifestValue)
+			var local string
+			if err := store.StateStore().Reader.QueryRowContext(t.Context(), "SELECT body FROM registry_bindings WHERE revision_id=?", revision.ID).Scan(&local); err != nil || !strings.Contains(local, "synthetic-env") || !strings.Contains(local, "synthetic-argument") {
+				t.Fatalf("capture omitted local restoration bindings: %v", err)
+			}
+			repeat := projectParityRequest(t, client, base, "POST", "/api/library/agentpacks", string(body), "owner", "")
+			if repeat.code != 200 || repeat.body.(map[string]any)["revision"].(map[string]any)["id"] != revision.ID {
+				t.Fatalf("identical capture was not idempotent: %d", repeat.code)
+			}
+		}
+		if !reflect.DeepEqual(manifests[0], manifests[1]) {
+			t.Fatal("normalized snapshots differ")
 		}
 	})
 	t.Run("revision deletion", func(t *testing.T) {

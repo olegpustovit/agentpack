@@ -149,3 +149,177 @@ fn checkouts(
     }
     Ok(result)
 }
+
+/// The first implicit install owns a fresh definition until its revision and binding are published.
+pub(crate) struct InitialInstall<'a> {
+    root: PathBuf,
+    workspace: PathBuf,
+    key: String,
+    node: String,
+    home: &'a Path,
+    db: Handle,
+    _locks: (std::fs::File, std::fs::File),
+    published: bool,
+}
+
+impl<'a> InitialInstall<'a> {
+    pub(crate) fn begin(home: &'a Path, workspace: &Path) -> Result<Option<Self>, String> {
+        let (Some(checkout), None) = checkout::definition(workspace) else {
+            return Ok(None);
+        };
+        let lib = libraries::load_pinned("db")?;
+        let mut db = crate::state::bootstrap::open(home, &lib)?;
+        let node = mesh::node_id(&mut db).map_err(|err| err.1)?;
+        let key = checkout::key(workspace, &node).ok_or("cannot identify project")?;
+        let root = checkout::folded_root(home, &key);
+        let locks = (
+            checkout::mutation_lock(home, &root).map_err(|err| err.to_string())?,
+            checkout::mutation_lock(home, checkout).map_err(|err| err.to_string())?,
+        );
+        if checkout::definition(workspace).1.is_some() {
+            return Err("the project pack changed; retry the install".into());
+        }
+        if scalar(
+            &mut db,
+            b"SELECT location FROM project_packs WHERE key=?",
+            &[&text_param(&key)],
+        )
+        .map_err(|err| err.1)?
+        .is_some()
+        {
+            return Err(
+                "this project already has a pack; select its definition before installing".into(),
+            );
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&root).map_err(|err| err.to_string())?;
+        #[cfg(unix)]
+        crate::state::bootstrap::ensure_private_home(&root)?;
+        #[cfg(windows)]
+        crate::platform::private_directory(&root)?;
+        if ["agentpack.toml", "pack.lock", ".project-pack"]
+            .iter()
+            .any(|name| {
+                !root
+                    .join(name)
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            })
+        {
+            return Err(
+                "the folded definition contains files without a recorded project pack".into(),
+            );
+        }
+        Ok(Some(Self {
+            root,
+            workspace: checkout.to_owned(),
+            key,
+            node,
+            home,
+            db,
+            _locks: locks,
+            published: false,
+        }))
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn publish(mut self) -> Result<(), String> {
+        use super::library::capture::{Input, capture};
+        let id = crate::gateway::projects::snapshot::sha256(
+            format!("agentpack-library-key-v1\0{}", self.key).as_bytes(),
+        );
+        let input = Input {
+            directory: self.workspace.to_string_lossy().into_owned(),
+            agentpack_id: id[..32].into(),
+            name: self
+                .workspace
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            ..Default::default()
+        };
+        capture(
+            &mut self.db,
+            &self.root,
+            &self.node,
+            &input,
+            Some(&self.key),
+        )
+        .map_err(|err| err.1)?;
+        self.published = true;
+        for checkout in
+            checkouts(&mut self.db, &self.workspace, &self.node, &self.key).map_err(|err| err.1)?
+        {
+            bind(self.home, &self.root, &checkout)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for InitialInstall<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            for name in ["agentpack.toml", "pack.lock", ".project-pack"] {
+                let _ = std::fs::remove_file(self.root.join(name));
+            }
+        }
+    }
+}
+
+fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
+    let directory = checkout::state_dir(home, workspace);
+    let path = directory.join("environment.toml");
+    let folder_id = folder_identity(workspace).ok_or("cannot verify checkout binding")?;
+    if let Some(data) = packages::read_optional(&path).map_err(|err| err.1)? {
+        let binding: toml_edit::DocumentMut = std::str::from_utf8(&data)
+            .map_err(|e| e.to_string())?
+            .parse()
+            .map_err(|e: toml_edit::TomlError| e.to_string())?;
+        let definition = binding
+            .get("definition_root")
+            .and_then(toml_edit::Item::as_str)
+            .unwrap_or_default();
+        let id = binding
+            .get("folder_id")
+            .and_then(toml_edit::Item::as_str)
+            .unwrap_or_default();
+        if !definition.is_empty()
+            && (id.is_empty() || !Path::new(definition).starts_with(home.join("environments")))
+        {
+            return Ok(());
+        }
+        if Path::new(definition) == root && id == folder_id {
+            return Ok(());
+        }
+    }
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let mut document = toml_edit::DocumentMut::new();
+    document["environment"] = toml_edit::value(
+        root.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    document["definition_root"] = toml_edit::value(root.to_string_lossy().into_owned());
+    document["workspace_root"] = toml_edit::value(workspace.to_string_lossy().into_owned());
+    document["folder_id"] = toml_edit::value(folder_id);
+    lifecycle::publish_private(&path, document.to_string().as_bytes())
+}
+
+pub(crate) fn path_base<'a>(home: &Path, definition: &'a Path, workspace: &'a Path) -> &'a Path {
+    if definition.parent() == Some(home.join("environments").as_path())
+        && definition
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("pack-"))
+    {
+        return checkout::definition(workspace).0.unwrap_or(workspace);
+    }
+    definition
+}

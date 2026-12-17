@@ -4,10 +4,13 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+pub(super) mod capture;
 mod delete;
+mod normalize;
 mod packages;
 mod preview;
 mod rename;
+pub(in crate::gateway) use capture::save_agentpack;
 pub(in crate::gateway) use delete::delete_library_item;
 pub(in crate::gateway) use packages::library_packages;
 pub(in crate::gateway) use preview::restore_preview;

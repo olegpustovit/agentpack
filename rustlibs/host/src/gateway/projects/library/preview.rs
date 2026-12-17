@@ -1,6 +1,5 @@
 use super::*;
 use crate::gateway::projects::snapshot::Snapshot;
-use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK};
 
 #[derive(Default, Serialize)]
 pub(super) struct Diff {
@@ -72,20 +71,12 @@ fn diff(old: &BTreeMap<String, Value>, new: &BTreeMap<String, Value>) -> Diff {
 }
 
 fn pins(pm: &mut Handle, bytes: &[u8]) -> Result<BTreeMap<String, Value>, Failure> {
-    const INVALID: Failure = (400, "invalid agentpack revision lock");
-    let (status, [data]) = pm
-        .invoke(OP_PM_DECODE_PROJECT_LOCK, &[bytes], 8 << 20)
-        .map_err(|_| INVALID)?;
-    if status != ERR_OK {
-        return Err(INVALID);
-    }
-    let decoded: Value = serde_json::from_slice(&data).map_err(|_| INVALID)?;
     let mut pins = BTreeMap::new();
-    if let Some(packages) = decoded["packages"].as_array() {
-        for package in packages {
-            let module = package["module"].as_str().ok_or(INVALID)?;
-            pins.insert(module.into(), package.clone());
-        }
+    for pin in packages::decode_lock(pm, bytes)? {
+        let module = pin["module"]
+            .as_str()
+            .ok_or((400, "invalid agentpack revision lock"))?;
+        pins.insert(module.into(), pin);
     }
     Ok(pins)
 }

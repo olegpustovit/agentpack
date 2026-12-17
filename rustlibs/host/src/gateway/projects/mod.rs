@@ -18,7 +18,7 @@ pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
 mod library;
-pub(super) use library::{delete_library_item, drafts, library_packages, rename_agentpack, restore_preview};
+pub(super) use library::{delete_library_item, drafts, library_packages, rename_agentpack, restore_preview, save_agentpack};
 mod omp;
 pub(super) use files::tracked_files;
 pub(super) use omp::{models, settings, Overlay, Settings};

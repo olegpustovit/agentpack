@@ -107,6 +107,7 @@ POST /api/git-identities/github/login
 POST /api/git-identities/import
 POST /api/git-identities/{id}/github/keys
 POST /api/git-identities/{id}/key
+POST /api/library/agentpacks
 POST /api/library/drafts
 POST /api/library/replication/peers
 POST /api/library/replication/sync

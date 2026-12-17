@@ -1,4 +1,5 @@
 use super::*;
+use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK};
 
 fn empty(value: &str) -> bool {
     value.is_empty()
@@ -17,7 +18,7 @@ struct PackageRecord {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     direct: bool,
     commit: String,
-    #[serde(skip_serializing_if = "empty")]
+    #[serde(alias = "contentHash", skip_serializing_if = "empty")]
     content_hash: String,
     kind: String,
     url: String,
@@ -25,6 +26,7 @@ struct PackageRecord {
     repo: String,
     #[serde(skip_serializing_if = "empty")]
     path: String,
+    #[serde(alias = "cacheKey")]
     cache_key: String,
     #[serde(skip_serializing_if = "empty")]
     name: String,
@@ -105,4 +107,38 @@ pub(in crate::gateway) fn library_packages(
         .collect::<Result<Vec<_>, _>>()?;
     packages.sort_by(|a, b| (&a.module, &a.commit).cmp(&(&b.module, &b.commit)));
     super::super::json(packages)
+}
+
+pub(super) fn decode_lock(pm: &mut Handle, bytes: &[u8]) -> Result<Vec<Value>, Failure> {
+    const INVALID: Failure = (400, "invalid agentpack revision lock");
+    #[derive(Deserialize)]
+    struct Lock {
+        #[serde(default)]
+        packages: Vec<Value>,
+    }
+    let (status, [data]) = pm
+        .invoke(OP_PM_DECODE_PROJECT_LOCK, &[bytes], 8 << 20)
+        .map_err(|_| INVALID)?;
+    if status != ERR_OK {
+        return Err(INVALID);
+    }
+    Ok(serde_json::from_slice::<Lock>(&data)
+        .map_err(|_| INVALID)?
+        .packages)
+}
+
+pub(super) fn store_pin(
+    db: &mut Handle,
+    pin: Value,
+    node: &str,
+    project: &str,
+) -> Result<String, Failure> {
+    let mut pin: PackageRecord =
+        serde_json::from_value(pin).map_err(|_| (400, "invalid package registry record"))?;
+    pin.schema = 1;
+    pin.source_node = node.into();
+    pin.project = project.into();
+    let body = json_string(&pin)?;
+    PackageRecord::decode(digest(&body), &body)?;
+    capture::store_object(db, body)
 }

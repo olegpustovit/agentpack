@@ -97,7 +97,7 @@ pub(super) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
-fn manifest(pm: &mut Handle, dir: &Path, data: &[u8]) -> Result<Value, Failure> {
+pub(super) fn manifest(pm: &mut Handle, dir: &Path, data: &[u8]) -> Result<Value, Failure> {
     let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let (status, [decoded]) = pm
         .invoke(

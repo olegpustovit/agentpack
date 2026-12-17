@@ -16,11 +16,11 @@ struct Name {
 }
 
 #[derive(Serialize)]
-struct Agentpack {
-    id: String,
-    name: String,
-    revisions: Vec<String>,
-    heads: Vec<String>,
+pub(in crate::gateway::projects) struct Agentpack {
+    pub id: String,
+    pub name: String,
+    pub revisions: Vec<String>,
+    pub heads: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -32,7 +32,7 @@ struct Revision {
     project: String,
 }
 
-fn clean(value: &str) -> bool {
+pub(super) fn clean(value: &str) -> bool {
     !value.trim().is_empty() && crate::state::obs::redact_text(value) == value
 }
 
@@ -86,7 +86,7 @@ fn name(db: &mut Handle, pack: &[u8], project: &str, id: &str) -> Result<String,
         .unwrap_or_else(|| id.to_owned()))
 }
 
-fn agentpack(db: &mut Handle, id: &str) -> Result<Agentpack, Failure> {
+pub(super) fn agentpack(db: &mut Handle, id: &str) -> Result<Agentpack, Failure> {
     if !valid_id(id) {
         return Err(MISSING);
     }
@@ -150,28 +150,45 @@ pub(in crate::gateway) fn rename_agentpack(
             .and_then(|n| n.into_string().ok())
             .filter(|n| clean(n))
             .unwrap_or_else(|| "unknown".into());
-        let record = Name {
-            id: String::new(),
-            object_type: "agentpack-name".into(),
-            schema: 1,
-            agentpack_id: id.clone(),
-            name: name.into(),
-            node,
-            created_at: std::time::SystemTime::now().into(),
-        };
-        let body = json_string(record)?;
-        exec(
-            db,
-            &[
-                b"INSERT INTO registry_names(digest,body) VALUES (?,?)",
-                &text_param(&digest(&body)),
-                &text_param(&body),
-            ],
-        )?;
         pack.name = name.into();
-        let body = json_string(&pack)?;
-        exec(db, &[b"INSERT INTO registry_heads(agentpack_id,body) VALUES (?,?) ON CONFLICT(agentpack_id) DO UPDATE SET body=excluded.body WHERE body<>excluded.body", &text_param(&id), &text_param(&body)])?;
+        write_name(db, &pack, &node, std::time::SystemTime::now().into())?;
+        write_metadata(db, &pack)?;
         Ok(pack)
     })?;
     super::super::json(renamed)
+}
+
+pub(super) fn write_name(
+    db: &mut Handle,
+    pack: &Agentpack,
+    node: &str,
+    created_at: DateTime<Utc>,
+) -> Result<(), Failure> {
+    let record = Name {
+        id: String::new(),
+        object_type: "agentpack-name".into(),
+        schema: 1,
+        agentpack_id: pack.id.clone(),
+        name: pack.name.clone(),
+        node: if clean(node) {
+            node.into()
+        } else {
+            "unknown".into()
+        },
+        created_at,
+    };
+    let body = json_string(record)?;
+    exec(
+        db,
+        &[
+            b"INSERT INTO registry_names(digest,body) VALUES (?,?)",
+            &text_param(&digest(&body)),
+            &text_param(&body),
+        ],
+    )
+}
+
+pub(super) fn write_metadata(db: &mut Handle, pack: &Agentpack) -> Result<(), Failure> {
+    let body = json_string(pack)?;
+    exec(db, &[b"INSERT INTO registry_heads(agentpack_id,body) VALUES (?,?) ON CONFLICT(agentpack_id) DO UPDATE SET body=excluded.body WHERE body<>excluded.body", &text_param(&pack.id), &text_param(&body)])
 }
