@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,9 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/ncruces/go-sqlite3"
-	sqliteDriver "github.com/ncruces/go-sqlite3/driver"
 
 	"github.com/olegpustovit/agentpack/internal/acp"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -168,51 +164,6 @@ func TestArchiveRequiresBothRolesAndRechecksBeforeEachSession(t *testing.T) {
 	}
 }
 
-func TestArchiveCrashAfterCopyRetriesWithoutLosingChangedEvents(t *testing.T) {
-	g, _ := identityGateway(t, t.TempDir(), nil)
-	local, err := g.store.NodeID(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveRoles(t, g, local, local)
-	now := time.Now()
-	archiveFixture(t, g, "session-crash", now.Add(-8*24*time.Hour), 1, 1)
-	if _, err := g.store.DB.Exec(`CREATE TRIGGER crash_after_copy BEFORE DELETE ON conversation_events BEGIN SELECT RAISE(ABORT,'simulated crash'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.archivePass(t.Context(), now); err == nil {
-		t.Fatal("crash did not stop pruning")
-	}
-	archive, err := state.ReadArchive(g.options.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows int
-	if err := archive.QueryRow("SELECT count(*) FROM conversation_events").Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("copy not committed before prune: %d %v", rows, err)
-	}
-	archive.Close()
-	if err := g.store.Reader.QueryRow("SELECT count(*) FROM conversation_events").Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("crash removed replicated history: %d %v", rows, err)
-	}
-	if _, err := g.store.DB.Exec(`DROP TRIGGER crash_after_copy;
- UPDATE conversation_events SET body='{"seq":1,"kind":"message","payload":{"text":"new coalesced body"}}'`); err != nil {
-		t.Fatal(err)
-	}
-	if count, err := g.archivePass(t.Context(), now); err != nil || count != 1 {
-		t.Fatalf("retry: %d %v", count, err)
-	}
-	archive, err = state.ReadArchive(g.options.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer archive.Close()
-	var body string
-	if err := archive.QueryRow("SELECT body FROM conversation_events WHERE session_id='session-crash'").Scan(&body); err != nil || !strings.Contains(body, "new coalesced body") {
-		t.Fatalf("retry preserved stale copy: %s %v", body, err)
-	}
-}
-
 func TestArchivedConversationReadsThroughMainAndHandlesUnavailableArchive(t *testing.T) {
 	main, _ := identityGateway(t, t.TempDir(), nil)
 	peer, _ := identityGateway(t, t.TempDir(), nil)
@@ -280,36 +231,6 @@ func TestArchivedConversationReadsThroughMainAndHandlesUnavailableArchive(t *tes
 	}
 	if _, err := os.Stat(filepath.Join(main.options.Home, "archive.db")); !os.IsNotExist(err) {
 		t.Fatalf("read created an empty archive: %v", err)
-	}
-}
-
-func TestArchiveCountMismatchKeepsReplicatedHistory(t *testing.T) {
-	g, _ := identityGateway(t, t.TempDir(), nil)
-	local, err := g.store.NodeID(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveRoles(t, g, local, local)
-	now := time.Now()
-	archiveFixture(t, g, "session-count", now.Add(-8*24*time.Hour), 1, 1)
-	archive, err := state.OpenArchive(g.options.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := archive.Exec(`CREATE TRIGGER reject_copy BEFORE INSERT ON conversation_events BEGIN SELECT RAISE(IGNORE); END`); err != nil {
-		t.Fatal(err)
-	}
-	archive.Close()
-	if _, err := g.archivePass(t.Context(), now); err == nil || !strings.Contains(err.Error(), "row count") {
-		t.Fatalf("unverified copy accepted: %v", err)
-	}
-	var rows int
-	var archived bool
-	if err := g.store.Reader.QueryRow("SELECT count(*) FROM conversation_events").Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("lost history: %d %v", rows, err)
-	}
-	if err := g.store.Reader.QueryRow("SELECT archived_at>0 FROM sessions WHERE id='session-count'").Scan(&archived); err != nil || archived {
-		t.Fatalf("marked an incomplete copy: %v %v", archived, err)
 	}
 }
 
@@ -608,65 +529,6 @@ func testArchivePendingHandover(t *testing.T, mainBackend, workerBackend string)
 	}
 }
 
-func TestArchiveMarkerWaitsForActiveTurnAndCompleteFreshTail(t *testing.T) {
-	main, _ := identityGateway(t, t.TempDir(), nil)
-	worker, _ := identityGateway(t, t.TempDir(), nil)
-	if err := main.auth.store.BindNode(t.Context(), "main"); err != nil {
-		t.Fatal(err)
-	}
-	if err := worker.auth.store.BindNode(t.Context(), "worker"); err != nil {
-		t.Fatal(err)
-	}
-	archiveRoles(t, main, "main", "main")
-	now := time.Now()
-	archiveFixture(t, worker, "session-fresh-tail", now.Add(-8*24*time.Hour), 1, 1)
-	syncArchiveFixture(t, worker.auth.store, main.auth.store)
-	if count, err := main.archivePass(t.Context(), now); err != nil || count != 1 {
-		t.Fatalf("archive: %d %v", count, err)
-	}
-	apply := func() error {
-		site, err := worker.auth.store.SiteID(t.Context())
-		if err != nil {
-			return err
-		}
-		changes, _, err := main.auth.store.Replicator().Changes(t.Context(), 0, site, 4<<20)
-		if err != nil {
-			return err
-		}
-		return worker.auth.store.Replicator().Apply(t.Context(), changes)
-	}
-	if err := network.PatchWorkerConversationState(t.Context(), worker.auth.store.DB, "session-fresh-tail", "working"); err != nil {
-		t.Fatal(err)
-	}
-	if err := apply(); !errors.Is(err, state.ErrArchivePending) {
-		t.Fatalf("pruned an active turn: %v", err)
-	}
-	if err := network.PersistConversationChangesSince(t.Context(), worker.auth.store.DB, "session-fresh-tail", acp.LogChanges{LastSeq: 2, Entries: []acp.LogEntry{{Seq: 2, Kind: "turn_end", Payload: json.RawMessage(`{}`)}}}, 0, false); err != nil {
-		t.Fatal(err)
-	}
-	syncArchiveFixture(t, worker.auth.store, main.auth.store)
-	if count, err := main.archivePass(t.Context(), now); err != nil || count != 0 {
-		t.Fatalf("finalized an active late turn: %d %v", count, err)
-	}
-	if err := network.PatchWorkerConversationState(t.Context(), worker.auth.store.DB, "session-fresh-tail", "idle"); err != nil {
-		t.Fatal(err)
-	}
-	if err := apply(); err != nil {
-		t.Fatalf("idle tail did not survive the archive marker: %v", err)
-	}
-	syncArchiveFixture(t, worker.auth.store, main.auth.store)
-	if count, err := main.archivePass(t.Context(), now); err != nil || count != 1 {
-		t.Fatalf("complete tail: %d %v", count, err)
-	}
-	if err := apply(); err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	if err := worker.auth.store.Reader.QueryRow("SELECT count(*) FROM conversation_events WHERE session_id='session-fresh-tail'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("tail not released: %d %v", count, err)
-	}
-}
-
 func TestNewMainCapturesItsOwnNewerBodyBeforeOldPruning(t *testing.T) {
 	main, _ := identityGateway(t, t.TempDir(), nil)
 	owner, _ := identityGateway(t, t.TempDir(), nil)
@@ -805,81 +667,6 @@ func TestArchivedEditsRelayThroughIntermediatePeer(t *testing.T) {
 	}
 }
 
-func TestArchiveCopyAllowsWorkerWriteAndRetainsEditedLiveRows(t *testing.T) {
-	g, _ := identityGateway(t, t.TempDir(), nil)
-	ctx := t.Context()
-	local, err := g.store.NodeID(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveRoles(t, g, local, local)
-	now := time.Now()
-	const id = "session-concurrent-edit"
-	archiveFixture(t, g, id, now.Add(-8*24*time.Hour), 1, 1)
-	archive, err := state.OpenArchive(g.options.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer archive.Close()
-	conn, err := archive.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = conn.Raw(func(raw any) error {
-		return raw.(sqliteDriver.Conn).Raw().CreateFunction("edit_live_history", 0, 0, func(sqlCtx sqlite3.Context, _ ...sqlite3.Value) {
-			writeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-			defer cancel()
-			_, err := g.store.DB.ExecContext(writeCtx, `UPDATE conversation_events
- SET body='{"seq":1,"kind":"message","payload":{"text":"new body"}}' WHERE session_id=? AND seq=1`, id)
-			if err != nil {
-				sqlCtx.ResultError(err)
-			}
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.ExecContext(ctx, `CREATE TEMP TRIGGER edit_during_copy BEFORE INSERT ON conversation_events
- BEGIN SELECT edit_live_history(); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if moved, err := g.archiveSession(ctx, archive, id, now); err != nil || moved {
-		t.Fatalf("archive moved changed history: %v %v", moved, err)
-	}
-	var live string
-	if err := g.store.Reader.QueryRowContext(ctx, "SELECT body FROM conversation_events WHERE session_id=?", id).Scan(&live); err != nil || !strings.Contains(live, "new body") {
-		t.Fatalf("worker change lost: %q %v", live, err)
-	}
-}
-
-func TestArchiveMarkerAppliesToEndedSessionWithStaleWorkingState(t *testing.T) {
-	main, _ := identityGateway(t, t.TempDir(), nil)
-	worker, _ := identityGateway(t, t.TempDir(), nil)
-	local, err := main.auth.store.NodeID(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveRoles(t, main, local, local)
-	now := time.Now()
-	const id = "session-ended-working"
-	archiveFixture(t, worker, id, now.Add(-8*24*time.Hour), 1, 1)
-	if _, err := worker.auth.store.DB.Exec("UPDATE sessions SET ended_at=1,conversation_state='working' WHERE id=?", id); err != nil {
-		t.Fatal(err)
-	}
-	syncArchiveFixture(t, worker.auth.store, main.auth.store)
-	if count, err := main.archivePass(t.Context(), now); err != nil || count != 1 {
-		t.Fatalf("archive: %d %v", count, err)
-	}
-	syncArchiveFixture(t, main.auth.store, worker.auth.store)
-	var archived bool
-	if err := worker.auth.store.Reader.QueryRow("SELECT archived_at>0 FROM sessions WHERE id=?", id).Scan(&archived); err != nil || !archived {
-		t.Fatalf("worker refused the archive marker: %v %v", archived, err)
-	}
-}
-
 // One wake after a changing pull runs the hourly pass early, and repeated wakes coalesce.
 func TestArchivePassWakesAfterAChangingPull(t *testing.T) {
 	g, _ := identityGateway(t, t.TempDir(), nil)
@@ -896,92 +683,4 @@ func TestArchivePassWakesAfterAChangingPull(t *testing.T) {
 	g.wakeArchive()
 	g.wakeArchive() // never blocks a puller
 	<-passes
-}
-
-func TestArchiveGuardDefersOnlyTheLiveSessionAndReplaysAfterRestart(t *testing.T) {
-	current := os.Getenv("AGENTPACK_IMPL_DB")
-	t.Run("same backend", func(t *testing.T) { testArchiveGuardReplay(t, current, current) })
-	if current != "go" && os.Getenv("AGENTPACK_LIB_DB") != "" && os.Getenv("AGENTPACK_IMPL_DB_APPLY") == "rust" {
-		t.Run("replay on native after Go", func(t *testing.T) { testArchiveGuardReplay(t, "go", "") })
-		t.Run("replay on Go after native", func(t *testing.T) { testArchiveGuardReplay(t, "", "go") })
-	}
-}
-
-func testArchiveGuardReplay(t *testing.T, before, after string) {
-	t.Setenv("AGENTPACK_IMPL_DB", before)
-	main, _ := identityGateway(t, t.TempDir(), nil)
-	worker, _ := identityGateway(t, t.TempDir(), nil)
-	if err := main.auth.store.BindNode(t.Context(), "main"); err != nil {
-		t.Fatal(err)
-	}
-	if err := worker.auth.store.BindNode(t.Context(), "worker"); err != nil {
-		t.Fatal(err)
-	}
-	archiveRoles(t, main, "main", "main")
-	now := time.Now()
-	const id = "session-guarded"
-	archiveFixture(t, worker, id, now.Add(-8*24*time.Hour), 1, 1)
-	syncArchiveFixture(t, worker.auth.store, main.auth.store)
-	if count, err := main.archivePass(t.Context(), now); err != nil || count != 1 {
-		t.Fatalf("archive: %d %v", count, err)
-	}
-	if err := network.PatchWorkerConversationState(t.Context(), worker.auth.store.DB, id, "working"); err != nil {
-		t.Fatal(err)
-	}
-	// A later version on the same chat must wait behind the archive marker; other chats apply.
-	if _, err := main.store.DB.Exec("UPDATE sessions SET title='renamed on main' WHERE id=?", id); err != nil {
-		t.Fatal(err)
-	}
-	archiveFixture(t, main, "session-unrelated", now, 1, 1)
-	syncArchiveFixture(t, main.auth.store, worker.auth.store)
-	mainSite, err := main.auth.store.SiteID(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	high, err := main.auth.store.DBVersion(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cursor, err := worker.auth.store.Replicator().Cursor(t.Context(), mainSite); err != nil || cursor != high {
-		t.Fatalf("guarded version held the peer cursor: %d of %d %v", cursor, high, err)
-	}
-	expect := func(store *state.Store, events, archived, deferred int, title string) {
-		t.Helper()
-		var gotEvents, gotArchived, gotDeferred, unrelated int
-		var gotTitle string
-		if err := store.Reader.QueryRow(`SELECT (SELECT count(*) FROM conversation_events WHERE session_id=?),
- (SELECT archived_at>0 FROM sessions WHERE id=?),(SELECT count(*) FROM sync_deferred),
- (SELECT count(*) FROM sessions WHERE id='session-unrelated'),(SELECT title FROM sessions WHERE id=?)`, id, id, id).Scan(&gotEvents, &gotArchived, &gotDeferred, &unrelated, &gotTitle); err != nil {
-			t.Fatal(err)
-		}
-		if gotEvents != events || gotArchived != archived || gotDeferred != deferred || unrelated != 1 || gotTitle != title {
-			t.Fatalf("events %d archived %d deferred %d unrelated %d title %q", gotEvents, gotArchived, gotDeferred, unrelated, gotTitle)
-		}
-	}
-	expect(worker.auth.store, 1, 0, 2, "")
-	// A clean restart can replay the durable queue with either backend.
-	if err := worker.auth.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AGENTPACK_IMPL_DB", after)
-	restarted, err := state.Open(worker.options.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restarted.Close()
-	syncArchiveFixture(t, main.auth.store, restarted)
-	expect(restarted, 1, 0, 2, "")
-	beforeWire, beforeCursor, err := restarted.Replicator().LogPage(t.Context(), mainSite, 0, 4<<20)
-	if err != nil || len(beforeWire) == 0 {
-		t.Fatalf("read relay before replay: %v", err)
-	}
-	if err := network.PatchWorkerConversationState(t.Context(), restarted.DB, id, "idle"); err != nil {
-		t.Fatal(err)
-	}
-	syncArchiveFixture(t, main.auth.store, restarted)
-	expect(restarted, 0, 1, 0, "renamed on main")
-	afterWire, afterCursor, err := restarted.Replicator().LogPage(t.Context(), mainSite, 0, 4<<20)
-	if err != nil || beforeCursor != afterCursor || string(beforeWire) != string(afterWire) {
-		t.Fatalf("replay changed the relayed origin page at cursors %d and %d: %v", beforeCursor, afterCursor, err)
-	}
 }

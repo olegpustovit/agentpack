@@ -33,17 +33,18 @@ test_backend() {
     backend=$1
     shift
     if [ -z "$reports" ]; then
-        "$go" test -count=1 -timeout 10m "$@"
+        "$go" test -tags db_qualification -count=1 -timeout 10m "$@"
         return
     fi
     report="$reports/db-$backend.jsonl"
-    if ! "$go" test -count=1 -timeout 10m -json "$@" > "$report"; then
+    if ! "$go" test -tags db_qualification -count=1 -timeout 10m -json "$@" > "$report"; then
         tail -n 40 "$report"
         return 1
     fi
     printf 'DB %s test events: %s\n' "$backend" "$report"
 }
 
+# The tag includes gateway persistence fixtures that need private entry points.
 set -- ./internal/state ./internal/session ./internal/obs ./internal/gateway ./internal/gateway/crew \
     ./internal/gateway/mcp ./internal/gateway/mesh ./internal/network ./internal/registry ./internal/cli
 # macOS sh can retain assignments made before a shell function call.

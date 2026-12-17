@@ -127,59 +127,6 @@ func TestUsageRejectsUnboundedRanges(t *testing.T) {
 	}
 }
 
-func TestLimitSamplesKeepTheHoursLastReadingForAWeekPerMachine(t *testing.T) {
-	store := statetest.Open(t, t.TempDir())
-	write := func(node string, at time.Time, used float64) {
-		t.Helper()
-		tx, err := store.DB.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		remaining := 100 - used
-		// RemainingPercent alone is converted to used.
-		snapshot := harness.LimitSnapshot{Harness: "codex", Windows: []harness.LimitWindow{{ID: "codex/primary", RemainingPercent: &remaining}}}
-		if err := writeLimitSamples(t.Context(), tx, node, at, []harness.LimitSnapshot{snapshot}); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	samples := func(node string) map[int64]float64 {
-		rows, err := store.Reader.Query("SELECT hour,used_percent FROM limit_samples WHERE node_id=?", node)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		out := map[int64]float64{}
-		for rows.Next() {
-			var hour int64
-			var used float64
-			if err := rows.Scan(&hour, &used); err != nil {
-				t.Fatal(err)
-			}
-			out[hour] = used
-		}
-		return out
-	}
-	start := time.Date(2026, 11, 1, 10, 5, 0, 0, time.UTC)
-	write("peer", start, 10)
-	write("local", start, 20)
-	write("local", start.Add(40*time.Minute), 25) // same hour: the last reading wins
-	if got := samples("local"); len(got) != 1 || got[start.Truncate(time.Hour).Unix()] != 25 {
-		t.Fatalf("hour's last reading: %v", got)
-	}
-	later := start.Add(8 * 24 * time.Hour)
-	write("local", later, 50)
-	if got := samples("local"); len(got) != 1 || got[later.Truncate(time.Hour).Unix()] != 50 {
-		t.Fatalf("week-old samples kept: %v", got)
-	}
-	if got := samples("peer"); len(got) != 1 {
-		t.Fatalf("another machine's samples were deleted: %v", got)
-	}
-}
-
 // Work in a worktree counts under its main folder's project: worktree_of names it, and a row
 // from an older peer without it falls back to the definition root of a worktree path.
 func TestUsageCountsWorktreesUnderTheirProject(t *testing.T) {
