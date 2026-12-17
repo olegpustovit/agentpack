@@ -191,7 +191,7 @@ pub(super) fn run(
         };
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
-        chat.start(env)?;
+        chat.start(env, false)?;
         if interrupted && resume && chat.log.queue.is_empty() {
             chat.log.append("turn_end", json!({"stopReason":"error"}))?;
             chat.continue_interrupted()?;
@@ -292,17 +292,81 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
     }
     Ok(())
 }
+struct PreparedAgent {
+    env: BTreeMap<String, String>,
+    prepared: Option<crate::launch::PreparedLaunch>,
+}
+
+fn launch_inputs(launch: &Launch) -> (&Path, &Path, &str, &str) {
+    let workspace = launch.directory.as_path();
+    let definition = match field(&launch.session, "definition_root") {
+        "" => workspace
+            .ancestors()
+            .find(|dir| dir.join("agentpack.toml").is_file() || dir.join("pack.lock").is_file())
+            .unwrap_or(workspace),
+        path => Path::new(path),
+    };
+    let mode = match field(&launch.session, "mode") {
+        "" => "default",
+        value => value,
+    };
+    (
+        definition,
+        workspace,
+        mode,
+        field(&launch.session, "harness"),
+    )
+}
+
 fn prepare_agent(
     launch: &mut Launch,
     endpoint: &Endpoint,
     home: &Path,
     fixture: &str,
-) -> Result<Option<BTreeMap<String, String>>> {
+) -> Result<Option<PreparedAgent>> {
     if matches!(fixture, "1" | "2") {
         return Ok(None);
     }
+    let (definition, workspace, mode, target) = launch_inputs(launch);
+    if launch.stage_in_worker && target != "claude" {
+        return Err("ACP adapter requires staging before startup".into());
+    }
+    let prepared = if target == "claude"
+        || mode != "default"
+        || definition.join("agentpack.toml").try_exists()?
+        || definition.join("pack.lock").try_exists()?
+    {
+        Some(crate::launch::prepare_for_worker(
+            definition, workspace, mode, target,
+        )?)
+    } else {
+        None
+    };
     let owner = super::terminal::Worker::new(launch, endpoint, home)?;
-    Ok(Some(owner.env()?))
+    let mut env = owner.env()?;
+    if let Some(plan) = &prepared {
+        let mut shared: std::collections::BTreeSet<String> = env
+            .remove("AGENTPACK_SHARED_ENV")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for (key, value) in &plan.environment {
+            let key = key.to_str().ok_or("invalid environment key")?;
+            if shared.insert(key.into()) {
+                env.insert(
+                    key.into(),
+                    value.to_str().ok_or("invalid environment value")?.into(),
+                );
+            }
+        }
+        env.insert(
+            "AGENTPACK_SHARED_ENV".into(),
+            shared.into_iter().collect::<Vec<_>>().join(","),
+        );
+    }
+    Ok(Some(PreparedAgent { env, prepared }))
 }
 
 struct Chat<'a> {
@@ -347,9 +411,9 @@ impl Chat<'_> {
             fail(req, 409, "could not set config");
         }
         let env = prepare_agent(self.launch, self.endpoint, self.home, &self.fixture)?;
-        self.start(env)
+        self.start(env, true)
     }
-    fn start(&mut self, env: Option<BTreeMap<String, String>>) -> Result<()> {
+    fn start(&mut self, env: Option<PreparedAgent>, reloading: bool) -> Result<()> {
         let mut caps = Value::Null;
         if let Some(env) = env {
             let native = if self.session.is_empty() {
@@ -359,7 +423,7 @@ impl Chat<'_> {
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
             let mut agent =
-                Agent::spawn(self.launch, self.home, &env, &self.session, &mut self.log)?;
+                Agent::spawn(self.launch, self.home, env, &self.session, &mut self.log)?;
             native_owner(self.log.db, &self.launch.session, &agent.session, true)?;
             self.session.clone_from(&agent.session);
             caps = agent.capabilities.clone();
@@ -380,26 +444,36 @@ impl Chat<'_> {
                 return Err(e.into());
             }
         }
-        let directory = self.endpoint.dir.clone();
-        let root = field(&self.launch.session, "definition_root").to_owned();
-        if self.fixture.is_empty() {
-            let root = if root.is_empty() {
-                self.launch
-                    .directory
-                    .ancestors()
-                    .find(|dir| dir.join("agentpack.toml").is_file())
-                    .unwrap_or(&self.launch.directory)
-                    .to_owned()
-            } else {
-                PathBuf::from(root)
-            };
-            thread::spawn(move || {
-                if record_environment(&directory, &root).is_err() {
-                    failure("worker.record_environment", 500, "");
+        if let Some(agent) = &self.agent {
+            match record_environment(&self.endpoint.dir, agent.prepared.as_ref()) {
+                Ok(Some(title)) if reloading => {
+                    self.log.append(
+                        "notice",
+                        json!({"sessionUpdate":"notice","severity":"info","title":title}),
+                    )?;
                 }
-            });
+                Ok(_) => (),
+                Err(_) => failure("worker.record_environment", 500, ""),
+            }
         }
         Ok(())
+    }
+    fn stale(&mut self) -> Result<bool> {
+        let Some(plan) = self.agent.as_mut().and_then(|a| a.prepared.as_mut()) else {
+            return Ok(false);
+        };
+        let (definition, workspace, mode, target) = launch_inputs(self.launch);
+        let stamp = crate::launch::current_launch_stamp(definition, workspace, mode, target)?;
+        if plan.stamp == stamp {
+            return Ok(false);
+        }
+        let selected = crate::launch::selected_environment(definition, workspace, mode, target)?;
+        if selected.digest != plan.selected.digest {
+            return Ok(true);
+        }
+        plan.stamp = stamp;
+        record_environment(&self.endpoint.dir, Some(plan))?;
+        Ok(false)
     }
     fn idle(&self) -> bool {
         self.current.is_none()
@@ -672,45 +746,109 @@ impl Chat<'_> {
         Ok(())
     }
 }
-fn record_environment(dir: &Path, root: &Path) -> Result<()> {
-    use sha2::{Digest, Sha256};
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct Environment {
+    binary: String,
+    stamp: String,
+    digest: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    items: Vec<String>,
+}
+
+fn record_environment(
+    dir: &Path,
+    prepared: Option<&crate::launch::PreparedLaunch>,
+) -> Result<Option<String>> {
+    let (stamp, digest, items) = match prepared {
+        Some(p) => (
+            p.stamp.clone(),
+            p.selected.digest.clone(),
+            p.selected.items.clone(),
+        ),
+        None => (String::new(), blobs::digest(&[]), Vec::new()),
+    };
+    store_environment(
+        dir,
+        Environment {
+            binary: String::new(),
+            stamp,
+            digest,
+            items,
+        },
+    )
+}
+fn store_environment(dir: &Path, mut environment: Environment) -> Result<Option<String>> {
     let binary = std::env::current_exe()?;
     let meta = binary.metadata()?;
-    let tag = format!(
+    environment.binary = format!(
         "{}:{}:{}",
         binary.display(),
         meta.len(),
         meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
     );
-    let mut sha = Sha256::new();
-    for name in ["agentpack.toml", "pack.lock"] {
-        let path = root.join(name);
-        if path.try_exists()? {
-            if !path.symlink_metadata()?.is_file() {
-                return Err("invalid environment file".into());
-            }
-            let mut f = fs::File::open(path)?;
-            if !f.metadata()?.is_file() {
-                return Err("invalid environment file".into());
-            }
-            sha.update(name);
-            let mut buf = [0; 8192];
-            loop {
-                let n = f.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                sha.update(&buf[..n]);
-            }
-        }
+    let path = dir.join("environment");
+    let previous: Environment = match cache::small_file(&path, 4 << 20) {
+        Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Environment::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let changed = previous.binary == environment.binary
+        && !previous.digest.is_empty()
+        && previous.digest != environment.digest;
+    publish_private(&path, &serde_json::to_vec(&environment)?)?;
+    Ok(changed.then(|| reload_notice(&previous.items, &environment.items)))
+}
+fn reload_notice(before: &[String], after: &[String]) -> String {
+    let mut changes = Vec::new();
+    for item in after.iter().filter(|item| !before.contains(item)) {
+        changes.push(if item.ends_with(" connected") {
+            item.to_owned()
+        } else {
+            format!("+{item}")
+        });
     }
-    let digest: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    publish_private(
-        &dir.join("environment"),
-        &serde_json::to_vec(&json!({"binary":tag,"digest":digest}))?,
-    )?;
+    for item in before.iter().filter(|item| !after.contains(item)) {
+        changes.push(match item.strip_suffix(" connected") {
+            Some(name) => format!("{name} disconnected"),
+            None => format!("−{item}"),
+        });
+    }
+    if changes.is_empty() {
+        "Reloaded".into()
+    } else {
+        format!("Reloaded: {}", changes.join(", "))
+    }
+}
+#[test]
+fn report_selected_changes_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let record = |stamp: &str, digest: &str, items: &[&str]| {
+        store_environment(
+            dir.path(),
+            Environment {
+                binary: String::new(),
+                stamp: stamp.into(),
+                digest: digest.repeat(64),
+                items: items.iter().map(|s| s.to_string()).collect(),
+            },
+        )
+    };
+    let old = ["edit", "shared", "docs connected"];
+    assert_eq!(record("first", "a", &old)?, None);
+    assert_eq!(record("rechecked", "a", &old)?, None);
+    assert_eq!(
+        record("changed", "b", &["shared", "view", "files connected"])?.as_deref(),
+        Some("Reloaded: +view, files connected, −edit, docs disconnected")
+    );
+    assert_eq!(
+        record("changed-again", "c", &["shared", "view", "files connected"])?.as_deref(),
+        Some("Reloaded")
+    );
     Ok(())
 }
+
 #[test]
 fn peer_identity_is_stable() {
     let owner = json!({"kind":"peer","user":"u","node":"node","stable_node_id":"p"});

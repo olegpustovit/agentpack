@@ -20,9 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
+	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
 func isolatedConversationHome(t *testing.T) string {
@@ -383,7 +389,7 @@ done
 
 	writeACPFile(t, filepath.Join(os.Getenv("GROK_HOME"), "auth.json"), "{}")
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
-	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
+	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CODEX_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
 	}
 	fixture := filepath.Join(root, "replay.jsonl")
@@ -447,6 +453,7 @@ done
 	home := filepath.Join(root, "rust")
 	seedWorkerCancellation(t, home)
 	seedTestAdapters(t, home)
+	installProjectParityLibrary(t, root, "pm", filepath.Join(filepath.Dir(lib), rustParityLibraryName("pm")))
 	harnesses := []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"}
 	for _, harness := range harnesses {
 		name := "harness_" + harness
@@ -993,4 +1000,136 @@ func checkDeadWorker(t *testing.T, home, binary, root string, worker network.Wor
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the interrupted turn never resumed")
+}
+
+func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
+	host, db, pm := rustHost(t), os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM")
+	if runtime.GOOS == "windows" || db == "" || pm == "" {
+		t.Skip("requires POSIX fake adapter and the DB and PM libraries")
+	}
+	root := isolatedConversationHome(t)
+	binary := installBrowserParity(t, root, host, db)
+	installProjectParityLibrary(t, root, "pm", pm)
+	installProjectParityLibrary(t, root, "harness_claude", filepath.Join(filepath.Dir(db), rustParityLibraryName("harness_claude")))
+	home := os.Getenv("AGENTPACK_HOME")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
+	t.Setenv("AGENTPACK_TEST_ACP", "")
+	seedWorkerCancellation(t, home)
+	seedTestAdapters(t, home)
+	project, source := filepath.Join(root, "workspace"), filepath.Join(root, "skill")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	writeACPFile(t, filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
+	key, rev, _, content, err := cache.CopyPackageDirToCache(source, "fixture:wp06")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := lockfile.EmptyForProject(project)
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: rev, CacheKey: key, ContentHash: content}}
+	b, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want, items, err := packSync.SelectedEnvironment(project, project, "default", harness.Claude)
+	if err != nil || len(items) == 0 {
+		t.Fatalf("select Go environment: %v", err)
+	}
+	fake := filepath.Join(root, "node")
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	writeACPFile(t, fake, `#!/bin/sh
+while IFS= read -r line; do
+ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ case "$line" in
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+ *'"method":"session/new"'*) printf '%s' "$line" > captured-session.json; result='{"sessionId":"test-claude"}' ;;
+ *'"method":"session/prompt"'*) result='{"stopReason":"end_turn"}' ;;
+ *'"id":'*) result='{}' ;;
+ *) continue ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	lock.Packages = nil
+	empty, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startManagedRust(t, binary, home)
+	for _, tc := range []struct{ name, host string }{{"Go", ""}, {"Rust", binary}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(root, tc.name+"-stage"))
+			if err := os.Mkdir(os.Getenv("AGENTPACK_STAGING_ROOT"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(project, "captured-session.json")); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+			id := startParityWorker(t, home, tc.host, network.WorkerLaunch{Program: fake, Directory: project, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: project, StartedBy: &owner}})
+			t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+			var opening struct {
+				Params struct {
+					Meta struct {
+						Claude struct {
+							Options struct{ Plugins []struct{ Path string } }
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+			}
+			raw, err := os.ReadFile(filepath.Join(project, "captured-session.json"))
+			if err != nil || json.Unmarshal(raw, &opening) != nil {
+				t.Fatal("missing session parameters")
+			}
+			plugins := opening.Params.Meta.Claude.Options.Plugins
+			if len(plugins) == 0 || !strings.HasPrefix(plugins[0].Path, os.Getenv("AGENTPACK_STAGING_ROOT")+string(os.PathSeparator)) {
+				t.Fatal("Claude did not receive staged plugins")
+			}
+			path := filepath.Join(home, "network", "sessions", id, "environment")
+			var env network.Environment
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				data, err := os.ReadFile(path)
+				if err == nil && json.Unmarshal(data, &env) == nil {
+					break
+				}
+				time.Sleep(time.Millisecond * 10)
+			}
+			if env.Stamp == "" || env.Digest != want || !reflect.DeepEqual(env.Items, items) {
+				t.Fatal("selected environment differs from Go")
+			}
+			if err := os.WriteFile(paths.LockPath(project), empty, 0600); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := network.ReadWorkerRecord(home, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status, _ := conversationCall(t, rec, "POST", "/conversation/prompt", []byte(`{"text":"after pack change"}`)); status != 200 {
+				t.Fatalf("prompt after change: %d", status)
+			}
+			var after network.Environment
+			data, err := os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &after) != nil || after.Stamp == "" || after.Stamp == env.Stamp || after.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) || len(after.Items) != 0 {
+				t.Fatal("removed skill still in selected environment")
+			}
+			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+			if !bytes.Contains(history, []byte("Reloaded: −"+items[0])) {
+				t.Fatal("missing removed skill notice")
+			}
+
+		})
+	}
 }

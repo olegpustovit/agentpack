@@ -155,12 +155,16 @@ impl Chat<'_> {
             return Err(REJECTED);
         }
         if self.idle()
-            && self
+            && (self
                 .endpoint
                 .dir
                 .join("restart_pending")
                 .try_exists()
                 .map_err(|_| FAILED)?
+                || self.stale().unwrap_or_else(|_| {
+                    failure("worker.environment_check", 500, "");
+                    false
+                }))
         {
             self.connect()
                 .map_err(|_| (409, "could not restart session"))?;

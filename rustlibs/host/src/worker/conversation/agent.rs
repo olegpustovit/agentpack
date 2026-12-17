@@ -95,6 +95,7 @@ pub(super) struct Agent {
     group: Arc<terminal::Group>,
     dir: PathBuf,
     _lease: Option<fs::File>,
+    pub prepared: Option<crate::launch::PreparedLaunch>,
     tx: SyncSender<Value>,
     rx: Receiver<Frame>,
     next: u64,
@@ -126,10 +127,11 @@ impl Agent {
     pub fn spawn(
         launch: &Launch,
         home: &Path,
-        env: &BTreeMap<String, String>,
+        setup: PreparedAgent,
         load: &str,
         log: &mut store::Log,
     ) -> Result<Self> {
+        let PreparedAgent { ref env, prepared } = setup;
         let info = &launch.session;
         let target = field(info, "harness");
         let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
@@ -167,7 +169,8 @@ impl Agent {
         let mut lease = None;
         let mut steering = false;
         let mut params = json!({"cwd":workspace,"mcpServers":[]});
-        let staging: Option<&Path> = None;
+        let staging = prepared.as_ref().map(|p| p.staged.as_path());
+        let plugin = prepared.as_ref().map(|p| p.plugin_dir.as_path());
         let mut extra = BTreeMap::<String, String>::new();
         match options::claude_sign_in(home, env, target, binary, &mut harness) {
             Ok(Some((key, value))) => {
@@ -178,16 +181,13 @@ impl Agent {
         }
         let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
         let mut codex_index = native.clone().filter(|_| target == "codex");
-        if launch.stage_in_worker && matches!(target, "grok" | "codex") {
+        if let Some(staged) = prepared
+            .as_ref()
+            .and_then(|plan| plan.harness_home.as_deref())
+            .filter(|_| matches!(target, "grok" | "codex"))
+        {
             let root = native.as_ref().ok_or("native history path unavailable")?;
-            let staged = env
-                .get(if target == "grok" {
-                    "GROK_HOME"
-                } else {
-                    "CODEX_HOME"
-                })
-                .ok_or("staged history path unavailable")?;
-            history::link(Path::new(staged), root, target == "codex")?;
+            history::link(staged, root, target == "codex")?;
         }
         match target {
             "claude" | "codex" => {
@@ -203,7 +203,7 @@ impl Agent {
                 cmd.arg(&adapter);
                 steering = plan.get(2).is_some_and(|s| s == "true");
                 if target == "claude" {
-                    let options = options::claude(&mut harness, staging, &replace, code)?;
+                    let options = options::claude(&mut harness, plugin, &replace, code)?;
                     if options != json!({}) {
                         params["_meta"]["claudeCode"]["options"] = options;
                     }
@@ -222,7 +222,7 @@ impl Agent {
                     }
                     if let Some(path) = config["sqlite_home"].as_str() {
                         codex_index = Some(PathBuf::from(path));
-                    } else if launch.stage_in_worker {
+                    } else if prepared.is_some() {
                         config["sqlite_home"] = json!(codex_index);
                     }
                     if !agents.is_empty() {
@@ -236,7 +236,7 @@ impl Agent {
                             Path::new(root),
                             env
                         )?);
-                        for name in options::code_servers(staging, "codex")? {
+                        for name in options::code_servers(plugin, "codex")? {
                             config[format!("{prefix}{name}{suffix}")] = json!(false);
                         }
                     }
@@ -388,6 +388,7 @@ impl Agent {
             repaired: false,
             prompt_steers: false,
             _lease: lease,
+            prepared,
             tx,
             rx,
             dir: home.join("network/sessions").join(&log.id),

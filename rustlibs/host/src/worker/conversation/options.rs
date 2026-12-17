@@ -6,7 +6,7 @@ pub(super) fn code_servers(root: Option<&Path>, target: &str) -> Result<Vec<Stri
     let Some(root) = root else {
         return Ok(Vec::new());
     };
-    let path = root.join("plugins/agentpack-bundle/mcp-code-servers.json");
+    let path = root.join("mcp-code-servers.json");
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
@@ -98,11 +98,11 @@ pub(super) fn claude(
         options["disallowedTools"] = json!(denied);
     }
     let Some(root) = root else { return Ok(options) };
-    let plugins = root.join("plugins");
+    let plugins = root.parent().ok_or("missing plugin directory")?;
     if !plugins.try_exists()? {
         return Ok(options);
     }
-    let settings = plugins.join("agentpack-bundle/agentpack-settings.json");
+    let settings = root.join("agentpack-settings.json");
     match settings.symlink_metadata() {
         Ok(m) if m.is_file() => options["settings"] = json!(settings),
         Ok(_) => return Err("invalid staged Claude settings".into()),
