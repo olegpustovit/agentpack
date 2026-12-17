@@ -37,7 +37,7 @@ impl Sender {
             logs.record(event);
         }
     }
-    fn post(&self, event: Event) {
+    pub(super) fn post(&self, event: Event) {
         if self.tx.send(event).is_ok() {
             if let Some(server) = self.server.upgrade() {
                 server.unblock()
@@ -47,7 +47,7 @@ impl Sender {
 }
 
 pub(super) struct Mesh {
-    sender: Sender,
+    pub(super) sender: Sender,
     pub public: Public,
     active: Arc<AtomicUsize>,
     status: Option<(Instant, Status)>,

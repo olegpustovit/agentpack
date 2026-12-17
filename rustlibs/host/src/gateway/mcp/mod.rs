@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 const MESSAGE_LIMIT: u64 = 12 << 20;
 // Every tool result stays inside codemode's 1 MB limit.
 const RESULT_LIMIT: usize = 1 << 20;
+// MCP requests in flight; each holds a thread, not the receiver.
+const MAX_ACTIVE: usize = 32;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SUPPORTED: &str = "2026-07-28,2025-11-25,2025-06-18,2025-03-26,2024-11-05";
 const APP_TOOLS: [&str; 6] = [
@@ -45,20 +47,23 @@ fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failur
 }
 
 // GET and POST /mcp for OAuth clients; Go's mcp.Server.handler before the SDK.
-pub(super) fn serve(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
-    let base = oauth::base_url(g, request);
-    if unique_header(request, "Origin")
+pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
+    let base = oauth::base_url(g, &request);
+    if unique_header(&request, "Origin")
         .ok()
         .flatten()
         .is_some_and(|o| !o.is_empty() && o != base)
     {
-        return Ok(oauth::oauth_error(403, "invalid_origin"));
+        return call.finish(request, Ok(oauth::oauth_error(403, "invalid_origin")));
     }
-    let Some(verified) = oauth::authenticate(g, request) else {
+    let Some(verified) = oauth::authenticate(g, &request) else {
         let reply = oauth::oauth_error(401, "invalid_token");
-        return Ok(add(reply, "WWW-Authenticate", &format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\"")));
+        return call.finish(request, Ok(add(reply, "WWW-Authenticate", &format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\""))));
     };
-    let owner = owner(g.db, &verified.email, &verified.incarnation)?;
+    let owner = match owner(g.db, &verified.email, &verified.incarnation) {
+        Ok(owner) => owner,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
     let actor = Actor {
         kind: "mcp".into(),
         email: verified.email,
@@ -66,21 +71,63 @@ pub(super) fn serve(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<
         owner,
         ..Actor::default()
     };
-    Ok(transport(g, request, &actor, "std"))
+    start(g, request, actor, "std", |request, reply| {
+        http::respond(request, reply)
+    });
 }
 
 // A chat's own agentpack tools credential: loopback only, never through a proxy, and the token
 // file written for that chat. The agent acts as the account that started the chat.
-pub(super) fn serve_chat(g: &mut Gateway, mut request: Request) {
-    let reply = match chat_caller(g, &request) {
-        Ok(Some((actor, flavour))) => transport(g, &mut request, &actor, flavour),
-        Ok(None) => oauth::oauth_error(401, "invalid_token"),
+pub(super) fn serve_chat(g: &mut Gateway, request: Request) {
+    let chat = |request: Request, reply: Reply| {
+        let _ = request.respond(private_headers(reply, true));
+    };
+    match chat_caller(g, &request) {
+        Ok(Some((actor, flavour))) => start(g, request, actor, flavour, chat),
+        Ok(None) => chat(request, oauth::oauth_error(401, "invalid_token")),
         Err(_) => {
             g.logs.hook.fail_msg("read chat tools session failed");
-            oauth::oauth_error(401, "invalid_token")
+            chat(request, oauth::oauth_error(401, "invalid_token"))
         }
+    }
+}
+
+// The verified request leaves the receiver thread: its body, its JSON-RPC exchange and any
+// waiting run on a bounded MCP thread, which reaches the gateway in short steps (on_gateway).
+fn start(
+    g: &mut Gateway,
+    mut request: Request,
+    actor: Actor,
+    flavour: &'static str,
+    respond: fn(Request, Reply),
+) {
+    let Some(slot) = worker_conversation::DispatchSlot::take(&g.mcp.active, MAX_ACTIVE) else {
+        return respond(request, text(503, "too many MCP requests"));
     };
-    let _ = request.respond(private_headers(reply, true));
+    let sender = g.mesh.sender.clone();
+    let spawned = std::thread::Builder::new()
+        .name("mcp".into())
+        .spawn(move || {
+            let _slot = slot;
+            let reply = transport(&sender, &mut request, &actor, flavour);
+            respond(request, reply);
+        });
+    if spawned.is_err() {
+        g.logs.hook.fail_msg("start MCP request thread failed");
+    }
+}
+
+// on_gateway runs one step of an MCP request on the receiver thread, which owns the database
+// and the route table, and waits for its result. Never call it on the receiver thread.
+fn on_gateway<T: Send + 'static>(
+    sender: &mesh::Sender,
+    work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    sender.post(Box::new(move |g, _| {
+        let _ = tx.send(work(g));
+    }));
+    rx.recv().ok()
 }
 
 fn chat_caller(
@@ -170,7 +217,7 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Reply {
 }
 
 // The stateless streamable HTTP transport with JSON responses.
-fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
+fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
     let version = unique_header(request, "Mcp-Protocol-Version")
         .ok()
         .flatten()
@@ -335,7 +382,7 @@ fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &st
             }
             rpc(
                 &id,
-                serde_json::json!({"result": call_tool(g, actor, name, arguments)}),
+                serde_json::json!({"result": call_tool(sender, actor, name, arguments)}),
             )
         }
         _ => text(
@@ -350,7 +397,15 @@ fn tool_error(message: &str) -> Value {
 }
 
 // guardToolCalls: the chat's tools switch, then the tool, then the result bound.
-fn call_tool(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value) -> Value {
+fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value) -> Value {
+    let (actor, name) = (actor.clone(), name.to_owned());
+    on_gateway(sender, move |g| {
+        call_on_gateway(g, &actor, &name, arguments)
+    })
+    .unwrap_or_else(|| tool_error("gateway stopping"))
+}
+
+fn call_on_gateway(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value) -> Value {
     if !actor.chat.is_empty() {
         let on = integer_query(
             g.db,

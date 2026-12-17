@@ -13,6 +13,7 @@ const FORM_LIMIT: u64 = 16384;
 
 #[derive(Default)]
 pub(in crate::gateway) struct Limits {
+    pub(super) active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     window: Window,
     fetches: Window,
     metadata: HashMap<String, (Client, Instant)>,

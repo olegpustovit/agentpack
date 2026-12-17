@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -400,6 +401,19 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	third := parse(each("code for revocation", "POST", tokenPath, form, tokenForm(nil)))
 	rpcEach("before revocation", func(base string) string { return third[index(base)].Access }, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	// A slow MCP client (here, a stalled body) holds its own MCP thread, never the gateway.
+	for _, base := range []string{goURL, rustURL} {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: 100\r\n\r\n{", strings.TrimPrefix(base, "http://"), third[index(base)].Access)
+		time.Sleep(100 * time.Millisecond) // let the gateway take the stalled request first
+		if got, _ := send(base, "GET", "/healthz", nil, ""); got.Status != 200 {
+			t.Errorf("%s: a stalled MCP request blocked the gateway: %+v", base, got)
+		}
+		_ = conn.Close()
+	}
 	revoke := func(string) string { return "/oauth/revoke" }
 	each("revoke by another client", "POST", revoke, form, func(base string) string {
 		return url.Values{"token": {third[index(base)].Refresh}, "client_id": {"other"}}.Encode()

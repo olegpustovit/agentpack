@@ -90,7 +90,7 @@ use Timeout::Long;
 static ROUTES: &[Route] = &[
     route!("/", Serve(assets), policy: Public),
     route!("GET /healthz", Serve(health), policy: Public),
-    route!("/mcp", Serve(mcp::serve), policy: Public),
+    route!("/mcp", Stream(mcp::serve), policy: Public),
     route!("GET /.well-known/oauth-authorization-server", Serve(mcp::oauth::metadata), policy: Public),
     route!("GET /.well-known/oauth-authorization-server/mcp", Serve(mcp::oauth::metadata), policy: Public),
     route!("GET /.well-known/oauth-protected-resource", Serve(mcp::oauth::metadata), policy: Public),
