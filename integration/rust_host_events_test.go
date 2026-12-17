@@ -96,7 +96,6 @@ func TestRustEventsGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
-	isolateUserHomes(t, root)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")

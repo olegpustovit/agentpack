@@ -429,3 +429,66 @@ impl WorkerRecord {
         serde_json::from_slice(&body).map_err(|e| e.to_string())
     }
 }
+
+// POST /api/node/stop-agents stops every live local agent the caller may write.
+pub(super) fn stop_agents(g: &mut Gateway, request: Request, call: &Call) {
+    let listed = transaction(g.db, false, |db| {
+        let actor = account(db, call)?;
+        let sql = format!("SELECT {} FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0 ORDER BY id", saved_sessions::COLUMNS);
+        let mut rows = Vec::new();
+        saved_sessions::query_rows(db, &sql, &[], "", |row, _| {
+            let skip = row.transport == "shell"
+                || row.transport == "acp"
+                    && (actor.email.is_empty()
+                        || !row.writable_by_account(
+                            &actor.email,
+                            &actor.incarnation,
+                            call.caller == Caller::Cli,
+                        ));
+            rows.push((row.id, skip));
+        })?;
+        Ok(rows)
+    });
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(failure) => {
+            g.logs.hook.fail_msg("list local sessions");
+            return call.finish(request, Err(failure));
+        }
+    };
+    let home = g.archive.home.to_owned();
+    let logs = g.logs.hook.logs();
+    let route = call.route;
+    let spawned = std::thread::Builder::new()
+        .name("stop-agents".into())
+        .spawn(move || {
+            let (mut skipped, mut failures) = (0, Vec::new());
+            for (id, skip) in listed {
+                // Only a worker that answers is live (network.SessionsIn).
+                let Ok(Some(record)) = worker_record(&home, &id) else {
+                    continue;
+                };
+                if record.state().is_err() {
+                    continue;
+                }
+                if skip {
+                    skipped += 1;
+                } else if let Err(e) = record.control("stop", None, STOP_TIMEOUT) {
+                    failures.push(format!("{id}: {e}"));
+                }
+            }
+            let reply = if failures.is_empty() {
+                json_response(format!("{{\"skipped\":{skipped},\"stopped\":true}}\n"))
+            } else {
+                let mut event =
+                    obs::Event::new(&logs.node, "gateway", "background", "stop_agents", "");
+                event.fail(&failures.join("; "));
+                logs.record(event);
+                error(500, UNAVAILABLE.1)
+            };
+            let _ = request.respond(secure_headers(reply, route.etag()));
+        });
+    if spawned.is_err() {
+        eprintln!("ap-host: could not start stopping agents");
+    }
+}

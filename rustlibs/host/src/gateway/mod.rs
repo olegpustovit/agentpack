@@ -31,6 +31,7 @@ mod service_process;
 #[path = "../worker/mod.rs"]
 pub(crate) mod worker;
 mod worker_conversation;
+mod worktrees;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,

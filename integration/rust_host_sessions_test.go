@@ -16,19 +16,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
-// isolateUserHomes points every user and agent home at scratch, so no gateway or worker the
-// test starts can read or replace a real sign-in.
-func isolateUserHomes(t *testing.T, root string) {
-	t.Helper()
-	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "OPENCODE_DATA_DIR"} {
-		dir := filepath.Join(root, "user", strings.ToLower(name))
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv(name, dir)
-	}
-}
-
 func TestRustSessionLifecycleGoParity(t *testing.T) {
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_DB")
@@ -39,7 +26,6 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
-	isolateUserHomes(t, root)
 	fixture := filepath.Join(root, "replay.jsonl")
 	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -172,6 +158,29 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		compare("GET", path, "", "owner", "", 200)
 	}
 
+	// Worktree settings: the default workspace is each gateway's home.
+	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
+		home := []string{goHome, rustHome}[i]
+		want := "{\"clean_after\":\"7d\",\"folder\":\"" + home + "\"}\n"
+		if got := call(record, "GET", "/api/worktrees/settings", "", "member", ""); got.status != 200 || got.body != want {
+			t.Fatalf("%s worktree settings: %+v, want %q", record.Address, got, want)
+		}
+	}
+	compare("PUT", "/api/worktrees/settings", "{\"clean_after\":\"3d\"}", "member", "", 403)
+	compare("PUT", "/api/worktrees/settings", "{\"folder\":\"relative\"}", "owner", "", 400)
+	compare("PUT", "/api/worktrees/settings", "{\"clean_after\":\"2d\"}", "owner", "", 400)
+	compare("PUT", "/api/worktrees/settings", "{\"colour\":\"x\"}", "owner", "", 400)
+	blocked := filepath.Join(root, "blocked-file")
+	if err := os.WriteFile(blocked, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	compare("PUT", "/api/worktrees/settings", "{\"folder\":\""+blocked+"\"}", "owner", "", 400)
+	compare("PUT", "/api/worktrees/settings", "{\"folder\":\" "+root+"/ws/ \",\"clean_after\":\"never\"}", "owner", "", 200)
+	compare("GET", "/api/worktrees/settings", "", "owner", "", 200)
+	if info, err := os.Stat(filepath.Join(root, "ws", "worktrees")); err != nil || !info.IsDir() {
+		t.Fatalf("workspace worktrees folder: %v", err)
+	}
+
 	// PATCH validation, authority and rename.
 	compare("PATCH", chat, "{\"name\":\"x\"}", "", "", 401)
 	compare("PATCH", chat, "not json", "owner", "", 400)
@@ -237,6 +246,22 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
 	for _, home := range []string{goHome, rustHome} {
 		waitWorkerGone(t, home, closing)
+	}
+
+	// Stop all agents skips the chats the caller cannot write.
+	const agent = "session-lifecycle-agents"
+	for _, home := range []string{goHome, rustHome} {
+		seedLiveChat(t, home, agent)
+		startReplayWorker(t, home, agent)
+	}
+	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
+		t.Fatalf("member stop-agents: %q", body)
+	}
+	if body := compare("POST", "/api/node/stop-agents", "", "owner", "", 200); body != "{\"skipped\":0,\"stopped\":true}\n" {
+		t.Fatalf("owner stop-agents: %q", body)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		waitWorkerGone(t, home, agent)
 	}
 }
 

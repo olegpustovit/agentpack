@@ -11,8 +11,11 @@ DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
+DELETE /api/recent
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
+GET /api/agent-sessions
+GET /api/agent-snapshot
 GET /api/agents
 GET /api/agents/defaults
 GET /api/agents/shared
@@ -45,6 +48,7 @@ GET /api/mcp/credentials/{id}/secret
 GET /api/mcp/logins/{login}
 GET /api/mesh/moves/{id}/bundle
 GET /api/nodes
+GET /api/recent
 GET /api/sessions
 GET /api/sessions/{id}
 GET /api/sessions/{id}/agent-env
@@ -62,10 +66,12 @@ GET /api/sync/events
 GET /api/sync/log
 GET /api/topology
 GET /api/ui-usage
+GET /api/worktrees/settings
 GET /healthz
 GET /mcp-oauth/callback
 PATCH /api/crew/threads/{id}
 PATCH /api/git-identities/{id}
+PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
 PATCH /api/sessions/{id}/conversation/queue/{queueId}
 POST /api/agents/{harness}/login
@@ -76,6 +82,7 @@ POST /api/crew/threads
 POST /api/crew/threads/{id}/items
 POST /api/crew/threads/{id}/stop
 POST /api/debug/timings
+POST /api/folders
 POST /api/git-identities
 POST /api/git-identities/github/login
 POST /api/git-identities/import
@@ -104,6 +111,7 @@ POST /api/mesh/moves
 POST /api/mesh/moves/{id}/failed
 POST /api/mesh/moves/{id}/ready
 POST /api/node/stop
+POST /api/node/stop-agents
 POST /api/sessions/{id}/conversation/blobs
 POST /api/sessions/{id}/conversation/cancel
 POST /api/sessions/{id}/conversation/config
@@ -119,6 +127,7 @@ POST /api/sessions/{id}/detach-shell
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
+POST /api/sessions/{id}/stop
 POST /api/settings/public
 POST /api/settings/sharing
 POST /api/sync/main/release
@@ -131,3 +140,4 @@ PUT /api/git-identities/{id}/github/aliases
 PUT /api/git-identity-bindings
 PUT /api/git-identity-bindings/target
 PUT /api/projects/mcp-login
+PUT /api/worktrees/settings
