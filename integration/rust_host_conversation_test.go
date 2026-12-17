@@ -1,0 +1,367 @@
+package integration
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/session"
+)
+
+func conversationCall(t *testing.T, rec network.WorkerRecord, method, path string, body []byte) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+rec.Address+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+rec.Secret)
+	res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, data
+}
+func conversationWorker(t *testing.T, home, binary, root, harness string) network.WorkerRecord {
+	t.Helper()
+	owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+	launch := network.WorkerLaunch{Program: filepath.Join(root, "fixture"), Directory: root, Transport: "acp", Session: session.SessionInfo{Harness: harness, Transport: "acp", Directory: root, StartedBy: &owner}}
+	id := startParityWorker(t, home, binary, launch)
+	t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+	rec, err := network.ReadWorkerRecord(home, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+func TestRustWorkerConversationGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" {
+		t.Skip("set AGENTPACK_RUST_DB")
+	}
+	root := t.TempDir()
+	binary := installBrowserParity(t, root, host, lib)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	fixture, err := filepath.Abs("../testdata/acp/full.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	var workers []network.WorkerRecord
+	for _, lane := range []struct{ name, program string }{{"go", ""}, {"rust", binary}} {
+		home := filepath.Join(root, lane.name)
+		seedWorkerCancellation(t, home)
+		workers = append(workers, conversationWorker(t, home, lane.program, root, "opencode"))
+	}
+	image := []byte("\x89PNG\r\n\x1a\n" + "fixture")
+	compare := func(method, path string, data []byte) []byte {
+		t.Helper()
+		wantStatus, want := conversationCall(t, workers[0], method, path, data)
+		status, got := conversationCall(t, workers[1], method, path, data)
+		if status != wantStatus {
+			t.Errorf("%s %s status %d want %d", method, path, status, wantStatus)
+		}
+		if !bytes.Equal(got, want) {
+			a, b := bufio.NewScanner(bytes.NewReader(got)), bufio.NewScanner(bytes.NewReader(want))
+			for line := 1; ; line++ {
+				l, r := a.Scan(), b.Scan()
+				if l != r {
+					t.Errorf("%s: rows differ at %d: Rust %.160s Go %.160s", path, line, a.Bytes(), b.Bytes())
+					break
+				}
+				if !l {
+					break
+				}
+				if bytes.Equal(a.Bytes(), b.Bytes()) {
+					continue
+				}
+				var x, y any
+				if json.Unmarshal(a.Bytes(), &x) == nil && json.Unmarshal(b.Bytes(), &y) == nil {
+					if event, ok := x.(map[string]any); ok && event["kind"] == "agent_configuration" {
+						delete(event, "ts")
+						delete(y.(map[string]any), "ts")
+					}
+					if reflect.DeepEqual(x, y) {
+						continue
+					}
+				}
+				t.Errorf("%s line %d: Rust %.300s Go %.300s", path, line, a.Bytes(), b.Bytes())
+				break
+			}
+			if a.Err() != nil || b.Err() != nil {
+				t.Fatal("bad fixture read")
+			}
+		}
+		return want
+	}
+	compare("GET", "/conversation", nil)
+	compare("GET", "/conversation?since=11", nil)
+	var uploaded struct{ Sha string }
+	if err := json.Unmarshal(compare("POST", "/conversation/blobs", image), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(compare("GET", "/blobs/"+uploaded.Sha, nil), image) {
+		t.Fatal("wrong image")
+	}
+	for _, path := range []string{"prompt", "prompt/images", "permission", "elicitation", "revert", "config", "goal", "show"} {
+		compare("POST", "/conversation/"+path, []byte("{}"))
+	}
+	compare("DELETE", "/conversation/queue/unknown", nil)
+	compare("DELETE", "/conversation/crew-attempts/invalid", nil)
+}
+
+// Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
+func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires POSIX fake adapter and AGENTPACK_RUST_DB")
+	}
+	root := t.TempDir()
+	binary := installBrowserParity(t, root, host, lib)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := filepath.Join(root, "fixture")
+	write(fake, `#!/bin/sh
+while IFS= read -r line; do
+ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ case "$line" in
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"grok.com","name":"fake"}]}' ;;
+ *'"method":"session/new"'*) result='{"sessionId":"fake-session"}' ;;
+ *'"method":"session/prompt"'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture answer"}}}}'
+ result='{"stopReason":"end_turn"}' ;;
+ *) result='{}' ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	if err := os.Symlink(fake, filepath.Join(root, "node")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GROK_HOME", root)
+	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
+		t.Setenv(key, fake)
+	}
+	fixture := filepath.Join(root, "replay.jsonl")
+	write(fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"fixture answer"}}}`)
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	goHome := filepath.Join(root, "go")
+	seedWorkerCancellation(t, goHome)
+	run := func(t *testing.T, rec network.WorkerRecord, gateway string) []string {
+		t.Helper()
+		prompt := []byte(`{"text":"fixture prompt"}`)
+		if gateway == "" {
+			if status, _ := conversationCall(t, rec, "POST", "/conversation/prompt", prompt); status != 200 {
+				t.Fatalf("Go prompt: %d", status)
+			}
+		} else {
+			req, err := http.NewRequestWithContext(t.Context(), "POST", gateway+"/api/sessions/"+rec.ID+"/conversation/prompt", bytes.NewReader(prompt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+			req.Header.Set("Origin", gateway)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatalf("gateway prompt: %d", res.StatusCode)
+			}
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+			scanner := bufio.NewScanner(bytes.NewReader(history))
+			var steps []string
+			for scanner.Scan() {
+				var e struct {
+					Kind    string
+					Payload struct {
+						Text       struct{ Text string }
+						StopReason string
+					}
+				}
+				if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+					t.Fatal(err)
+				}
+				switch e.Kind {
+				case "prompt", "agent_message_chunk":
+					steps = append(steps, e.Kind+" "+e.Payload.Text.Text)
+				case "turn_end":
+					return append(steps, e.Payload.StopReason)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("no turn end")
+		return nil
+	}
+	want := run(t, conversationWorker(t, goHome, "", root, "opencode"), "")
+	t.Setenv("AGENTPACK_TEST_ACP", "")
+	home := filepath.Join(root, "rust")
+	seedWorkerCancellation(t, home)
+	for name, version := range map[string]string{"@agentclientprotocol/claude-agent-acp": "0.100.0", "@agentclientprotocol/codex-acp": "2.8.0"} {
+		relative, bin := "node_modules/"+name, "adapter.js"
+		tree := []mcp.NPMTreeEntry{{Path: relative, Version: version, Integrity: "sha512-fixture"}}
+		spec := mcp.TreeSpec{Server: name + "@" + version, Package: name, Version: version, Registry: "https://registry.npmjs.org", Bin: bin, Tree: tree, TreeDigest: mcp.TreeDigest(tree)}
+		slot := filepath.Join(home, "adapters", strings.NewReplacer("/", "_", "@", "_").Replace(name)+"@"+version)
+		key := strings.TrimPrefix(spec.TreeDigest, mcp.TreeDigestPrefix)
+		install := filepath.Join(slot, key)
+		write(filepath.Join(slot, key+".lock"), "")
+		write(filepath.Join(install, relative, bin), "fixture")
+		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%s\x00true\x00%x\n", relative, bin, sha256.Sum256([]byte("fixture")))))
+		write(filepath.Join(install, ".agentpack-tree-complete"), fmt.Sprintf("%s\nfiles-sha256:%x\n", spec.TreeDigest, digest))
+		payload, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(slot, "adapter.json"), string(payload))
+	}
+	gateway, _, _ := startManagedRust(t, binary, home)
+	for _, harness := range []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"} {
+		t.Run(harness, func(t *testing.T) {
+			name := "harness_" + harness
+			file := rustParityLibraryName(name)
+			src := filepath.Join(filepath.Dir(lib), file)
+			data, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checksum := sha256.Sum256(data)
+			write(filepath.Join(home, "libs.lock"), fmt.Sprintf(`{"pins":{%q:{"abi_major":1,"libraries":[{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}}}`, name, name, runtime.GOOS, runtime.GOARCH, checksum))
+			dest := filepath.Join(home, "agentpack-libs", name, "1.2.3", fmt.Sprintf("%x", checksum), file)
+			write(dest, string(data))
+			got := run(t, conversationWorker(t, home, binary, root, harness), "http://"+gateway.Address)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("turn: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRustGatewayConversationGoParity(t *testing.T) {
+	host := rustHost(t)
+	lib := os.Getenv("AGENTPACK_RUST_DB")
+	if lib == "" || runtime.GOOS == "windows" {
+		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
+	}
+	root := t.TempDir()
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	fixture, err := filepath.Abs("../testdata/acp/full.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	seedWorkerCancellation(t, goHome)
+	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	gw := conversationWorker(t, goHome, "", root, "opencode")
+	rw := conversationWorker(t, rustHome, filepath.Join(root, filepath.Base(host)), root, "opencode")
+	file := filepath.Join(root, "chat.md")
+	if err := os.WriteFile(file, []byte("fixture file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(node network.NodeRecord, id, who, method, path, body string) (int, string) {
+		t.Helper()
+		origin := "http://" + node.Address
+		req, err := http.NewRequestWithContext(t.Context(), method, origin+"/api/sessions/"+id+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
+		req.Header.Set("Origin", origin)
+		res, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if strings.Contains(path, "stream=1") && res.StatusCode == 200 {
+			if res.Header.Get("Content-Type") != "text/event-stream" {
+				t.Fatal("wrong SSE type")
+			}
+			scanner := bufio.NewScanner(res.Body)
+			if !scanner.Scan() {
+				t.Fatal("missing cursor")
+			}
+			return res.StatusCode, scanner.Text()
+		}
+		data, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(data)
+	}
+	compare := func(who, method, path, body string, status int) string {
+		t.Helper()
+		s, want := call(g, gw.ID, who, method, path, body)
+		code, got := call(r, rw.ID, who, method, path, body)
+		var a, b any
+		if s != status || code != s || got != want && (json.Unmarshal([]byte(got), &a) != nil || json.Unmarshal([]byte(want), &b) != nil || !reflect.DeepEqual(a, b)) {
+			t.Errorf("%s %s: Rust %d %.150s Go %d %.150s", method, path, code, got, s, want)
+		}
+		return want
+	}
+	if compare("owner", "GET", "/conversation?stream=1&since=4", "", 200) != "id: 5" {
+		t.Error("SSE cursor")
+	}
+	if compare("owner", "GET", "/conversation/file?path="+url.QueryEscape(file), "", 200) != "fixture file" {
+		t.Error("file contents")
+	}
+	compare("member", "GET", "/conversation/file?path="+url.QueryEscape(file), "", 403)
+	compare("owner", "GET", "/conversation/file?path="+url.QueryEscape(filepath.Join(root, ".hidden.md")), "", 404)
+	image := "\x89PNG\r\n\x1a\nfixture"
+	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(image)))
+	compare("owner", "GET", "/blobs/"+sha+"/held", "", 200)
+	compare("owner", "POST", "/conversation/blobs", image, 200)
+	compare("owner", "GET", "/blobs/"+sha+"/held", "", 200)
+	if compare("owner", "GET", "/blobs/"+sha, "", 200) != image {
+		t.Error("image contents")
+	}
+	compare("owner", "PATCH", "/conversation/queue/unknown", `{"text":"edit"}`, 404)
+	compare("owner", "POST", "/conversation/queue/unknown/steer", "", 404)
+	compare("owner", "POST", "/conversation/config", "{}", 400)
+	compare("owner", "POST", "/conversation/revert", "{}", 409)
+	compare("owner", "POST", "/conversation/goal", "{}", 400)
+	compare("owner", "PATCH", "/conversation/goal", `{"action":"pause"}`, 404)
+	compare("owner", "DELETE", "/conversation/goal", "", 404)
+}

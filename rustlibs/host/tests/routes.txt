@@ -1,6 +1,7 @@
 /
 /api/
 DELETE /api/crew/threads/{id}
+DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents/defaults
 GET /api/config
@@ -18,7 +19,10 @@ GET /api/logs/trace/{trace}
 GET /api/logs/traces/{trace}
 GET /api/sessions
 GET /api/sessions/{id}
+GET /api/sessions/{id}/blobs/{sha}
+GET /api/sessions/{id}/blobs/{sha}/held
 GET /api/sessions/{id}/conversation
+GET /api/sessions/{id}/conversation/file
 GET /api/sessions/{id}/output
 GET /api/sessions/{id}/shells
 GET /api/sessions/{id}/terminal
@@ -26,6 +30,8 @@ GET /api/status
 GET /api/ui-usage
 GET /healthz
 PATCH /api/crew/threads/{id}
+PATCH /api/sessions/{id}/conversation/goal
+PATCH /api/sessions/{id}/conversation/queue/{queueId}
 POST /api/claim
 POST /api/crew/threads
 POST /api/crew/threads/{id}/items
@@ -39,11 +45,16 @@ POST /api/logs/issues/{fingerprint}/ignore
 POST /api/logs/issues/{fingerprint}/reopen
 POST /api/logs/issues/{fingerprint}/resolve
 POST /api/node/stop
+POST /api/sessions/{id}/conversation/blobs
 POST /api/sessions/{id}/conversation/cancel
+POST /api/sessions/{id}/conversation/config
 POST /api/sessions/{id}/conversation/elicitation
+POST /api/sessions/{id}/conversation/goal
 POST /api/sessions/{id}/conversation/permission
 POST /api/sessions/{id}/conversation/prompt
 POST /api/sessions/{id}/conversation/prompt/images
+POST /api/sessions/{id}/conversation/queue/{queueId}/steer
+POST /api/sessions/{id}/conversation/revert
 POST /api/sessions/{id}/detach-shell
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/restart
