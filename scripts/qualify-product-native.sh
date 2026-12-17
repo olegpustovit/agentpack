@@ -21,7 +21,7 @@ if [[ ${1:-} == --upgrade ]]; then
     selection=$(python3 scripts/release-native.py select "$2")
     read -r library version <<< "$(awk -F= '{print $2}' <<< "$selection" | paste -sd ' ' -)"
     if [[ -z $2 || $library == pm ]]; then
-        echo 'Installed-pin qualification requires a published DB, Secrets or harness tag.' >&2
+        echo 'Installed-pin qualification requires a published DB, Secrets, Code Mode or harness tag.' >&2
         exit 2
     fi
     require_harness_node "$library"
