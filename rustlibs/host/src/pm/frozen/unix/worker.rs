@@ -155,32 +155,10 @@ fn selected(
             {
                 return Err(unsupported("plugin hook identity"));
             }
-            let mut input = open_package_file(&fd, &path)
+            let input = open_package_file(&fd, &path)
                 .map_err(|error| io_error(&root.join(&path), error))?;
-            let info = input
-                .metadata()
+            let file = SelectedFile::read(input, &package.module, &package.name, virtual_path)
                 .map_err(|error| io_error(&root.join(&path), error))?;
-            if !info.is_file() {
-                return Err(rejected("nonregular selected package file"));
-            }
-            let mut digest = Sha256::new();
-            let mut buffer = [0; 8192];
-            loop {
-                let size = input
-                    .read(&mut buffer)
-                    .map_err(|error| io_error(&root.join(&path), error))?;
-                if size == 0 {
-                    break;
-                }
-                digest.update(&buffer[..size]);
-            }
-            let file = SelectedFile {
-                module: &package.module,
-                name: &package.name,
-                path: virtual_path,
-                executable: info.mode() & 0o111 != 0,
-                digest: digest.finalize().into(),
-            };
             if let Some(item) = file.item() {
                 items.insert(item);
             }
@@ -188,6 +166,18 @@ fn selected(
         }
     }
     if effective.all() {
+        if let Some(authored) = super::authored::Skills::read(&mut pm, workspace)? {
+            for path in &authored.files {
+                let relative = format!("skills/{}", path.to_str().unwrap());
+                let file = SelectedFile::read(authored.open(path)?, ".agents", "", &relative)
+                    .map_err(|error| io_error(&workspace.join(".agents").join(&relative), error))?;
+                if let Some(item) = file.item() {
+                    items.insert(item);
+                }
+                hash_record(&mut hash, &file)?;
+            }
+            authored.validate(&mut pm)?;
+        }
         if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
             if let Some(servers) = mcp["servers"].as_object() {
                 for (name, server) in servers {
@@ -254,7 +244,24 @@ struct SelectedFile<'a> {
     digest: [u8; 32],
 }
 
-impl SelectedFile<'_> {
+impl<'a> SelectedFile<'a> {
+    fn read(mut input: std::fs::File, module: &'a str, name: &'a str, path: &'a str) -> std::io::Result<Self> {
+        let info = input.metadata()?;
+        if !info.is_file() {
+            return Err(std::io::Error::other("nonregular selected file"));
+        }
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let size = input.read(&mut buffer)?;
+            if size == 0 {
+                break;
+            }
+            digest.update(&buffer[..size]);
+        }
+        Ok(Self { module, name, path, executable: info.mode() & 0o111 != 0, digest: digest.finalize().into() })
+    }
+
     fn item(&self) -> Option<String> {
         let mut path = self.path;
         for prefix in [

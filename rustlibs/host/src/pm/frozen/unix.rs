@@ -1,4 +1,5 @@
 use crate::cli::definition::lock::Package;
+mod authored;
 mod claude;
 mod generation;
 pub(crate) use generation::lease_published;
@@ -557,6 +558,11 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
+            if directory == &agents && entry.file_name() == "skills"
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
+            {
+                continue;
+            }
             if entry.file_name() != allowed {
                 return Err(unsupported("workspace .agents inputs"));
             }

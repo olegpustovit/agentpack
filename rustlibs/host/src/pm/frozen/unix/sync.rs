@@ -134,6 +134,7 @@ pub(super) fn stage_mode(
     manifest: Option<&[u8]>,
     lock: &[u8],
 ) -> Result<StagedHarnesses, Error> {
+    let authored = super::authored::Skills::read(pm, stage.workspace)?;
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
@@ -152,15 +153,28 @@ pub(super) fn stage_mode(
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     drop(scratch);
+    if let Some(authored) = &authored {
+        let project = manifest
+            .map(|bytes| decode_manifest(pm, bytes, stage.definition))
+            .transpose()?;
+        let selected = super::ModeSelection(project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)));
+        if selected.all() {
+            let (_, claude) = harnesses.roots.iter()
+                .find(|(target, _)| *target == "claude")
+                .unwrap();
+            authored.write(claude)?;
+        }
+    }
     write_inventory(
         pm,
-        stage.workspace,
+        stage.definition,
         stage.root,
         harnesses
             .roots
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
+    super::authored::validate(authored.as_ref(), pm, stage.workspace)?;
     Ok(harnesses)
 }
 

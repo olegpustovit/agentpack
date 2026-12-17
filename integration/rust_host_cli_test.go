@@ -697,6 +697,14 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := os.Mkdir(fixture, 0700); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv("AGENTPACK_DOT_AGENTS", "")
+		workspaceSkill := filepath.Join(fixture, ".agents", "skills", "authored", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(workspaceSkill), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(workspaceSkill, []byte("---\nname: authored\ndescription: Tests staged authored skills\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 		for name, data := range map[string]string{
 			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n" +
 				"[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n" +
@@ -812,6 +820,9 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			if len(inventory) != len(targets) {
 				t.Fatalf("%s published %d targets, want %d", candidate.name, len(inventory), len(targets))
+			}
+			if inventory["claude"]["skills/authored/SKILL.md"]["project"] != true {
+				t.Fatalf("%s omitted the authored workspace skill", candidate.name)
 			}
 			for _, files := range inventory {
 				for _, metadata := range files {
