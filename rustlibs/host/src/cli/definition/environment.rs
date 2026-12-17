@@ -269,9 +269,12 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: Roots) -> Result<(), F
                 mode => mode,
             };
             let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
-            crate::pm::frozen::synchronize(
-                &mut pm, &roots.definition, workspace, mode, roots.definition != *workspace, true,
-            )?;
+            let options = crate::pm::frozen::SyncOptions {
+                strict_external: roots.definition != *workspace,
+                frozen: true,
+                ..Default::default()
+            };
+            crate::pm::frozen::synchronize(&mut pm, &roots.definition, workspace, mode, options)?;
             if !quiet {
                 println!("Restored locked cache + staging for {} (pack.lock unchanged)", roots.definition.display());
             }

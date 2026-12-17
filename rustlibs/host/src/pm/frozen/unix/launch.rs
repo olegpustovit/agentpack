@@ -387,11 +387,12 @@ fn prepare_target<T>(
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
     {
-        crate::cli::definition::resolve_launch_dependencies(
+        crate::cli::definition::resolve_staging_dependencies(
             &mut pm,
             &builder.home,
             project,
             raw_manifest.as_deref().unwrap(),
+            false,
         )?;
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;

@@ -49,22 +49,28 @@ pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SyncOptions {
+    pub(crate) strict_external: bool,
+    pub(crate) frozen: bool,
+    pub(crate) refresh: bool,
+    pub(crate) repair: bool,
+}
+
 pub(crate) fn synchronize(
     pm: &mut crate::libraries::Handle,
     definition: &Path,
     workspace: &Path,
     mode: &str,
-    strict_external: bool,
-    frozen: bool,
+    options: SyncOptions,
 ) -> Result<(usize, usize), String> {
     #[cfg(unix)]
     {
-        unix::sync::synchronize(pm, definition, workspace, mode, strict_external, frozen)
-            .map_err(launch_error)
+        unix::sync::synchronize(pm, definition, workspace, mode, options).map_err(launch_error)
     }
     #[cfg(not(unix))]
     {
-        let _ = (pm, definition, workspace, mode, strict_external, frozen);
+        let _ = (pm, definition, workspace, mode, options);
         Err("synchronize staging is unavailable on this platform".into())
     }
 }

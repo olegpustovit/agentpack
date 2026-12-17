@@ -491,6 +491,11 @@ func TestRustCLIGoParity(t *testing.T) {
 		for target, suffix := range targets {
 			appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
 		}
+		db := os.Getenv("AGENTPACK_RUST_DB")
+		if db == "" {
+			t.Skip("set the candidate DB library for cache restoration")
+		}
+		appendLaunchLibrary(t, rust, "db", db)
 		pinFile := filepath.Join(root, "release-manifest.json")
 		t.Cleanup(func() {
 			if err := os.WriteFile(pinFile, pinData, 0600); err != nil {
@@ -542,8 +547,26 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(homes) })
-			for _, command := range [][]string{{"sync"}, {"sync", "--verify-only"}, {"env", "restore"}} {
+			cacheEntry, err := cache.EntryDir(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range [][]string{{"sync", "--dry-run"}, {"sync"}, {"sync", "--verify-only"}, {"sync", "--update-lock"}, {"sync", "--repair"}, {"env", "restore"}} {
 				invocation := append(slices.Clone(args), command...)
+				switch strings.Join(command, " ") {
+				case "sync --repair":
+					if err := os.WriteFile(filepath.Join(cacheEntry, "SKILL.md"), []byte("modified cache"), 0644); err != nil {
+						t.Fatal(err)
+					}
+					refused := run(t, candidate.executable, append(slices.Clone(args), "sync"))
+					if refused.code == 0 {
+						t.Fatalf("%s sync accepted tampered cached bytes", candidate.name)
+					}
+				case "env restore":
+					if err := os.RemoveAll(cacheEntry); err != nil {
+						t.Fatal(err)
+					}
+				}
 				got := run(t, candidate.executable, invocation)
 				if got.code != 0 {
 					t.Fatalf("%s %v failed: %+v", candidate.name, command, got)
@@ -557,6 +580,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				if data, err := os.ReadFile(paths.LockPath(fixture)); err != nil || !bytes.Equal(data, lock) {
 					t.Fatalf("%s %v changed lock: %q, %v", candidate.name, command, data, err)
 				}
+			}
+			if restored, err := cache.TreeDigest(cacheEntry); err != nil || restored != content {
+				t.Fatalf("%s restored cache digest %s, want %s: %v", candidate.name, restored, content, err)
 			}
 			stage, err := paths.StagingRootForMode(fixture, "review")
 			if err != nil {

@@ -1,3 +1,4 @@
+use crate::cli::definition::lock::Package;
 mod claude;
 mod generation;
 pub(crate) use generation::lease_published;
@@ -73,21 +74,6 @@ struct Lock {
 struct Config {
     #[serde(default)]
     disabled_plugins: Vec<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct Package {
-    module: String,
-    name: String,
-    kind: String,
-    url: String,
-    owner: String,
-    repo: String,
-    path: String,
-    commit: String,
-    cache_key: String,
-    content_hash: String,
 }
 
 #[derive(Deserialize)]
@@ -601,17 +587,8 @@ fn plan_inputs<'a>(
         };
         let files = if restore || stage {
             let files = list_files(pm, &source)?;
-            if restore
-                && files.iter().any(|path| {
-                    path.components().any(|part| {
-                        matches!(part.as_os_str().to_str(), Some(".git" | ".gitignore"))
-                    })
-                })
-            {
-                return Err(unsupported(format!(
-                    "local Git ignore evaluation for {}",
-                    entry.module
-                )));
+            if restore {
+                check_local_files(entry, &files)?;
             }
             files
         } else {
@@ -645,6 +622,15 @@ fn plan_inputs<'a>(
         });
     }
     Ok(entries)
+}
+
+fn check_local_files(package: &Package, files: &[PathBuf]) -> Result<(), Error> {
+    if files.iter().any(|path| {
+        path.components().any(|part| matches!(part.as_os_str().to_str(), Some(".git" | ".gitignore")))
+    }) {
+        return Err(unsupported(format!("local Git ignore evaluation for {}", package.module)));
+    }
+    Ok(())
 }
 
 fn validate_cache_key(entry: &Package) -> Result<(), Error> {

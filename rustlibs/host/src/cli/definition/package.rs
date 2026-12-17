@@ -129,7 +129,7 @@ pub(super) fn run(
             let reference = source.reference.clone();
             let module = source.module();
             let old = previous.packages.iter().find(|p| p.module == module);
-            let incoming = match remote.package(pm, source, &reference, old, false) {
+            let incoming = match remote.package(pm, source, &reference, old, false, false) {
                 Ok(pkg) => vec![(reference, pkg)],
                 Err(github::FetchError::Marketplace(entries)) if plugin.is_none() => {
                     let mut selected = Vec::with_capacity(entries.len());
@@ -137,7 +137,7 @@ pub(super) fn run(
                         let module = source.module();
                         let reference = source.reference.clone();
                         let old = previous.packages.iter().find(|p| p.module == module);
-                        let pkg = remote.package(pm, source, &reference, old, false).map_err(
+                        let pkg = remote.package(pm, source, &reference, old, false, false).map_err(
                             |error| {
                                 format!("plugin {name} of {}: {}", args[0], String::from(error))
                             },
@@ -271,6 +271,24 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+pub(super) fn lock_changes(before: &[Package], after: &[Package], membership: bool) -> Vec<String> {
+    let mut changes = Vec::new();
+    let before: BTreeMap<_, _> = before.iter().map(|pkg| (pkg.module.as_str(), pkg.commit.as_str())).collect();
+    let after: BTreeMap<_, _> = after.iter().map(|pkg| (pkg.module.as_str(), pkg.commit.as_str())).collect();
+    for (&module, &commit) in &after {
+        match before.get(module) {
+            Some(&old) if old != commit => changes.push(format!("{module} moved from commit {old} to {commit}")),
+            None if membership => changes.push(format!("added {module} at commit {commit}")),
+            _ => {}
+        }
+    }
+    if membership {
+        changes.extend(before.keys().filter(|module| !after.contains_key(*module)).map(|module| format!("removed {module}")));
+    }
+    changes.sort_unstable();
+    changes
 }
 
 fn select(root: &Path, project: &Value, spec: &str) -> Result<String, String> {
@@ -458,7 +476,7 @@ pub(super) fn resolve(
                 reference.into()
             };
             remote
-                .package(pm, source, &selected_ref, old, refresh)
+                .package(pm, source, &selected_ref, old, refresh, false)
                 .map_err(String::from)?
         };
         let mut package = package;
@@ -704,37 +722,42 @@ pub(super) fn sync(
     {
         return Err(format!("unknown mode: {mode}").into());
     }
-    let lock = lock.ok_or_else(|| missing_lock(root))?;
     let quiet = inv.global("quiet") == "true";
     if inv.flag("dry-run") == "true" {
+        let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
         if !quiet {
             let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
             let plugins = lock.packages.iter().filter(|p| p.kind == "plugin").count();
             println!(
                 "Dry-run: would sync {skills} skill(s), {plugins} plugin(s); {} skill(s) shadowed by plugins (omitted from staging); no changes made.",
-                shadowed(pm, &lock)?
+                shadowed(pm, lock)?
             );
         }
         return Ok(());
     }
     if inv.flag("verify-only") == "true" {
+        let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
         for pkg in &lock.packages {
             verify(pm, home, pkg)?;
         }
-        verify_staging(pm, home, root, mode)?;
+        verify_staging(pm, home, root, &roots.workspace, mode)?;
         if !quiet {
             println!("Staging checks passed");
         }
         return Ok(());
     }
-    if inv.flag("update-lock") == "true" || inv.flag("repair") == "true" {
-        return Err("sync --update-lock and --repair are unavailable in this Rust host".into());
+    if lock.is_none() && document::table(&project.unwrap_or_default()["dependencies"]).next().is_none() {
+        return Err(missing_lock(root).into());
     }
-    let entries = if quiet { 0 } else { github::Client::new(home).entry_count()? };
-    let (skills, plugins) = crate::pm::frozen::synchronize(
-        pm, root, &roots.workspace, mode, inv.global("strict-external") == "true", false,
-    )?;
+    let options = crate::pm::frozen::SyncOptions {
+        strict_external: inv.global("strict-external") == "true",
+        refresh: inv.flag("update-lock") == "true",
+        repair: inv.flag("repair") == "true",
+        ..Default::default()
+    };
+    let (skills, plugins) = crate::pm::frozen::synchronize(pm, root, &roots.workspace, mode, options)?;
     if !quiet {
+        let entries = github::Client::new(home).entry_count()?;
         println!("Sync finished — {skills} skill(s), {plugins} plugin(s), {entries} cache index entr(ies). One merged bundle: agentpack-bundle.");
     }
     Ok(())
@@ -787,8 +810,8 @@ pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
     Ok(flags.into_iter().filter(|flag| flag & 2 != 0).count())
 }
 
-fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Result<(), String> {
-    let changes = staged_drift(pm, home, root, root, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str) -> Result<(), String> {
+    let changes = staged_drift(pm, home, root, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }

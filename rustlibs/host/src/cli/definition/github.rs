@@ -193,6 +193,57 @@ impl From<FetchError> for String {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn restore_pinned(
+    pm: &mut Handle,
+    home: &Path,
+    pin: &Package,
+    replace: bool,
+) -> Result<(), String> {
+    if pin.owner.is_empty() || pin.repo.is_empty() || !full_sha(&pin.commit) {
+        return Err(format!("cache missing and source unavailable for {}", pin.module));
+    }
+    let slug = if pin.path.is_empty() {
+        format!("{}/{}", pin.owner, pin.repo)
+    } else {
+        format!("{}/{}/{}", pin.owner, pin.repo, pin.path)
+    };
+    let source = Source::from_spec(&slug)?;
+    if source.owner != pin.owner || source.repo != pin.repo || source.path != pin.path {
+        return Err(format!("invalid locked source for {}", pin.module));
+    }
+    let resolved = Client::new(home).package(pm, source, &pin.commit, Some(pin), false, replace).map_err(String::from)?;
+    if resolved.cache_key != pin.cache_key || resolved.content_hash != pin.content_hash {
+        return Err(format!("restored package disagrees with the lock for {}", pin.module));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> {
+    let encoded = serde_json::to_vec(&json!({
+        "kind": pin.kind, "source_url": pin.url, "owner": pin.owner, "repo": pin.repo,
+        "path": pin.path, "commit": pin.commit, "fetched_at_unix": now_ms()? / 1000,
+    })).map_err(|error| error.to_string())?;
+    bound_rows(
+        Client::new(home).index()?, DB_PREPARE,
+        b"INSERT INTO cache_entries(cache_key,body) VALUES(?,?) ON CONFLICT(cache_key) DO UPDATE SET body=excluded.body",
+        &[&crate::state::text_param(&pin.cache_key), &blob(&encoded)], 0,
+        |_| Err("unexpected cache index row".into()),
+    )
+}
+
+#[cfg(unix)]
+pub(crate) fn replace_cache_tree(staged: &Path, destination: &Path) -> Result<(), String> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let failure = |error: rustix::io::Errno| format!("publish cache entry {}: {error}", destination.display());
+    match renameat_with(CWD, staged, CWD, destination, RenameFlags::EXCHANGE) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::NOENT) => renameat_with(CWD, staged, CWD, destination, RenameFlags::NOREPLACE).map_err(failure),
+        Err(error) => Err(failure(error)),
+    }
+}
+
 impl<'a> Client<'a> {
     pub fn new(home: &'a Path) -> Self {
         Self {
@@ -627,6 +678,7 @@ impl<'a> Client<'a> {
         reference: &str,
         previous: Option<&Package>,
         refresh: bool,
+        replace: bool,
     ) -> Result<Package, FetchError> {
         let commit = self.commit(pm, &source, reference, refresh)?;
         if source.blob {
@@ -652,7 +704,10 @@ impl<'a> Client<'a> {
         }
         let destination = self.home.join("cache").join(&key);
         let existing = previous.filter(|p| p.cache_key == key && !p.content_hash.is_empty());
-        if let Some(pkg) = existing.filter(|_| destination.exists()) {
+        if replace && existing.is_none() {
+            return Err("cache repair requires an exact verified pin".to_owned().into());
+        }
+        if let Some(pkg) = existing.filter(|_| !replace && destination.exists()) {
             package::verify(pm, self.home, pkg)?;
             return Ok(pkg.clone());
         }
@@ -714,6 +769,11 @@ impl<'a> Client<'a> {
                 )
                 .into());
             }
+        }
+        #[cfg(unix)]
+        if replace {
+            replace_cache_tree(staged.path(), &destination)?;
+            return Ok(existing.unwrap().clone());
         }
         if destination.exists() {
             package::verify(pm, self.home, &pkg)?;
