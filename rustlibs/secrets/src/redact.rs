@@ -1,4 +1,4 @@
-use super::{buffer, bytes, wipe, ApBuf};
+use super::{buffer, bytes, recycle, ApBuf};
 
 const REDACTED: &[u8] = b"[redacted]";
 
@@ -30,14 +30,14 @@ pub(super) fn github(text: &[u8], token: &[u8]) -> Option<Box<[u8]>> {
         output.copy_from_slice(text);
         return Some(output);
     }
-    let mut basic = basic_token(token)?;
-    let result = replace(text, token).and_then(|mut raw_redacted| {
+    let basic = basic_token(token)?;
+    let result = replace(text, token).and_then(|raw_redacted| {
         // Match the Go sequence even when the literal token overlaps its Basic form.
         let output = replace(&raw_redacted, &basic);
-        wipe(&mut raw_redacted);
+        recycle(raw_redacted);
         output
     });
-    wipe(&mut basic);
+    recycle(basic);
     result
 }
 

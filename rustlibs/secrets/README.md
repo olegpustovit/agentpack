@@ -46,7 +46,7 @@ copy those Keychain entries into Vault.
 
 | Phase 3 boundary | Current token or payload owner |
 | --- | --- |
-| MCP OAuth | The Secrets adapter owns pre-registered and dynamic client setup, callback code parsing, both login exchanges, revocation, refresh, and the OAuth header projection for the local bridge and enrolled refresher. The gateway routes the callback by state and can open full credentials for legacy conversion and generic credential reads. The Secrets adapter validates and decodes static values, keeps them opaque during gateway authorization, and materializes them at the authorized bridge, worker, project app, and Code Mode delivery boundaries. Legacy rows retain their existing storage format. Package approval and removal use database metadata. |
+| MCP OAuth | The Secrets adapter owns pre-registered and dynamic client setup, callback code parsing, both login exchanges, revocation, refresh, legacy conversion eligibility, and OAuth/static delivery projections (ops 13 and 14) for the local bridge, worker, project app, and Code Mode boundaries. Gateway handlers never read token bytes or open full MCP credentials for delivery or metadata lookups (named secret matching, project login validation, and listing stay metadata-only). Legacy rows retain their existing storage format. Package approval and removal use database metadata. |
 | Git identities | The Secrets adapter owns the device token, outbound GitHub and Git operations, and generation, import, and local delivery of SSH keys. Rust Secrets masks raw GitHub tokens and their Basic-auth form in diagnostics. Gateway handlers handle public metadata and the existing authorized mesh transfer. |
 | Agent sign-ins | The Secrets adapter holds the file and replicated sign-in bytes, applies harness validation and refresh callbacks, and installs the chosen credential. The gateway compares revisions and digests, selects the renewer, and schedules cross-harness lending with opaque loans. OpenCode and OMP receive only the access grants for the providers they support. Grok's local renewal copy runs separately. Browser status and shared-sign-in listings use metadata. |
 | Keychain | The Claude bridge exposes modification time only. Other platform login stores and their native prompts remain harness-owned. |
@@ -106,9 +106,18 @@ Go, non-UTF-8 text, and inputs beyond these bounds retain Go screening. Go keeps
 authorization, tracking across credential rotation, and the separate masking of
 staged values and echoed arguments. There are no storage or wire changes.
 
-The Secrets source-build release gate requires ops 6 through 13. It checks both the
+ABI 1.2 adds sealed static MCP delivery as operation 14 (capability bit 10).
+Rust authenticates the ciphertext against the record AAD, checks the expected
+generation (returning status 5 on mismatch), validates the empty client and
+static state fields, and returns four length-prefixed fields: status, updated_at
+JSON, headers map, and env map (each map empty for null/absent or 0x01 followed
+by framed UTF-8 key/value pairs). Rust wipes the decrypted record before
+returning the projection. Records outside the bounded native JSON reader return
+status 3 for the compatibility reader, as do older pins and forced Go.
+
+The Secrets source-build release gate requires ops 6 through 14. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP13 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP14 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 

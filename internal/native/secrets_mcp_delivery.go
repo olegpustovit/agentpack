@@ -82,7 +82,50 @@ type sealedOAuthDeliveryState struct {
 	valid bool
 }
 
-var errSealedOAuthDelivery = errors.New("invalid sealed OAuth delivery payload")
+var (
+	errSealedOAuthDelivery       = errors.New("invalid sealed OAuth delivery payload")
+	errSealedStaticMCPPayload    = errors.New("invalid sealed credential payload")
+	errSealedStaticMCPGeneration = errors.New("invalid sealed MCP credential generation")
+)
+
+// StaticMCPDelivery contains projected static header or env credential fields.
+type StaticMCPDelivery struct {
+	Generation int64
+	Status     string
+	Headers    MCPBridgeHeaders
+	Env        MCPEnvironment
+	UpdatedAt  time.Time
+}
+
+func (c SecretCodec) SealedStaticMCPDelivery(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (StaticMCPDelivery, error) {
+	if c.staticMCPDelivery != nil {
+		body, aad, err := sealedRecordInput(record, key, envelope)
+		if err != nil {
+			return StaticMCPDelivery{}, err
+		}
+		view, projected, err := c.staticMCPDelivery(body, key[:], aad, generation)
+		if err != nil {
+			return StaticMCPDelivery{}, err
+		}
+		if projected {
+			return view, nil
+		}
+	}
+	payload, err := c.OpenMCPRecord(record, key, envelope)
+	if err != nil {
+		return StaticMCPDelivery{}, err
+	}
+	if payload.State.Generation != generation {
+		return StaticMCPDelivery{}, errSealedStaticMCPGeneration
+	}
+	return StaticMCPDelivery{
+		Generation: payload.State.Generation,
+		Status:     payload.State.Status,
+		Headers:    payload.State.Headers,
+		Env:        payload.State.Env,
+		UpdatedAt:  payload.State.UpdatedAt,
+	}, nil
+}
 
 func (s *sealedOAuthDeliveryState) UnmarshalJSON(state []byte) error {
 	var wire oauthDeliveryWire

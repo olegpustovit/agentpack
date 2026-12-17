@@ -38,19 +38,22 @@ func (s oauthRevocationState) prepare(c oauthRevocationClient) OAuthRevocation {
 type OAuthRevocation func(context.Context, *http.Client) error
 
 func (c SecretCodec) PrepareSealedOAuthRevocation(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (OAuthRevocation, error) {
-	data, err := c.Open(record, key, envelope)
+	var revoke OAuthRevocation
+	_, err := c.openRecord(record, key, envelope, func(data []byte) error {
+		var payload struct {
+			Client oauthRevocationClient `json:"client"`
+			State  oauthRevocationState  `json:"state"`
+		}
+		if json.Unmarshal(data, &payload) != nil || payload.State.Generation != generation {
+			return errors.New("invalid sealed OAuth revocation payload")
+		}
+		revoke = payload.State.prepare(payload.Client)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer clear(data)
-	var payload struct {
-		Client oauthRevocationClient `json:"client"`
-		State  oauthRevocationState  `json:"state"`
-	}
-	if json.Unmarshal(data, &payload) != nil || payload.State.Generation != generation {
-		return nil, errors.New("invalid sealed OAuth revocation payload")
-	}
-	return payload.State.prepare(payload.Client), nil
+	return revoke, nil
 }
 
 func PrepareLegacyOAuthRevocation(clientJSON, stateJSON string) (OAuthRevocation, error) {
@@ -75,36 +78,41 @@ func PrepareLegacyOAuthSignOut(clientJSON, stateJSON, node string) (OAuthSignOut
 }
 
 func (c SecretCodec) PrepareSealedOAuthSignOut(record SecretRecord, key *[32]byte, envelope []byte, generation int64, node string) (OAuthSignOut, error) {
-	body, err := c.Open(record, key, envelope)
-	if err != nil {
-		return OAuthSignOut{}, err
-	}
-	defer clear(body)
-	var payload struct {
-		Client json.RawMessage `json:"client"`
-		State  json.RawMessage `json:"state"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
-		return OAuthSignOut{}, errors.New("invalid sealed OAuth sign-out payload")
-	}
-	defer clear(payload.Client)
-	defer clear(payload.State)
-	next, err := prepareOAuthSignOut(payload.Client, payload.State, node, &generation)
-	if err != nil || len(next.State) == 0 {
-		return next, err
-	}
-	defer clear(next.State)
-	if record.Revision == math.MaxUint64 {
-		return OAuthSignOut{}, errors.New("sealed MCP revision exhausted")
-	}
-	payload.State = next.State
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return OAuthSignOut{}, err
-	}
-	defer clear(encoded)
-	record.Revision++
-	next.State, err = c.Seal(record, key, encoded)
+	var next OAuthSignOut
+	_, err := c.openRecord(record, key, envelope, func(body []byte) error {
+		var payload struct {
+			Client json.RawMessage `json:"client"`
+			State  json.RawMessage `json:"state"`
+		}
+		if json.Unmarshal(body, &payload) != nil {
+			return errors.New("invalid sealed OAuth sign-out payload")
+		}
+		defer clear(payload.Client)
+		defer clear(payload.State)
+		prepared, err := prepareOAuthSignOut(payload.Client, payload.State, node, &generation)
+		if err != nil || len(prepared.State) == 0 {
+			next = prepared
+			return err
+		}
+		defer clear(prepared.State)
+		if record.Revision == math.MaxUint64 {
+			return errors.New("sealed MCP revision exhausted")
+		}
+		payload.State = prepared.State
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		defer clear(encoded)
+		updated := record
+		updated.Revision++
+		prepared.State, err = c.Seal(updated, key, encoded)
+		if err != nil {
+			return err
+		}
+		next = prepared
+		return nil
+	})
 	if err != nil {
 		return OAuthSignOut{}, err
 	}

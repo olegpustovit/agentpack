@@ -23,8 +23,12 @@ func (g *Gateway) appSecret(ctx context.Context, account, id, name string) (nati
 	if id == "" {
 		return g.matchedAppSecret(ctx, account, name)
 	}
-	c, err := g.loadMCPCredential(ctx, id)
-	if err != nil || c.Kind != mcp.CredentialEnv || c.Account != account {
+	row, err := g.loadMCPRow(ctx, id)
+	if err != nil || row.Kind != mcp.CredentialEnv || row.Account != account {
+		return native.MCPEnvironment{}, false
+	}
+	c, err := g.decodeStaticMCP(row)
+	if err != nil {
 		return native.MCPEnvironment{}, false
 	}
 	return c.State.Env.Select(name)
@@ -38,14 +42,21 @@ func (g *Gateway) matchedAppSecret(ctx context.Context, account, name string) (n
 	if err := g.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=? AND role='owner' AND disabled=0)", account).Scan(&owner); err != nil || !owner {
 		return native.MCPEnvironment{}, false
 	}
-	credentials, err := g.listMCPCredentials(ctx, account)
+	rows, err := g.store.Credentials().MCPForAccount(ctx, account)
 	if err != nil {
 		return native.MCPEnvironment{}, false
 	}
 	var value native.MCPEnvironment
 	found := false
-	for _, c := range credentials {
-		if c.Kind != mcp.CredentialEnv || c.State.Status != mcpStatusConnected {
+	for _, row := range rows {
+		if row.Kind != mcp.CredentialEnv {
+			continue
+		}
+		c, err := g.decodeStaticMCP(row)
+		if err != nil {
+			return native.MCPEnvironment{}, false
+		}
+		if c.State.Status != mcpStatusConnected {
 			continue
 		}
 		if v, ok := c.State.Env.Select(name); ok {
