@@ -25,7 +25,7 @@ const DURABLE_DIRECTORIES: [&str; 3] = ["sessions", "archived_sessions", "thread
 const HISTORY: &str = "history.jsonl";
 const CONFIG: &str = "config.toml";
 
-pub(super) struct LaunchHome {
+pub(crate) struct LaunchHome {
     home: Home,
     credentials: Credentials,
 }
@@ -193,12 +193,24 @@ impl LaunchHome {
         Ok(Self { home, credentials })
     }
 
-    pub(super) fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.home.root
     }
 
     pub(super) fn publish(&mut self, stage: &Path) -> Result<(), String> {
         self.home.publish(stage)
+    }
+
+    pub(crate) fn publication_guard(&self) -> Result<super::files::LockedFile, String> {
+        self.home.publication_guard()
+    }
+
+    pub(crate) fn publication_files(&self, stage: &Path) -> [(PathBuf, Vec<u8>); 2] {
+        self.home.publication_files(stage)
+    }
+
+    pub(crate) fn retain(&mut self) {
+        self.home.retain();
     }
 }
 

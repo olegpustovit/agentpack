@@ -1,11 +1,11 @@
 use super::{
     check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
-    launch::write_inventory, launch_state, publication, read_lock, rejected, required_document,
-    staging_profile, sync_with_pm, unsupported, Error,
+    launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
+    required_document, staging_profile, Error,
 };
 use crate::cli::definition::github;
 use crate::{
-    launch::staging::ModeStage,
+    launch::staging::{ModeStage, StagedHarnesses},
     libraries::Handle,
     pm::frozen::{Output, SyncOptions},
 };
@@ -88,30 +88,18 @@ pub(in crate::pm::frozen) fn synchronize(
                 })
     };
     let result = (|| {
-        let stage = ModeStage {
-            definition,
-            workspace,
-            mode,
-            state: &builder.state,
-            root,
-            agentpack: &builder.home,
-        };
-        let scratch = tempfile::tempdir_in(root).map_err(|error| super::io_error(root, error))?;
-        let overlay = scratch.path().join("skills-overlay");
-        sync_with_pm(definition, workspace, mode, Output::ModeOverlay(&overlay), pm)?;
-        let mut harnesses = stage.write(pm, &overlay, |root, companions| {
-            super::claude::write_companions(root, Some(companions))
-                .map_err(super::super::launch_error)
-        })?;
-        drop(scratch);
-        write_inventory(
+        let mut harnesses = stage_mode(
             pm,
-            workspace,
-            root,
-            harnesses
-                .roots
-                .iter()
-                .map(|(target, path)| (*target, path.as_path())),
+            &ModeStage {
+                definition,
+                workspace,
+                mode,
+                state: &builder.state,
+                root,
+                agentpack: &builder.home,
+            },
+            manifest_bytes.as_deref(),
+            lock_bytes.as_deref().unwrap(),
         )?;
         if document(&manifest_path)? != manifest_bytes
             || document(&lock_path)? != lock_bytes
@@ -138,6 +126,42 @@ pub(in crate::pm::frozen) fn synchronize(
         return Err(error);
     }
     Ok((skills, plugins))
+}
+
+pub(super) fn stage_mode(
+    pm: &mut Handle,
+    stage: &ModeStage<'_>,
+    manifest: Option<&[u8]>,
+    lock: &[u8],
+) -> Result<StagedHarnesses, Error> {
+    let scratch =
+        tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
+    let overlay = scratch.path().join("skills-overlay");
+    render_packages(
+        stage.definition,
+        stage.workspace,
+        stage.mode,
+        Output::ModeOverlay(&overlay),
+        pm,
+        None,
+        manifest,
+        Some(lock),
+        || Ok(()),
+    )?;
+    let harnesses = stage.write(pm, &overlay, |root, companions| {
+        super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
+    })?;
+    drop(scratch);
+    write_inventory(
+        pm,
+        stage.workspace,
+        stage.root,
+        harnesses
+            .roots
+            .iter()
+            .map(|(target, path)| (*target, path.as_path())),
+    )?;
+    Ok(harnesses)
 }
 
 fn restore_package(

@@ -480,6 +480,22 @@ pub(super) fn write_inventory<'a>(
     generation: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<(), Error> {
+    let data = inventory(pm, workspace, roots)?;
+    let path = generation.join(".staged.json");
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o644)
+        .open(&path)
+        .and_then(|mut file| file.write_all(&data))
+        .map_err(|error| io_error(&path, error))
+}
+
+pub(super) fn inventory<'a>(
+    pm: &mut crate::libraries::Handle,
+    workspace: &Path,
+    roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> Result<Vec<u8>, Error> {
     let mut fields = Vec::new();
     for (target, root) in roots {
         super::nul_field(&mut fields, target)?;
@@ -495,14 +511,7 @@ pub(super) fn write_inventory<'a>(
     if status != ERR_OK {
         return Err(rejected(format!("stage inventory: PM status {status}")));
     }
-    let path = generation.join(".staged.json");
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o644)
-        .open(&path)
-        .and_then(|mut file| file.write_all(&data))
-        .map_err(|error| io_error(&path, error))
+    Ok(data)
 }
 
 fn enabled(name: &str) -> bool {

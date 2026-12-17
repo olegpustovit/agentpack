@@ -16,7 +16,7 @@ pub(crate) struct ModeStage<'a> {
 
 pub(crate) struct StagedHarnesses {
     pub(crate) roots: Vec<(&'static str, PathBuf)>,
-    codex: super::codex::LaunchHome,
+    pub(crate) codex: super::codex::LaunchHome,
     grok: super::grok::Home,
 }
 

@@ -9,6 +9,7 @@ mod launch_state;
 mod plugin;
 pub(crate) mod provenance;
 mod publication;
+pub(crate) mod transaction;
 pub(super) mod records;
 pub(super) mod sync;
 pub(super) mod worker;
@@ -133,8 +134,44 @@ fn sync_with_pm(
     output: super::Output<'_>,
     pm: &mut Handle,
 ) -> Result<serde_json::Value, Error> {
-    use super::Output;
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
+    let lock_path = project.join("pack.lock");
+    let manifest_path = project.join("agentpack.toml");
+    let launching = matches!(
+        output,
+        super::Output::ClaudeLaunch(_, _) | super::Output::LaunchOverlay(_, _)
+    );
+    let builder = if matches!(output, super::Output::CheckGeneration) {
+        Some(generation::Builder::open(&project)?)
+    } else {
+        None
+    };
+    let raw_lock = if launching {
+        document(&lock_path)?
+    } else {
+        Some(required_document(&lock_path)?)
+    };
+    let raw_manifest = document(&manifest_path)?;
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), || {
+        if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
+            return Err(rejected("project definition changed during frozen sync"));
+        }
+        Ok(())
+    })
+}
+
+fn render_packages(
+    project: &Path,
+    workspace: &Path,
+    mode: &str,
+    output: super::Output<'_>,
+    pm: &mut Handle,
+    builder: Option<&generation::Builder>,
+    raw_manifest: Option<&[u8]>,
+    raw_lock: Option<&[u8]>,
+    validate: impl FnOnce() -> Result<(), Error>,
+) -> Result<serde_json::Value, Error> {
+    use super::Output;
     let destination = match output {
         Output::Overlay(path)
         | Output::ClaudeBundle(path)
@@ -143,28 +180,10 @@ fn sync_with_pm(
         | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
-    let builder = if matches!(output, Output::CheckGeneration) {
-        Some(generation::Builder::open(&project)?)
-    } else {
-        None
-    };
-    let lock_path = project.join("pack.lock");
-    let manifest_path = project.join("agentpack.toml");
-    let launching = matches!(
-        output,
-        Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_, _)
-    );
-    let raw_lock = if launching {
-        document(&lock_path)?
-    } else {
-        Some(required_document(&lock_path)?)
-    };
-    let raw_manifest = document(&manifest_path)?;
-    let lock = read_lock(pm, raw_lock.as_deref())?;
+    let lock = read_lock(pm, raw_lock)?;
     check_pins(pm, &lock.packages)?;
     let manifest = raw_manifest
-        .as_deref()
-        .map(|bytes| decode_manifest(pm, bytes, &project))
+        .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
     let supports_mcp = match output {
         Output::ClaudeLaunch(_, _) => true,
@@ -183,7 +202,7 @@ fn sync_with_pm(
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
     let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, mode_all)?;
-    let parent = match (destination, &builder) {
+    let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -194,17 +213,14 @@ fn sync_with_pm(
     let parent = fs::canonicalize(parent).map_err(|error| io_error(parent, error))?;
     if fs::canonicalize(&cache).is_ok_and(|cache| parent.starts_with(cache))
         || inputs.iter().any(|entry| parent.starts_with(&entry.source))
-        || builder.is_some() && parent.starts_with(&project)
+        || builder.is_some() && parent.starts_with(project)
     {
         return Err(rejected(
             "output directory lies within a package input or the cache",
         ));
     }
 
-    let reservation = builder
-        .as_ref()
-        .map(generation::Builder::reserve)
-        .transpose()?;
+    let reservation = builder.map(generation::Builder::reserve).transpose()?;
     let result = (|| {
         let destination = if let Some(reservation) = &reservation {
             let plugins = reservation.root.join("plugins");
@@ -262,9 +278,7 @@ fn sync_with_pm(
                 }
             }
         }
-        if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
-            return Err(rejected("project definition changed during frozen sync"));
-        }
+        validate()?;
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None
@@ -278,7 +292,7 @@ fn sync_with_pm(
         };
         renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
             .map_err(|error| io_error(&destination, error.into()))?;
-        let lock_hex: String = Sha256::digest(raw_lock.as_deref().unwrap_or_default())
+        let lock_hex: String = Sha256::digest(raw_lock.unwrap_or_default())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();

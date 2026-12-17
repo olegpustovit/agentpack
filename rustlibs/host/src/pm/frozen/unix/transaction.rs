@@ -1,0 +1,307 @@
+use super::generation::{Builder, Reservation};
+use super::{
+    document, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
+};
+use crate::cli::definition::mode_component;
+use crate::launch::staging::{ModeStage, StagedHarnesses};
+use crate::libraries::Handle;
+use crate::pm::frozen::launch_error;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
+pub(crate) struct DefinitionBytes<'a> {
+    pub(crate) manifest: &'a [u8],
+    pub(crate) lock: &'a [u8],
+}
+
+/// The exact files covered by checkout recovery, in publication order.
+pub(crate) struct PublicationFile {
+    pub(crate) path: PathBuf,
+    pub(crate) before: Option<Vec<u8>>,
+    pub(crate) after: Vec<u8>,
+    pub(crate) mode: u32,
+}
+
+impl PublicationFile {
+    fn capture(path: PathBuf, after: Vec<u8>, default_mode: u32) -> Result<Self, Error> {
+        let before = document(&path)?;
+        let mode = if before.is_some() {
+            fs::symlink_metadata(&path)
+                .map_err(|error| io_error(&path, error))?
+                .permissions()
+                .mode()
+                & 0o777
+        } else {
+            default_mode
+        };
+        Ok(Self {
+            path,
+            before,
+            after,
+            mode,
+        })
+    }
+
+    fn ensure_unchanged(&self) -> Result<(), Error> {
+        if document(&self.path)? != self.before {
+            return Err(rejected(format!(
+                "{} changed before publication",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct PreparedMode {
+    pub(crate) mode: String,
+    pub(crate) root: PathBuf,
+    pub(crate) inventory: Vec<u8>,
+    pub(crate) digest: String,
+    builder: Builder,
+    reservation: Option<Reservation>,
+    harnesses: Option<StagedHarnesses>,
+}
+
+impl PreparedMode {
+    pub(crate) fn roots(&self) -> &[(&'static str, PathBuf)] {
+        &self.harnesses.as_ref().unwrap().roots
+    }
+
+    fn verify(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
+        let inventory = launch::inventory(
+            pm,
+            workspace,
+            self.roots()
+                .iter()
+                .map(|(target, path)| (*target, path.as_path())),
+        )?;
+        let recorded = document(&self.root.join(".staged.json"))?;
+        if inventory != self.inventory || recorded.as_deref() != Some(self.inventory.as_slice()) {
+            return Err(rejected(format!(
+                "candidate generation changed for mode {:?}",
+                self.mode
+            )));
+        }
+        Ok(())
+    }
+
+    fn retain(&mut self) {
+        let harnesses = self.harnesses.as_mut().unwrap();
+        harnesses.codex.retain();
+        harnesses.retain_grok();
+        self.reservation.take();
+    }
+}
+
+impl Drop for PreparedMode {
+    fn drop(&mut self) {
+        if let Some(reservation) = self.reservation.take() {
+            if reservation.discard().is_err() {
+                crate::state::obs::command_failure(&["stage-publication".into()]);
+            }
+        }
+    }
+}
+
+pub(crate) struct PreparedPublication {
+    workspace: PathBuf,
+    definition: Vec<PublicationFile>,
+    modes: Vec<PreparedMode>,
+}
+
+pub(crate) fn prepare_publication(
+    pm: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    proposed: DefinitionBytes<'_>,
+    modes: &[String],
+) -> Result<PreparedPublication, String> {
+    prepare(pm, definition, workspace, proposed, modes).map_err(launch_error)
+}
+
+fn prepare(
+    pm: &mut Handle,
+    definition: &Path,
+    workspace: &Path,
+    proposed: DefinitionBytes<'_>,
+    modes: &[String],
+) -> Result<PreparedPublication, Error> {
+    let mut ordered = BTreeMap::new();
+    for mode in modes {
+        if mode.is_empty() || ordered.insert(mode_component(mode), mode).is_some() {
+            return Err(rejected(
+                "publication requires distinct nonempty mode names",
+            ));
+        }
+    }
+    let Some((first, _)) = ordered.first_key_value() else {
+        return Err(rejected("publication requires at least one mode"));
+    };
+    if proposed.manifest.len() > super::MAX_WIRE || proposed.lock.len() > super::MAX_WIRE {
+        return Err(rejected(
+            "proposed definition exceeds the native input limit",
+        ));
+    }
+    let definition = fs::canonicalize(definition).map_err(|error| io_error(definition, error))?;
+    let workspace = fs::canonicalize(workspace).map_err(|error| io_error(workspace, error))?;
+    let first_builder = Builder::open_launch(&definition, first)?;
+    let others = ordered
+        .keys()
+        .skip(1)
+        .map(|name| first_builder.for_mode(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let builders = std::iter::once(first_builder).chain(others);
+    let mut publication = PreparedPublication {
+        definition: vec![
+            PublicationFile::capture(
+                definition.join("agentpack.toml"),
+                proposed.manifest.to_vec(),
+                0o644,
+            )?,
+            PublicationFile::capture(definition.join("pack.lock"), proposed.lock.to_vec(), 0o644)?,
+        ],
+        workspace,
+        modes: Vec::with_capacity(modes.len()),
+    };
+    for ((_, mode), builder) in ordered.into_iter().zip(builders) {
+        let reservation = builder.reserve()?;
+        let mut candidate = PreparedMode {
+            mode: mode.clone(),
+            root: reservation.root.clone(),
+            inventory: Vec::new(),
+            digest: String::new(),
+            builder,
+            reservation: Some(reservation),
+            harnesses: None,
+        };
+        let stage = ModeStage {
+            definition: &definition,
+            workspace: &publication.workspace,
+            mode: &candidate.mode,
+            state: &candidate.builder.state,
+            root: &candidate.root,
+            agentpack: &candidate.builder.home,
+        };
+        candidate.harnesses = Some(sync::stage_mode(
+            pm,
+            &stage,
+            Some(proposed.manifest),
+            proposed.lock,
+        )?);
+        candidate.inventory = super::required_document(&candidate.root.join(".staged.json"))?;
+        candidate.digest = format!(
+            "sha256:{}",
+            provenance::hex(&Sha256::digest(&candidate.inventory))
+        );
+        publication.modes.push(candidate);
+    }
+    for file in &publication.definition {
+        file.ensure_unchanged()?;
+    }
+    Ok(publication)
+}
+
+impl PreparedPublication {
+    pub(crate) fn modes(&self) -> &[PreparedMode] {
+        &self.modes
+    }
+
+    /// Apply checkout changes before making any candidate visible. The apply hook receives
+    /// the before and after bytes for its durable undo journal. Both hooks run under the
+    /// definition and mode locks. Rollback receives whether the host restored all its
+    /// writes. The caller owns recovery of its journal after a process exit.
+    pub(crate) fn commit(
+        mut self,
+        apply_checkout: impl FnOnce(&[PublicationFile]) -> Result<(), String>,
+        rollback_checkout: impl FnOnce(bool) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = self.commit_locked(apply_checkout, rollback_checkout);
+        if result.is_err() {
+            crate::state::obs::command_failure(&["stage-publication".into()]);
+        }
+        result.map_err(launch_error)
+    }
+
+    fn commit_locked(
+        &mut self,
+        apply_checkout: impl FnOnce(&[PublicationFile]) -> Result<(), String>,
+        rollback_checkout: impl FnOnce(bool) -> Result<(), String>,
+    ) -> Result<(), Error> {
+        let mut guards = Vec::with_capacity(self.modes.len() * 2);
+        let mut pointers = Vec::with_capacity(self.modes.len() * 3);
+        let mut pm = staging_pm()?;
+        for candidate in &self.modes {
+            let home = &candidate.harnesses.as_ref().unwrap().codex;
+            guards.push(candidate.builder.publication_guard()?);
+            guards.push(home.publication_guard()?);
+            for (path, data) in home.publication_files(&candidate.root) {
+                pointers.push(PublicationFile::capture(path, data, 0o600)?);
+            }
+            let name = candidate.root.file_name().unwrap().to_str().unwrap();
+            pointers.push(PublicationFile::capture(
+                candidate.builder.pointer(),
+                format!("{name}\n").into_bytes(),
+                0o600,
+            )?);
+            candidate.verify(&mut pm, &self.workspace)?;
+            publication::sync_tree(&candidate.root)?;
+            publication::sync_directory(&candidate.builder.modes)?;
+            publication::sync_tree(home.root())?;
+            publication::sync_directory(home.root().parent().unwrap())?;
+        }
+        self.definition.extend(pointers);
+        let files = &self.definition;
+        for file in files {
+            file.ensure_unchanged()?;
+        }
+        let mut attempted = Vec::new();
+        let result = (|| {
+            apply_checkout(files)?;
+            for candidate in &self.modes {
+                candidate.verify(&mut pm, &self.workspace)?;
+            }
+            for file in files {
+                file.ensure_unchanged()?;
+                if file.before.as_deref() != Some(&file.after) {
+                    attempted.push(file);
+                    publication::write_document(&file.path, Some(&file.after), file.mode)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(cause) = result {
+            let mut rollback_errors = Vec::new();
+            for file in attempted.into_iter().rev() {
+                if let Err(error) =
+                    publication::write_document(&file.path, file.before.as_deref(), file.mode)
+                {
+                    rollback_errors.push(launch_error(error));
+                }
+            }
+            if let Err(error) = rollback_checkout(rollback_errors.is_empty()) {
+                rollback_errors.push(error);
+            }
+            if rollback_errors.is_empty() {
+                return Err(cause);
+            }
+            for candidate in &mut self.modes {
+                candidate.retain();
+            }
+            return Err(rejected(format!(
+                "{}; publication rollback incomplete: {}",
+                launch_error(cause),
+                rollback_errors.join("; ")
+            )));
+        }
+        for candidate in &mut self.modes {
+            candidate.retain();
+        }
+        Ok(())
+    }
+}

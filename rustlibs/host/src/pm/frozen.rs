@@ -10,6 +10,8 @@ pub(crate) use unix::lease_published;
 pub(crate) use unix::lock_publication_reader;
 #[cfg(unix)]
 pub(crate) use unix::provenance;
+#[cfg(unix)]
+pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication};
 
 use std::{path::Path, process::ExitCode};
 
