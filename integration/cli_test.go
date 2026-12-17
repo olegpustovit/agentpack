@@ -23,10 +23,9 @@ import (
 var agentpackBinary string
 
 func TestMain(m *testing.M) {
-	paths.ClearGitLocalEnv()
 	// A fixture gateway reruns this binary for one test and never uses the CLI build.
 	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" {
-		os.Exit(m.Run())
+		os.Exit(paths.RunIsolated(m))
 	}
 	_, source, _, _ := runtime.Caller(0)
 	repositoryRoot := filepath.Dir(filepath.Dir(source))
@@ -45,7 +44,7 @@ func TestMain(m *testing.M) {
 		panic(string(output) + err.Error())
 	}
 	// os.Exit skips deferred calls, so the build directory is removed first.
-	code := m.Run()
+	code := paths.RunIsolated(m)
 	_ = os.RemoveAll(buildRoot)
 	os.Exit(code)
 }

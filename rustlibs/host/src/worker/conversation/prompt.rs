@@ -1,0 +1,429 @@
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use regex_lite::Regex;
+use std::sync::LazyLock;
+
+const NETWORK_RETRY: [u64; 3] = [30, 120, 480];
+static LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\W*(api error|error|stream disconnected|request failed|connection error)\b.*\b(connection|network|econnreset|econnrefused|enotfound|eai_again|etimedout|enetunreach|fetch failed|error sending request|timed out|disconnected|socket hang up|unreachable)").unwrap()
+});
+static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(connection (error|refused|reset)|econnreset|econnrefused|enotfound|eai_again|etimedout|enetunreach|fetch failed|error sending request|stream disconnected|network is unreachable|socket hang up)\b").unwrap()
+});
+fn network_drop(reply: &str, error: &str) -> bool {
+    let last = reply.trim().rsplit('\n').next().unwrap_or_default();
+    last.len() < 400 && LINE.is_match(last) || ERROR.is_match(error)
+}
+const EMPTY: Error = (400, "text or image is required");
+const REJECTED: Error = (409, "could not send prompt");
+fn attachment(input: &Value, key: &str) -> Api<Value> {
+    let sha = blobs::sha(field(input, "sha")).ok_or((
+        400,
+        match key {
+            "image" => "invalid image sha",
+            "resource_link" => "invalid resource link sha",
+            _ => "invalid image",
+        },
+    ))?;
+    let mut image = json!({"blob":format!("sha256:{sha}")});
+    for dim in ["width", "height"] {
+        if let Some(n) = input[dim].as_i64() {
+            if n > 0 {
+                image[dim] = json!(n);
+            } else if n < 0 && key == "images" {
+                return Err((400, "invalid image"));
+            }
+        }
+    }
+    if key != "image" {
+        let clean = field(input, "name")
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>();
+        image["name"] = json!(match clean.trim() {
+            "" | "." | ".." => "attachment",
+            s => s,
+        });
+    }
+    Ok(image)
+}
+fn parse(req: &Request, p: &Value, images: bool) -> Api<Value> {
+    let mut item = json!({});
+    let text = field(p, "text").trim();
+    if !text.is_empty() {
+        item["text"] = json!({"text":text});
+    }
+    if images {
+        let list = p["images"]
+            .as_array()
+            .ok_or((400, "images must be an array"))?;
+        if list.len() > 32 {
+            return Err((400, "too many images"));
+        }
+        if !list.is_empty() {
+            item["images"] = Value::Array(
+                list.iter()
+                    .map(|v| attachment(v, "images"))
+                    .collect::<Api<Vec<_>>>()?,
+            );
+        }
+    } else {
+        if !p["image"].is_null() && !p["resource_link"].is_null() {
+            return Err((400, "choose an image or a resource link"));
+        }
+        if !field(&p["image"], "sha").is_empty() {
+            item["image"] = attachment(&p["image"], "image")?;
+        }
+        if !p["resource_link"].is_null() {
+            item["resource_link"] = attachment(&p["resource_link"], "resource_link")?;
+        }
+    }
+    if item == json!({}) {
+        return Err(EMPTY);
+    }
+    let key = header(req, "Idempotency-Key");
+    if !key.is_empty() {
+        if !valid_operation(key) {
+            return Err((400, "invalid Idempotency-Key"));
+        }
+        item["queueId"] = json!(key);
+    }
+    if let Ok(from) = serde_json::from_str::<Value>(header(req, "X-Agentpack-From")) {
+        if !field(&from, "task").is_empty() && !field(&from, "session").is_empty() {
+            item["from"] = from;
+        }
+    }
+    if let Ok(mentions) = serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions")) {
+        item["mentions"] = json!(mentions);
+    }
+    if p["steer"] == true && !key.starts_with("crew-") {
+        item["steer"] = json!(true);
+    }
+    Ok(item)
+}
+impl Chat<'_> {
+    pub(super) fn submit(&mut self, req: &Request, p: &Value, images: bool) -> Api<Value> {
+        let mut item = parse(req, p, images)?;
+        let mut key = field(&item, "queueId").to_owned();
+        if !key.is_empty() && self.log.seen(&key).map_err(|_| FAILED)? {
+            return Ok(
+                json!({"accepted":true,"queued":key,"delivered":!self.log.queue.iter().any(|q|q["queueId"]==key)}),
+            );
+        }
+        if self.fixture == "1" {
+            return Err(REJECTED);
+        }
+        self.due = None;
+        self.retries = 0;
+        if self.log.goal["state"] == "active"
+            && item["from"].is_null()
+            && !field(&item["text"], "text").starts_with("/goal")
+        {
+            self.pause_goal().map_err(|_| FAILED)?;
+        }
+        if self.current.is_none()
+            && !self.log.fold.state.needs_you
+            && self.log.queue.is_empty()
+            && key.is_empty()
+        {
+            self.deliver(item).map_err(|_| REJECTED)?;
+            return Ok(json!({"accepted":true}));
+        }
+        if key.is_empty() {
+            key = token().map_err(|_| FAILED)?;
+            item["queueId"] = json!(key);
+        }
+        self.log
+            .append("queued_prompt", item.clone())
+            .map_err(|_| FAILED)?;
+        if item["steer"] == true {
+            self.inject(item).map_err(|_| FAILED)?;
+        }
+        Ok(json!({"accepted":true,"queued":key,"delivered":false}))
+    }
+    fn blocks(&self, item: &mut Value) -> Result<Vec<Value>> {
+        let mut blocks = Vec::new();
+        let text = field(&item["text"], "text");
+        if !text.is_empty() {
+            blocks.push(json!({"type":"text","text":text}));
+        }
+        let mut total = 0;
+        for key in ["image", "images", "resource_link"] {
+            if item[key].is_null() {
+                continue;
+            }
+            let list = if key == "images" {
+                item[key]
+                    .as_array_mut()
+                    .ok_or("invalid images")?
+                    .as_mut_slice()
+            } else {
+                std::slice::from_mut(&mut item[key])
+            };
+            for image in list {
+                let hash = field(image, "blob")
+                    .strip_prefix("sha256:")
+                    .ok_or("invalid blob")?;
+                let data = blobs::load(&self.endpoint.dir, hash)?;
+                total += data.len();
+                if total > 100 << 20 {
+                    return Err("attachment limit".into());
+                }
+                let mime = blobs::mime(&data);
+                let is_image = mime.starts_with("image/");
+                if key != "images" && !is_image {
+                    return Err("invalid image".into());
+                }
+                if key == "image"
+                    || key == "images"
+                        && is_image
+                        && self
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| a.capabilities["promptCapabilities"]["image"] == true)
+                {
+                    blocks
+                        .push(json!({"type":"image","mimeType":mime,"data":STANDARD.encode(data)}));
+                    if key == "images" {
+                        image["kind"] = json!("image");
+                    }
+                } else {
+                    let uri = url::Url::from_file_path(self.endpoint.dir.join("blobs").join(hash))
+                        .map_err(|_| "invalid path")?;
+                    if !is_image {
+                        image["kind"] = json!("file");
+                        image["mime"] = json!(mime);
+                        if self.launch.session["harness"] == "claude"
+                            && matches!(mime, "application/pdf" | "text/plain")
+                        {
+                            blocks.push(json!({"type":"resource","resource":{"uri":uri.as_str(),"mimeType":mime,"blob":STANDARD.encode(data)}}));
+                            continue;
+                        }
+                        blocks.push(json!({"type":"text","text":format!("Attached file: {}",image["name"])}));
+                    } else if key == "images" {
+                        image["kind"] = json!("resource_link");
+                    }
+                    blocks.push(json!({"type":"resource_link","uri":uri.as_str(),"name":image["name"],"mimeType":mime,"size":data.len()}));
+                }
+            }
+        }
+        if blocks.is_empty() {
+            return Err("empty prompt".into());
+        }
+        Ok(blocks)
+    }
+    fn deliver(&mut self, mut item: Value) -> Result<()> {
+        let key = field(&item, "queueId").to_owned();
+        let blocks = match self.blocks(&mut item) {
+            Ok(blocks) => blocks,
+            Err(_) if !key.is_empty() => {
+                failure("acp.deliver", 400, "");
+                self.log
+                    .append("dequeued_prompt", json!({"queueId":key,"reason":"removed"}))?;
+                return self.log.append(
+                    "notice",
+                    json!({"severity":"error","title":"A queued attachment is unavailable"}),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+        item.as_object_mut()
+            .ok_or("invalid prompt")?
+            .remove("steer");
+        self.log.append("prompt", item)?;
+        self.last.clear();
+        self.used_tools = false;
+        self.cancelled = false;
+        if let Some(agent) = self.agent.as_mut() {
+            let id = agent.request(
+                "session/prompt",
+                json!({"sessionId":agent.session,"prompt":blocks}),
+            )?;
+            self.current = Some((id, key));
+        } else if self.fixture == "2" {
+            for e in &self.replay {
+                self.log.append(field(e, "kind"), e["payload"].clone())?;
+            }
+            self.log
+                .append("turn_end", json!({"stopReason":"end_turn"}))?;
+        } else {
+            return Err("agent unavailable".into());
+        }
+        Ok(())
+    }
+    fn inject(&mut self, mut item: Value) -> Result<()> {
+        if self.current.is_none() || self.steer.is_some() {
+            return Ok(());
+        }
+        if self.log.fold.state.needs_you && !item["from"].is_null() {
+            return Ok(());
+        }
+        if !self.log.fold.state.needs_you
+            && self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.steering || a.prompt_steers)
+        {
+            let blocks = self.blocks(&mut item)?;
+            let agent = self.agent.as_mut().unwrap();
+            let id = if agent.prompt_steers {
+                agent.request(
+                    "session/prompt",
+                    json!({"sessionId":agent.session,"prompt":blocks}),
+                )?
+            } else {
+                agent.request("_session/steering",json!({"sessionId":agent.session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}}))?
+            };
+            self.steer = Some((id, item));
+        } else {
+            self.cancel()?;
+        }
+        Ok(())
+    }
+    pub(super) fn cancel(&mut self) -> Result<()> {
+        self.due = None;
+        self.cancelled = true;
+        self.pause_goal()?;
+        if let Some(agent) = &self.agent {
+            agent.cancel(&agent.session)?;
+        }
+        Ok(())
+    }
+    pub(super) fn queue(&mut self, key: &str, method: &str, p: &Value) -> Api<Value> {
+        let mut item = self
+            .log
+            .queue
+            .iter()
+            .find(|q| q["queueId"] == key)
+            .cloned()
+            .ok_or((404, "prompt is not queued"))?;
+        if method == "DELETE" {
+            self.log
+                .append("dequeued_prompt", json!({"queueId":key,"reason":"removed"}))
+                .map_err(|_| FAILED)?;
+        } else {
+            if method == "POST" {
+                if key.starts_with("crew-") {
+                    return Err(FAILED);
+                }
+                item["steer"] = json!(true);
+            } else {
+                let text = field(p, "text").trim();
+                if text.is_empty()
+                    && item["images"].is_null()
+                    && item["image"].is_null()
+                    && item["resource_link"].is_null()
+                {
+                    return Err(EMPTY);
+                }
+                item["text"] = json!({"text":text});
+            }
+            self.log
+                .append("queued_prompt", item.clone())
+                .map_err(|_| FAILED)?;
+            if method == "POST" {
+                self.inject(item).map_err(|_| FAILED)?;
+            }
+        }
+        Ok(json!({"accepted":true}))
+    }
+    pub(super) fn drain(&mut self) -> Result<()> {
+        if self.current.is_some()
+            || self.steer.is_some()
+            || self.log.fold.state.needs_you
+            || self.fixture == "1"
+        {
+            return Ok(());
+        }
+        if let Some(item) = self.log.queue.front().cloned() {
+            self.due = None;
+            self.deliver(item)?;
+        } else if let Some(deadline) = self.due {
+            if Instant::now() >= deadline {
+                self.due = None;
+                self.deliver(json!({"text":{"text":"The connection to your model service dropped and your last turn failed. Continue where you left off."}}))?;
+            }
+        } else if self.log.goal["state"] == "active"
+            && self.log.goal["engine"] == "gateway"
+            && !self.cancelled
+        {
+            let mut text = format!(
+                "Continue working toward this goal.\n\nGoal: {}",
+                field(&self.log.goal, "objective")
+            );
+            let checks = field(&self.log.goal, "checks");
+            if !checks.is_empty() {
+                text.push_str(&format!("\nDone when: {checks}"));
+            }
+            text.push_str("\n\nBefore you stop, audit the work against the goal");
+            if !checks.is_empty() {
+                text.push_str(" and its done-when criteria");
+            }
+            text.push_str(r#": check what is actually finished and verified, not what you intended. If anything remains and you can do it, do it now instead of describing it.
+
+End your reply with exactly one final line, and nothing after it:
+GOAL: met
+GOAL: continue
+GOAL: blocked <reason>
+
+Use "met" only when the audit shows the goal is fully achieved, "blocked" only when you cannot make progress without the user, and "continue" otherwise."#);
+            self.deliver(json!({"text":{"text":text},"goal":true}))?;
+        }
+        Ok(())
+    }
+    pub(super) fn finish(&mut self, f: &Value) -> Result<()> {
+        self.current = None;
+        self.restored = false;
+        let mut end = f["result"].clone();
+        if !end.is_object() {
+            end = json!({"stopReason":"error"});
+        }
+        if self.cancelled {
+            end["stopReason"] = json!("cancelled");
+        }
+        self.log.append("turn_end", end)?;
+        self.pending.retain(|key, _| {
+            self.log
+                .fold
+                .state
+                .items
+                .iter()
+                .any(|i| i["data"]["requestId"] == *key || i["data"]["elicitationId"] == *key)
+        });
+        if !self.cancelled
+            && self.launch.session["crew_link"]["turn_chat"] != true
+            && network_drop(&self.last, field(&f["error"], "message"))
+        {
+            let (title, description) = if let Some(&delay) = NETWORK_RETRY.get(self.retries) {
+                self.due = Some(Instant::now() + Duration::from_secs(delay));
+                self.retries += 1;
+                let duration = ["30s", "2m0s", "8m0s"][self.retries - 1];
+                (
+                    "Lost the connection to the agent's service",
+                    format!("Retrying in {duration} ({} of 3).", self.retries),
+                )
+            } else {
+                (
+                    "The agent's service is still unreachable",
+                    "Send a message to try again.".into(),
+                )
+            };
+            self.log
+                .append("notice", json!({"title":title,"description":description}))?;
+        } else {
+            self.retries = 0;
+            self.finish_goal()?;
+        }
+        Ok(())
+    }
+}
+#[test]
+fn retry_only_on_transport_failures() {
+    assert_eq!(NETWORK_RETRY, [30, 120, 480]);
+    assert!(network_drop("API Error: Connection error.", ""));
+    assert!(network_drop("", "ECONNRESET"));
+    assert!(!network_drop("A network connection error was handled.", ""));
+}

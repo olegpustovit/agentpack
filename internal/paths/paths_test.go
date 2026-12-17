@@ -144,3 +144,36 @@ func TestTreeMetadataSeesARewriteThatRestoresSizeAndTime(t *testing.T) {
 		t.Fatalf("rewrite with restored size and time went unseen: %v", err)
 	}
 }
+
+// Real gateways keep their sign-in sharing: the default home and any home outside the temporary
+// directory own the user's agent sign-ins. A test or fixture home in it owns only a temporary user home.
+func TestOwnsAgentCredentialsRefusesOnlyTemporaryHomes(t *testing.T) {
+	root := t.TempDir()
+	temp, user := filepath.Join(root, "tmp"), filepath.Join(root, "user")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(key, user)
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+	t.Setenv("AGENTPACK_HOME", "")
+	def, err := UserAgentpackHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(temp, "agentpack-fixture")
+	for home, want := range map[string]bool{def: true, filepath.Join(root, "srv-agentpack"): true, fixture: false} {
+		if got := OwnsAgentCredentials(home); got != want {
+			t.Errorf("OwnsAgentCredentials(%q) = %t, want %t", home, got, want)
+		}
+	}
+	// A fixture whose user home is a decoy in the temporary directory owns that decoy.
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(key, filepath.Join(temp, "decoy"))
+	}
+	if !OwnsAgentCredentials(fixture) {
+		t.Error("a fixture with a temporary user home was refused")
+	}
+}

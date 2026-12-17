@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -591,5 +595,71 @@ func TestAgentCredentialBorrowingUsesRegisteredLocalRecipients(t *testing.T) {
 	}
 	if lender, err := os.ReadFile(source); err != nil || string(lender) != sourceJSON {
 		t.Fatal("borrowing changed the lender's credential")
+	}
+}
+
+type refusedTransport struct{ requests atomic.Int32 }
+
+func (r *refusedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	r.requests.Add(1)
+	return nil, errors.New("tests never reach the network")
+}
+
+// A gateway in a temporary home leaves the sign-ins under the user's home alone: test gateways once
+// spent a developer's real Codex refresh token and deleted ~/.codex/auth.json.
+func TestTemporaryGatewayLeavesUserSignInsAlone(t *testing.T) {
+	root := t.TempDir()
+	temp, user := filepath.Join(root, "tmp"), filepath.Join(root, "user") // the decoy stands outside the temporary directory, like a real home
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
+	t.Setenv("HOME", user)
+	t.Setenv("USERPROFILE", user)
+	long := time.Now().Add(-30 * 24 * time.Hour) // both sign-ins are due for renewal
+	decoys := map[string]string{
+		".codex/auth.json":          fmt.Sprintf(`{"tokens":{"access_token":"decoy","refresh_token":"decoy-refresh"},"last_refresh":%q}`, long.Format(time.RFC3339)),
+		".claude/.credentials.json": fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"decoy","refreshToken":"decoy-refresh","expiresAt":%d}}`, long.UnixMilli()),
+	}
+	for name, data := range decoys {
+		path := filepath.Join(user, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeCredential(t, path, []byte(data))
+	}
+	tree := func() map[string]string {
+		files := map[string]string{}
+		_ = filepath.WalkDir(user, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() {
+				data, _ := os.ReadFile(path)
+				files[path] = string(data)
+			}
+			return err
+		})
+		return files
+	}
+	before := tree()
+	network := &refusedTransport{}
+	saved := http.DefaultTransport
+	http.DefaultTransport = network
+	t.Cleanup(func() { http.DefaultTransport = saved })
+
+	home := filepath.Join(temp, "gateway")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := identityGateway(t, home, nil)
+	done := make(chan struct{})
+	go func() { g.runAgentCredentials(t.Context(), time.Hour); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second): // reached only when the loop ran: it waits an hour for its next round
+		t.Fatal("the credential loop ran in a temporary home")
+	}
+	if after := tree(); !maps.Equal(before, after) {
+		t.Fatalf("user sign-ins changed:\nbefore %v\nafter  %v", before, after)
+	}
+	if n := network.requests.Load(); n != 0 {
+		t.Fatalf("%d refresh requests", n)
 	}
 }

@@ -397,21 +397,26 @@ pub(crate) fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
 }
 
 pub(crate) fn agentpack_home() -> Option<PathBuf> {
-    let trimmed = |key| {
-        std::env::var(key)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(path) = trimmed("AGENTPACK_HOME") {
-        return Some(path);
-    }
+    trimmed_path("AGENTPACK_HOME").or_else(default_agentpack_home)
+}
+
+fn trimmed_path(key: &str) -> Option<PathBuf> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The home a gateway uses when AGENTPACK_HOME is unset.
+pub(crate) fn default_agentpack_home() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        trimmed("LOCALAPPDATA")
+        trimmed_path("LOCALAPPDATA")
             .map(|path| path.join("agentpack"))
-            .or_else(|| trimmed("USERPROFILE").map(|path| path.join("AppData/Local/agentpack")))
+            .or_else(|| {
+                trimmed_path("USERPROFILE").map(|path| path.join("AppData/Local/agentpack"))
+            })
     }
     #[cfg(not(windows))]
     {

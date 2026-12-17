@@ -111,6 +111,19 @@ func TestStaleSyncedKeychainEntryIsCleared(t *testing.T) {
 	var deleted []string
 	deleteKeychainItem = func(service string) error { deleted = append(deleted, service); return nil }
 	file := modified.Add(8*time.Second + 500*time.Millisecond)
+	keychainItemModified = func(string) (time.Time, bool) { return modified, true }
+	root := t.TempDir() // a fixture home in the temporary directory beside a real-looking user home
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, filepath.Join(root, "tmp"))
+	}
+	t.Setenv("HOME", filepath.Join(root, "user"))
+	t.Setenv("USERPROFILE", filepath.Join(root, "user"))
+	t.Setenv("AGENTPACK_HOME", filepath.Join(root, "tmp", "agentpack"))
+	clearStaleSyncedKeychain("/Users/snowbear/.claude/.", file)
+	if len(deleted) != 0 {
+		t.Fatalf("a temporary home deleted %v", deleted)
+	}
+	t.Setenv("AGENTPACK_HOME", "") // the default home, as a real gateway runs
 	for _, c := range []struct {
 		entry  time.Time
 		exists bool

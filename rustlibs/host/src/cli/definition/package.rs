@@ -1,0 +1,867 @@
+use super::{
+    atomic, base, decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
+    lock::{self, Lock, Package},
+    mode, quoted, read, stub, Failure, Handle, Invocation, Path, PathBuf, Roots, Sha256, Value,
+    LOCK, MANIFEST,
+};
+use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST, OP_PM_PREPARE_PROJECT_TREE};
+use sha2::Digest;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::{Read, Write},
+    path::Component,
+};
+
+pub(super) fn list(
+    root: &Path,
+    lock: Option<&Lock>,
+    project: Option<&Value>,
+    quiet: bool,
+) -> Result<(), Failure> {
+    let lock = lock.ok_or_else(|| missing_lock(root))?;
+    if quiet {
+        return Ok(());
+    }
+    println!("MODULE\tKIND\tSCOPE\tSELECTOR\tCOMMIT");
+    for pkg in &lock.packages {
+        let selector = if pkg.direct {
+            project.map_or_else(String::new, |p| {
+                dependency_selector(&p["dependencies"][&pkg.module])
+            })
+        } else {
+            String::new()
+        };
+        let scope = if pkg.direct { "direct" } else { "transitive" };
+        let commit = pkg.commit.chars().take(12).collect::<String>();
+        println!(
+            "{}\t{}\t{scope}\t{selector}\t{commit}",
+            pkg.module, pkg.kind
+        );
+    }
+    Ok(())
+}
+
+fn dependency_selector(dep: &Value) -> String {
+    if let Some(short) = dep["short"].as_str() {
+        return if short.is_empty() { "HEAD" } else { short }.to_owned();
+    }
+    if let Some(table) = dep["table"].as_object() {
+        for field in ["path", "commit", "branch", "tag", "version"] {
+            if let Some(value) = table.get(field).and_then(Value::as_str) {
+                return format!("{field}:{value}");
+            }
+        }
+        return "HEAD".into();
+    }
+    String::new()
+}
+
+pub(super) fn missing_lock(root: &Path) -> String {
+    format!(
+        "read lockfile {}: lstat {}: no such file or directory",
+        root.join(LOCK).display(),
+        root.join(LOCK).display()
+    )
+}
+
+pub(super) fn valid_cache_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) fn run(
+    inv: &Invocation,
+    args: &[&str],
+    pm: &mut Handle,
+    home: &Path,
+    roots: &Roots,
+    manifest: Option<String>,
+    project: Option<Value>,
+    previous: Option<Lock>,
+    progress: bool,
+) -> Result<(), Failure> {
+    let action = inv.command.path;
+    let root = &roots.definition;
+    let quiet = inv.global("quiet") == "true";
+    ensure_home(home)?;
+    let mut previous = previous.unwrap_or_default();
+    let mut project = project.unwrap_or(Value::Null);
+    let mut proposed = None;
+    let mut changed_key = String::new();
+    let mut remote = github::Client::new(home);
+    if action == "add" {
+        let plugin = inv.flag("plugin");
+        if !quiet {
+            if !plugin.is_empty() {
+                println!(
+                    "Adding: plugin {} of marketplace {}",
+                    plugin,
+                    args[0]
+                );
+            } else {
+                println!("Adding: {}", args[0]);
+            }
+        }
+        let local = plugin.is_empty().then(|| fs::canonicalize(root.join(args[0])))
+            .and_then(Result::ok)
+            .filter(|path| path.is_dir());
+        let text = manifest
+            .clone()
+            .unwrap_or_else(|| stub(base(root), "0.0.1"));
+        if let Some(source) = local {
+            changed_key = base(&source).to_owned();
+            let relative = relative_path(root, &source)?;
+            let spec = format!("{{ path = {} }}", quoted(&relative));
+            proposed = Some(document::set(
+                &text,
+                &["dependencies"],
+                &changed_key,
+                &spec,
+                false,
+            )?);
+        } else {
+            let source = if plugin.is_empty() {
+                github::Source::from_spec(args[0])?
+            } else {
+                remote.catalog_plugin(pm, args[0], plugin)?
+            };
+            let reference = source.reference.clone();
+            let module = source.module();
+            let old = previous.packages.iter().find(|p| p.module == module);
+            let pkg = remote.package(pm, source, &reference, old, false)?;
+            changed_key = pkg.module.clone();
+            let value = if reference == "HEAD" {
+                "{}".to_owned()
+            } else {
+                quoted(&reference)
+            };
+            proposed = Some(document::set(
+                &text,
+                &["dependencies"],
+                &changed_key,
+                &value,
+                true,
+            )?);
+            if old.is_none() {
+                previous.packages.push(pkg);
+            }
+        }
+    } else if project.is_null() {
+        return Err("agentpack.toml required".into());
+    }
+    if action == "remove" {
+        changed_key = select(root, &project, args[0])?;
+        let text = document::remove(
+            manifest.as_deref().unwrap(),
+            &["dependencies", &changed_key],
+        )?
+        .ok_or_else(|| format!("dependency not found: {}", args[0]))?;
+        proposed = Some(mode::remove_dependency(text, &project, &changed_key)?);
+    }
+    let selected = if action == "update" {
+        args.iter()
+            .map(|spec| select(root, &project, spec))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    if let Some(proposed) = proposed.as_deref() {
+        project = decode_manifest(pm, proposed, base(root))?;
+    }
+    let refresh = action == "lock" && inv.flag("update") == "true" || action == "update";
+    let packages = resolve(
+        pm,
+        home,
+        root,
+        &project,
+        &previous,
+        progress,
+        refresh,
+        &selected,
+        &mut remote,
+    )?;
+    let mut lock = lock::empty(
+        project["name"].as_str().unwrap_or(base(root)),
+        project["version"].as_str().unwrap_or("0.0.1"),
+    );
+    lock.packages = packages;
+    lock.config = std::mem::take(&mut previous.config);
+    let entries = super::mcp::entries(home, root, &lock, &project);
+    lock.mcp_servers = super::mcp::records(
+        entries,
+        previous.mcp_servers,
+        super::mcp::Pin {
+            resolve: matches!(action, "lock" | "add") || action == "update" && args.is_empty(),
+            allow_unpinned: inv.flag("allow-unpinned-mcp") == "true",
+            refresh,
+            soft: action == "add",
+        },
+    )?;
+    if let Some(proposed) = proposed {
+        let path = root.join(MANIFEST);
+        atomic(&path, &proposed)?;
+        if let Err(error) = lock.save(root) {
+            let restored = match manifest {
+                Some(original) => atomic(&path, &original),
+                None => fs::remove_file(&path).map_err(|error| io_detail(&error)),
+            };
+            return Err(match restored {
+                Ok(()) => error,
+                Err(restore) => format!("{error}; restore {MANIFEST}: {restore}"),
+            }
+            .into());
+        }
+    } else {
+        lock.save(root)?;
+    }
+    if matches!(action, "lock" | "add") {
+        super::mcp::report_unpinned(&lock);
+    }
+    if !quiet {
+        let path = root.join(LOCK);
+        match action {
+            "lock" => println!(
+                "Wrote {} ({} package(s)).",
+                path.display(),
+                lock.packages.len()
+            ),
+            "update" if args.is_empty() => println!(
+                "Updated floating dependencies and refreshed {} ({} package(s)).",
+                path.display(),
+                lock.packages.len()
+            ),
+            "update" => println!(
+                "Updated {} and refreshed {}.",
+                args.join(", "),
+                path.display()
+            ),
+            "add" => println!("Recorded {changed_key} in agentpack.toml and refreshed pack.lock."),
+            "remove" => println!(
+                "Removed {changed_key} from {} and refreshed {}.",
+                root.join(MANIFEST).display(),
+                path.display()
+            ),
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+fn select(root: &Path, project: &Value, spec: &str) -> Result<String, String> {
+    let deps = &project["dependencies"];
+    if deps.get(spec).is_some() {
+        return Ok(spec.to_owned());
+    }
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err("empty remove spec".into());
+    }
+    if let Ok(path) = fs::canonicalize(root.join(spec)) {
+        let key = base(&path);
+        if path.is_dir() && deps.get(key).is_some() {
+            return Ok(key.to_owned());
+        }
+    }
+    let base = spec.split_once('@').map_or(spec, |(base, _)| base);
+    let base = base.trim_matches('/');
+    if base.starts_with("library/") && deps.get(base).is_some() {
+        return Ok(base.to_owned());
+    }
+    if !base.contains('/') {
+        let tail = base.to_ascii_lowercase();
+        let suffix = format!("/{tail}");
+        let matches: Vec<_> = document::table(deps)
+            .map(|(key, _)| key)
+            .filter(|key| {
+                let key = key.to_ascii_lowercase();
+                key == tail || key.ends_with(&suffix)
+            })
+            .collect();
+        return match matches.as_slice() {
+            [key] => Ok((*key).to_owned()),
+            [] => Err(format!("module id must start with github.com/<owner>/<repo>[/…], got {spec:?}")),
+            _ => Err(format!("ambiguous remove spec {spec:?} matches multiple dependencies ({}); specify a fuller owner/repo/path", matches.join(", "))),
+        };
+    }
+    let mut path = base
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("github.com/")
+        .split('/');
+    let owner = path.next().unwrap_or_default().to_ascii_lowercase();
+    let repo = path
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(".git")
+        .to_ascii_lowercase();
+    let rest = path.collect::<Vec<_>>();
+    let tail = if matches!(rest.first(), Some(&"tree" | &"blob")) {
+        rest.get(2..).unwrap_or_default()
+    } else {
+        &rest
+    };
+    let prefix = format!("github.com/{owner}/{repo}");
+    let key = if tail.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}/{}", tail.join("/"))
+    };
+    if deps.get(&key).is_some() {
+        Ok(key)
+    } else {
+        Err(format!("dependency not found: {spec}"))
+    }
+}
+
+fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
+    let mut from = root.components().peekable();
+    let mut to = path.components().peekable();
+    while from.peek().is_some() && from.peek() == to.peek() {
+        from.next();
+        to.next();
+    }
+    if from
+        .peek()
+        .is_some_and(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+    {
+        return Err(format!(
+            "cannot make {} relative to {}",
+            path.display(),
+            root.display()
+        ));
+    }
+    let mut relative = PathBuf::new();
+    for _ in from {
+        relative.push("..");
+    }
+    relative.extend(to);
+    Ok(if relative.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    })
+}
+
+fn resolve(
+    pm: &mut Handle,
+    home: &Path,
+    root: &Path,
+    project: &Value,
+    previous: &Lock,
+    progress: bool,
+    refresh: bool,
+    selected: &[String],
+    remote: &mut github::Client<'_>,
+) -> Result<Vec<Package>, String> {
+    let mut packages: BTreeMap<String, Package> = BTreeMap::new();
+    let mut pending = VecDeque::new();
+    for (name, value) in document::table(&project["dependencies"]) {
+        pending.push_back((name.to_owned(), value.clone(), true));
+    }
+    while let Some((name, value, direct)) = pending.pop_front() {
+        let package = if let Some(relative) = value["table"]["path"]
+            .as_str()
+            .filter(|_| !name.starts_with("library/"))
+        {
+            if !direct {
+                return Err("transitive path dependencies are not supported".into());
+            }
+            if progress {
+                eprintln!("Copying {name}");
+            }
+            let source = super::canonical(&root.join(relative)).map_err(|_| {
+                format!("path dependency {name:?} points to {relative:?} which does not exist")
+            })?;
+            if !source.is_dir() {
+                return Err(format!(
+                    "path dependency {name:?} at {:?} is not a directory",
+                    source.display().to_string()
+                ));
+            }
+            install_path(pm, home, &source, &name, previous)?
+        } else {
+            let source = github::Source::from_spec(&name)?;
+            let module = source.module();
+            let table = &value["table"];
+            let fields: Vec<_> = ["commit", "branch", "tag", "version"]
+                .into_iter()
+                .filter_map(|field| table[field].as_str().map(|value| (field, value.trim())))
+                .collect();
+            if fields.len() > 1 {
+                return Err(
+                    "dependency table may only specify one of commit, tag, branch, version".into(),
+                );
+            }
+            let (field, reference) = fields.first().copied().unwrap_or((
+                "short",
+                value["short"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&source.reference)
+                    .trim(),
+            ));
+            let exact = field == "commit" || github::full_sha(reference);
+            if let Some(existing) = packages.get_mut(&module) {
+                if exact && !existing.commit.eq_ignore_ascii_case(reference) {
+                    return Err(format!(
+                        "conflicting commit pins for the same module: {} vs {reference}",
+                        existing.commit
+                    ));
+                }
+                existing.direct |= direct;
+                continue;
+            }
+            if progress {
+                eprintln!("Resolving {module}");
+            }
+            let old = previous.packages.iter().find(|p| p.module == module);
+            let refresh = !exact && refresh && (selected.is_empty() || selected.contains(&name));
+            let semver = field == "version"
+                || field == "short"
+                    && !reference.starts_with('v')
+                    && semver::VersionReq::parse(reference).is_ok();
+            let selected_ref = if exact {
+                reference.to_owned()
+            } else if let Some(old) = old.filter(|_| !refresh) {
+                old.commit.clone()
+            } else if semver {
+                remote.select(pm, &source, reference, refresh)?
+            } else {
+                reference.into()
+            };
+            remote.package(pm, source, &selected_ref, old, refresh)?
+        };
+        let mut package = package;
+        package.direct = direct;
+        let cache = home.join("cache").join(&package.cache_key);
+        if let Some(text) = read(&cache.join(MANIFEST))? {
+            let nested = decode_manifest(pm, &text, base(&cache))?;
+            for (name, dependency) in document::table(&nested["dependencies"]) {
+                if dependency["table"]["path"].is_string() && !name.starts_with("library/") {
+                    return Err(format!(
+                        "transitive path dependencies are not supported (found in path dep {:?})",
+                        package.module
+                    ));
+                }
+                pending.push_back((name.to_owned(), dependency.clone(), false));
+            }
+        }
+        packages.insert(package.module.clone(), package);
+    }
+    Ok(packages.into_values().collect())
+}
+
+fn install_path(
+    pm: &mut Handle,
+    home: &Path,
+    source: &Path,
+    name: &str,
+    previous: &Lock,
+) -> Result<Package, String> {
+    let cache = home.join("cache");
+    let staged = tempfile::Builder::new()
+        .prefix(".agentpack-pkg-")
+        .tempdir_in(&cache)
+        .map_err(|error| format!("create cache staging directory: {error}"))?;
+    let mut files = Vec::new();
+    let mut walk = ignore::WalkBuilder::new(source);
+    walk.hidden(false)
+        .ignore(false)
+        .require_git(false)
+        .git_global(true)
+        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
+    for entry in walk.build() {
+        let entry =
+            entry.map_err(|error| format!("walk source tree {}: {error}", source.display()))?;
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            files.push(entry.into_path());
+        }
+    }
+    files.sort_unstable();
+    let mut content = Sha256::new();
+    let mut buffer = [0; 32 * 1024];
+    for path in files {
+        let relative = path
+            .strip_prefix(source)
+            .expect("walker remains inside source");
+        content.update(relative.as_os_str().as_encoded_bytes());
+        content.update([0]);
+        let out = staged.path().join(relative);
+        fs::create_dir_all(out.parent().unwrap())
+            .map_err(|error| format!("create cache directory: {error}"))?;
+        let mut input =
+            fs::File::open(&path).map_err(|error| format!("open {}: {error}", path.display()))?;
+        let mode = input
+            .metadata()
+            .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+        if !mode.is_file() || path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
+            return Err(format!(
+                "source file {} changed during copy",
+                path.display()
+            ));
+        }
+        let mut output =
+            fs::File::create(&out).map_err(|error| format!("create {}: {error}", out.display()))?;
+        loop {
+            let n = input
+                .read(&mut buffer)
+                .map_err(|error| format!("read {}: {error}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..n])
+                .map_err(|error| format!("write {}: {error}", out.display()))?;
+            content.update(&buffer[..n]);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            output
+                .set_permissions(fs::Permissions::from_mode(
+                    0o644 | mode.permissions().mode() & 0o111,
+                ))
+                .map_err(|error| format!("set mode {}: {error}", out.display()))?;
+        }
+    }
+    let commit = hex(&content.finalize())[..40].to_owned();
+    let canonical = source
+        .to_str()
+        .ok_or("path dependency is not valid UTF-8")?;
+    let cache_key = hex(&Sha256::digest(format!("path:{canonical}\0{commit}")));
+    let url = url::Url::from_file_path(source)
+        .map_err(|_| "path dependency requires an absolute file path")?
+        .to_string();
+    let manifest = read(&staged.path().join(MANIFEST))?
+        .map(|text| decode_manifest(pm, &text, base(staged.path())))
+        .transpose()?;
+    let prepared = prepare(pm, staged.path(), manifest.as_ref())?;
+    let content_hash = String::from_utf8(prepared[1..].to_vec())
+        .map_err(|_| "PM returned an invalid package digest")?;
+    let old = previous
+        .packages
+        .iter()
+        .find(|pkg| pkg.cache_key == cache_key && !pkg.content_hash.is_empty());
+    if let Some(old) = old {
+        if old.content_hash != content_hash {
+            return Err(format!(
+                "content hash mismatch for {name}: nothing was cached or staged"
+            ));
+        }
+    }
+    let pkg = Package {
+        module: name.into(),
+        direct: true,
+        kind: if prepared[0] == 1 { "skill" } else { "plugin" }.into(),
+        url,
+        owner: "path".into(),
+        repo: name.into(),
+        commit,
+        cache_key,
+        content_hash,
+        ..Package::default()
+    };
+    let destination = cache.join(&pkg.cache_key);
+    if destination.exists() {
+        verify(pm, home, &pkg)?;
+    } else if let Err(error) = fs::rename(staged.path(), &destination) {
+        if !destination.exists() {
+            return Err(format!(
+                "publish cache entry {}: {error}",
+                destination.display()
+            ));
+        }
+        verify(pm, home, &pkg)?;
+    }
+    Ok(pkg)
+}
+
+pub(super) fn prepare(
+    pm: &mut Handle,
+    path: &Path,
+    project: Option<&Value>,
+) -> Result<Vec<u8>, String> {
+    let mut args: Vec<&[u8]> = vec![path.as_os_str().as_encoded_bytes(), &[]];
+    if let Some(project) = project {
+        args.extend(
+            ["name", "version", "description"]
+                .map(|key| project[key].as_str().unwrap_or_default().as_bytes()),
+        );
+    }
+    let (status, [data]) = pm.invoke(OP_PM_PREPARE_PROJECT_TREE, &args, 8192)?;
+    if status != ERR_OK
+        || data.len() != 1 + "sha256-tree-v2:".len() + 64
+        || !matches!(data[0], 1 | 2)
+    {
+        return Err(format!("invalid cache layout: {} is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin, .codex-plugin or .omp-plugin), agentpack.toml or marketplace manifest", path.display()));
+    }
+    Ok(data)
+}
+
+pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
+    if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
+        return Ok(());
+    }
+    if !valid_cache_key(&pkg.cache_key) {
+        return Err(format!("invalid cache key for {}", pkg.module));
+    }
+    let path = home.join("cache").join(&pkg.cache_key);
+    if !path.symlink_metadata().is_ok_and(|info| info.is_dir()) {
+        return Err(format!(
+            "verify {}: cache entry {} is not a directory",
+            pkg.module,
+            path.display()
+        ));
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let (status, _) =
+        pm.invoke::<0>(OP_PM_CACHE_VERIFY, &[bytes, pkg.content_hash.as_bytes()], 0)?;
+    if status == ERR_OK {
+        return Ok(());
+    }
+    let (status, [actual]) = pm.invoke(OP_PM_DIGEST, &[bytes], 79)?;
+    if status != ERR_OK {
+        return Err(format!(
+            "verify {}: cannot hash package tree {}",
+            pkg.module,
+            path.display()
+        ));
+    }
+    let actual = String::from_utf8_lossy(&actual);
+    eprintln!("content hash mismatch: {}\n  expected  {}\n  actual    {}\n  cache     {}\n  commit    {}\n  repair    agentpack sync --repair   (re-fetches the commit and verifies it again)", pkg.module, pkg.content_hash, actual, path.display(), pkg.commit);
+    Err(format!(
+        "content hash mismatch for {}: nothing was staged from the cache entry",
+        pkg.module
+    ))
+}
+
+pub(super) fn sync(
+    inv: &Invocation,
+    pm: &mut Handle,
+    home: &Path,
+    roots: Roots,
+    project: Option<Value>,
+    lock: Option<Lock>,
+) -> Result<(), Failure> {
+    ensure_home(home)?;
+    let root = &roots.definition;
+    let mode = match inv.global("mode") {
+        "" => "default",
+        mode => mode,
+    };
+    if mode != "default"
+        && project
+            .as_ref()
+            .and_then(|project| project["modes"].get(mode))
+            .is_none()
+    {
+        return Err(format!("unknown mode: {mode}").into());
+    }
+    let lock = lock.ok_or_else(|| missing_lock(root))?;
+    let quiet = inv.global("quiet") == "true";
+    if inv.flag("dry-run") == "true" {
+        if !quiet {
+            let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
+            let plugins = lock.packages.iter().filter(|p| p.kind == "plugin").count();
+            println!("Dry-run: would sync {skills} skill(s), {plugins} plugin(s); {} skill(s) shadowed by plugins (omitted from staging); no changes made.", shadowed(pm, &lock)?);
+        }
+        return Ok(());
+    }
+    for pkg in &lock.packages {
+        verify(pm, home, pkg)?;
+    }
+    if inv.flag("verify-only") == "true" {
+        verify_staging(pm, home, root, mode)?;
+        if !quiet {
+            println!("Staging checks passed");
+        }
+        return Ok(());
+    }
+    Err("full multi-harness staging is unavailable in this Rust host".into())
+}
+
+fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
+    if lock.packages.is_empty() {
+        return Ok(0);
+    }
+    let mut packages = Vec::new();
+    let mut disabled = Vec::new();
+    for package in &lock.packages {
+        packages.push(match package.kind.as_str() {
+            "plugin" => b'p',
+            "skill" => b's',
+            _ => b'o',
+        });
+        for field in [
+            &package.cache_key,
+            &package.owner,
+            &package.repo,
+            &package.commit,
+            &package.path,
+        ] {
+            if field.contains('\0') {
+                return Err("invalid package overlay input".into());
+            }
+            packages.extend_from_slice(field.as_bytes());
+            packages.push(0);
+        }
+    }
+    for key in document::strings(&lock.config["disabledPlugins"]) {
+        if key.contains('\0') {
+            return Err("invalid package overlay input".into());
+        }
+        disabled.extend_from_slice(key.as_bytes());
+        disabled.push(0);
+    }
+    let (status, [flags]) = pm.invoke(
+        ap_abi::OP_PM_STAGE_OVERLAY,
+        &[&packages, &disabled],
+        lock.packages.len(),
+    )?;
+    if status != ERR_OK
+        || flags.len() != lock.packages.len()
+        || flags.iter().any(|flag| flag & !7 != 0)
+    {
+        return Err("invalid native package overlay decision".into());
+    }
+    Ok(flags.into_iter().filter(|flag| flag & 2 != 0).count())
+}
+
+fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Result<(), String> {
+    let state = super::state_dir(home, root);
+    let hash = state.file_name().unwrap().to_string_lossy();
+    let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
+        || env::temp_dir().join(format!("agentpack-{hash}")),
+        |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
+    );
+    let component = if mode == "default" {
+        mode.into()
+    } else {
+        let name = super::environment::slug(mode);
+        format!(
+            "{}-{}",
+            if name.is_empty() { "mode" } else { &name },
+            &hex(&Sha256::digest(mode))[..8]
+        )
+    };
+    let modes = stage.join("modes");
+    let (generation, record) = match read(&modes.join(format!("{component}.current")))? {
+        Some(selected) => {
+            let selected = selected.trim();
+            let prefix = format!("{component}-g-");
+            if !selected.strip_prefix(&prefix).is_some_and(|suffix| {
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }) {
+                return Err(format!("invalid staging generation for mode {mode:?}"));
+            }
+            let root = modes.join(selected);
+            let record = root.join(".staged.json");
+            (root, record)
+        }
+        None => (
+            modes.join(&component),
+            state.join(format!("staged-{component}.json")),
+        ),
+    };
+    let expected: Value = read(&record)?.and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let mut roots = Vec::new();
+    let mut paths = Vec::new();
+    let mut changes = Vec::new();
+    for (target, dir) in [
+        ("agy", "agy/agentpack-bundle"),
+        ("claude", "plugins/agentpack-bundle"),
+        ("codex", "codex-home"),
+        ("cursor", "cursor/agentpack-bundle"),
+        ("grok", "grok/agentpack-bundle"),
+        ("omp", "omp"),
+        ("opencode", "opencode"),
+    ] {
+        if expected.get(target).is_none() {
+            continue;
+        }
+        let mut path = generation.join(dir);
+        if target == "codex" {
+            if let Some(selected) = read(
+                &state
+                    .join("codex-generations")
+                    .join(format!("{component}.current")),
+            )? {
+                let selected = Path::new(selected.trim());
+                if selected.is_absolute()
+                    && selected
+                        .components()
+                        .all(|part| !matches!(part, Component::ParentDir))
+                    && selected
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.strip_prefix("g-")
+                                .is_some_and(|n| n.parse::<u32>().is_ok())
+                        })
+                {
+                    path = selected.to_owned();
+                } else {
+                    return Err("invalid Codex staging generation".into());
+                }
+            }
+        }
+        if !path.is_dir() {
+            if expected[target].as_object().is_some_and(|files| !files.is_empty()) {
+                changes.push(format!("missing   the staged {target} root"));
+            }
+            continue;
+        }
+        roots.extend_from_slice(target.as_bytes());
+        roots.push(0);
+        roots.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        roots.push(0);
+        paths.push((target, path));
+    }
+    let agents = root.join(".agents");
+    let (status, [actual]) = pm.invoke(
+        ap_abi::OP_PM_STAGED_MANIFEST,
+        &[agents.as_os_str().as_encoded_bytes(), &roots],
+        32 << 20,
+    )?;
+    if status != ERR_OK {
+        return Err("cannot verify staged inventory on this platform".into());
+    }
+    let actual: Value =
+        serde_json::from_slice(&actual).map_err(|e| format!("decode staged inventory: {e}"))?;
+    for (target, path) in paths {
+        for (relative, before) in document::table(&expected[target]) {
+            let after = &actual[target][relative];
+            let file = path.join(relative);
+            if after.is_null() {
+                changes.push(format!("missing   {}", file.display()));
+            } else if !(before["project"] == true && after["project"] == true)
+                && ["kind", "size", "digest"]
+                    .iter()
+                    .any(|key| before[*key] != after[*key])
+            {
+                changes.push(format!("modified  {}", file.display()));
+            }
+        }
+        for (relative, _) in document::table(&actual[target]) {
+            if expected[target].get(relative).is_none() {
+                changes.push(format!("added     {}", path.join(relative).display()));
+            }
+        }
+    }
+    if !changes.is_empty() {
+        changes.sort_unstable();
+        eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
+        return Err(format!(
+            "staged tree does not match the last sync: {} file(s) differ",
+            changes.len()
+        ));
+    }
+    Ok(())
+}
