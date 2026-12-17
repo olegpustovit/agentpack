@@ -482,7 +482,7 @@ impl AgentAccountsState {
     }
 }
 
-pub(crate) fn serve_agents(
+pub(in crate::gateway) fn serve_agents(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -498,7 +498,7 @@ pub(crate) fn serve_agents(
     ))
 }
 
-pub(crate) fn serve_agents_shared(
+pub(in crate::gateway) fn serve_agents_shared(
     g: &mut Gateway,
     _request: &mut Request,
     _call: &Call,
@@ -519,7 +519,7 @@ pub(crate) fn serve_agents_shared(
     ))
 }
 
-pub(crate) fn serve_agent_login_start(
+pub(in crate::gateway) fn serve_agent_login_start(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -583,7 +583,7 @@ pub(crate) fn serve_agent_login_start(
     )))
 }
 
-pub(crate) fn serve_agent_login_status(
+pub(in crate::gateway) fn serve_agent_login_status(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -600,7 +600,7 @@ pub(crate) fn serve_agent_login_status(
     )))
 }
 
-pub(crate) fn serve_agent_login_input(
+pub(in crate::gateway) fn serve_agent_login_input(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -624,7 +624,7 @@ pub(crate) fn serve_agent_login_input(
     )))
 }
 
-pub(crate) fn serve_agent_login_cancel(
+pub(in crate::gateway) fn serve_agent_login_cancel(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -637,7 +637,7 @@ pub(crate) fn serve_agent_login_cancel(
     Ok(tiny_http::Response::from_data(Vec::new()).with_status_code(204))
 }
 
-pub(crate) fn serve_agent_logout(
+pub(in crate::gateway) fn serve_agent_logout(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,

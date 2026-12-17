@@ -152,6 +152,20 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
+    if let Some(lc) = lifecycle.as_ref() {
+        let stop = lc.stop_signal();
+        credentials::agent_sync::spawn_agent_credentials_loop(
+            home.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&gateway.credentials.agents.refresh_failed),
+            gateway.logs.hook.logs(),
+        );
+        credentials::mcp::spawn_mcp_credentials_loop(
+            home.clone(),
+            stop,
+            gateway.logs.hook.logs(),
+        );
+    }
     let stopping = || {
         lifecycle
             .as_ref()

@@ -35,7 +35,7 @@ impl Credentials {
     }
 }
 
-pub(crate) fn read_json_limit<T: DeserializeOwned>(
+pub(in crate::gateway) fn read_json_limit<T: DeserializeOwned>(
     request: &mut Request,
     limit: u64,
 ) -> Result<T, Failure> {
@@ -51,15 +51,15 @@ pub(crate) fn read_json_limit<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| (400, "invalid request"))
 }
 
-pub(crate) fn read_json<T: DeserializeOwned>(request: &mut Request) -> Result<T, Failure> {
+pub(in crate::gateway) fn read_json<T: DeserializeOwned>(request: &mut Request) -> Result<T, Failure> {
     read_json_limit(request, BODY_LIMIT)
 }
 
-pub(crate) fn require_enabled_account(
+pub(in crate::gateway) fn require_enabled_account(
     db: &mut Handle,
     call: &Call,
 ) -> Result<lifecycle::LocalAccount, Failure> {
-    let acct = gateway::account(db, call.hash.as_ref())?;
+    let acct = gateway::account(db, call)?;
     if acct.email.is_empty() {
         return Err((403, "an enabled account is required for MCP credentials"));
     }

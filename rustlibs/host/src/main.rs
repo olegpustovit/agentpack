@@ -30,6 +30,12 @@ fn main() -> ExitCode {
         [] => gateway::entrypoint::open(),
         [command] if command == "ap" => gateway::entrypoint::open(),
         [command, action, rest @ ..] if command == "gateway" && action == "main" => gateway::replication::main::command(rest),
+        [command, action, rest @ ..] if command == "gateway" && action == "vault-init" => gateway::credentials::vault_fence::cli_vault_init(rest),
+        [command, action, rest @ ..] if command == "gateway" && action == "vault-finish-login" => gateway::credentials::vault_fence::cli_vault_finish_login(rest),
+        [command, action, rest @ ..] if command == "gateway" && (action == "vault-finish-rotation" || action == "vault-seal-mcp") => gateway::credentials::vault_fence::cli_vault_credential_action(&action.to_string_lossy(), rest),
+        [command, rest @ ..] if command == "git" => gateway::credentials::git_cli::run(rest),
+        [command, rest @ ..] if command == "mcp" => gateway::credentials::mcp_cli::run_mcp(rest),
+        [command, rest @ ..] if command == "mcp-bridge" => return gateway::credentials::mcp_cli::run_mcp_bridge(rest),
         [command, action, rest @ ..] if command == "gateway" && (action == "sharing" || action == "join") => {
             match gateway::mesh::cli::command(action, rest) {
                 Ok(operation) => operation.run(),

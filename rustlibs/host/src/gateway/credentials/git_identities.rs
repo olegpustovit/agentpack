@@ -566,7 +566,7 @@ pub(crate) fn deliver_git_identity(
 }
 
 fn require_git_owner(db: &mut Handle, call: &Call) -> Result<String, Failure> {
-    let acct = gateway::account(db, call.hash.as_ref())?;
+    let acct = gateway::account(db, call)?;
     if !acct.owner || acct.email.is_empty() {
         return Err((403, "an enabled owner account is required for git identities"));
     }
@@ -836,7 +836,7 @@ pub(crate) fn session_git_env(
     Ok((env, masked))
 }
 
-pub(crate) fn serve_list_git_identities(
+pub(in crate::gateway) fn serve_list_git_identities(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -864,7 +864,7 @@ pub(crate) fn serve_list_git_identities(
     Ok(gateway::json_response(format!("{}\n", Value::Object(body))))
 }
 
-pub(crate) fn serve_create_git_identity(
+pub(in crate::gateway) fn serve_create_git_identity(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1001,7 +1001,7 @@ pub(crate) fn serve_create_git_identity(
     )))
 }
 
-pub(crate) fn serve_update_git_identity(
+pub(in crate::gateway) fn serve_update_git_identity(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1057,7 +1057,7 @@ pub(crate) fn serve_update_git_identity(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_delete_git_identity(
+pub(in crate::gateway) fn serve_delete_git_identity(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1108,7 +1108,7 @@ pub(crate) fn serve_delete_git_identity(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_set_git_identity_default(
+pub(in crate::gateway) fn serve_set_git_identity_default(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1196,7 +1196,7 @@ fn mutate_git_secret(
     })
 }
 
-pub(crate) fn serve_replace_git_identity_key(
+pub(in crate::gateway) fn serve_replace_git_identity_key(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1225,7 +1225,7 @@ pub(crate) fn serve_replace_git_identity_key(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_git_identity_resolve(
+pub(in crate::gateway) fn serve_git_identity_resolve(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1242,7 +1242,7 @@ pub(crate) fn serve_git_identity_resolve(
     )))
 }
 
-pub(crate) fn serve_session_git_identity(
+pub(in crate::gateway) fn serve_session_git_identity(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1287,7 +1287,7 @@ pub(crate) fn serve_session_git_identity(
     )))
 }
 
-pub(crate) fn serve_set_git_identity_binding(
+pub(in crate::gateway) fn serve_set_git_identity_binding(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1349,7 +1349,7 @@ pub(crate) fn serve_set_git_identity_binding(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_delete_git_identity_bindings(
+pub(in crate::gateway) fn serve_delete_git_identity_bindings(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1381,7 +1381,7 @@ pub(crate) fn serve_delete_git_identity_bindings(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_change_git_identity_target_binding(
+pub(in crate::gateway) fn serve_change_git_identity_target_binding(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1469,7 +1469,7 @@ fn upsert_binding(
     })
 }
 
-pub(crate) fn serve_start_github_login(
+pub(in crate::gateway) fn serve_start_github_login(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1824,7 +1824,7 @@ fn completed_github_login(
         .cloned()
 }
 
-pub(crate) fn serve_get_github_login(
+pub(in crate::gateway) fn serve_get_github_login(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1841,7 +1841,7 @@ pub(crate) fn serve_get_github_login(
     )))
 }
 
-pub(crate) fn serve_delete_github_login(
+pub(in crate::gateway) fn serve_delete_github_login(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1856,7 +1856,7 @@ pub(crate) fn serve_delete_github_login(
     Ok(tiny_http::Response::from_data(Vec::new()).with_status_code(204))
 }
 
-pub(crate) fn serve_get_github_profile(
+pub(in crate::gateway) fn serve_get_github_profile(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1876,7 +1876,7 @@ pub(crate) fn serve_get_github_profile(
     )))
 }
 
-pub(crate) fn serve_attach_github_login(
+pub(in crate::gateway) fn serve_attach_github_login(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1906,7 +1906,7 @@ pub(crate) fn serve_attach_github_login(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_disconnect_github_identity(
+pub(in crate::gateway) fn serve_disconnect_github_identity(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1925,7 +1925,7 @@ pub(crate) fn serve_disconnect_github_identity(
     Ok(gateway::json_response("{}\n".into()))
 }
 
-pub(crate) fn serve_set_github_ssh_aliases(
+pub(in crate::gateway) fn serve_set_github_ssh_aliases(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1988,7 +1988,7 @@ fn upload_identity_key_to_github(g: &mut Gateway, account: &str, id: &str) -> Re
     })
 }
 
-pub(crate) fn serve_upload_git_identity_keys(
+pub(in crate::gateway) fn serve_upload_git_identity_keys(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -2066,7 +2066,7 @@ pub(crate) fn scan_machine_ssh_keys(home: &Path) -> Vec<ScannedSshKey> {
     keys
 }
 
-pub(crate) fn serve_scan_git_identities(
+pub(in crate::gateway) fn serve_scan_git_identities(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -2094,7 +2094,7 @@ pub(crate) fn serve_scan_git_identities(
     )))
 }
 
-pub(crate) fn serve_git_identity_scan_key(
+pub(in crate::gateway) fn serve_git_identity_scan_key(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -2129,7 +2129,7 @@ pub(crate) fn serve_git_identity_scan_key(
     Ok(res)
 }
 
-pub(crate) fn serve_import_git_identities(
+pub(in crate::gateway) fn serve_import_git_identities(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,

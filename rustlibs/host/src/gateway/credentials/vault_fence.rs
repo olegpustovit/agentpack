@@ -837,7 +837,7 @@ fn local_gateway_post(path: &str, body: Option<&[u8]>) -> Result<String, String>
 }
 
 /// `GET /api/library/replication/vault-readiness`
-pub(crate) fn serve_vault_readiness(
+pub(in crate::gateway) fn serve_vault_readiness(
     g: &mut Gateway,
     _request: &mut Request,
     _call: &Call,
@@ -880,7 +880,7 @@ pub(crate) fn serve_vault_readiness(
 }
 
 /// `POST /api/sync/vault/mcp-proof` (mesh-only)
-pub(crate) fn serve_mcp_conversion_proof(
+pub(in crate::gateway) fn serve_mcp_conversion_proof(
     g: &mut Gateway,
     request: &mut Request,
     _call: &Call,
@@ -932,7 +932,7 @@ pub(crate) fn serve_mcp_conversion_proof(
 }
 
 /// `POST /api/mcp/credentials/{id}/seal`
-pub(crate) fn serve_convert_legacy_mcp(
+pub(in crate::gateway) fn serve_convert_legacy_mcp(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1020,7 +1020,7 @@ pub(crate) fn serve_convert_legacy_mcp(
 }
 
 /// `POST /api/mcp/logins/{login}/finish`
-pub(crate) fn serve_finish_committed_mcp_login(
+pub(in crate::gateway) fn serve_finish_committed_mcp_login(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1055,7 +1055,7 @@ pub(crate) fn serve_finish_committed_mcp_login(
 }
 
 /// `POST /api/mcp/credentials/{id}/finish-rotation`
-pub(crate) fn serve_finish_committed_mcp_rotation(
+pub(in crate::gateway) fn serve_finish_committed_mcp_rotation(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,

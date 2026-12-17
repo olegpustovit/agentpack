@@ -403,7 +403,7 @@ fn encode_mcp_storage(
     Ok((String::new(), state_json))
 }
 
-pub(crate) fn serve_list_mcp_credentials(
+pub(in crate::gateway) fn serve_list_mcp_credentials(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -443,7 +443,7 @@ pub(crate) fn serve_list_mcp_credentials(
     )))
 }
 
-pub(crate) fn serve_create_mcp_credential(
+pub(in crate::gateway) fn serve_create_mcp_credential(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -556,7 +556,7 @@ pub(crate) fn serve_create_mcp_credential(
     )))
 }
 
-pub(crate) fn serve_delete_mcp_credential(
+pub(in crate::gateway) fn serve_delete_mcp_credential(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -598,7 +598,7 @@ pub(crate) fn serve_delete_mcp_credential(
     Ok(gateway::json_response("{\"deleted\":true}\n".into()))
 }
 
-pub(crate) fn serve_revoke_all_mcp_credentials(
+pub(in crate::gateway) fn serve_revoke_all_mcp_credentials(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -714,7 +714,7 @@ fn spawn_mcp_revoke(rec: McpRecord, logs: Arc<Runtime>) {
     });
 }
 
-pub(crate) fn serve_mcp_approval(
+pub(in crate::gateway) fn serve_mcp_approval(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -785,7 +785,7 @@ pub(crate) fn serve_mcp_approval(
     )))
 }
 
-pub(crate) fn serve_mcp_credential_secret(
+pub(in crate::gateway) fn serve_mcp_credential_secret(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -921,7 +921,7 @@ pub(crate) fn serve_mcp_credential_secret(
     Ok(gateway::json_response(format!("{}\n", Value::Object(obj))))
 }
 
-pub(crate) fn serve_refresh_mcp_credential(
+pub(in crate::gateway) fn serve_refresh_mcp_credential(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1120,7 +1120,7 @@ pub(crate) fn refresh_one_mcp_credential(
     Ok(true)
 }
 
-pub(crate) fn serve_start_mcp_login(
+pub(in crate::gateway) fn serve_start_mcp_login(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1554,7 +1554,7 @@ fn register_mcp_oauth_client(reg_url: &str, redirect_uri: &str) -> Result<(Strin
     Ok((cid, csec))
 }
 
-pub(crate) fn serve_get_mcp_login(
+pub(in crate::gateway) fn serve_get_mcp_login(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1576,7 +1576,7 @@ pub(crate) fn serve_get_mcp_login(
     Ok(gateway::json_response(format!("{}\n", Value::Object(obj))))
 }
 
-pub(crate) fn serve_mcp_oauth_callback(
+pub(in crate::gateway) fn serve_mcp_oauth_callback(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1614,7 +1614,7 @@ pub(crate) fn serve_mcp_oauth_callback(
     Ok(gateway::add(res, "Content-Type", "text/html; charset=utf-8"))
 }
 
-pub(crate) fn serve_add_mcp_server(
+pub(in crate::gateway) fn serve_add_mcp_server(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1639,7 +1639,7 @@ pub(crate) fn serve_add_mcp_server(
     )))
 }
 
-pub(crate) fn serve_project_mcp_login(
+pub(in crate::gateway) fn serve_project_mcp_login(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
@@ -1695,7 +1695,7 @@ pub(crate) fn serve_project_mcp_login(
 /// GET /api/sessions/{id}/agent-env (CLI-only, noETag)
 /// Returns env connections approved for agentpack:agents (owned by session's account)
 /// plus the session's Git identity env (and masked names list).
-pub(crate) fn serve_session_agent_env(
+pub(in crate::gateway) fn serve_session_agent_env(
     g: &mut Gateway,
     _request: &mut Request,
     call: &Call,
@@ -1724,7 +1724,7 @@ pub(crate) fn serve_session_agent_env(
     let account = if !session_user.is_empty() {
         session_user
     } else {
-        gateway::account(g.db, call.hash.as_ref())?.email
+        gateway::account(g.db, call)?.email
     };
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let mut masked: BTreeSet<String> = BTreeSet::new();
