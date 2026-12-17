@@ -40,6 +40,8 @@ pub(super) struct Agent {
     child: Child,
     harness: Handle,
     child_updates: Option<String>,
+    codex_index: Option<PathBuf>,
+    retry: Option<history::Retry>,
     pub prompt_steers: bool,
     group: terminal::Group,
     _lease: Option<fs::File>,
@@ -109,6 +111,19 @@ impl Agent {
         let mut lease = None;
         let mut steering = false;
         let mut extra = BTreeMap::<String, String>::new();
+        let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
+        let mut codex_index = native.clone().filter(|_| target == "codex");
+        if launch.stage_in_worker && matches!(target, "grok" | "codex") {
+            let root = native.as_ref().ok_or("native history path unavailable")?;
+            let staged = env
+                .get(if target == "grok" {
+                    "GROK_HOME"
+                } else {
+                    "CODEX_HOME"
+                })
+                .ok_or("staged history path unavailable")?;
+            history::link(Path::new(staged), root, target == "codex")?;
+        }
         match target {
             "claude" | "codex" => {
                 let plan = if target == "claude" {
@@ -135,6 +150,11 @@ impl Agent {
                         serde_json::from_str(env.get("CODEX_CONFIG").map_or("{}", String::as_str))?;
                     if !config.is_object() {
                         return Err("invalid Codex config".into());
+                    }
+                    if let Some(path) = config["sqlite_home"].as_str() {
+                        codex_index = Some(PathBuf::from(path));
+                    } else if launch.stage_in_worker {
+                        config["sqlite_home"] = json!(codex_index);
                     }
                     if !agents.is_empty() {
                         config[agents] = json!(false);
@@ -235,6 +255,8 @@ impl Agent {
             child,
             harness,
             child_updates,
+            codex_index,
+            retry: None,
             prompt_steers: false,
             _lease: lease,
             tx,
@@ -477,6 +499,52 @@ impl Agent {
             return Ok(true);
         }
         let p = &frame["params"];
+        let err = &p["update"]["_meta"]["codex"]["error"];
+        if target == "codex"
+            && p["update"]["sessionUpdate"] == "session_info_update"
+            && err["willRetry"] == true
+        {
+            let info = &err["codexErrorInfo"];
+            let name = if let Some((key, value)) = info.as_object().and_then(|o| o.iter().next()) {
+                match value["httpStatusCode"].as_u64() {
+                    Some(429) => "rateLimitExceeded",
+                    Some(500..) => "internalServerError",
+                    _ => key,
+                }
+            } else {
+                info.as_str().unwrap_or_default()
+            };
+            let message = field(err, "message");
+            let details = err["additionalDetails"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(message);
+            let condition = if details.contains("Selected model is at capacity") {
+                "capacity"
+            } else {
+                ""
+            };
+            let plan = recipe(&mut self.harness, 7, &[name, condition, message])?;
+            let mut status =
+                json!({"sessionUpdate":"retry_status","title":plan[0],"details":details});
+            if let [_, title, n, max] = plan.as_slice() {
+                let attempt = n.parse::<u32>()?;
+                let limit = max.parse::<u32>()?;
+                status["title"] = json!(title);
+                status["attempt"] = json!(attempt);
+                status["maxAttempts"] = json!(limit);
+                if let Some(dir) = self.codex_index.clone() {
+                    self.retry = Some(history::Retry::start(
+                        dir,
+                        field(p, "sessionId").to_owned(),
+                        attempt,
+                        limit,
+                        status.clone(),
+                    ));
+                }
+            }
+            log.append("retry_status", status)?;
+        }
         if target == "agy" && p["update"]["sessionUpdate"] == "agent_message_chunk" {
             let text = field(&p["update"]["content"], "text");
             if text.contains("quota reached") && recipe(&mut self.harness, 5, &[text])? == ["1"] {
@@ -563,6 +631,10 @@ impl Agent {
         Ok(())
     }
     pub fn frame(&mut self, log: &mut store::Log) -> Result<Option<Value>> {
+        if let Some(status) = self.retry.as_ref().and_then(history::Retry::poll) {
+            log.append("retry_status", status)?;
+            self.retry = None;
+        }
         match self.rx.try_recv() {
             Ok(Frame::Data(v)) => return Ok(Some(v)),
             Ok(Frame::Oversize) => {

@@ -174,6 +174,11 @@ while IFS= read -r line; do
  *'"method":"session/prompt"'*)
  case "$line" in
  *'crash this adapter'*) exit 7 ;;
+ *'fixture prompt'*)
+ case "$1" in *codex-acp*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"willRetry":true,"message":"Reconnecting 1/5","codexErrorInfo":"rateLimitExceeded"}}}}}}'
+ ;; esac ;;
+
  *'ask before acting'*)
  printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"fake-session","toolCall":{"toolCallId":"tool-A","kind":"read","title":"check"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
  IFS= read -r reply
@@ -195,6 +200,7 @@ done
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GROK_HOME", root)
+	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
 	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
 	}
@@ -295,6 +301,18 @@ done
 			got := run(t, rec, "http://"+gateway.Address)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("turn: %q, want %q", got, want)
+			}
+			path := filepath.Join(home, "network", "sessions", rec.ID, "environment")
+			var stamp struct{ Binary, Digest string }
+			data, err = os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &stamp) != nil || !strings.Contains(stamp.Binary, filepath.Base(binary)) || stamp.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) {
+				t.Fatalf("invalid launch fingerprint: %v", err)
+			}
+			if harness == "codex" {
+				_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+				if !bytes.Contains(history, []byte(`"kind":"retry_status"`)) || !bytes.Contains(history, []byte(`"title":"Rate limited"`)) {
+					t.Fatal("missing Codex retry status")
+				}
 			}
 			if harness == "opencode" {
 				checkLiveAgent(t, rec)

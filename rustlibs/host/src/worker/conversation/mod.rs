@@ -7,6 +7,7 @@ mod terminal;
 
 mod agent;
 pub(in crate::gateway) mod controls;
+mod history;
 mod prompt;
 use agent::Agent;
 use std::collections::{BTreeMap, VecDeque};
