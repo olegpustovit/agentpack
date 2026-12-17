@@ -187,3 +187,56 @@ mkdir -p rustlibs/target/db-qualification-release-final
 ./scripts/check-db-backends.sh "$PWD/rustlibs/target/db-qualification-release-final" \
     "$PWD/rustlibs/target/release/libap_db.dylib"
 ```
+
+### ABI 1.19 allocation gate and test ownership after the dev2 merge
+
+The merge of dev2 at `9cb5ef14` keeps both DB call interfaces. Owned
+results reuse a calling-thread buffer after free. Borrowed results reuse
+per-handle storage and remain valid until the next call or close. The Rust
+capability test checks all 30 capability bits and all 58 numbered operations.
+It checks both call interfaces and measures Rust allocations separately from
+SQLite's heap. The only Rust allowance is creation of a fresh handle, measured
+at one allocation and 176 bytes after the path buffer is warm.
+
+On the Apple M1 Mac mini with Rust 1.99.1, all eight `cargo t -p ap_db`
+tests passed. `scripts/rust-budgets.sh` passed for every crate. The DB clean
+and warm medians were 3.867 s and 0.117 s across three trials. The Mac DB
+artifact passed the SHA-256 pin and ABI smoke with capability mask `0x3fffffff`.
+
+The default gateway test inventory went from 644 to 632. The DB qualification
+lane enables `db_qualification` for six archive persistence and replay
+fixtures, two changed-table cases, and two limits persistence cases. Those
+fixtures call private gateway entry points. The usage pruning and ACP owner
+row tests now live with the state and worker persistence code. Existing HLC
+and migration fixtures already run in `internal/state`. Gateway transport,
+handler and lifecycle fixtures continue to exercise their original entry points.
+
+The full DB qualification passed all ten packages on each backend in 381.93 s
+wall time. All 12 relocated tests passed in both lanes, totaling 2.55 s native
+and 2.97 s forced Go. The native lane also passed archive queue replay in both
+backend switch directions. The Vault fixture took 0.51 s native and 1.50 s
+forced Go.
+
+The host runs used Go 1.27.3, the same Mac, the shared heavy lock, and the
+normal build cache with test-result caching disabled. The first after run
+finished in 275.27 s and failed the sync temporary-directory cleanup fixture.
+That fixture passed three isolated reruns and the complete retry passed.
+
+| Host check | Before `dd1c0c59` | After `22129d7f` |
+| --- | ---: | ---: |
+| `go test -count=1 ./...` wall time, passing runs | 260.11 s | 310.31 s |
+| Gateway package within those runs | 189.221 s | 247.469 s |
+| `make host-smoke`, forced Go / native debug DB | | 6.39 s / 6.40 s |
+| `make ci`, forced Go | | 21.83 s |
+
+The host smoke meets the 8 s target. The unrestricted Go suite remains above
+that target. Host `make ci` runs format, vet, smoke, and build. The separate
+`make ci-full` target retains the race suite.
+
+~~~sh
+AGENTPACK_IMPL_DB=go AGENTPACK_LIB_DB= CGO_ENABLED=0 GOMAXPROCS=2 \
+    /usr/bin/time -p go test -count=1 ./...
+AGENTPACK_IMPL_DB=go AGENTPACK_LIB_DB= CGO_ENABLED=0 GOMAXPROCS=2 \
+    /usr/bin/time -p make ci
+GOMAXPROCS=2 ./scripts/check-db-backends.sh "$PWD/rustlibs/target/db-qualification-postmerge"
+~~~
