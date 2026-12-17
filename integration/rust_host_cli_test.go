@@ -698,8 +698,10 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, data := range map[string]string{
-			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n",
-			"opencode-stub":  "#!/bin/sh\nexit 1\n",
+			"agentpack.toml": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n" +
+				"[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n" +
+				"[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n",
+			"opencode-stub": "#!/bin/sh\nexit 1\n",
 		} {
 			if err := os.WriteFile(filepath.Join(fixture, name), []byte(data), 0700); err != nil {
 				t.Fatal(err)
@@ -817,6 +819,34 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			stageSnapshots[candidate.name] = inventory
+			for _, selected := range []struct {
+				name, present, absent string
+			}{
+				{"include-skill", "fixture", "fixture-plugin"},
+				{"exclude-skill", "fixture-plugin", "fixture"},
+			} {
+				if result := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", selected.name, "--no-progress", "sync"}); result.code != 0 {
+					t.Fatalf("%s %s: %+v", candidate.name, selected.name, result)
+				}
+				stage, err := paths.StagingRootForMode(fixture, selected.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var inventory map[string]map[string]json.RawMessage
+				if err := json.Unmarshal(data, &inventory); err != nil {
+					t.Fatal(err)
+				}
+				for target := range targets {
+					files := inventory[target]
+					if files["skills/"+selected.present+"/SKILL.md"] == nil || files["skills/"+selected.absent+"/SKILL.md"] != nil {
+						t.Fatalf("%s %s selected wrong skills for %s: %v", candidate.name, selected.name, target, files)
+					}
+				}
+			}
 		}
 		if !reflect.DeepEqual(stageSnapshots["rust"], stageSnapshots["go"]) {
 			t.Errorf("Rust staged inventory %v; Go staged inventory %v", stageSnapshots["rust"], stageSnapshots["go"])

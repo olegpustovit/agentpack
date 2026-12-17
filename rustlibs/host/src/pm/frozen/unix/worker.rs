@@ -102,7 +102,7 @@ fn selected(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, definition))
         .transpose()?;
-    let all = staging_profile(
+    let effective = staging_profile(
         workspace,
         manifest.as_ref(),
         &lock,
@@ -121,7 +121,7 @@ fn selected(
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
-        if !all
+        if !effective.allows_package(&package.module)
             || is_plugin
                 && disabled
                     .iter()
@@ -187,7 +187,7 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
-    if all {
+    if effective.all() {
         if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
             if let Some(servers) = mcp["servers"].as_object() {
                 for (name, server) in servers {

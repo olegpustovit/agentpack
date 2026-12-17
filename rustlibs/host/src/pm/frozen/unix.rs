@@ -96,6 +96,27 @@ struct ModeDefinition {
     disable: Vec<String>,
 }
 
+struct ModeSelection<'a>(Option<&'a ModeDefinition>);
+
+impl ModeSelection<'_> {
+    fn all(&self) -> bool {
+        self.0.is_none_or(|definition| definition.base == "all")
+    }
+
+    fn allows_package(&self, module: &str) -> bool {
+        let Some(definition) = self.0 else {
+            return true;
+        };
+        let matches = |selector: &String| package_selector(selector) == Some(module);
+        !definition.disable.iter().any(matches)
+            && (self.all() || definition.enable.iter().any(matches))
+    }
+}
+
+fn package_selector(selector: &str) -> Option<&str> {
+    selector.trim().strip_prefix("package:").map(str::trim).filter(|module| !module.is_empty())
+}
+
 struct Input<'a> {
     package: &'a Package,
     source: PathBuf,
@@ -190,7 +211,7 @@ fn render_packages(
         Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
         _ => false,
     };
-    let mode_all = staging_profile(
+    let effective = staging_profile(
         workspace,
         manifest.as_ref(),
         &lock,
@@ -201,7 +222,7 @@ fn render_packages(
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
-    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, mode_all)?;
+    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, effective)?;
     let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
@@ -480,13 +501,13 @@ fn supports_direct_mcp(target: &str) -> bool {
     matches!(target, "claude" | "agy" | "omp" | "opencode")
 }
 
-fn staging_profile(
+fn staging_profile<'a>(
     project: &Path,
-    manifest: Option<&Manifest>,
+    manifest: Option<&'a Manifest>,
     lock: &Lock,
     mode: &str,
     direct_mcp: bool,
-) -> Result<bool, Error> {
+) -> Result<ModeSelection<'a>, Error> {
     check_dot_agents(project)?;
     if !lock.mcp_servers.is_empty()
         || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
@@ -504,16 +525,24 @@ fn staging_profile(
         ));
     }
     let Some(definition) = manifest.and_then(|manifest| manifest.modes.get(mode)) else {
-        return if mode == "default" { Ok(true) } else { Err(rejected(format!("unknown mode: {mode}"))) };
+        return if mode == "default" {
+            Ok(ModeSelection(None))
+        } else {
+            Err(rejected(format!("unknown mode: {mode}")))
+        };
     };
-    if !definition.enable.is_empty() || !definition.disable.is_empty() {
-        return Err(unsupported("mode selectors"));
+    if !matches!(definition.base.as_str(), "all" | "none") {
+        return Err(rejected("invalid mode base"));
     }
-    match definition.base.as_str() {
-        "all" => Ok(true),
-        "none" => Ok(false),
-        _ => Err(rejected("invalid mode base")),
+    for selector in definition.enable.iter().chain(&definition.disable) {
+        let module = package_selector(selector).ok_or_else(|| unsupported("mode selector outside package selection"))?;
+        if !lock.packages.iter().any(|entry| entry.module == module)
+            && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
+        {
+            return Err(rejected(format!("mode: unknown package selector target: {module}")));
+        }
     }
+    Ok(ModeSelection(Some(definition)))
 }
 
 fn check_dot_agents(project: &Path) -> Result<(), Error> {
@@ -576,12 +605,12 @@ fn plan_inputs<'a>(
     cache: &Path,
     packages: &'a [Package],
     selections: &[u8],
-    mode_all: bool,
+    mode: ModeSelection<'_>,
 ) -> Result<Vec<Input<'a>>, Error> {
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let stage = mode_all && *flags == 0;
+        let stage = mode.allows_package(&entry.module) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {

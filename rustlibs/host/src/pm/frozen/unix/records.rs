@@ -67,7 +67,7 @@ pub(in crate::pm::frozen) fn stage(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, &project))
         .transpose()?;
-    let mode_all = staging_profile(&workspace, manifest.as_ref(), &lock, "default", false)?;
+    let effective = staging_profile(&workspace, manifest.as_ref(), &lock, "default", false)?;
     let flags = overlay(&mut pm, &lock)?;
     let cache = builder.home.join("cache");
     let launch_inputs = |executable: &Path| -> Result<_, Error> {
@@ -77,7 +77,7 @@ pub(in crate::pm::frozen) fn stage(
         ))
     };
     let before = executable.map(launch_inputs).transpose()?;
-    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &flags, mode_all)?;
+    let inputs = plan_inputs(&mut pm, &cache, &lock.packages, &flags, effective)?;
     if inputs.iter().any(|entry| entry.restore) {
         return Err(unsupported(
             "record preparation requires verified warm cache entries",
