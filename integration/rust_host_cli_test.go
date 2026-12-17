@@ -267,6 +267,35 @@ func TestRustCLIGoParity(t *testing.T) {
 		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("probe executed native CLI without staging: %v", err)
 		}
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			return
+		}
+		args = append(slices.Clone(roots), "claude")
+		run(t, goHost, args)
+		if err := os.Remove(marker); err != nil {
+			t.Fatalf("Go launch did not publish the targeted fixture: %v", err)
+		}
+		args = append(slices.Clone(roots), "preflight", "--target", "claude", "--json")
+		for _, stale := range []bool{false, true} {
+			if stale {
+				if err := os.WriteFile(filepath.Join(definition, "CLAUDE.md"), []byte("updated instructions\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, want := run(t, rust, args), run(t, goHost, args)
+			left, right := stageFindings(got.stdout), stageFindings(want.stdout)
+			if !reflect.DeepEqual(left, right) || len(right) != 0 && !stale || stale && (len(right) != 1 || !bytes.Contains(right[0], []byte("STAGING_INPUTS_STALE"))) {
+				t.Fatalf("preflight stale=%t: Rust findings %s; Go findings %s", stale, left, right)
+			}
+		}
+		args = append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
+		got = run(t, rust, args)
+		if got.code != 5 || !strings.Contains(got.stderr, "STAGING_INPUTS_STALE") {
+			t.Fatalf("Rust probe accepted stale inputs: %+v", got)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("preflight or stale probe executed native CLI: %v", err)
+		}
 	})
 
 	t.Run("eject_remove", func(t *testing.T) {

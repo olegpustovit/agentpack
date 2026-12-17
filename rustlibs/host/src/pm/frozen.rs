@@ -8,7 +8,7 @@ pub(crate) use unix::worker::{launch_stamp, selected_environment};
 pub(crate) use unix::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) use unix::provenance;
 
 use std::{path::Path, process::ExitCode};

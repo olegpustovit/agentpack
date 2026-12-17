@@ -810,8 +810,16 @@ pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
     Ok(flags.into_iter().filter(|flag| flag & 2 != 0).count())
 }
 
-fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str) -> Result<(), String> {
-    let changes = staged_drift(pm, home, root, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+fn verify_staging(
+    pm: &mut Handle,
+    home: &Path,
+    root: &Path,
+    workspace: &Path,
+    mode: &str,
+) -> Result<(), String> {
+    let state = super::state_dir(home, root);
+    let staging = Staging::read(&state, &super::mode_component(mode))?;
+    let changes = staged_drift(pm, &staging, &state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
@@ -822,30 +830,55 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, m
     ))
 }
 
-pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str, selected_target: &str) -> Result<Option<Vec<String>>, String> {
-    let state = super::state_dir(home, root);
-    let hash = state.file_name().unwrap().to_string_lossy();
-    let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
-        || env::temp_dir().join(format!("agentpack-{hash}")),
-        |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
-    );
-    let component = super::mode_component(mode);
-    let modes = stage.join("modes");
+pub(super) struct Staging {
+    pub(super) generation: PathBuf,
+    record: PathBuf,
     #[cfg(unix)]
-    let published = crate::pm::frozen::lease_published(&modes, &state, &component)?;
-    #[cfg(not(unix))]
-    let published: Option<(PathBuf, ())> = None;
-    let (generation, record) = match &published {
-        Some((root, _)) => (root.clone(), root.join(".staged.json")),
-        None => (
-            modes.join(&component),
-            state.join(format!("staged-{component}.json")),
-        ),
-    };
-    let Some(staged) = read(&record)? else {
+    _lease: Option<crate::launch::files::LockedFile>,
+}
+
+impl Staging {
+    pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
+        let hash = state.file_name().unwrap().to_string_lossy();
+        let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
+            || env::temp_dir().join(format!("agentpack-{hash}")),
+            |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
+        );
+        let modes = stage.join("modes");
+        #[cfg(unix)]
+        let published = crate::pm::frozen::lease_published(&modes, state, component)?;
+        #[cfg(not(unix))]
+        let published: Option<(PathBuf, ())> = None;
+        let (generation, record) = match &published {
+            Some((root, _)) => (root.clone(), root.join(".staged.json")),
+            None => (
+                modes.join(component),
+                state.join(format!("staged-{component}.json")),
+            ),
+        };
+        Ok(Self {
+            generation,
+            record,
+            #[cfg(unix)]
+            _lease: published.map(|(_, lease)| lease),
+        })
+    }
+}
+
+pub(super) fn staged_drift(
+    pm: &mut Handle,
+    staging: &Staging,
+    state: &Path,
+    workspace: &Path,
+    mode: &str,
+    selected_target: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let component = super::mode_component(mode);
+    let Some(staged) = read(&staging.record)? else {
         return Ok(None);
     };
-    let expected: Value = serde_json::from_str(&staged).map_err(|error| format!("read staged manifest {}: {error}", record.display()))?;
+    let expected: Value = serde_json::from_str(&staged)
+        .map_err(|error| format!("read staged manifest {}: {error}", staging.record.display()))?;
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -858,10 +891,12 @@ pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace:
         ("omp", "omp"),
         ("opencode", "opencode"),
     ] {
-        if (!selected_target.is_empty() && target != selected_target) || expected.get(target).is_none() {
+        if (!selected_target.is_empty() && target != selected_target)
+            || expected.get(target).is_none()
+        {
             continue;
         }
-        let mut path = generation.join(dir);
+        let mut path = staging.generation.join(dir);
         if target == "codex" {
             if let Some(selected) = read(
                 &state
@@ -888,7 +923,10 @@ pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace:
             }
         }
         if !path.is_dir() {
-            if expected[target].as_object().is_some_and(|files| !files.is_empty()) {
+            if expected[target]
+                .as_object()
+                .is_some_and(|files| !files.is_empty())
+            {
                 changes.push(format!("missing   the staged {target} root"));
             }
             continue;
