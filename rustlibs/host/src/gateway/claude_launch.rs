@@ -554,7 +554,7 @@ fn deliver_prompt(
     control: &PromptControl,
 ) -> Result<PromptOutcome, Failure> {
     let library = libraries::load_pinned("db").map_err(|_| prompt_store_failure())?;
-    let mut db = super::super::bootstrap::open(&access.home, &library)
+    let mut db = crate::state::bootstrap::open(&access.home, &library)
         .map_err(|_| prompt_store_failure())?;
     exec(&mut db, &[b"PRAGMA busy_timeout(1000)"]).map_err(|_| prompt_store_failure())?;
     let mut append = |kind, payload| {

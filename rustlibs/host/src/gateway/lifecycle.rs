@@ -41,7 +41,7 @@ impl Lifecycle {
         library: &libraries::VerifiedLibrary,
     ) -> Result<Self, String> {
         if !regular(&home.join("state.db")).map_err(|error| error.to_string())? {
-            super::super::bootstrap::require_bootstrap(library)?;
+            crate::state::bootstrap::require_bootstrap(library)?;
         }
         let directory = private_network(home)?;
         let lock = open_lock(&directory.join(GATEWAY_LOCK), true)?;
@@ -66,7 +66,7 @@ impl Lifecycle {
         server: &Arc<Server>,
     ) -> Result<(), String> {
         let mut node_id = None;
-        super::super::statement_rows(
+        crate::state::statement_rows(
             db,
             DB_PREPARE,
             b"SELECT node_id FROM local_node WHERE id=1",
@@ -495,12 +495,12 @@ pub(super) fn private_network(home: &Path) -> Result<PathBuf, String> {
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700).recursive(true);
     builder.create(home).map_err(|error| error.to_string())?;
-    super::super::bootstrap::ensure_private_home(home)?;
+    crate::state::bootstrap::ensure_private_home(home)?;
     let directory = home.join("network");
     builder
         .create(&directory)
         .map_err(|error| error.to_string())?;
-    super::super::bootstrap::ensure_private_home(&directory)?;
+    crate::state::bootstrap::ensure_private_home(&directory)?;
     Ok(directory)
 }
 

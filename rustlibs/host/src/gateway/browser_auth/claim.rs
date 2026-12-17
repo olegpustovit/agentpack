@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::state::agent_defaults) fn handle(
+pub(in crate::gateway) fn handle(
     db: &mut Handle,
     request: &mut Request,
     home: &Path,

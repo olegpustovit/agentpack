@@ -17,7 +17,7 @@ pub(crate) fn init() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, String> {
+pub(crate) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, String> {
     let required = CAP_OPEN_MODES | CAP_TYPED_READS;
     if library.info.caps & required != required {
         return Err("installed libap_db lacks writable typed state capabilities".into());
@@ -110,7 +110,7 @@ pub(super) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
     Ok(db)
 }
 
-pub(super) fn require_bootstrap(library: &VerifiedLibrary) -> Result<(), String> {
+pub(crate) fn require_bootstrap(library: &VerifiedLibrary) -> Result<(), String> {
     if library.info.caps & CAP_BOOTSTRAP == 0 {
         return Err(
             "state initialization requires a pinned libap_db with the fresh bootstrap capability"
@@ -156,7 +156,7 @@ fn prepare_fresh_file(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-pub(super) fn ensure_private_home(home: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_home(home: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
 
     let metadata = home.symlink_metadata().map_err(|error| error.to_string())?;

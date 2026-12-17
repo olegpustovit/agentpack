@@ -76,7 +76,7 @@ fn fixture() -> (tempfile::TempDir, Handle) {
     fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
     let library_path = std::env::var_os("AGENTPACK_RUST_DB").expect("set AGENTPACK_RUST_DB");
     let library = libraries::open_test_db(Path::new(&library_path)).unwrap();
-    let mut db = super::super::super::bootstrap::open(home, &library).unwrap();
+    let mut db = crate::state::bootstrap::open(home, &library).unwrap();
     sql(
         &mut db,
         r#"

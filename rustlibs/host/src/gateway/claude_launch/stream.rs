@@ -227,7 +227,7 @@ impl Subscription {
 fn follow(mut access: Subscription, mut since: i64, request: Request, events: &Events) {
     let initialized = (|| {
         let library = libraries::load_pinned("db").map_err(|_| stream_failure())?;
-        let mut db = super::super::super::bootstrap::open(&access.home, &library)
+        let mut db = crate::state::bootstrap::open(&access.home, &library)
             .map_err(|_| stream_failure())?;
         let seen = events.snapshot();
         let page = access.page(&mut db, since)?;

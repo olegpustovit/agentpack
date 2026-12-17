@@ -24,24 +24,24 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             Ok(())
         }
-        [] => state::agent_defaults::entrypoint::open(),
-        [command] if command == "ap" => state::agent_defaults::entrypoint::open(),
+        [] => gateway::entrypoint::open(),
+        [command] if command == "ap" => gateway::entrypoint::open(),
         [command, action] if command == "gateway" && action == "start" => {
-            state::agent_defaults::entrypoint::start()
+            gateway::entrypoint::start()
         }
-        [command, action] if command == "gateway" && action == "serve" => state::agent_defaults::serve_gateway(None),
-        [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
-        [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| state::agent_defaults::serve_gateway(Some(address))),
-        [command, action] if command == "gateway" && action == "stop" => state::agent_defaults::stop_gateway(),
-        [command, action] if command == "gateway" && action == "install" => state::agent_defaults::service::install(),
-        [command, action] if command == "gateway" && action == "uninstall" => state::agent_defaults::service::uninstall(),
-        [command, action] if command == "gateway" && action == "desktop-enable" => state::agent_defaults::lifecycle::desktop_enable(),
-        [command, action] if command == "gateway" && action == "desktop-url" => match state::agent_defaults::lifecycle::desktop_url() {
+        [command, action] if command == "gateway" && action == "serve" => gateway::serve_gateway(None),
+        [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
+        [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
+        [command, action] if command == "gateway" && action == "stop" => gateway::stop_gateway(),
+        [command, action] if command == "gateway" && action == "install" => gateway::service::install(),
+        [command, action] if command == "gateway" && action == "uninstall" => gateway::service::uninstall(),
+        [command, action] if command == "gateway" && action == "desktop-enable" => gateway::lifecycle::desktop_enable(),
+        [command, action] if command == "gateway" && action == "desktop-url" => match gateway::lifecycle::desktop_url() {
             Ok(true) => Ok(()),
             Ok(false) => return ExitCode::from(3),
             Err(error) => Err(error),
         },
-        [command, action] if command == "service" && action == "run" => state::agent_defaults::serve_service(),
+        [command, action] if command == "service" && action == "run" => gateway::serve_service(),
         [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
         [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
@@ -55,8 +55,8 @@ fn main() -> ExitCode {
         [command, home] if command == "verify-upgrade" => {
             libraries::verify_upgrade(Path::new(home))
         }
-        [command] if command == "serve-browser" || command == "serve-agent-defaults" => state::agent_defaults::serve(None),
-        [command, address] if command == "serve-browser" || command == "serve-agent-defaults" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| state::agent_defaults::serve(Some(address))),
+        [command] if command == "serve-browser" || command == "serve-agent-defaults" => gateway::serve(None),
+        [command, address] if command == "serve-browser" || command == "serve-agent-defaults" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve(Some(address))),
         [command] if command == "serve-ui" => ui::serve(None),
         [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
         [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
@@ -143,3 +143,6 @@ mod pm;
 
 #[cfg(any(unix, windows))]
 mod state;
+
+#[cfg(any(unix, windows))]
+mod gateway;

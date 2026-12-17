@@ -115,7 +115,7 @@ fn add(db: &mut Handle, email: &[u8], hash: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn revoke_sessions(db: &mut Handle, email: &[u8], now: i64) -> Result<bool, String> {
+pub(crate) fn revoke_sessions(db: &mut Handle, email: &[u8], now: i64) -> Result<bool, String> {
     // Give the new epoch precedence over every token, even in the same clock tick.
     let revoked = changed(db, b"UPDATE users SET sessions_valid_after=max(?,sessions_valid_after+1,
         COALESCE((SELECT max(created_at)+1 FROM auth_sessions WHERE email=?),0)) WHERE email=? RETURNING 1",
@@ -153,7 +153,7 @@ fn write_transaction(
     result
 }
 
-pub(super) fn normalize_email(email: &str) -> Result<String, &'static str> {
+pub(crate) fn normalize_email(email: &str) -> Result<String, &'static str> {
     let email = email.trim();
     if !(1..=254).contains(&email.len()) {
         return Err("email must contain 1 to 254 bytes");
@@ -170,13 +170,13 @@ pub(super) fn normalize_email(email: &str) -> Result<String, &'static str> {
     Ok(parsed.email().to_lowercase())
 }
 
-pub(super) fn hash_password(password: &str) -> Result<String, &'static str> {
+pub(crate) fn hash_password(password: &str) -> Result<String, &'static str> {
     bcrypt::hash_with_result(password, bcrypt::DEFAULT_COST)
         .map(|hash| hash.format_for_version(bcrypt::Version::TwoA))
         .map_err(|_| "hash password")
 }
 
-pub(super) const PASSWORD_LENGTH_ERROR: &str = "password must contain 12 to 72 bytes";
+pub(crate) const PASSWORD_LENGTH_ERROR: &str = "password must contain 12 to 72 bytes";
 
 fn read_password() -> Result<zeroize::Zeroizing<String>, String> {
     if !io::stdin().is_terminal() {

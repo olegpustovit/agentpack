@@ -12,19 +12,19 @@ mod saved_sessions;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 #[cfg(target_os = "macos")]
-#[path = "agent_defaults/launchd.rs"]
+#[path = "launchd.rs"]
 pub(crate) mod service;
 #[cfg(windows)]
-#[path = "agent_defaults/scheduler.rs"]
+#[path = "scheduler.rs"]
 pub(crate) mod service;
 mod service_process;
 mod worker_conversation;
 
-use super::{
+use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
-    text_param, Handle, DB_EXEC, DB_PREPARE,
+    text_param, DB_EXEC, DB_PREPARE,
 };
-use crate::{libraries, ui};
+use crate::{libraries::{self, Handle}, ui};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
@@ -103,7 +103,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     if mode == Listener::Service && !lifecycle::enabled(&home)? {
         return Ok(());
     }
-    let mut db = super::bootstrap::open(&home, &library)?;
+    let mut db = crate::state::bootstrap::open(&home, &library)?;
     let build = ui::Build::installed()?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
     let host = server.server_addr().to_string();
@@ -580,7 +580,7 @@ fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<
 }
 
 fn now_ms() -> Result<i64, Failure> {
-    super::now_ms().map_err(|_| UNAVAILABLE)
+    crate::state::now_ms().map_err(|_| UNAVAILABLE)
 }
 
 fn exec(db: &mut Handle, input: &[&[u8]]) -> Result<(), Failure> {
