@@ -29,7 +29,18 @@ pub(super) fn wait(mut child: Child, workspace: &Path) -> Result<ExitStatus, Str
             }
         }
     }
-    child.wait().map_err(|error| error.to_string())
+    wait_child(&mut child)
+}
+
+fn wait_child(child: &mut Child) -> Result<ExitStatus, String> {
+    loop {
+        if let Some(status) =
+            super::process::Signals::poll(child).map_err(|error| error.to_string())?
+        {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 struct Presence {
@@ -85,7 +96,9 @@ impl Presence {
 
     fn wait(&self, child: &mut Child) -> Result<ExitStatus, String> {
         loop {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            if let Some(status) =
+                super::process::Signals::poll(child).map_err(|error| error.to_string())?
+            {
                 return Ok(status);
             }
             match self.server.recv_timeout(Duration::from_millis(10)) {
@@ -94,7 +107,7 @@ impl Presence {
                 Err(error) => {
                     crate::state::obs::command_failure(&["claude".into()]);
                     eprintln!("warning: native-stdio presence stopped: {error}");
-                    return child.wait().map_err(|error| error.to_string());
+                    return wait_child(child);
                 }
             }
         }

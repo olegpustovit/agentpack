@@ -1,8 +1,8 @@
 use super::{
-    check_pins, decode, decode_manifest, document, generation::Builder, io_error, launch_state,
-    libraries, provenance, publication, rejected, unsupported, Error, Lock,
+    check_pins, decode_manifest, document, generation::Builder, io_error, launch_state, libraries,
+    provenance, publication, rejected, unsupported, Error,
 };
-use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK, OP_PM_STAGED_MANIFEST};
+use ap_abi::{ERR_OK, OP_PM_STAGED_MANIFEST};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -20,25 +20,26 @@ const BUNDLE: &str = "plugins/agentpack-bundle";
 
 pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Result<Prepared, Error> {
     let builder = Builder::open_launch(project)?;
-    if fs::metadata(builder.state.join("cursor-overlay.manifest")).is_ok_and(|info| info.len() != 0)
-    {
-        return Err(unsupported("active Cursor workspace overlay"));
+    let cursor = builder.state.join("cursor-overlay.manifest");
+    match cursor.symlink_metadata() {
+        Ok(info) if !info.is_file() => return Err(rejected("invalid Cursor overlay manifest")),
+        Ok(info) if info.len() != 0 => return Err(unsupported("active Cursor workspace overlay")),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(io_error(&cursor, error))
+        }
+        _ => {}
     }
     let executable = std::env::current_exe().map_err(|error| rejected(error.to_string()))?;
-    let raw_lock = super::required_document(&project.join("pack.lock"))?;
+    let raw_lock = document(&project.join("pack.lock"))?;
     let raw_manifest = document(&project.join("agentpack.toml"))?;
     let mut pm = libraries::load_pinned("pm")?.allocate()?;
-    let lock: Lock = decode(
-        &mut pm,
-        OP_PM_DECODE_PROJECT_LOCK,
-        &[&raw_lock],
-        "pack.lock",
-    )?;
+    let lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
     check_pins(&mut pm, &lock.packages)?;
     let manifest = raw_manifest
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
+    super::require_frozen_launch(manifest.as_ref())?;
     super::staging_profile(project, manifest.as_ref(), &lock)?;
     let cache = builder.home.join("cache");
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
@@ -60,19 +61,22 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
     };
     let saved =
         publication::private_record(&builder.state.join(launch_state::RECORD), builder.owner)?;
-    if !enabled("AGENTPACK_FULL_VERIFY") {
-        if let Some((saved, root)) = saved.as_deref().and_then(|saved| {
-            publication::recorded_root(saved, &builder.modes).map(|root| (saved, root))
-        }) {
-            if let Some(lease) = builder.lease(&root)? {
-                let expected = records_for(&root)?;
-                if saved == expected.1 && launch_files(&root) {
-                    return Ok(Prepared {
-                        root,
-                        warm: true,
-                        _lease: lease,
-                    });
+    if let Some((saved, root)) = saved.as_deref().and_then(|saved| {
+        publication::recorded_root(saved, &builder.modes).map(|root| (saved, root))
+    }) {
+        if let Some(lease) = builder.lease(&root)? {
+            let expected = records_for(&root)?;
+            if saved == expected.1 && launch_files(&root) {
+                if enabled("AGENTPACK_FULL_VERIFY") {
+                    for entry in &lock.packages {
+                        super::verify(&mut pm, &cache.join(&entry.cache_key), &entry.content_hash)?;
+                    }
                 }
+                return Ok(Prepared {
+                    root,
+                    warm: true,
+                    _lease: lease,
+                });
             }
         }
     }
@@ -106,7 +110,7 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
             .open(&path)
             .and_then(|mut file| file.write_all(&data))
             .map_err(|error| io_error(&path, error))?;
-        if super::required_document(&project.join("pack.lock"))? != raw_lock
+        if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
         {

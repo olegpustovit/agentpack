@@ -7,6 +7,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
+const OP_TERMINAL_PLAN: u32 = 4;
+const OP_FROZEN_COMPANIONS: u32 = 12;
+
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
         return Err("Claude proxy is unavailable in the Rust host".into());
@@ -39,7 +42,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         "1" | "true" | "yes"
     );
     let (status, [companions]) = library.invoke(
-        12,
+        OP_FROZEN_COMPANIONS,
         &[if keep_attribution { b"true" } else { b"false" }],
         4096,
     )?;
@@ -67,7 +70,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         bundle.as_os_str().as_encoded_bytes(),
     ];
     args.extend(launch.arguments.iter().map(|arg| arg.as_encoded_bytes()));
-    let (status, [plan]) = library.invoke(4, &args, 1 << 20)?;
+    let (status, [plan]) = library.invoke(OP_TERMINAL_PLAN, &args, 1 << 20)?;
     if status != ap_abi::ERR_OK {
         return Err(format!("Claude terminal plan failed: status {status}"));
     }
@@ -85,6 +88,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     } else {
         executable.to_owned()
     };
+    let _signals = super::process::Signals::install()?;
     let child = Command::new(executable)
         .arg("--settings")
         .arg(settings)

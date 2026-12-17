@@ -123,6 +123,10 @@ func TestRustLaunchGoParity(t *testing.T) {
 	if warm := run(true); warm != rustBundle {
 		t.Fatalf("warm launch used %q, want %q", warm, rustBundle)
 	}
+	t.Setenv("AGENTPACK_FULL_VERIFY", "1")
+	if verified := run(true); verified != rustBundle {
+		t.Fatalf("fully verified launch used %q, want %q", verified, rustBundle)
+	}
 	wantDigest, err := cache.TreeDigest(goBundle)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +153,15 @@ func TestRustLaunchGoParity(t *testing.T) {
 	}
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	}
+	manifestPath := paths.ManifestPath(project)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(manifestPath, string(data)+"\"github.com/fixture/changed\" = {}\n", 0644)
+	if out, err := exec.CommandContext(t.Context(), binary, args...).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("manifest dependencies require resolution")) {
+		t.Fatalf("launch accepted a definition edit it cannot resolve: %s (%v)", out, err)
 	}
 }
 

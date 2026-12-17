@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::{
     io::Read,
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tiny_http::Method;
 
@@ -37,7 +37,7 @@ impl GatewayClient {
             .header("Authorization", &self.authorization)
             .body(body)
             .map_err(|error| error.to_string())?;
-        let reply = lifecycle::local_client(Duration::from_secs(2))
+        let reply = lifecycle::local_client(std::time::Duration::from_secs(2))
             .run(request)
             .map_err(|error| error.to_string())?;
         if reply.status() == 200 {

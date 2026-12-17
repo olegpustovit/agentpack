@@ -5,6 +5,8 @@ pub(crate) mod mcp;
 mod claude;
 #[cfg(unix)]
 mod presence;
+#[cfg(unix)]
+mod process;
 
 use std::{ffi::OsString, process::ExitCode};
 

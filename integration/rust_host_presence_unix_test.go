@@ -11,11 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
-	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -58,9 +58,6 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := manifest.WriteStub(workspace, "presence", "1.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	if err := lockfile.Init(workspace, "presence", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(root, "claude")
@@ -147,6 +144,26 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 	}
 	if _, err := network.ReadWorkerRecord(rustHome, rustWorker.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("worker record still exists or unreadable: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "pack.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty project launch created pack.lock: %v", err)
+	}
+	interrupted := exec.CommandContext(t.Context(), binary, "claude", "--workspace", workspace)
+	interrupted.Env = launcher.Env
+	interrupted.Stderr = os.Stderr
+	if err := interrupted.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = interrupted.Process.Kill(); _ = interrupted.Wait() })
+	worker := activePresence(t, rustHome)
+	if err := interrupted.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := interrupted.Wait(); err == nil {
+		t.Fatal("SIGTERM did not end the child launch")
+	}
+	if storedPresence(t, rustHome, worker.ID).EndedAt.IsZero() {
+		t.Fatal("SIGTERM bypassed presence cleanup")
 	}
 }
 
