@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 149 | 56 | 4 | 0 |
+| commands | 209 | 150 | 55 | 4 | 0 |
 | routes | 238 | 167 | 47 | 23 | 1 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 39 | 10 | 14 | 0 |
@@ -463,7 +463,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap mode show` | done | `rustlibs/host/src/cli/definition/mode.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap omp` | partial | `rustlibs/host/src/launch/omp.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap opencode` | partial | `rustlibs/host/src/launch/opencode.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `ap pack` | partial | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
+| `ap pack` | done | `rustlibs/host/src/gateway/projects/pack.rs#fn print_status` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack eject` | partial | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack fold` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
