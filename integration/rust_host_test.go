@@ -160,9 +160,9 @@ func TestRustPMGoParity(t *testing.T) {
 		t.Skip("set AGENTPACK_RUST_PM to the real PM dylib")
 	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	home := t.TempDir()
-	t.Setenv("AGENTPACK_HOME", home)
 	root := t.TempDir()
+	assertHomes := isolateParityHomes(t, root)
+	home := os.Getenv("AGENTPACK_HOME")
 	binary := filepath.Join(root, "bin", filepath.Base(host))
 	if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
 		t.Fatal(err)
@@ -179,6 +179,7 @@ func TestRustPMGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(args ...string) (string, error) {
+		assertHomes(t)
 		output, err := exec.CommandContext(t.Context(), binary, append([]string{"pm"}, args...)...).CombinedOutput()
 		return strings.TrimSpace(string(output)), err
 	}

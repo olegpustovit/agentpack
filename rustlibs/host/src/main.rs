@@ -12,11 +12,14 @@ diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-a
 
 #[cfg(any(unix, windows))]
 fn main() -> ExitCode {
+    cli::run(&std::env::args_os().skip(1).collect::<Vec<_>>())
+}
+
+#[cfg(any(unix, windows))]
+fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
     use std::path::Path;
 
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some(code) = launch::dispatch(&args) { return code; }
-    let result = match args.as_slice() {
+    let result = match args {
         [command, rest @ ..] if command == "session-worker" || command == "session-signal" => {
             return gateway::worker::run(command, rest)
         }
@@ -41,7 +44,7 @@ fn main() -> ExitCode {
             match gateway::mesh::cli::command(action, rest) {
                 Ok(operation) => operation.run(),
                 Err(error) => {
-                    state::obs::command_failure(&args);
+                    state::obs::command_failure(args);
                     eprintln!("ap-host: {error}");
                     return ExitCode::from(2);
                 }
@@ -140,7 +143,7 @@ fn main() -> ExitCode {
             if !args.starts_with(&["state".into(), "inspect".into()])
                 || libraries::agentpack_home().is_some_and(|home| home.is_dir())
             {
-                state::obs::command_failure(&args);
+                state::obs::command_failure(args);
             }
             eprintln!("ap-host: {error}");
             if args
@@ -205,3 +208,6 @@ mod gateway;
 
 #[cfg(any(unix, windows))]
 mod launch;
+
+#[cfg(any(unix, windows))]
+mod cli;
