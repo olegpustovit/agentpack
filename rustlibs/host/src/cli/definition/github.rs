@@ -1,0 +1,887 @@
+use super::{
+    base, decode_manifest, env, fs, io, io_detail, libraries, lock::Package, package, read, Handle,
+    Path, Value, MANIFEST,
+};
+use crate::state::{bound_rows, db_string, execute, now_ms, scan_bound_rows, DB_EXEC, DB_PREPARE};
+use ap_abi::{
+    ERR_OK, OP_PM_ARCHIVE_HEADER, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_GITHUB_CACHE_KEY,
+    OP_PM_RESOLVE_CANDIDATE,
+};
+use flate2::read::GzDecoder;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{Read, Seek, SeekFrom},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub(super) struct Source {
+    owner: String,
+    repo: String,
+    pub path: String,
+    pub reference: String,
+    blob: bool,
+}
+
+impl Source {
+    pub fn from_spec(spec: &str) -> Result<Self, String> {
+        let spec = spec.trim();
+        let url = url::Url::parse(spec)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "https" | "http"));
+        let (segments, reference, blob) = if let Some(url) = url {
+            let host = url.host_str().unwrap_or_default();
+            if host != "github.com" && !host.ends_with(".github.com") {
+                return Err(format!("only github.com URLs supported, got {host}"));
+            }
+            let mut segments = url
+                .path()
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    percent_encoding::percent_decode_str(part)
+                        .decode_utf8()
+                        .map(|value| value.into_owned())
+                        .map_err(|_| "decode GitHub URL path")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if segments.len() < 2 {
+                return Err("expected /owner/repo path".into());
+            }
+            let mut reference = "HEAD".into();
+            let mut blob = false;
+            if segments.len() > 2 {
+                if segments.len() < 5 || !matches!(segments[2].as_str(), "tree" | "blob") {
+                    return Err(format!(
+                        "unsupported GitHub path (expected .../tree/... or .../blob/...): {}",
+                        url.path()
+                    ));
+                }
+                blob = segments.remove(2) == "blob";
+                reference = segments.remove(2);
+                if blob && segments.last().is_some_and(|s| s == "SKILL.md") {
+                    segments.pop();
+                    blob = false;
+                }
+                if blob
+                    && segments.len() >= 4
+                    && segments.last().is_some_and(|s| s == "plugin.json")
+                    && matches!(
+                        segments[segments.len() - 2].as_str(),
+                        ".claude-plugin" | ".cursor-plugin" | ".codex-plugin" | ".omp-plugin"
+                    )
+                {
+                    segments.truncate(segments.len() - 2);
+                    blob = false;
+                }
+            }
+            (segments, reference, blob)
+        } else {
+            let (path, reference) = spec.rsplit_once('@').unwrap_or((spec, "HEAD"));
+            let path = path.trim_start_matches("github.com/");
+            if path.starts_with("library/") {
+                return Err("Library package installation is unavailable in this Rust host".into());
+            }
+            (
+                path.split('/')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                reference.to_owned(),
+                false,
+            )
+        };
+        let [owner, repo, path @ ..] = segments.as_slice() else {
+            return Err(format!(
+                "invalid package spec {spec:?}: expected owner/repo[/path]"
+            ));
+        };
+        let owner = owner.to_ascii_lowercase();
+        let repo = repo.trim_end_matches(".git").to_ascii_lowercase();
+        let safe = |word: &str| {
+            !matches!(word, "" | "." | "..")
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        };
+        if !safe(&owner) || !safe(&repo) {
+            return Err("invalid GitHub repository coordinates".into());
+        }
+        if path.iter().any(|part| {
+            matches!(part.as_str(), "" | "." | "..") || part.contains(['\\', '\0', ':'])
+        }) {
+            return Err("invalid GitHub package path".into());
+        }
+        let reference = reference.trim().to_owned();
+        if reference.contains('\0') {
+            return Err("invalid GitHub reference".into());
+        }
+        Ok(Self {
+            owner,
+            repo,
+            path: path.join("/"),
+            reference: if reference.is_empty() {
+                "HEAD".to_owned()
+            } else {
+                reference
+            },
+            blob,
+        })
+    }
+
+    pub fn module(&self) -> String {
+        let mut output = format!("github.com/{}/{}", self.owner, self.repo);
+        if !self.path.is_empty() {
+            output.push('/');
+            output.push_str(&self.path);
+        }
+        output
+    }
+
+    fn tree_url(&self, reference: &str) -> String {
+        let mut output = format!(
+            "https://github.com/{}/{}/tree/{reference}",
+            self.owner, self.repo
+        );
+        if !self.path.is_empty() {
+            output.push('/');
+            output.push_str(&self.path);
+        }
+        output
+    }
+
+    fn repo_key(&self) -> String {
+        format!("{}\0{}", self.owner, self.repo)
+    }
+}
+
+pub(super) struct Client<'a> {
+    home: &'a Path,
+    network: Option<ureq::Agent>,
+    token: Option<String>,
+    index: Option<Handle>,
+    archives: BTreeMap<String, fs::File>,
+}
+
+impl<'a> Client<'a> {
+    pub fn new(home: &'a Path) -> Self {
+        Self {
+            home,
+            network: None,
+            token: None,
+            index: None,
+            archives: BTreeMap::new(),
+        }
+    }
+
+    fn index(&mut self) -> Result<&mut Handle, String> {
+        if self.index.is_some() {
+            return Ok(self.index.as_mut().unwrap());
+        }
+        let path = self.home.join("cache/index.db");
+        if path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
+            return Err("cache database must be a regular file".into());
+        }
+        let mut options = fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&path)
+            .map_err(|error| format!("open cache index: {}", io_detail(&error)))?;
+        let mut db = libraries::load_pinned("db")?.allocate()?;
+        execute(&mut db, 1, &[path.as_os_str().as_encoded_bytes(), &[2]])?;
+        execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000); PRAGMA journal_mode(WAL); PRAGMA synchronous(NORMAL); CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL); CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));"])?;
+        Ok(self.index.insert(db))
+    }
+
+    fn cached(&mut self, bucket: &str, key: &str) -> Result<Option<Value>, String> {
+        if self.index.is_none() && !self.home.join("cache/index.db").exists() {
+            return Ok(None);
+        }
+        let mut value = None;
+        scan_bound_rows(
+            self.index()?,
+            DB_PREPARE,
+            b"SELECT body FROM github_metadata WHERE bucket=? AND key=?",
+            &[&blob(bucket.as_bytes()), &blob(key.as_bytes())],
+            1,
+            16 << 20,
+            |row| {
+                value = Some(
+                    serde_json::from_str(&db_string(row)?)
+                        .map_err(|error| format!("parse GitHub metadata: {error}"))?,
+                );
+                Ok(false)
+            },
+        )?;
+        Ok(value)
+    }
+
+    fn record(&mut self, bucket: &str, key: &str, value: &Value) -> Result<(), String> {
+        let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        bound_rows(self.index()?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
+    }
+
+    fn network(&mut self) -> &ureq::Agent {
+        self.network.get_or_insert_with(|| {
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider();
+            let roots = rustls_native_certs::load_native_certs()
+                .certs
+                .into_iter()
+                .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
+                .collect::<Vec<_>>();
+            let tls = ureq::tls::TlsConfig::builder()
+                .root_certs(roots.into())
+                .unversioned_rustls_crypto_provider(provider.into())
+                .build();
+            ureq::Agent::new_with_config(
+                ureq::Agent::config_builder()
+                    .tls_config(tls)
+                    .max_redirects(0)
+                    .timeout_global(Some(Duration::from_secs(120)))
+                    .http_status_as_error(false)
+                    .build(),
+            )
+        })
+    }
+
+    fn request(
+        &mut self,
+        url: &str,
+        json: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let network = self.network().clone();
+        let token = self.token.get_or_insert_with(token);
+        let mut request = network
+            .get(url)
+            .header("User-Agent", format!("agentpack/{}", crate::VERSION));
+        if json {
+            request = request.header("Accept", "application/vnd.github+json");
+        }
+        if !token.is_empty() {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let response = request
+            .call()
+            .map_err(|_| format!("GitHub request failed for {url}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let mut error = format!("GitHub: GET {url} -> {status}");
+            if matches!(status.as_u16(), 401 | 403 | 404) {
+                error.push_str(if token.is_empty() {
+                    "\n  hint: the repository may be private; run gh auth login"
+                } else {
+                    "\n  hint: your GitHub account may not have access to this repository"
+                });
+            }
+            return Err(error);
+        }
+        Ok(response)
+    }
+
+    fn json(&mut self, endpoint: &str) -> Result<Value, String> {
+        let mut response = self.request(&format!("https://api.github.com{endpoint}"), true)?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(16 << 20)
+            .read_to_vec()
+            .map_err(|error| format!("read GitHub response: {error}"))?;
+        serde_json::from_slice(&bytes).map_err(|error| format!("GitHub API JSON: {error}"))
+    }
+
+    fn advertised_refs(&mut self, source: &Source) -> Result<Vec<u8>, String> {
+        let url = format!(
+            "https://github.com/{}/{}.git/info/refs?service=git-upload-pack",
+            source.owner, source.repo
+        );
+        let network = self.network().clone();
+        let request = || {
+            network
+                .get(&url)
+                .header("Accept", "application/x-git-upload-pack-advertisement")
+        };
+        let mut response = request()
+            .call()
+            .map_err(|_| "GitHub Git ref discovery failed")?;
+        if matches!(response.status().as_u16(), 401 | 403 | 404) {
+            use base64::Engine;
+            let token = self.token.get_or_insert_with(token);
+            if !token.is_empty() {
+                let auth = base64::engine::general_purpose::STANDARD
+                    .encode(format!("x-access-token:{token}"));
+                response = request()
+                    .header("Authorization", format!("Basic {auth}"))
+                    .call()
+                    .map_err(|_| "GitHub Git ref discovery failed")?;
+            }
+        }
+        if response.status() != 200 {
+            return Err(format!(
+                "GitHub Git ref discovery answered {}",
+                response.status()
+            ));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(32 << 20)
+            .read_to_vec()
+            .map_err(|error| format!("read GitHub Git advertisement: {error}"))?;
+        advertise_listing(&bytes)
+    }
+
+    fn commit(
+        &mut self,
+        pm: &mut Handle,
+        source: &Source,
+        reference: &str,
+        refresh: bool,
+    ) -> Result<String, String> {
+        if full_sha(reference) {
+            return Ok(reference.to_ascii_lowercase());
+        }
+        let key = format!("{}\0{reference}", source.repo_key());
+        let bucket = "github_ref_cache";
+        let cached = self.cached(bucket, &key)?;
+        let now = now_ms()? / 1000;
+        if !refresh {
+            if let Some(cached) = cached.as_ref().filter(|entry| fresh(entry, now, 900)) {
+                if let Some(sha) = sha(&cached["sha"]) {
+                    return Ok(sha);
+                }
+            }
+            if let Some(tags) = self
+                .cached("github_tag_cache", &source.repo_key())?
+                .filter(|entry| fresh(entry, now, 3600))
+            {
+                if let Some(sha) = tags["tags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|tag| tag["name"] == reference)
+                    .and_then(|tag| sha(&tag["sha"]))
+                {
+                    return Ok(sha);
+                }
+            }
+        }
+        let encoded =
+            percent_encoding::utf8_percent_encode(reference, percent_encoding::NON_ALPHANUMERIC);
+        let result = self
+            .json(&format!(
+                "/repos/{}/{}/commits/{encoded}",
+                source.owner, source.repo
+            ))
+            .and_then(|body| {
+                sha(&body["sha"]).ok_or_else(|| "GitHub returned an invalid commit SHA".to_owned())
+            });
+        let result = result.or_else(|error| {
+            let fallback = (|| {
+                let refs = self.advertised_refs(source)?;
+                let (status, [data]) =
+                    pm.invoke(ap_abi::OP_PM_GIT_REF, &[&refs, reference.as_bytes()], 40)?;
+                if status != ERR_OK {
+                    return Err("PM could not select the Git ref".to_owned());
+                }
+                let sha = String::from_utf8(data).map_err(|_| "invalid Git commit encoding")?;
+                if !full_sha(&sha) {
+                    return Err("Git ref was not advertised".into());
+                }
+                Ok(sha)
+            })();
+            fallback.map_err(|_: String| error)
+        });
+        match result {
+            Ok(sha) => {
+                self.record(bucket, &key, &json!({"sha":sha,"checked_at_unix": now}))?;
+                Ok(sha)
+            }
+            Err(error) => cached
+                .as_ref()
+                .and_then(|body| sha(&body["sha"]))
+                .ok_or(error),
+        }
+    }
+
+    fn tags(&mut self, pm: &mut Handle, source: &Source, refresh: bool) -> Result<Value, String> {
+        let bucket = "github_tag_cache";
+        let key = source.repo_key();
+        let cached = self.cached(bucket, &key)?;
+        let now = now_ms()? / 1000;
+        if let Some(entry) = cached
+            .as_ref()
+            .filter(|entry| !refresh && fresh(entry, now, 3600))
+        {
+            return Ok(entry["tags"].clone());
+        }
+        let fetched = self
+            .json(&format!(
+                "/repos/{}/{}/tags?per_page=100",
+                source.owner, source.repo
+            ))
+            .and_then(|result| {
+                let mut tags = Vec::new();
+                for tag in result.as_array().ok_or("invalid GitHub tag response")? {
+                    if let (Some(name), Some(sha)) =
+                        (tag["name"].as_str(), sha(&tag["commit"]["sha"]))
+                    {
+                        tags.push(json!({"name":name,"sha":sha}));
+                    }
+                }
+                tags.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                Ok(Value::Array(tags))
+            });
+        let fetched = fetched.or_else(|error| {
+            let fallback = (|| {
+                let refs = self.advertised_refs(source)?;
+                let (status, [data]) = pm.invoke(ap_abi::OP_PM_GIT_TAGS, &[&refs], 32 << 20)?;
+                if status != ERR_OK {
+                    return Err("PM could not decode Git tags".to_owned());
+                }
+                let mut tags = Vec::new();
+                let data = std::str::from_utf8(&data).map_err(|_| "invalid Git tag encoding")?;
+                if !data.is_empty() {
+                    let mut fields = data
+                        .strip_suffix('\0')
+                        .ok_or("truncated Git tag listing")?
+                        .split('\0');
+                    while let Some(name) = fields.next() {
+                        let sha = fields
+                            .next()
+                            .filter(|sha| full_sha(sha))
+                            .ok_or("invalid Git tag commit")?;
+                        tags.push(json!({"name":name,"sha":sha}));
+                    }
+                }
+                Ok(Value::Array(tags))
+            })();
+            fallback.map_err(|_: String| error)
+        });
+        match fetched {
+            Ok(tags) => {
+                self.record(bucket, &key, &json!({"tags":tags,"checked_at_unix":now}))?;
+                Ok(tags)
+            }
+            Err(error) => cached.map(|entry| entry["tags"].clone()).ok_or(error),
+        }
+    }
+
+    pub fn select(
+        &mut self,
+        pm: &mut Handle,
+        source: &Source,
+        spec: &str,
+        refresh: bool,
+    ) -> Result<String, String> {
+        let selectors: Result<Vec<_>, _> = spec
+            .split("||")
+            .map(|part| {
+                let part = part.trim();
+                semver::VersionReq::parse(part).or_else(|_| {
+                    semver::VersionReq::parse(
+                        &part.split_whitespace().collect::<Vec<_>>().join(", "),
+                    )
+                })
+            })
+            .collect();
+        let selectors = selectors.map_err(|error| format!("semver: {error}"))?;
+        let tags = self.tags(pm, source, refresh)?;
+        let mut wire = Vec::new();
+        let mut candidates = Vec::new();
+        for tag in tags.as_array().into_iter().flatten() {
+            let Some(name) = tag["name"].as_str() else {
+                continue;
+            };
+            let Ok(version) = semver::Version::parse(name.strip_prefix('v').unwrap_or(name)) else {
+                continue;
+            };
+            if selectors.iter().all(|selector| !selector.matches(&version)) {
+                continue;
+            }
+            for field in [
+                candidates.len() as u64,
+                version.major,
+                version.minor,
+                version.patch,
+            ] {
+                wire.extend(field.to_le_bytes());
+            }
+            wire.extend(version.pre.as_str().as_bytes());
+            wire.push(0);
+            candidates.push((name, version));
+        }
+        let (status, [data]) = pm.invoke(OP_PM_RESOLVE_CANDIDATE, &[&wire], 8)?;
+        if status == ERR_OK {
+            if let Ok(index) = <[u8; 8]>::try_from(data) {
+                if let Some((name, _)) = candidates.get(u64::from_le_bytes(index) as usize) {
+                    return Ok((*name).to_owned());
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .max_by(|a, b| a.1.cmp_precedence(&b.1))
+            .map(|(name, _)| name.to_owned())
+            .ok_or_else(|| {
+                format!(
+                    "no tag matching semver constraints [{spec}] for {}/{}",
+                    source.owner, source.repo
+                )
+            })
+    }
+
+    fn archive(&mut self, source: &Source, commit: &str) -> Result<&mut fs::File, String> {
+        let key = format!("{}/{}@{commit}", source.owner, source.repo);
+        if !self.archives.contains_key(&key) {
+            let url = format!(
+                "https://codeload.github.com/{}/{}/tar.gz/{commit}",
+                source.owner, source.repo
+            );
+            let mut response = self.request(&url, false)?;
+            let mut temp = tempfile::tempfile_in(self.home.join("cache"))
+                .map_err(|error| io_detail(&error))?;
+            io::copy(
+                &mut response.body_mut().with_config().limit(256 << 20).reader(),
+                &mut temp,
+            )
+            .map_err(|error| format!("download GitHub archive: {}", io_detail(&error)))?;
+            self.archives.insert(key.clone(), temp);
+        }
+        let file = self.archives.get_mut(&key).unwrap();
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| io_detail(&error))?;
+        Ok(file)
+    }
+
+    pub fn package(
+        &mut self,
+        pm: &mut Handle,
+        mut source: Source,
+        reference: &str,
+        previous: Option<&Package>,
+        refresh: bool,
+    ) -> Result<Package, String> {
+        let commit = self.commit(pm, &source, reference, refresh)?;
+        if source.blob {
+            let archive = self.archive(&source, &commit)?;
+            source.path = package_root(pm, archive, &source.path)?;
+        }
+        let (status, [key]) = pm.invoke(
+            OP_PM_GITHUB_CACHE_KEY,
+            &[
+                source.owner.as_bytes(),
+                source.repo.as_bytes(),
+                source.path.as_bytes(),
+                commit.as_bytes(),
+            ],
+            64,
+        )?;
+        if status != ERR_OK || key.len() != 64 {
+            return Err("invalid GitHub cache identity".into());
+        }
+        let key = String::from_utf8(key).map_err(|_| "invalid GitHub cache key")?;
+        if !package::valid_cache_key(&key) {
+            return Err("invalid GitHub cache key".into());
+        }
+        let destination = self.home.join("cache").join(&key);
+        let existing = previous.filter(|p| p.cache_key == key && !p.content_hash.is_empty());
+        if let Some(pkg) = existing.filter(|_| destination.exists()) {
+            package::verify(pm, self.home, pkg)?;
+            return Ok(pkg.clone());
+        }
+        let staged = tempfile::Builder::new()
+            .prefix(".agentpack-pkg-")
+            .tempdir_in(self.home.join("cache"))
+            .map_err(|error| io_detail(&error))?;
+        let archive = self.archive(&source, &commit)?;
+        unpack(pm, archive, &source.path, staged.path())?;
+        let manifest = read(&staged.path().join(MANIFEST))?
+            .map(|text| decode_manifest(pm, &text, base(staged.path())))
+            .transpose()?;
+        let prepared = package::prepare(pm, staged.path(), manifest.as_ref())?;
+        let content_hash = String::from_utf8(prepared[1..].to_vec())
+            .map_err(|_| "PM returned an invalid package digest")?;
+        let pkg = Package {
+            module: source.module(),
+            kind: if prepared[0] == 1 { "skill" } else { "plugin" }.into(),
+            url: source.tree_url(reference),
+            owner: source.owner,
+            repo: source.repo,
+            path: source.path,
+            commit,
+            cache_key: key,
+            content_hash,
+            ..Package::default()
+        };
+        if let Some(existing) = existing {
+            if existing.content_hash != pkg.content_hash {
+                return Err(format!(
+                    "content hash mismatch for {}: nothing was cached or staged",
+                    pkg.module
+                ));
+            }
+        }
+        if destination.exists() {
+            package::verify(pm, self.home, &pkg)?;
+        } else if let Err(error) = fs::rename(staged.path(), &destination) {
+            if !destination.exists() {
+                return Err(format!(
+                    "publish cache entry {}: {}",
+                    destination.display(),
+                    io_detail(&error)
+                ));
+            }
+            package::verify(pm, self.home, &pkg)?;
+        }
+        Ok(existing.cloned().unwrap_or(pkg))
+    }
+}
+
+fn blob(bytes: &[u8]) -> Vec<u8> {
+    [b"\x04", bytes].concat()
+}
+
+fn advertise_listing(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use gix_packetline::{blocking_io::StreamingPeekableIter, PacketLineRef};
+    let mut reader = StreamingPeekableIter::new(bytes, &[], false);
+    let mut refs = Vec::new();
+    let mut saw_service = false;
+    while let Some(line) = reader.read_line() {
+        match line
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?
+        {
+            PacketLineRef::Data(b"# service=git-upload-pack\n") => saw_service = true,
+            PacketLineRef::Data(line) if saw_service => {
+                let line = line.strip_suffix(b"\n").unwrap_or(line);
+                let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
+                if line.get(40) == Some(&b' ') && line[..40].iter().all(u8::is_ascii_hexdigit) {
+                    refs.extend_from_slice(line);
+                    refs.push(b'\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_service {
+        return Err("invalid Git upload-pack service advertisement".into());
+    }
+    Ok(refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_advertisement_retains_heads_and_peeled_tags() {
+        let packets = [
+            b"# service=git-upload-pack\n".as_slice(),
+            b"0123456789012345678901234567890123456789 HEAD\0symref=HEAD:refs/heads/main\n",
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n",
+        ];
+        let mut bytes = Vec::new();
+        for (index, packet) in packets.into_iter().enumerate() {
+            bytes.extend_from_slice(format!("{:04x}", packet.len() + 4).as_bytes());
+            bytes.extend_from_slice(packet);
+            if index == 0 {
+                bytes.extend_from_slice(b"0000");
+            }
+        }
+        bytes.extend_from_slice(b"0000");
+        assert_eq!(advertise_listing(&bytes).unwrap(), b"0123456789012345678901234567890123456789 HEAD\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n");
+        assert!(advertise_listing(b"invalid").is_err());
+    }
+}
+fn fresh(value: &Value, now: i64, ttl: i64) -> bool {
+    value["checked_at_unix"]
+        .as_i64()
+        .is_some_and(|check| now.saturating_sub(check) <= ttl)
+}
+pub(super) fn full_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+fn sha(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|value| full_sha(value))
+        .map(str::to_ascii_lowercase)
+}
+
+fn token() -> String {
+    for key in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(value) = env::var(key) {
+            if !value.trim().is_empty() {
+                return value.trim().to_owned();
+            }
+        }
+    }
+    let Ok(mut child) = Command::new("gh")
+        .args(["auth", "token", "--hostname", "github.com"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return String::new();
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let mut value = String::new();
+                if child
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .take(16384)
+                    .read_to_string(&mut value)
+                    .is_ok()
+                {
+                    return value.trim().to_owned();
+                }
+                return String::new();
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return String::new();
+            }
+        }
+    }
+}
+
+fn package_root(pm: &mut Handle, archive: &mut fs::File, file: &str) -> Result<String, String> {
+    let path = Path::new(file);
+    let directories: Vec<_> = path
+        .ancestors()
+        .skip(1)
+        .map(|p| p.to_str().unwrap())
+        .collect();
+    let roots = directories.join("\0") + "\0";
+    let mut names = Vec::new();
+    let mut archive = tar::Archive::new(GzDecoder::new(archive));
+    for entry in archive.entries().map_err(|error| io_detail(&error))? {
+        let entry = entry.map_err(|error| io_detail(&error))?;
+        let name = entry.path_bytes();
+        if let Some(slash) = name.iter().position(|&b| b == b'/') {
+            names.extend_from_slice(&name[slash + 1..]);
+            names.push(0);
+        }
+        if names.len() > 32 << 20 {
+            return Err("GitHub archive paths exceed size limit".into());
+        }
+    }
+    let (status, [data]) = pm.invoke(OP_PM_ARCHIVE_PACKAGE_ROOT, &[roots.as_bytes(), &names], 8)?;
+    if status == ERR_OK {
+        if let Ok(index) = <[u8; 8]>::try_from(data) {
+            if let Some(root) = directories.get(u64::from_le_bytes(index) as usize) {
+                return Ok((*root).to_owned());
+            }
+        }
+    }
+    Err(format!("no package root found above {file:?}"))
+}
+
+fn unpack(
+    pm: &mut Handle,
+    archive: &mut fs::File,
+    prefix: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let mut archive = tar::Archive::new(GzDecoder::new(archive));
+    let mut links = BTreeSet::new();
+    let mut total = 0u64;
+    for entry in archive.entries().map_err(|error| io_detail(&error))? {
+        let mut entry =
+            entry.map_err(|error| format!("read GitHub archive: {}", io_detail(&error)))?;
+        total = total.saturating_add(entry.size());
+        if total > 1 << 30 {
+            return Err("unpacked GitHub archive exceeds size limit".into());
+        }
+        let kind = entry.header().entry_type();
+        let executable = entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
+        let mut wire = Vec::new();
+        let flags = (u8::from(kind.is_dir()) << 1)
+            | (u8::from(kind.is_symlink()) << 2)
+            | (u8::from(executable) << 3);
+        wire.push(flags);
+        let path = entry.path_bytes();
+        wire.extend_from_slice(&path);
+        let target = entry.link_name_bytes().unwrap_or_default();
+        let (status, [data]) = pm.invoke(
+            OP_PM_ARCHIVE_HEADER,
+            &[&wire, prefix.as_bytes(), &target],
+            9,
+        )?;
+        if status != ERR_OK || data.len() != 9 {
+            return Err("unsafe GitHub archive path".into());
+        }
+        let action = data[0] & !4;
+        if action == 0 {
+            continue;
+        }
+        let offset = u64::from_le_bytes(data[1..].try_into().unwrap()) as usize;
+        let relative =
+            std::str::from_utf8(path.get(offset..).ok_or("invalid GitHub archive path")?)
+                .map_err(|_| "invalid GitHub archive path encoding")?
+                .trim_end_matches('/');
+        if relative.contains([':', '\\'])
+            || relative
+                .split('/')
+                .any(|part| matches!(part, "" | "." | "..") || part.ends_with(['.', ' ']))
+        {
+            return Err("unsafe GitHub archive path".into());
+        }
+        let relative = Path::new(relative);
+        if relative.ancestors().skip(1).any(|p| links.contains(p)) {
+            continue;
+        }
+        let output = destination.join(relative);
+        if output
+            .symlink_metadata()
+            .is_ok_and(|info| info.is_symlink())
+        {
+            continue;
+        }
+        if action == 1 {
+            fs::create_dir_all(&output).map_err(|error| io_detail(&error))?;
+            continue;
+        }
+        fs::create_dir_all(output.parent().unwrap()).map_err(|error| io_detail(&error))?;
+        #[cfg(unix)]
+        if action == 3 {
+            let target =
+                std::str::from_utf8(&target).map_err(|_| "invalid GitHub archive link encoding")?;
+            if std::os::unix::fs::symlink(target, &output).is_ok() {
+                links.insert(relative.to_owned());
+                continue;
+            }
+        }
+        drop(target);
+        drop(path);
+        let mut file = fs::File::create(&output).map_err(|error| io_detail(&error))?;
+        if kind.is_file() {
+            io::copy(&mut entry, &mut file).map_err(|error| io_detail(&error))?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(if executable {
+                0o755
+            } else {
+                0o644
+            }))
+            .map_err(|error| io_detail(&error))?;
+        }
+    }
+    Ok(())
+}

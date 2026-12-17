@@ -12,10 +12,14 @@ diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-ui [loopback-a
 
 #[cfg(any(unix, windows))]
 fn main() -> ExitCode {
+    cli::run(&std::env::args_os().skip(1).collect::<Vec<_>>())
+}
+
+#[cfg(any(unix, windows))]
+fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
     use std::path::Path;
 
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let result = match args.as_slice() {
+    let result = match args {
         [command] if command == "--version" || command == "-v" || command == "-V" => {
             println!("agentpack {VERSION}");
             Ok(())
@@ -29,49 +33,111 @@ fn main() -> ExitCode {
         [command, action] if command == "gateway" && action == "start" => {
             gateway::entrypoint::start()
         }
-        [command, action] if command == "gateway" && action == "serve" => gateway::serve_gateway(None),
-        [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
-        [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
+        [command, action] if command == "gateway" && action == "serve" => {
+            gateway::serve_gateway(None)
+        }
+        [command, action, flag, address]
+            if command == "gateway" && action == "serve" && flag == "--listen" =>
+        {
+            address
+                .to_str()
+                .ok_or_else(|| "invalid listen address".to_owned())
+                .and_then(|address| gateway::serve_gateway(Some(address)))
+        }
+        [command, action, flag] if command == "gateway" && action == "serve" => flag
+            .to_str()
+            .and_then(|flag| flag.strip_prefix("--listen="))
+            .ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned())
+            .and_then(|address| gateway::serve_gateway(Some(address))),
         [command, action] if command == "gateway" && action == "stop" => gateway::stop_gateway(),
-        [command, action] if command == "gateway" && action == "status" => match gateway::lifecycle::status() {
-            Ok(true) => Ok(()),
-            Ok(false) => return ExitCode::FAILURE,
-            Err(error) => Err(error),
-        },
-        [command, action] if command == "gateway" && action == "restart" => gateway::entrypoint::schedule_restart(),
-        [command, action] if command == "gateway" && action == "restart-after-update" => gateway::entrypoint::restart(),
-        [command, action] if command == "gateway" && action == "install" => gateway::service::install(),
-        [command, action] if command == "gateway" && action == "uninstall" => gateway::service::uninstall(),
-        [command, action] if command == "gateway" && action == "desktop-enable" => gateway::lifecycle::desktop_enable(),
-        [command, action] if command == "gateway" && action == "desktop-url" => match gateway::lifecycle::desktop_url() {
-            Ok(true) => Ok(()),
-            Ok(false) => return ExitCode::from(3),
-            Err(error) => Err(error),
-        },
+        [command, action] if command == "gateway" && action == "status" => {
+            match gateway::lifecycle::status() {
+                Ok(true) => Ok(()),
+                Ok(false) => return ExitCode::FAILURE,
+                Err(error) => Err(error),
+            }
+        }
+        [command, action] if command == "gateway" && action == "restart" => {
+            gateway::entrypoint::schedule_restart()
+        }
+        [command, action] if command == "gateway" && action == "restart-after-update" => {
+            gateway::entrypoint::restart()
+        }
+        [command, action] if command == "gateway" && action == "install" => {
+            gateway::service::install()
+        }
+        [command, action] if command == "gateway" && action == "uninstall" => {
+            gateway::service::uninstall()
+        }
+        [command, action] if command == "gateway" && action == "desktop-enable" => {
+            gateway::lifecycle::desktop_enable()
+        }
+        [command, action] if command == "gateway" && action == "desktop-url" => {
+            match gateway::lifecycle::desktop_url() {
+                Ok(true) => Ok(()),
+                Ok(false) => return ExitCode::from(3),
+                Err(error) => Err(error),
+            }
+        }
         [command, action] if command == "service" && action == "run" => gateway::serve_service(),
-        [command, group, flags @ ..] if command == "gateway" && group == "user" && (flags.is_empty() || flags.len() == 1 && (flags[0] == "--help" || flags[0] == "-h")) => {
+        [command, group, flags @ ..]
+            if command == "gateway"
+                && group == "user"
+                && (flags.is_empty()
+                    || flags.len() == 1 && (flags[0] == "--help" || flags[0] == "-h")) =>
+        {
             print!("{}", state::accounts::USER_HELP);
             Ok(())
         }
-        [command, action, email] if command == "gateway" && action == "whoami" => account_email(email, state::accounts::Command::Bind),
-        [command, action] if command == "gateway" && action == "reset-owner" => state::accounts::run(state::accounts::Command::ResetOwner),
-        [command, action, ..] if command == "gateway" && (action == "whoami" || action == "reset-owner") => {
-            eprintln!("unexpected arguments for gateway {}", action.to_string_lossy());
+        [command, action, email] if command == "gateway" && action == "whoami" => {
+            account_email(email, state::accounts::Command::Bind)
+        }
+        [command, action] if command == "gateway" && action == "reset-owner" => {
+            state::accounts::run(state::accounts::Command::ResetOwner)
+        }
+        [command, action, ..]
+            if command == "gateway" && (action == "whoami" || action == "reset-owner") =>
+        {
+            eprintln!(
+                "unexpected arguments for gateway {}",
+                action.to_string_lossy()
+            );
             return ExitCode::from(2);
         }
-        [command, action, extra @ ..] if command == "gateway" && matches!(action.to_str(), Some("status" | "restart" | "desktop-enable")) => {
-            let extra = extra.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
+        [command, action, extra @ ..]
+            if command == "gateway"
+                && matches!(
+                    action.to_str(),
+                    Some("status" | "restart" | "desktop-enable")
+                ) =>
+        {
+            let extra = extra
+                .iter()
+                .map(|arg| arg.to_string_lossy())
+                .collect::<Vec<_>>();
             eprintln!("unexpected arguments: {}", extra.join(" "));
             return ExitCode::from(2);
         }
-        [command, group, action] if command == "gateway" && group == "user" && action == "list" => state::accounts::run(state::accounts::Command::List),
-        [command, group, action, email] if command == "gateway" && group == "user" && action == "add" => account_email(email, state::accounts::Command::Add),
-        [command, group, action, email] if command == "gateway" && group == "user" && action == "disable" => account_email(email, state::accounts::Command::Disable),
+        [command, group, action] if command == "gateway" && group == "user" && action == "list" => {
+            state::accounts::run(state::accounts::Command::List)
+        }
+        [command, group, action, email]
+            if command == "gateway" && group == "user" && action == "add" =>
+        {
+            account_email(email, state::accounts::Command::Add)
+        }
+        [command, group, action, email]
+            if command == "gateway" && group == "user" && action == "disable" =>
+        {
+            account_email(email, state::accounts::Command::Disable)
+        }
         [command, group, ..] if command == "gateway" && group == "user" => {
             eprintln!("unknown gateway user command");
             return ExitCode::from(2);
         }
-        [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
+        [command, action, email] if command == "gateway" && action == "passwd" => {
+            account_email(email, state::accounts::Command::Password)
+        }
         [command, args @ ..] if command == "logs" => state::obs::cli::run(args),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
         [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
@@ -82,19 +148,85 @@ fn main() -> ExitCode {
         [command, home] if command == "verify-upgrade" => {
             libraries::verify_upgrade(Path::new(home))
         }
-        [command] if command == "serve-browser" || command == "serve-agent-defaults" => gateway::serve(None),
-        [command, address] if command == "serve-browser" || command == "serve-agent-defaults" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve(Some(address))),
+        [command] if command == "serve-browser" || command == "serve-agent-defaults" => {
+            gateway::serve(None)
+        }
+        [command, address] if command == "serve-browser" || command == "serve-agent-defaults" => {
+            address
+                .to_str()
+                .ok_or_else(|| "invalid listen address".to_owned())
+                .and_then(|address| gateway::serve(Some(address)))
+        }
         [command] if command == "serve-ui" => ui::serve(None),
-        [command, address] if command == "serve-ui" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| ui::serve(Some(address))),
-        [command, operation, directory] if command == "pm" && operation == "digest" => pm::run(Path::new(directory), None),
-        [command, operation, directory, expected] if command == "pm" && operation == "verify" => pm::run(Path::new(directory), Some(expected)),
-        [command, operation, flag, project] if command == "pm" && operation == "frozen-sync" && flag == "--check-generation" => return pm::frozen::run(Path::new(project), pm::frozen::Output::CheckGeneration),
-        [command, operation, flag, project, destination] if command == "pm" && operation == "frozen-sync" && flag == "--claude-bundle" => return pm::frozen::run(Path::new(project), pm::frozen::Output::ClaudeBundle(Path::new(destination))),
-        [command, operation, project, destination] if command == "pm" && operation == "frozen-sync" => return pm::frozen::run(Path::new(project), pm::frozen::Output::Overlay(Path::new(destination))),
-        [command, operation, action, generation] if command == "pm" && operation == "stage-inventory" => return pm::inventory::run(action, Path::new(generation)),
-        [command, operation, project, workspace, generation] if command == "pm" && operation == "stage-materialization" => return pm::frozen::stage_record(Path::new(project), Path::new(workspace), generation, None, false),
-        [command, operation, project, workspace, generation, executable] if command == "pm" && operation == "stage-launch-state" => return pm::frozen::stage_record(Path::new(project), Path::new(workspace), generation, Some(Path::new(executable)), false),
-        [command, operation, project, workspace, generation, executable] if command == "pm" && operation == "publish-claude" => return pm::frozen::stage_record(Path::new(project), Path::new(workspace), generation, Some(Path::new(executable)), true),
+        [command, address] if command == "serve-ui" => address
+            .to_str()
+            .ok_or_else(|| "invalid listen address".to_owned())
+            .and_then(|address| ui::serve(Some(address))),
+        [command, operation, directory] if command == "pm" && operation == "digest" => {
+            pm::run(Path::new(directory), None)
+        }
+        [command, operation, directory, expected] if command == "pm" && operation == "verify" => {
+            pm::run(Path::new(directory), Some(expected))
+        }
+        [command, operation, flag, project]
+            if command == "pm" && operation == "frozen-sync" && flag == "--check-generation" =>
+        {
+            return pm::frozen::run(Path::new(project), pm::frozen::Output::CheckGeneration)
+        }
+        [command, operation, flag, project, destination]
+            if command == "pm" && operation == "frozen-sync" && flag == "--claude-bundle" =>
+        {
+            return pm::frozen::run(
+                Path::new(project),
+                pm::frozen::Output::ClaudeBundle(Path::new(destination)),
+            )
+        }
+        [command, operation, project, destination]
+            if command == "pm" && operation == "frozen-sync" =>
+        {
+            return pm::frozen::run(
+                Path::new(project),
+                pm::frozen::Output::Overlay(Path::new(destination)),
+            )
+        }
+        [command, operation, action, generation]
+            if command == "pm" && operation == "stage-inventory" =>
+        {
+            return pm::inventory::run(action, Path::new(generation))
+        }
+        [command, operation, project, workspace, generation]
+            if command == "pm" && operation == "stage-materialization" =>
+        {
+            return pm::frozen::stage_record(
+                Path::new(project),
+                Path::new(workspace),
+                generation,
+                None,
+                false,
+            )
+        }
+        [command, operation, project, workspace, generation, executable]
+            if command == "pm" && operation == "stage-launch-state" =>
+        {
+            return pm::frozen::stage_record(
+                Path::new(project),
+                Path::new(workspace),
+                generation,
+                Some(Path::new(executable)),
+                false,
+            )
+        }
+        [command, operation, project, workspace, generation, executable]
+            if command == "pm" && operation == "publish-claude" =>
+        {
+            return pm::frozen::stage_record(
+                Path::new(project),
+                Path::new(workspace),
+                generation,
+                Some(Path::new(executable)),
+                true,
+            )
+        }
         [command] if command == "state-selfcheck" => state::selfcheck::run(),
         [command] if command == "state-cutover-status" => state::cutover_status(),
         [command, rest @ ..] if command == "state-cutover-status" => {
@@ -104,16 +236,22 @@ fn main() -> ExitCode {
                 Err("state-cutover-status accepts no arguments".into())
             }
         }
-        [command, operation] if command == "state" && operation == "init" => state::bootstrap::init(),
-        [command, operation] if command == "state" && operation == "inspect" => state::inspect(None),
-        [command, operation, home] if command == "state" && operation == "inspect" => state::inspect(Some(Path::new(home))),
+        [command, operation] if command == "state" && operation == "init" => {
+            state::bootstrap::init()
+        }
+        [command, operation] if command == "state" && operation == "inspect" => {
+            state::inspect(None)
+        }
+        [command, operation, home] if command == "state" && operation == "inspect" => {
+            state::inspect(Some(Path::new(home)))
+        }
         [directory] => return libraries::probe(Path::new(directory)),
         _ => Err(USAGE.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            state::obs::command_failure(&args);
+            state::obs::command_failure(args);
             eprintln!("ap-host: {error}");
             if args
                 .first()
@@ -174,3 +312,6 @@ mod state;
 
 #[cfg(any(unix, windows))]
 mod gateway;
+
+#[cfg(any(unix, windows))]
+mod cli;

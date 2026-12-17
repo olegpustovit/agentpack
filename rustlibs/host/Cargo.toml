@@ -35,6 +35,10 @@ rpassword = "=7.5.5"
 zeroize = "1.9"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+ignore = "0.4"
+tar = { version = "0.4", default-features = false }
+gix-packetline = { version = "0.24", features = ["blocking-io"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
