@@ -194,7 +194,7 @@ fn verified_unit(path: &Path, environment: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-fn existing_unit(path: &Path) -> Result<Option<String>, String> {
+fn read_unit(path: &Path) -> Result<Option<String>, String> {
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err("systemd user unit must be a regular file".into()),
@@ -203,15 +203,36 @@ fn existing_unit(path: &Path) -> Result<Option<String>, String> {
     }
     let unit =
         fs::read_to_string(path).map_err(|error| format!("read systemd user unit: {error}"))?;
-    if unit
-        .lines()
+    Ok(Some(unit))
+}
+
+fn deployed(unit: &str) -> bool {
+    unit.lines()
         .any(|line| line == "Description=Agentpack public gateway")
-    {
+}
+
+pub(super) fn restart_deployed(home: &Path) -> Result<bool, String> {
+    let Some(path) = unit_path() else {
+        return Ok(false);
+    };
+    if !read_unit(&path)?.is_some_and(|unit| deployed(&unit)) {
+        return Ok(false);
+    }
+    systemctl(&["restart", UNIT])?;
+    if env::var_os("AGENTPACK_PUBLIC_URL").is_some_and(|v| !v.is_empty()) {
+        entrypoint::wait_for_gateway(home, None)?;
+    }
+    Ok(true)
+}
+
+fn existing_unit(path: &Path) -> Result<Option<String>, String> {
+    let unit = read_unit(path)?;
+    if unit.as_deref().is_some_and(deployed) {
         return Err(format!(
             "{UNIT} was installed by ap deploy and serves the public gateway"
         ));
     }
-    Ok(Some(unit))
+    Ok(unit)
 }
 
 fn stop_running(home: &Path) -> Result<(), String> {

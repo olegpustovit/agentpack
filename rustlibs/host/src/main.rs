@@ -33,6 +33,13 @@ fn main() -> ExitCode {
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
         [command, action] if command == "gateway" && action == "stop" => gateway::stop_gateway(),
+        [command, action] if command == "gateway" && action == "status" => match gateway::lifecycle::status() {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        [command, action] if command == "gateway" && action == "restart" => gateway::entrypoint::schedule_restart(),
+        [command, action] if command == "gateway" && action == "restart-after-update" => gateway::entrypoint::restart(),
         [command, action] if command == "gateway" && action == "install" => gateway::service::install(),
         [command, action] if command == "gateway" && action == "uninstall" => gateway::service::uninstall(),
         [command, action] if command == "gateway" && action == "desktop-enable" => gateway::lifecycle::desktop_enable(),
