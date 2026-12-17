@@ -1,12 +1,11 @@
 use crate::{
-    Digest,
     normalize::{manifest_stubs, project_manifest_stubs},
-    tree,
+    tree, Digest,
 };
 use std::{
     cell::RefCell,
     fs::{self, DirBuilder, File, Metadata, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -25,6 +24,7 @@ struct LayoutPaths {
     probe: PathBuf,
     legacy_mcp: PathBuf,
     canonical_mcp: PathBuf,
+    json: Vec<u8>,
 }
 
 thread_local! {
@@ -126,6 +126,7 @@ fn normalize_layout(
         probe,
         legacy_mcp,
         canonical_mcp,
+        json,
     } = paths;
     let mut directories = [false; 3];
     let mut present = [false; 3];
@@ -142,8 +143,10 @@ fn normalize_layout(
             Some(_) if present.iter().all(|&exists| exists) => None,
             Some(source) => {
                 let path = &manifests[source];
-                let json = io_at("read JSON", path, fs::read(path))?;
-                Some(manifest_stubs(&json).ok_or(Unsupported)?)
+                json.clear();
+                let mut file = io_at("open JSON", path, File::open(path))?;
+                io_at("read JSON", path, file.read_to_end(json))?;
+                Some(manifest_stubs(json).ok_or(Unsupported)?)
             }
             None => {
                 let project = project.ok_or(NeedsProjectManifest)?;
@@ -157,15 +160,19 @@ fn normalize_layout(
                 )
             }
         };
-        apply_plugin_layout(
+        let result = apply_plugin_layout(
             parents,
             manifests,
             directories,
             present,
-            stubs,
+            stubs.as_deref(),
             join(legacy_mcp, root, ".mcp.json"),
             join(canonical_mcp, root, "mcp.json"),
-        )?;
+        );
+        if let Some(stubs) = stubs {
+            crate::output::VARIABLE.with(|slot| slot.recycle(stubs));
+        }
+        result?;
         Ok(PreparedKind::Plugin)
     } else if metadata(join(probe, root, ".omp-plugin"), true)?.is_some()
         && metadata(join(probe, root, ".omp-plugin/plugin.json"), false)?.is_some()
@@ -188,7 +195,7 @@ fn apply_plugin_layout(
     manifests: &[PathBuf; 3],
     directories: [bool; 3],
     present: [bool; 3],
-    stubs: Option<Vec<u8>>,
+    stubs: Option<&[u8]>,
     legacy_mcp: &Path,
     canonical_mcp: &Path,
 ) -> Result<(), PrepareTreeError> {
@@ -255,11 +262,14 @@ pub(crate) fn copy_package_file(
 ) -> io::Result<()> {
     let mut input = File::open(source)?;
     let mut output = if overwrite {
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(destination)?
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        options.open(destination)?
     } else {
         create_file(destination, mode)?
     };

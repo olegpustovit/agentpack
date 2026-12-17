@@ -12,10 +12,15 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/olegpustovit/agentpack/internal/acp"
+	"github.com/olegpustovit/agentpack/internal/acp/acptest"
+	"github.com/olegpustovit/agentpack/internal/harness"
+	"github.com/olegpustovit/agentpack/internal/harness/registry"
+	"github.com/olegpustovit/agentpack/internal/session"
 )
 
 func TestCrewOriginRelay(t *testing.T) {
-	const session = "session-tools-fixture"
+	const chat = "session-tools-fixture"
 	secret := strings.Repeat("c", 64)
 	first, next := CrewAttemptID("route:fixture-item", 1), CrewAttemptID("route:fixture-item", 2)
 	home := t.TempDir()
@@ -48,7 +53,7 @@ func TestCrewOriginRelay(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(upstream.Close)
-	if err := os.MkdirAll(filepath.Dir(ChatToolsTokenPath(home, session)), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(ChatToolsTokenPath(home, chat)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(NodeRecord{Address: strings.TrimPrefix(upstream.URL, "http://"), Secret: secret})
@@ -61,10 +66,8 @@ func TestCrewOriginRelay(t *testing.T) {
 
 	cs := NewConversationSession(nil, nil)
 	cs.crewAttempt, cs.crewPrompting, cs.delivering = first, true, 1
-	tools := newChatTools(home, session, func(string) string {
-		t.Error("gated relay fell back to the legacy attestation")
-		return ""
-	}, func(token, capability string) string { return cs.crewOriginProof(secret, token, capability) })
+	record := WorkerRecord{ID: chat, Secret: secret, Session: session.SessionInfo{CrewLink: &session.CrewLink{TurnChat: true}}}
+	tools := workerChatTools(home, record, func() *ConversationSession { return cs })
 	if tools.Close == nil {
 		t.Fatal("start gated chat tools relay")
 	}
@@ -159,8 +162,29 @@ func TestCrewOriginRelay(t *testing.T) {
 		}
 	}
 
-	// The synthetic adapter freezes the capability before a call reaches the relay.
-	firstCap := crewOriginCapability(secret, tools.token, first)
+	// The same worker relay survives agent restarts. Only a declared harness and an
+	// explicit boolean from the running adapter allow it to require the echo.
+	for _, tc := range []struct {
+		target     harness.Target
+		advertised any
+	}{
+		{harness.OpenCode, nil}, {harness.OpenCode, false}, {harness.OpenCode, "true"},
+		{harness.Claude, true}, {harness.Codex, true},
+	} {
+		prompt := crewTestPrompter(t, home, tools, tc.target, tc.advertised)
+		if prompt(first) != crewOriginCapability(secret, tools.token, first) {
+			t.Fatalf("%s did not receive the prompt capability", tc.target)
+		}
+		send(request(call("{"+args+"}")), http.StatusOK)
+		if got := <-seen; len(got.proof) != 1 || got.proof[0] != signCrewDelivery(secret, tools.token, first) {
+			t.Fatalf("%s lost delivery attestation", tc.target)
+		}
+	}
+	prompt := crewTestPrompter(t, home, tools, harness.OpenCode, true)
+	if prompt("crew-followup-item") != "" {
+		t.Fatal("follow-up received a turn capability")
+	}
+	firstCap := prompt(first)
 	for _, control := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
@@ -200,7 +224,7 @@ func TestCrewOriginRelay(t *testing.T) {
 	cs.crewAttempt = next
 	cs.mu.Unlock()
 	assertDenied(late, "9007199254740993")
-	nextCap := crewOriginCapability(secret, tools.token, next)
+	nextCap := prompt(next)
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -260,4 +284,37 @@ func TestCrewOriginRelay(t *testing.T) {
 	cs.crewRevoked = true
 	cs.mu.Unlock()
 	assertDenied(request(withCapability(nextCap)), "9007199254740993")
+}
+
+func crewTestPrompter(t *testing.T, home string, tools chatTools, target harness.Target, advertised any) func(string) string {
+	t.Helper()
+	entry, err := registry.ByTarget(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools.crewDeliveryEcho = entry.CrewDeliveryEcho
+	agent := &authReplayAgent{ReplayAgent: acptest.NewReplayAgent(nil)}
+	if advertised != nil {
+		agent.agentCapabilities.Meta = map[string]any{crewOriginKey: advertised}
+	}
+	conn, cleanup := authReplayConnection(agent)
+	t.Cleanup(cleanup)
+	setup, err := initializeACPSession(t.Context(), conn, home, "", "", "", tools, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &acpPrompter{log: acp.NewEventLog(0), conn: conn, crewCapability: tools.crewCapability}
+	p.ready(setup)
+	return func(id string) string {
+		t.Helper()
+		if err := p.prompt(t.Context(), acp.PromptInput{QueueID: id, Text: "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+		value, _ := agent.promptRequest.Meta[crewOriginKey].(string)
+		if value != "" && (strings.Contains(string(MustRawJSON(p.log.Snapshot())), value) ||
+			strings.Contains(string(MustRawJSON(agent.promptRequest.Prompt)), value)) {
+			t.Fatal("capability escaped prompt metadata")
+		}
+		return value
+	}
 }

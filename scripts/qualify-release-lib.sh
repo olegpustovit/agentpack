@@ -8,7 +8,7 @@ fi
 selection=$(python3 scripts/release-native.py select "$1")
 library=$(awk -F= '$1 == "library" { print $2 }' <<< "$selection")
 built_library=${3:-}
-if [[ $library == pm || -n $built_library ]]; then
+if [[ $library == pm || $library == codemode || -n $built_library ]]; then
     if [[ ! -f $built_library || ! -s $built_library ]]; then
         echo "$(tr '[:lower:]' '[:upper:]' <<< "$library") qualification requires the built release library: ${built_library:-missing path}" >&2
         exit 1
@@ -85,6 +85,12 @@ case "$library" in
         ;;
     db)
         ./scripts/check-db-backends.sh "$reports" "$built_library"
+        ;;
+    codemode)
+        if [[ $host_os == windows ]]; then
+            built_library=$(cygpath -am "$built_library")
+        fi
+        python3 -B rustlibs/codemode/bench/release.py broker "$built_library" "$reports/codemode.log"
         ;;
     secrets)
         if [[ -z $built_library ]]; then

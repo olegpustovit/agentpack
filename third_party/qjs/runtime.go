@@ -97,7 +97,11 @@ func createGlobalCompiledModule(option Option) (wazero.CompiledModule, wazero.Ru
 			return nil, nil, fmt.Errorf("failed to create compilation cache with dir %s: %w", option.CacheDir, err)
 		}
 	}
-	config := wazero.NewRuntimeConfig().WithCompilationCache(cache).WithCloseOnContextDone(option.CloseOnContextDone)
+	config := wazero.NewRuntimeConfig()
+	if needsInterpreter() {
+		config = wazero.NewRuntimeConfigInterpreter()
+	}
+	config = config.WithCompilationCache(cache).WithCloseOnContextDone(option.CloseOnContextDone)
 	if MaxMemoryPages > 0 {
 		config = config.WithMemoryLimitPages(MaxMemoryPages)
 	}

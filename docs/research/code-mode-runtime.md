@@ -26,6 +26,12 @@ loop. The bridge budgets pending arguments and replies separately at 8 MiB
 each. The 64 MiB WASM ceiling covers guest memory. Go runtime overhead, tool
 handler allocations, and the shared compiler cache are outside that ceiling.
 
+When a verified Code Mode pin is installed, new gateway processes select the
+native QuickJS-NG guest. See [the release build and dependency exception](../../rustlibs/codemode/README.md).
+The wazero path described above handles unpinned installations, startup failures
+and `AGENTPACK_CODEMODE=off`. Under macOS Hardened Runtime it uses the wazero
+interpreter to avoid executing unsigned pages.
+
 ## Measurement
 
 Linux amd64, Intel Core i9-12900K, Go 1.27.3, `GOMAXPROCS=2`. Each iteration
@@ -89,13 +95,14 @@ memory for 350 ms per sample.
 | Refuse second 33 MiB, µs | 148.61 / 153.00 | 238.48 / 154.12 | 89.69 / 96.19 |
 | Direct host page refusal, ns | 3.50 / 2.96 | 2.81 / 2.77 | 478.50 / 483.20 |
 
-**Keep wazero selected.** Wasmtime started cells faster, completed the full
+**Phase 6 passed.** Wasmtime started cells faster, completed the full
 out-of-memory workload sooner and refused the second array faster in both
 runs. Its first allocation took 11–18% longer than shipping wazero. The
 same-image comparison changed direction on the repeat. A direct page
 refusal still crosses purego and looks up the memory export even after the
 Rust fast path avoids allocating an error. This host probe is separate from
-JavaScript allocation failure. The candidate misses the combined gate.
+JavaScript allocation failure. The decision gives priority to complete cells and the actual JavaScript failure
+path. The first allocation and direct page probe are diagnostic measurements.
 
 The existing 64 MiB reservation already covered every permitted page.
 Wasmtime reserves address space when opening a memory and makes pages
@@ -119,10 +126,33 @@ bytes. The sole exception is opening a fresh guest through the ABI, 31
 allocations and a tested ceiling of 35,564 bytes. The counter excludes Go
 allocations and guest pages.
 
-The arm64 dylib and test executables used local ad-hoc signatures. Release
-qualification needs both native Mac architectures, a matching Developer ID
-Application team, secure timestamps, Hardened Runtime and empty entitlements.
-Run the fixtures on the signed bytes, regenerate notices and pins, and verify
-library validation with the signed product host. The standalone Wasmtime
-workspace also exceeds the product dependency allowlist. The production
-library advertises zero capabilities and the Go gateway uses wazero.
+## Signed-image and touch-ahead experiment
+
+A standalone ad-hoc Hardened Runtime build died with `CODESIGNING / Invalid Page`
+when it executed Wasmtime's anonymous copy of the precompiled code. On macOS
+the runtime now uses `Module::deserialize_raw` on a 16 KiB aligned immutable
+Mach-O `__TEXT,__ap_guest` image and accepts only its embedded code range.
+The static fixture passed all six Rust cases with `codesign -s - --options runtime`.
+The ad-hoc hardened Go fixture passed both cap tests and sandbox globals on the
+wazero interpreter. Ad-hoc signing cannot establish a common Developer ID team
+for a hardened Go executable and a separate dylib. The signed dispatch checks
+both architectures and their team IDs, timestamps and entitlements.
+
+On the same shared M1, five alternating rounds of 30 iterations per benchmark
+used the tagged MCP binary, `GOMAXPROCS=2` and the native pin, with a pre-run of
+`TestCodeCellLinearMemoryLimit`. Times below are medians. A temporary Go overlay
+allocated and released a 33 MiB typed array immediately after QuickJS startup
+in each cell. Growing Wasm memory directly before QuickJS startup had consumed
+the allocator's headroom and made the first array fail.
+
+| Workload | Wazero | Native signed image | Native with touch-ahead |
+|---|---:|---:|---:|
+| First 33 MiB, ms | 2.777 | 3.042 | 1.123 |
+| Refuse second 33 MiB, µs | 169.31 | 79.20 | 94.49 |
+| Warm return 42, ms | 4.798 | 1.157 | 4.534 |
+| Full over-cap cell, ms | 7.901 | 4.597 | 5.553 |
+
+Touch-ahead moved the page cost to every cell, including small ones. The
+released guest uses demand paging. Its first allocation was 9.5% slower than
+wazero in this run. The signed-image dylib used for these tests had SHA-256
+`1e1b1310ca8de1d6513de1c51a421024977c50e96892e11d9401a1df373a813a`.

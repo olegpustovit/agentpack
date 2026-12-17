@@ -2,12 +2,14 @@ use std::ffi::c_void;
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
+mod agents;
 mod limits;
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 const OP_ACP_BOOTSTRAP: u32 = 12;
+const OP_RENDER_AGENT: u32 = 13;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -17,8 +19,8 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 5;
-    info.caps = 1 << (OP_ACP_BOOTSTRAP - 1);
+    info.abi_minor = 6;
+    info.caps = (1 << (OP_ACP_BOOTSTRAP - 1)) | (1 << (OP_RENDER_AGENT - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -63,6 +65,9 @@ pub unsafe extern "C" fn libap_harness_codex_call(
     };
     if op == 4 {
         return unsafe { terminal_plan(input, out) };
+    }
+    if let (OP_RENDER_AGENT, [name, description, instructions]) = (op, input) {
+        return unsafe { agents::render(input_bytes(name), input_bytes(description), input_bytes(instructions), out) };
     }
     let output: &[u8] = match (op, input) {
         (1, argv) => match unsafe { approval_index(argv) } {
@@ -312,6 +317,10 @@ unsafe fn write_plan(bytes: Vec<u8>, out: *mut ApBuf) -> i32 {
 /// buf must be an unmodified output from this library. Only tagged plans are owned.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_codex_free(buf: ApBuf) {
+    if !buf.ptr.is_null() && unsafe { input_bytes(&buf) }.starts_with(agents::TAG) {
+        unsafe { agents::free(buf) };
+        return;
+    }
     if !buf.ptr.is_null()
         && buf.len >= 5
         && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
@@ -341,8 +350,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_codex_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_codex_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[input(b"exec")][..]),
         (2, &[]),
@@ -363,17 +375,28 @@ fn warm_calls_do_not_allocate() {
         (10, &[input(b"custom_tool_call"), input(b"1048576")]),
         (11, &[]),
         (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
+        (OP_RENDER_AGENT, &[input(b"check"), input(b"Check work"), input(b"Check it.\n")]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                unsafe { libap_harness_codex_free(out) };
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_codex_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_codex_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        covered |= 1 << (op - 1);
     }
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    let mut out = input(b"");
     for (op, args, expected) in [
         (4, &[input(b"true"), input(b"login"), input(b"status")][..], &b"plan\0normal\0CODEX_HOME=\0login\0--dangerously-bypass-approvals-and-sandbox\0status"[..]),
         (4, &[input(b"false"), input(b"-c"), input(b"x=y"), input(b"login"), input(b"")][..], &b"plan\0login\0CODEX_HOME=\0-c\0x=y\0login\0"[..]),
@@ -385,4 +408,5 @@ fn warm_calls_do_not_allocate() {
         unsafe { libap_harness_codex_free(out) };
         out = input(b"");
     }
+    libap_harness_codex_close(handle);
 }

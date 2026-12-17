@@ -20,6 +20,7 @@ const (
 	opRolloutRepair
 	opLimits
 	opACPBootstrap
+	opRenderAgent
 )
 
 func terminalPlan(ctx base.LaunchContext, plan planCall) (args []string, isolatedLogin bool, homeVariable string) {

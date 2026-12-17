@@ -203,6 +203,10 @@ def check_fixtures(log):
     for test in RUST_TESTS:
         if f"test {test} ... ok" not in lines:
             raise ValueError(f"missing Rust fixture result: {test}")
+    check_broker(lines)
+
+
+def check_broker(lines):
     for test in GO_TESTS:
         if not any(line.startswith(f"--- PASS: {test} (") for line in lines):
             raise ValueError(f"missing broker fixture result: {test}")
@@ -371,12 +375,31 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("target", choices=TARGETS)
         command.add_argument("work", type=Path)
+    command = commands.add_parser("notices")
+    command.add_argument("target", choices=TARGETS)
+    command.add_argument("directory", type=Path)
+    command = commands.add_parser("broker")
+    command.add_argument("library", type=Path)
+    command.add_argument("report", type=Path)
     commands.choices["prepare"].add_argument("cache", type=Path)
     commands.add_parser("assemble").add_argument("output", type=Path)
     commands.choices["assemble"].add_argument("lanes", type=Path, nargs="+")
     commands.add_parser("verify").add_argument("output", type=Path)
     opts = parser.parse_args()
     match opts.phase:
+        case "notices":
+            directory = opts.directory.resolve(strict=True)
+            with tempfile.TemporaryDirectory() as work:
+                output = Path(work) / "notices"
+                notices.collect(TARGETS[opts.target], NATIVE["asset"](directory, opts.target, NAME), output)
+                archive = directory / ("codemode-notices-" + opts.target.replace("/", "_"))
+                shutil.make_archive(str(archive), "zip", output)
+        case "broker":
+            opts.report.write_text("", encoding="utf-8")
+            run_fixture(opts.report, "go", "test", "-count=1", "-v", "-timeout=60s", "-tags", "codemode_aot",
+                        "-run", "^(" + "|".join(GO_TESTS) + ")$", "./internal/gateway/mcp", "-args",
+                        "-code-test-aot-library=" + str(opts.library.resolve(strict=True)), timeout=600)
+            check_broker(opts.report.read_text(encoding="utf-8").splitlines())
         case "prepare":
             prepare(opts.target, opts.work.resolve(), opts.cache.resolve())
         case "qualify":

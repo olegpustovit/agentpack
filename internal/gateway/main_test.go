@@ -7,6 +7,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"tailscale.com/client/local"
 )
 
@@ -16,6 +17,7 @@ import (
 func TestMain(m *testing.M) {
 	mesh.Tailscale = noTailscale()
 	network.DropSharedEnv()
+	paths.ClearGitLocalEnv()
 	os.Exit(m.Run())
 }
 

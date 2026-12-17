@@ -20,7 +20,8 @@ def measure(binary, library, variant, bench, duration, cold=False):
         engine = "quickjs-ng"
         command.append("-code-test-aot-library=" + str(library))
     process = subprocess.run(command, cwd=MCP, stdout=subprocess.PIPE, text=True, env=dict(
-        os.environ, GOMAXPROCS="2", AGENTPACK_CODEMODE_ENGINE=engine))
+        os.environ, GOMAXPROCS="2", AGENTPACK_CODEMODE="" if variant == "native" else "off",
+        AGENTPACK_CODEMODE_ENGINE=engine))
     output = process.stdout
     if process.returncode:
         sys.exit(output)

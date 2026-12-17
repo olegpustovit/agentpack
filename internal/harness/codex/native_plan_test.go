@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
+
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
@@ -111,6 +113,18 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatalf("invalid ACP bootstrap field %d did not use the legacy policy", index)
 		}
 	}
+	t.Run("staged_agent_toml", func(t *testing.T) {
+		for _, description := range []string{"Check work", "Révise l'API", "quote \" and slash \\", "control \x01 and tab\t"} {
+			const name, instructions = "review", "Review \"quotes\".\nContinue.\n"
+			want, err := toml.Marshal(map[string]any{"name": name, "description": description, "developer_instructions": instructions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := call(opRenderAgent, name, description, instructions); !slices.Equal(got, []string{"agent", string(want)}) {
+				t.Fatalf("native agent for %q = %q, want %q", description, got, want)
+			}
+		}
+	})
 	t.Run("release_facade", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)

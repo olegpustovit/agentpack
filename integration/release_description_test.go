@@ -203,6 +203,7 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 	var workflow struct {
 		Env map[string]string
 		On  struct {
+			Push     struct{ Tags []string }
 			Dispatch struct {
 				Inputs map[string]struct {
 					Type    string
@@ -223,6 +224,9 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(contents, &workflow); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Contains(workflow.On.Push.Tags, "lib/codemode/v[0-9]+.[0-9]+.[0-9]+*") {
+		t.Fatal("Code Mode tags must trigger the five-target native release")
 	}
 	inputs := workflow.On.Dispatch.Inputs
 	const dispatch = "github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification'"
@@ -270,6 +274,7 @@ func TestReleaseQualifiesUnpublishedNativeLibraries(t *testing.T) {
 	parityStep := build.Steps[parity]
 	if !strings.Contains(parityStep.If, dispatch) || parityStep.If != build.Steps[setup].If ||
 		!strings.Contains(parityStep.If, "matrix.goarch == 'amd64' && matrix.goos != 'windows'") ||
+		!strings.Contains(parityStep.If, "needs.native-selection.outputs.library == 'codemode'") ||
 		!strings.Contains(parityStep.If, "needs.native-selection.outputs.library == 'pm' && matrix.goos != 'linux'") ||
 		parityStep.TimeoutMinutes != 30 || parityStep.Env["AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT"] != "1" ||
 		!strings.Contains(parityStep.Run, `assets=(.release-assets/native-input/libap_"$LIBRARY"-`) ||

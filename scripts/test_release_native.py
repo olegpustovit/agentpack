@@ -28,6 +28,7 @@ class NativeReleaseTests(unittest.TestCase):
     def test_selects_only_supported_release_tags(self):
         select = NATIVE['release_selection']
         self.assertEqual(select(''), ('pm', NATIVE['PM_VERSION']))
+        self.assertEqual(select('lib/codemode/v0.1.0'), ('codemode', '0.1.0'))
         self.assertEqual(select('lib/db/v0.2.0'), ('db', '0.2.0'))
         self.assertEqual(select('lib/harness/codex/v1.0.0-rc.2'), ('harness_codex', '1.0.0-rc.2'))
         self.assertEqual(select('lib/pm/v0.2.0'), ('pm', '0.2.0'))
@@ -36,7 +37,7 @@ class NativeReleaseTests(unittest.TestCase):
                 select(tag)
 
     def test_independent_libraries_cannot_replace_the_product_pm_pin(self):
-        for name in ('pm', 'db', 'harness_agy', 'secrets'):
+        for name in ('pm', 'db', 'harness_agy', 'secrets', 'codemode'):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 hashes = {}

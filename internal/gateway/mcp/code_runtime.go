@@ -5,12 +5,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/third_party/qjs"
 )
 
@@ -23,7 +25,11 @@ const (
 //go:embed code_runtime.js
 var codePrelude string
 
-var qualifyCodeGuest func(qjs.Option) (*qjs.Guest, error)
+func codeLoadFailure(ctx context.Context, err error) {
+	_, event := obs.Start(ctx, "gateway.code_cell", "load_native")
+	event.Fail(err)
+	event.End()
+}
 
 var configureCodeVM = sync.OnceFunc(func() { qjs.SetMaxMemoryPages(codeMemoryLimit / (64 << 10)) })
 
@@ -41,12 +47,15 @@ type codeStore struct {
 
 func (e *codeEngine) runtimeOptions(ctx context.Context) qjs.Option {
 	configureCodeVM()
-	return qjs.Option{
+	option := qjs.Option{
 		Context: ctx, CloseOnContextDone: true, NoHostFS: true, NoHostModules: true,
 		CacheDir: filepath.Join(e.m.home, "cache", "qjs"), MemoryLimit: codeMemoryLimit,
 		QuickJSNG: e.quickJSNG, CacheExportedFunctions: true,
-		InstantiateGuest: qualifyCodeGuest,
 	}
+	if os.Getenv("AGENTPACK_CODEMODE") != "off" && os.Getenv("AGENTPACK_CODEMODE_ENGINE") != "shipping" {
+		option.InstantiateGuest = nativeCodeGuest(ctx)
+	}
+	return option
 }
 
 // run owns every QuickJS call for the cell, including promise settlement.
@@ -69,7 +78,13 @@ func (c *codeCell) run(cat *catalog, code string) (out codeExecuteOut) {
 		return cellError("Invalid script source", "")
 	}
 
-	rt, err := qjs.New(c.e.runtimeOptions(ctx))
+	option := c.e.runtimeOptions(ctx)
+	rt, err := qjs.New(option)
+	if err != nil && option.InstantiateGuest != nil && ctx.Err() == nil {
+		codeLoadFailure(ctx, err)
+		option.InstantiateGuest = nil
+		rt, err = qjs.New(option)
+	}
 	if err != nil {
 		return cellError("Could not start script runtime", "")
 	}
