@@ -360,10 +360,29 @@ pub(super) fn stop_worker(home: &Path, id: &str, key: Option<&str>) -> Result<()
     }
 }
 
+// Go's stopAndWait gives a worker time to persist the end after acknowledging the stop.
+fn stop_and_wait(db: &mut Handle, record: &WorkerRecord, id: &str) -> Result<bool, String> {
+    record.control("stop", None, STOP_TIMEOUT)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if integer_query(
+            db,
+            b"SELECT ended_at>0 FROM sessions WHERE id=?",
+            &[&text_param(id)],
+        )? == Some(1)
+        {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(false)
+}
+
 // In-memory session bookkeeping shared by the lifecycle routes and background loops.
 #[derive(Default, Clone)]
 pub(super) struct Sessions {
     closing: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    retiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     // Chats this gateway is launching; their rows may have no worker yet.
     starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub(super) auto_resume:
@@ -372,24 +391,32 @@ pub(super) struct Sessions {
     pub(super) events: Arc<std::sync::OnceLock<events::Hub>>,
 }
 
-pub(super) struct Closing(
+struct SessionClaim(
     Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     String,
 );
 
-impl Drop for Closing {
+impl SessionClaim {
+    fn take(
+        ids: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+        id: &str,
+    ) -> Option<Self> {
+        ids.lock()
+            .unwrap()
+            .insert(id.to_owned())
+            .then(|| Self(Arc::clone(ids), id.to_owned()))
+    }
+}
+
+impl Drop for SessionClaim {
     fn drop(&mut self) {
         self.0.lock().unwrap().remove(&self.1);
     }
 }
 
 impl Sessions {
-    fn begin_close(&self, id: &str) -> Option<Closing> {
-        self.closing
-            .lock()
-            .unwrap()
-            .insert(id.to_owned())
-            .then(|| Closing(Arc::clone(&self.closing), id.to_owned()))
+    fn begin_close(&self, id: &str) -> Option<SessionClaim> {
+        SessionClaim::take(&self.closing, id)
     }
 
     pub(super) fn starting(&self, id: &str) -> bool {
@@ -504,7 +531,10 @@ impl WorkerRecord {
 pub(super) fn stop_agents(g: &mut Gateway, request: Request, call: &Call) {
     let listed = transaction(g.db, false, |db| {
         let actor = account(db, call)?;
-        let sql = format!("SELECT {} FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0 ORDER BY id", saved_sessions::COLUMNS);
+        let sql = format!(
+            "SELECT {} FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0 ORDER BY id",
+            saved_sessions::COLUMNS
+        );
         let mut rows = Vec::new();
         saved_sessions::query_rows(db, &sql, &[], "", |row, _| {
             let skip = row.transport == "shell"

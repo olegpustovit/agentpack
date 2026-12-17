@@ -292,7 +292,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	const live = "session-lifecycle-live"
 	for _, home := range []string{goHome, rustHome} {
 		seedLiveChat(t, home, live)
-		startReadyWorker(t, home, live)
+		startReplayWorker(t, home, live)
 	}
 	const stopKey = "fixture-stop-request-001"
 	endpoints := make(map[string][]byte, 2)
@@ -330,7 +330,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	const closing = "session-lifecycle-close"
 	for _, home := range []string{goHome, rustHome} {
 		seedLiveChat(t, home, closing)
-		startReadyWorker(t, home, closing)
+		startReplayWorker(t, home, closing)
 	}
 	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
 	for _, home := range []string{goHome, rustHome} {
@@ -341,7 +341,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	const agent = "session-lifecycle-agents"
 	for _, home := range []string{goHome, rustHome} {
 		seedLiveChat(t, home, agent)
-		startReadyWorker(t, home, agent)
+		startReplayWorker(t, home, agent)
 	}
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
@@ -438,27 +438,5 @@ func waitWorkerGone(t *testing.T, home, id string) {
 			t.Fatalf("worker %s in %s still answers: %+v", id, home, state)
 		}
 		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// startReadyWorker starts a replay worker and waits until its agent has connected: a worker refuses
-// /stop while its agent starts, on both gateways.
-func startReadyWorker(t *testing.T, home, id string) {
-	t.Helper()
-	startReplayWorker(t, home, id)
-	store := openCrewThreadStore(t, home)
-	defer store.Close()
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		var state string
-		if err := store.Reader.QueryRow("SELECT conversation_state FROM sessions WHERE id=?", id).Scan(&state); err != nil {
-			t.Fatal(err)
-		}
-		if state != "" && state != "starting" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: agent did not connect (state %q)", id, state)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
