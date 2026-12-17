@@ -70,8 +70,6 @@ impl Decoder {
                 continue;
             }
             let saved = output.len();
-            output.extend_from_slice(&input.as_bytes()[copied..found.start()]);
-            let start = output.len();
             let encoded = &input.as_bytes()[found.range()];
             let good = match found.pattern().as_usize() {
                 0 => percent(encoded, output),
@@ -79,10 +77,13 @@ impl Decoder {
                 2 => hex(encoded, output),
                 _ => base64(encoded, output),
             };
-            if good && start != output.len() {
+            if good && saved != output.len() {
+                let gap = &input.as_bytes()[copied..found.start()];
+                output.extend_from_slice(gap);
+                output[saved..].rotate_right(gap.len());
                 segments.push(Segment {
                     encoded: found.range(),
-                    decoded: start..output.len(),
+                    decoded: saved + gap.len()..output.len(),
                 });
                 copied = found.end();
             } else {

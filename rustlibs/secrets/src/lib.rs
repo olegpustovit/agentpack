@@ -419,7 +419,8 @@ pub extern "C" fn libap_secrets_close(h: *mut c_void) {
         // SAFETY: the ABI requires a live handle and no concurrent calls on close.
         drop(unsafe { Box::from_raw(h.cast::<SecretsHandle>()) });
     }
-    SCRATCH.with(|pool| *pool.borrow_mut() = [const { None }; SCRATCH_SLOTS]);
+    // A host thread-local handle can close after this thread's buffer pool drops.
+    let _ = SCRATCH.try_with(|pool| *pool.borrow_mut() = [const { None }; SCRATCH_SLOTS]);
 }
 
 #[no_mangle]
