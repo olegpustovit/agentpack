@@ -54,7 +54,7 @@ impl Chat<'_> {
         let method = req.method().as_str().to_owned();
         if matches!(method.as_str(), "GET" | "HEAD") {
             match path.as_str() {
-                "/conversation" => self.log.serve(req),
+                "/conversation" => self.log.serve(req, self.home),
                 "/state" => reply(
                     req,
                     json!({"running":true,"exit_code":-1,"restarting":false,"interactive":false,"rows":0,"columns":0}),
@@ -110,7 +110,7 @@ impl Chat<'_> {
                     }
                     Err(_) => fail(req, 409, "could not set config"),
                 }
-            } else if self.save_config(&p).is_ok() {
+            } else if self.fixture.is_empty() && self.save_config(&p).is_ok() {
                 reply(req, json!({"accepted":true}));
             } else {
                 fail(req, 409, "could not set config");

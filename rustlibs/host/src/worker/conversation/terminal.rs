@@ -40,7 +40,7 @@ impl Group {
     pub fn kill(&self) -> Result<()> {
         #[cfg(unix)]
         {
-            use nix::sys::signal::{Signal, killpg};
+            use nix::sys::signal::{killpg, Signal};
             match killpg(self.pid, Signal::SIGKILL) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
                 Err(e) => Err(e.into()),

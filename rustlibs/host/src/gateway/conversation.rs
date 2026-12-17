@@ -20,10 +20,10 @@ pub(super) struct ArchiveSource<'a> {
     pub(super) library: &'a libraries::VerifiedLibrary,
 }
 
-struct Page {
-    since: i64,
-    before: i64,
-    stream: bool,
+pub(super) struct Page {
+    pub(super) since: i64,
+    pub(super) before: i64,
+    pub(super) stream: bool,
 }
 
 pub(super) fn read(
@@ -238,7 +238,7 @@ pub(super) fn live_page(
     )
 }
 
-fn render_page(
+pub(super) fn render_page(
     db: &mut Handle,
     id: &[u8],
     span: &Page,

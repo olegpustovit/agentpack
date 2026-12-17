@@ -108,6 +108,8 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 		}
 		if !bytes.Equal(got, want) {
 			a, b := bufio.NewScanner(bytes.NewReader(got)), bufio.NewScanner(bytes.NewReader(want))
+			a.Buffer(nil, 4<<20)
+			b.Buffer(nil, 4<<20)
 			for line := 1; ; line++ {
 				l, r := a.Scan(), b.Scan()
 				if l != r {
@@ -153,6 +155,9 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	}
 	compare("DELETE", "/conversation/queue/unknown", nil)
 	compare("DELETE", "/conversation/crew-attempts/invalid", nil)
+	attempt := "/conversation/crew-attempts/" + network.CrewAttemptID("fixture", 1)
+	compare("DELETE", attempt, nil)
+	compare("DELETE", attempt, nil)
 	compare("PATCH", "/conversation/queue/unknown", []byte(`{"text":"edit"}`))
 	compare("POST", "/conversation/queue/unknown/steer", nil)
 	compare("PATCH", "/conversation/goal", []byte(`{"action":"resume"}`))
@@ -161,6 +166,31 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	compare("POST", "/conversation/show", []byte(`{"title":"Note","html":{"title":"Note","height":100,"blob":"bad"}}`))
 	compare("POST", "/conversation/show", []byte(fmt.Sprintf(`{"title":"Note","image":{"blob":%q}}`, uploaded.Sha)))
 	compare("POST", "/conversation/cancel", []byte(`{"subagent":"missing-child"}`))
+	compare("POST", "/conversation/config", []byte(`{"key":"model","value":"one"}`))
+	compare("POST", "/conversation/goal", []byte(`{"objective":"proof","limits":{"turns":1}}`))
+	compare("PATCH", "/conversation/goal", []byte(`{"action":"pause"}`))
+	compare("DELETE", "/conversation/goal", nil)
+
+	// Two entries fall outside the 4 MiB memory tail. A reconnect after the first recovers the second from SQLite.
+	var stream bytes.Buffer
+	payload := strings.Repeat("x", 900<<10)
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&stream, `{"seq":%d,"ts":10,"kind":"notice","payload":{"description":"%s"}}
+`, i, payload)
+	}
+	large := filepath.Join(root, "eviction.jsonl")
+	if err := os.WriteFile(large, stream.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", large)
+	workers[0] = conversationWorker(t, filepath.Join(root, "go"), "", root, "opencode")
+	workers[1] = conversationWorker(t, filepath.Join(root, "rust"), binary, root, "opencode")
+	if got := compare("GET", "/conversation", nil); bytes.Count(got, []byte(`"kind":"notice"`)) != 4 {
+		t.Fatal("wrong tail length")
+	}
+	if got := compare("GET", "/conversation?since=1", nil); bytes.Count(got, []byte(`"kind":"notice"`)) != 5 {
+		t.Fatal("incomplete SQLite replay")
+	}
 }
 
 // Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
@@ -192,7 +222,15 @@ while IFS= read -r line; do
  *'"method":"session/new"'*) result='{"sessionId":"01a00000-0000-7000-8000-000000000001"}' ;;
  *'"method":"session/load"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"default"}]}' ;;
  *'"method":"session/set_config_option"'*) result='{"configOptions":[{"id":"model","type":"select","options":[{"value":"one"}],"currentValue":"one"}]}' ;;
- *'"method":"session/prompt"'*'hold this prompt'*) continue ;;
+ *'"method":"session/prompt"'*'hold this prompt'*) held=$id; continue ;;
+ *'"method":"_session/steering"'*)
+ printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"injected"}}\n' "$id"
+ id=$held
+ result='{"stopReason":"end_turn"}' ;;
+ *'"method":"session/cancel"'*) id=$held; result='{"stopReason":"cancelled"}' ;;
+ *'"method":"session/prompt"'*'goal proof'*)
+ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01a00000-0000-7000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"GOAL: met"}}}}'
+ result='{"stopReason":"end_turn"}' ;;
  *'"method":"session/prompt"'*)
  case "$line" in
  *'crash this adapter'*) exit 7 ;;
@@ -337,8 +375,8 @@ done
 				}
 				checkCodexRecovery(t, root, rec)
 			}
-			if harness == "opencode" {
-				checkLiveAgent(t, rec)
+			if harness == "opencode" || harness == "claude" {
+				checkLiveAgent(t, rec, harness)
 			}
 			if harness == "cursor" {
 				checkDeadWorker(t, home, binary, root, rec)
@@ -505,7 +543,7 @@ func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) 
 	}
 }
 
-func checkLiveAgent(t *testing.T, rec network.WorkerRecord) {
+func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string) {
 	t.Helper()
 	send := func(method, path, data string, want int) map[string]any {
 		t.Helper()
@@ -548,6 +586,29 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord) {
 		return nil
 	}
 	wait("turn_end")
+	if harness == "claude" {
+		send("POST", "prompt", `{"text":"hold this prompt"}`, 200)
+		wait("prompt")
+		id := send("POST", "prompt", `{"text":"steer me"}`, 200)["queued"].(string)
+		send("POST", "queue/"+id+"/steer", "", 200)
+		if wait("prompt")["steered"] != true {
+			t.Fatal("steered prompt was not injected")
+		}
+		wait("turn_end")
+		send("POST", "goal", `{"objective":"goal proof"}`, 200)
+		if wait("goal_update")["state"] != "active" || wait("goal_update")["state"] != "met" {
+			t.Fatal("goal verdict lost")
+		}
+		send("DELETE", "goal", "", 200)
+		wait("goal_update")
+		send("POST", "goal", `{"objective":"hold this prompt"}`, 200)
+		wait("prompt")
+		send("POST", "cancel", "", 200)
+		if wait("goal_update")["state"] != "paused" || wait("turn_end")["stopReason"] != "cancelled" {
+			t.Fatal("goal not paused on cancellation")
+		}
+		return
+	}
 	send("POST", "prompt", `{"text":"ask before acting"}`, 200)
 	permission := wait("permission_request")["requestId"]
 	key := send("POST", "prompt", `{"text":"queue me"}`, 200)["queued"].(string)

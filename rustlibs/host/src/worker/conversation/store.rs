@@ -17,11 +17,12 @@ struct Tail {
 impl Tail {
     fn push(&mut self, seq: i64, line: String) {
         self.seq = seq;
-        self.bytes += line.len();
+        self.bytes += line.len() + 1;
         self.lines.push_back((seq, line.into()));
         while self.bytes > BYTES {
             let (id, removed) = self.lines.pop_front().unwrap();
-            self.bytes -= removed.len();
+            self.bytes -= removed.len() + 1;
+            self.truncated = true;
             self.evicted = id;
         }
     }
@@ -116,7 +117,7 @@ impl<'a> Log<'a> {
         let seq = self.seq.checked_add(1).ok_or("sequence exhausted")?;
         let e = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
         let line = e.to_string();
-        if line.len() > BYTES {
+        if line.len() >= BYTES {
             self.loss()?;
             return Err("oversize event".into());
         }
@@ -142,10 +143,43 @@ impl<'a> Log<'a> {
             serde_json::to_string(&fold.state.waiting)?
         };
         let checkpoint = json!({"thread":fold,"seq":seq,"goal":goal,"goal_known":true}).to_string();
+        let truncated = {
+            let tail = self.feed.tail.lock().unwrap();
+            tail.truncated || tail.bytes + line.len() + 1 > BYTES
+        };
         execute(self.db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
         let result = (|| -> Result<()> {
             let mut updated = false;
-            bound_rows(self.db,DB_PREPARE,b"UPDATE sessions SET last_seq=?1,last_event_at=?2,conversation_state=?3,waiting=?4,goal=?5,title=coalesce(nullif(?6,''),title) WHERE id=?7 AND last_seq=?8 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING 1",&[&index,&integer(now()),&text_param(fold.state.status()),&text_param(&waiting),&text_param(&if goal.is_null(){String::new()}else{goal.to_string()}),&text_param(title),&key,&integer(self.seq)],1,|row|{updated=take_integer(row)?==1;Ok(())})?;
+            let saved_goal = if goal.is_null() {
+                String::new()
+            } else {
+                goal.to_string()
+            };
+            bound_rows(
+                self.db,
+                DB_PREPARE,
+                b"UPDATE sessions SET last_seq=?1,last_event_at=?2,conversation_state=?3,
+                  waiting=?4,goal=?5,title=coalesce(nullif(?6,''),title),
+                  conversation_truncated=max(conversation_truncated,?9)
+                  WHERE id=?7 AND last_seq=?8 AND archived_at=0
+                  AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING 1",
+                &[
+                    &index,
+                    &integer(now()),
+                    &text_param(fold.state.status()),
+                    &text_param(&waiting),
+                    &text_param(&saved_goal),
+                    &text_param(title),
+                    &key,
+                    &integer(self.seq),
+                    &integer(i64::from(truncated)),
+                ],
+                1,
+                |row| {
+                    updated = take_integer(row)? == 1;
+                    Ok(())
+                },
+            )?;
             if !updated {
                 return Err("lost session ownership".into());
             }
@@ -180,7 +214,7 @@ impl<'a> Log<'a> {
         self.feed.changed.notify_all();
         Ok(())
     }
-    pub fn serve(&mut self, req: Request) {
+    pub fn serve(&mut self, req: Request, home: &Path) {
         let stream = query(req.url(), "stream").as_deref() == Some("1")
             || header(&req, "Accept").contains("text/event-stream");
         let mut since = query(req.url(), "since")
@@ -194,8 +228,10 @@ impl<'a> Log<'a> {
             }
             since = since.max(header(&req, "Last-Event-ID").parse().unwrap_or_default());
             let feed = self.feed.clone();
+            let home = home.to_owned();
+            let id = self.id.clone();
             thread::spawn(move || {
-                if follow(req, since, &feed).is_err() {
+                if follow(req, since, &feed, &home, &id).is_err() {
                     failure("acp.deliver", 500, "");
                 }
             });
@@ -205,7 +241,11 @@ impl<'a> Log<'a> {
         let cached = header(&req, "If-None-Match")
             .split(',')
             .any(|v| matches!(v.trim(), "*") || v.trim().trim_start_matches("W/") == tag);
-        let mut out = Vec::new();
+        let (mut out, gap) = if !cached && since > 0 && since < tail.evicted {
+            recover(self.db, &self.id, since, tail.evicted, false)
+        } else {
+            (Vec::new(), false)
+        };
         if !cached {
             for (_, line) in tail.lines.iter().filter(|(i, _)| *i > since) {
                 out.extend(line.as_bytes());
@@ -218,7 +258,7 @@ impl<'a> Log<'a> {
         if cached {
             response = response.with_status_code(304);
         }
-        if tail.truncated || tail.evicted > since {
+        if !cached && (tail.truncated || gap) {
             response.add_header(Header::from_bytes("X-Agentpack-Truncated", "true").unwrap());
         }
         drop(tail);
@@ -253,11 +293,30 @@ fn update_queue(queue: &mut VecDeque<Value>, e: &Value) {
         _ => {}
     }
 }
-fn follow(req: Request, mut since: i64, feed: &Feed) -> io::Result<()> {
-    let response = Response::from_data(Vec::new())
+// Fetch one older page from SQLite before declaring a replay gap.
+fn recover(db: &mut Handle, id: &str, since: i64, through: i64, stream: bool) -> (Vec<u8>, bool) {
+    use crate::gateway::conversation::{render_page, Page};
+    let span = Page {
+        since,
+        before: through.saturating_add(1),
+        stream,
+    };
+    match render_page(db, &text_param(id), &span, (through, false), None) {
+        Ok((data, _, cursor, cut)) => (data, cut || cursor != through),
+        Err(_) => {
+            failure("acp.replay", 500, "");
+            (Vec::new(), true)
+        }
+    }
+}
+fn follow(req: Request, mut since: i64, feed: &Feed, home: &Path, id: &str) -> io::Result<()> {
+    let mut response = Response::from_data(Vec::new())
         .with_chunked_threshold(0)
         .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap())
         .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
+    if feed.tail.lock().unwrap().truncated {
+        response.add_header(Header::from_bytes("X-Agentpack-Truncated", "true").unwrap());
+    }
     let version = req.http_version().clone();
     let mut out = req.into_writer();
     response.raw_print(&mut out, version, &[], true, None)?;
@@ -269,17 +328,15 @@ fn follow(req: Request, mut since: i64, feed: &Feed) -> io::Result<()> {
         if !initial {
             tail = feed
                 .changed
-                .wait_timeout_while(tail, Duration::from_secs(15), |t| {
+                .wait_timeout_while(tail, Duration::from_secs(25), |t| {
                     !t.closed && t.seq <= since && (sent || !t.truncated)
                 })
                 .unwrap()
                 .0;
         }
+        let evicted = tail.evicted;
+        let after = since;
         let mut chunk = String::new();
-        if since < tail.evicted {
-            chunk.push_str("event: gap\n\n");
-            since = tail.evicted;
-        }
         for (i, line) in &tail.lines {
             if *i > since {
                 chunk.push_str(&format!("id: {i}\ndata: {line}\n\n"));
@@ -298,6 +355,26 @@ fn follow(req: Request, mut since: i64, feed: &Feed) -> io::Result<()> {
         initial = false;
         let closed = tail.closed;
         drop(tail);
+        if after > 0 && after < evicted {
+            let recovered = libraries::load_pinned("db")
+                .and_then(|lib| state::open_plain_read_only(&lib, &home.join("state.db")));
+            let (page, cut) = match recovered {
+                Ok(mut db) => recover(&mut db, id, after, evicted, true),
+                Err(_) => {
+                    failure("acp.replay", 500, "");
+                    (Vec::new(), true)
+                }
+            };
+            if cut {
+                let gap = "event: gap\n\n";
+                write!(out, "{:x}\r\n{gap}\r\n", gap.len())?;
+            }
+            if !page.is_empty() {
+                write!(out, "{:x}\r\n", page.len())?;
+                out.write_all(&page)?;
+                out.write_all(b"\r\n")?;
+            }
+        }
         write!(out, "{:x}\r\n{chunk}\r\n", chunk.len())?;
         out.flush()?;
         if closed {
@@ -312,7 +389,8 @@ fn replay_bound_is_bytes() {
         tail.push(n, "x".into());
     }
     assert_eq!(tail.lines.len(), 10000);
-    tail.push(10001, "x".repeat(BYTES));
+    tail.push(10001, "x".repeat(BYTES - 1));
     assert_eq!(tail.evicted, 10000);
     assert_eq!(tail.bytes, BYTES);
+    assert!(tail.truncated);
 }
