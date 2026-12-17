@@ -1,0 +1,690 @@
+mod npm;
+
+use super::{
+    atomic, base, decode_manifest, document, env, fs, lock::Lock, no_args, quoted, Failure, Handle,
+    Invocation, Path, Sha256, Value, MANIFEST,
+};
+use serde_json::json;
+use sha2::Digest;
+use std::{collections::BTreeMap, time::Duration};
+
+pub(super) fn run(
+    inv: &Invocation,
+    args: &[&str],
+    home: &Path,
+    root: &Path,
+    pm: &mut Handle,
+    manifest: Option<String>,
+    project: Option<Value>,
+    lock: Option<Lock>,
+) -> Result<(), Failure> {
+    let action = inv.command.name();
+    let quiet = inv.global("quiet") == "true";
+    if action == "list" {
+        no_args(args, 1)?;
+        let lock = lock.ok_or_else(|| super::package::missing_lock(root))?;
+        let merged = entries(home, root, &lock, project.as_ref().unwrap_or(&Value::Null));
+        if quiet {
+            return Ok(());
+        }
+        if merged.is_empty() {
+            println!("No MCP servers configured.");
+        }
+        for (name, entry) in merged {
+            let server = &entry.server;
+            let url = server["url"].as_str();
+            let command = server["command"].as_str().unwrap_or_default();
+            let command = std::iter::once(command)
+                .chain(document::strings(&server["args"]))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let shown = url.unwrap_or(command.trim());
+            let disabled = if server["disabled"] == true {
+                " (disabled)"
+            } else {
+                ""
+            };
+            let digest = definition(server);
+            let pin = lock
+                .mcp_servers
+                .iter()
+                .find(|record| record["name"] == name && record["definition"] == digest);
+            let label = match pin {
+                Some(record) if record["status"] == "pinned" && present(&record["version"]) => {
+                    format!(
+                        " (pinned {}@{})",
+                        string(record, "package"),
+                        string(record, "version")
+                    )
+                }
+                Some(record) => format!(" ({})", string(record, "status")),
+                None => " (not locked)".into(),
+            };
+            println!("  {name}: {shown} [from {}]{disabled}{label}", entry.source);
+        }
+        return Ok(());
+    }
+    let name = args.first().ok_or_else(|| {
+        if action == "add" {
+            "mcp add requires a name"
+        } else {
+            "mcp remove requires one name"
+        }
+    })?;
+    if action == "remove" && args.len() != 1 {
+        return Err("mcp remove requires one name".into());
+    }
+    let rendered = if action == "add" {
+        Some(cli_server(inv, args)?)
+    } else {
+        None
+    };
+    let manifest = manifest.ok_or_else(|| {
+        format!(
+            "read manifest {}: open {}: no such file or directory",
+            root.join(MANIFEST).display(),
+            root.join(MANIFEST).display()
+        )
+    })?;
+    let path = ["mcp", "servers", name];
+    let proposed = if let Some(server) = rendered {
+        let text = if project
+            .as_ref()
+            .is_some_and(|p| p["mcp"]["servers"].get(*name).is_some())
+        {
+            document::remove(&manifest, &path)?.unwrap_or(manifest)
+        } else {
+            manifest
+        };
+        document::set(&text, &path[..2], name, &server, false)?
+    } else {
+        document::remove(&manifest, &path)?.ok_or_else(|| {
+            format!("no MCP server named {name:?} in agentpack.toml [mcp.servers]")
+        })?
+    };
+    atomic(&root.join(MANIFEST), &proposed)?;
+    if action == "add" && !quiet {
+        println!("Added MCP server {name:?} to agentpack.toml");
+    }
+    if let Some(mut lock) = lock {
+        let project = decode_manifest(pm, &proposed, base(root))?;
+        let merged = entries(home, root, &lock, &project);
+        lock.mcp_servers = records(
+            merged,
+            std::mem::take(&mut lock.mcp_servers),
+            Pin {
+                resolve: action == "add",
+                allow_unpinned: inv.flag("allow-unpinned") == "true",
+                ..Pin::default()
+            },
+        )?;
+        lock.save(root)?;
+        if action == "add" {
+            report_unpinned(&lock);
+        }
+    }
+    Ok(())
+}
+
+fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
+    if inv.dash.map_or(args.len() > 1, |dash| dash > 1) {
+        return Err(format!(
+            "unexpected argument {:?}; pass server arguments after --",
+            args[1]
+        ));
+    }
+    let command = inv.flag("command");
+    let url = inv.flag("url");
+    let remote = inv.changed("url");
+    let has_command = inv.changed("command");
+    if remote == has_command {
+        return Err("mcp add requires exactly one of --command or --url".into());
+    }
+    if remote && url.is_empty() {
+        return Err("--url requires a non-empty value".into());
+    }
+    if has_command && command.is_empty() {
+        return Err("--command requires a non-empty value".into());
+    }
+    if has_command && inv.changed("type") {
+        return Err("--type applies to --url servers only".into());
+    }
+    let pairs = |key, skip_bare: bool| -> Result<BTreeMap<&str, &str>, String> {
+        let mut pairs = BTreeMap::new();
+        for value in inv.values(key) {
+            if let Some((key, val)) = value.split_once('=').filter(|(k, _)| !k.is_empty()) {
+                pairs.insert(key, val);
+            } else if !skip_bare || value.contains('=') {
+                return Err(format!("expected KEY=VALUE, got {value:?}"));
+            }
+        }
+        Ok(pairs)
+    };
+    let environment = pairs("env", true)?;
+    let headers = pairs("header", false)?;
+    let string_map = |values: BTreeMap<&str, &str>| {
+        format!(
+            "{{ {} }}",
+            values
+                .into_iter()
+                .map(|(key, value)| format!("{} = {}", document::key(key), quoted(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let mut fields = Vec::new();
+    if remote {
+        if args.len() > 1 || !environment.is_empty() {
+            return Err("server arguments and --env apply to --command servers only".into());
+        }
+        let kind = inv.flag("type");
+        fields.push(format!(
+            "type = {}",
+            quoted(if kind.is_empty() { "http" } else { kind })
+        ));
+        fields.push(format!("url = {}", quoted(url)));
+        if !headers.is_empty() {
+            fields.push(format!("headers = {}", string_map(headers)));
+        }
+    } else {
+        if !headers.is_empty() {
+            return Err("--header applies to --url servers only".into());
+        }
+        fields.push(format!("command = {}", quoted(command)));
+        if args.len() > 1 {
+            fields.push(format!(
+                "args = {}",
+                document::array(args[1..].iter().copied())
+            ));
+        }
+        if !environment.is_empty() {
+            fields.push(format!("env = {}", string_map(environment)));
+        }
+    }
+    Ok(format!("{{ {} }}", fields.join(", ")))
+}
+
+pub(super) struct Entry {
+    source: &'static str,
+    server: Value,
+}
+
+pub(super) fn entries(
+    home: &Path,
+    root: &Path,
+    lock: &Lock,
+    project: &Value,
+) -> BTreeMap<String, Entry> {
+    let mut output = BTreeMap::new();
+    let mut plugins: Vec<_> = lock
+        .packages
+        .iter()
+        .filter(|p| p.kind == "plugin" && super::package::valid_cache_key(&p.cache_key))
+        .collect();
+    plugins.sort_by_key(|p| &p.cache_key);
+    for plugin in plugins {
+        if document::strings(&lock.config["disabledPlugins"])
+            .any(|key| key == plugin.cache_key || key == &plugin.cache_key[..16])
+        {
+            continue;
+        }
+        let root = home.join("cache").join(&plugin.cache_key);
+        let read_json = |relative: &Path| -> Option<Value> {
+            let relative = root.join(relative).canonicalize().ok()?;
+            let canonical_root = root.canonicalize().ok()?;
+            if !relative.starts_with(canonical_root) || !relative.is_file() {
+                return None;
+            }
+            serde_json::from_slice(&fs::read(relative).ok()?).ok()
+        };
+        for leaf in ["mcp.json", ".mcp.json"] {
+            if let Some(value) = read_json(Path::new(leaf)) {
+                merge_file(&mut output, &value, "plugin");
+            }
+        }
+        for leaf in [
+            ".codex-plugin/plugin.json",
+            ".cursor-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+        ] {
+            let Some(manifest) = read_json(Path::new(leaf)) else {
+                continue;
+            };
+            let declared = &manifest["mcpServers"];
+            for item in declared
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(declared), |items| items.as_slice())
+            {
+                if let Some(p) = item
+                    .as_str()
+                    .filter(|p| !p.contains("://") && p.to_ascii_lowercase().ends_with(".json"))
+                {
+                    if let Some(value) = read_json(Path::new(p)) {
+                        merge_file(&mut output, &value, "plugin");
+                    }
+                } else {
+                    merge_file(&mut output, item, "plugin");
+                }
+            }
+        }
+    }
+    for (name, server) in document::table(&project["mcp"]["servers"]) {
+        output.insert(
+            name.to_owned(),
+            Entry {
+                source: "manifest",
+                server: server.clone(),
+            },
+        );
+    }
+    let dot = root.join(".agents/mcp.json");
+    if dot.is_file() {
+        if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
+        }) {
+            merge_file(&mut output, &value, ".agents");
+        }
+    }
+    for (name, enabled) in document::table(&project["mcp"]["enabled"]) {
+        if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
+            entry.server["disabled"] = json!(!enabled);
+        }
+    }
+    output
+}
+
+fn merge_file(entries: &mut BTreeMap<String, Entry>, file: &Value, source: &'static str) {
+    let servers = file.get("mcpServers").unwrap_or(file);
+    for (name, server) in document::table(servers).filter(|(_, s)| s.is_object()) {
+        let kinds = [
+            ("command", server["command"].as_str()),
+            ("url", server["url"].as_str()),
+        ];
+        if !kinds.iter().any(|(_, val)| val.is_some()) && server["disabled"] != true {
+            continue;
+        }
+        entries.insert(
+            name.into(),
+            Entry {
+                source,
+                server: server.clone(),
+            },
+        );
+    }
+}
+
+fn string<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+fn present(value: &Value) -> bool {
+    value.as_str().is_some_and(|str| !str.is_empty())
+}
+
+fn definition(server: &Value) -> String {
+    let mut hash = Sha256::new();
+    for field in ["type", "command", "url"] {
+        if let Some(value) = server[field].as_str() {
+            hash.update(b"=");
+            hash.update(value);
+        }
+        hash.update([0]);
+    }
+    for arg in document::strings(&server["args"]) {
+        hash.update(arg);
+        hash.update([0]);
+    }
+    if let Some(cwd) = server["cwd"].as_str() {
+        hash.update(b"cwd=");
+        hash.update(cwd);
+        hash.update([0]);
+    }
+    format!("sha256:{}", super::hex(&hash.finalize()))
+}
+
+#[derive(Default)]
+pub(super) struct Pin {
+    pub resolve: bool,
+    pub allow_unpinned: bool,
+    pub refresh: bool,
+    pub soft: bool,
+}
+
+pub(super) fn records(
+    entries: BTreeMap<String, Entry>,
+    previous: Vec<Value>,
+    flags: Pin,
+) -> Result<Vec<Value>, String> {
+    let mut result = Vec::new();
+    for (name, entry) in entries {
+        let mut record = describe(&name, &entry);
+        let npm = record["launcher"] == "npm" && record.get("status").is_none();
+        let requested = string(&record, "requested");
+        let (_, spec) = split_npm(requested).unwrap_or_default();
+        let kept = previous
+            .iter()
+            .find(|old| old["name"] == name && old["definition"] == record["definition"]);
+        if let Some(kept) = kept.filter(|old| {
+            !npm || !flags.resolve
+                || old["status"] == "pinned" && (!flags.refresh || old["version"] == spec)
+        }) {
+            record = kept.clone();
+            record["source"] = json!(entry.source);
+            if flags.resolve {
+                npm::lock_tree(&mut record, &entry.server);
+            }
+            result.push(record);
+            continue;
+        }
+        if !flags.resolve {
+            continue;
+        }
+        if npm {
+            let registry = npm_registry(&entry.server);
+            let package = string(&record, "package");
+            let requested = string(&record, "requested").to_owned();
+            match resolve_npm(&registry, package, spec) {
+                Ok((version, integrity)) => {
+                    if let Some(kept) = kept.filter(|old| old["status"] == "pinned" && old["version"] == version && old["integrity"] != integrity) {
+                        return Err(format!("MCP server {name:?}: registry {registry} now reports integrity {integrity} for {package}@{version}, but pack.lock recorded {}; nothing was written", string(kept, "integrity")));
+                    }
+                    record["status"] = json!("pinned");
+                    record["version"] = json!(version);
+                    record["integrity"] = json!(integrity);
+                }
+                Err(error) if kept.is_some_and(|old| old["status"] == "pinned" || old["allowUnpinned"] == true) => {
+                    eprintln!("warning: MCP server {name:?}: kept its existing pack.lock record ({error})");
+                    record = kept.unwrap().clone();
+                    record["source"] = json!(entry.source);
+                    result.push(record);
+                    continue;
+                }
+                Err(error) if flags.allow_unpinned => {
+                    eprintln!("warning: MCP server {name:?} recorded as unpinned ({error})");
+                    record["status"] = json!("unpinned");
+                    record["allowUnpinned"] = json!(true);
+                    record["reason"] = json!("the registry could not be asked at lock time");
+                }
+                Err(error) if flags.soft => {
+                    eprintln!("warning: MCP server {name:?} (npm package {requested}) could not be pinned and has no record in pack.lock: {error}; it runs as written until \x60agentpack lock\x60 reaches the registry");
+                    continue;
+                }
+                Err(error) => return Err(format!("cannot pin MCP server {name:?} (npm package {requested}): {error}; nothing was written to pack.lock; retry when the registry is reachable, or run \x60agentpack lock --allow-unpinned-mcp\x60 to record this server as unpinned")),
+            }
+            record["registry"] = json!(registry);
+        }
+        npm::lock_tree(&mut record, &entry.server);
+        result.push(record);
+    }
+    Ok(result)
+}
+
+pub(super) fn report_unpinned(lock: &Lock) {
+    let names = lock
+        .mcp_servers
+        .iter()
+        .filter(|server| server["status"] == "unpinned")
+        .map(|server| string(server, "name"))
+        .collect::<Vec<_>>();
+    if !names.is_empty() {
+        eprintln!("warning: MCP server(s) {} are recorded as unpinned in pack.lock: what they run can change between launches", names.join(", "));
+    }
+}
+
+fn describe(name: &str, entry: &Entry) -> Value {
+    let server = &entry.server;
+    let mut record =
+        json!({"name": name, "source": entry.source, "definition": definition(server)});
+    if let Some(url) = server["url"].as_str() {
+        record["launcher"] = json!("remote");
+        record["status"] = json!("unpinnable");
+        record["reason"] = json!("remote server: the host decides what runs");
+        if let Ok(url) = url::Url::parse(url) {
+            let host = url.host_str().unwrap_or_default();
+            record["host"] = json!(url
+                .port()
+                .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")));
+        }
+        return record;
+    }
+    let Some(command) = server["command"].as_str() else {
+        record["launcher"] = json!("command");
+        record["status"] = json!("unpinnable");
+        record["reason"] = json!("no command or url");
+        return record;
+    };
+    let name = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let program = [".cmd", ".exe", ".bat"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(&name);
+    let args: Vec<_> = document::strings(&server["args"]).collect();
+    if let Some(package) = npm_argument(program, &args) {
+        record["launcher"] = json!("npm");
+        let reason = match package {
+            None => "could not find the package argument",
+            Some(arg) => {
+                record["requested"] = json!(arg);
+                if let Some((package, spec)) = split_npm(arg) {
+                    record["package"] = json!(package);
+                    if semver::Version::parse(spec).is_ok()
+                        || regex_lite::Regex::new(r"^[A-Za-z][A-Za-z0-9._-]*$")
+                            .unwrap()
+                            .is_match(spec)
+                    {
+                        return record;
+                    }
+                    "version ranges are not resolved; use an exact version or a dist-tag"
+                } else {
+                    "not an npm registry package spec"
+                }
+            }
+        };
+        record["status"] = json!("unpinned");
+        record["reason"] = json!(reason);
+        return record;
+    }
+    if let Some(requested) = pypi_argument(program, &args) {
+        record["launcher"] = json!("pypi");
+        record["requested"] = json!(requested);
+        record["status"] = json!("unpinned");
+        record["reason"] = json!("PyPI version and hash resolution is not implemented");
+        let pattern = regex_lite::Regex::new(
+            r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?(==([A-Za-z0-9][A-Za-z0-9.!+_-]*))?$",
+        )
+        .unwrap();
+        if let Some(fields) = pattern.captures(requested) {
+            record["package"] = json!(&fields[1]);
+            if let Some(version) = fields.get(4) {
+                record["version"] = json!(version.as_str());
+            }
+        }
+        return record;
+    }
+    if matches!(program, "docker" | "podman") {
+        record["launcher"] = json!("docker");
+        record["status"] = json!("unpinned");
+        record["reason"] = json!("image digest resolution is not implemented");
+        if let Some(image) = docker_image(&args) {
+            record["requested"] = json!(image);
+            if let Some((repository, digest)) = image
+                .split_once('@')
+                .filter(|(_, hash)| hash.starts_with("sha256:"))
+            {
+                record["package"] = json!(repository);
+                record["integrity"] = json!(digest);
+                record["status"] = json!("pinned");
+                record["reason"] = Value::Null;
+            }
+        }
+        return record;
+    }
+    record["launcher"] = json!("command");
+    record["status"] = json!("unpinnable");
+    record["command"] = json!(command);
+    record["reason"] = json!("local command: agentpack does not manage what it runs");
+    record
+}
+
+fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> {
+    let positional = |args: &[&str]| -> Option<usize> {
+        let i = args
+            .iter()
+            .position(|arg| *arg == "--" || !arg.starts_with('-'))?;
+        if args[i] == "--" {
+            (i + 1 < args.len()).then_some(i + 1)
+        } else {
+            Some(i)
+        }
+    };
+    let args = match program {
+        "npx" | "bunx" => args,
+        "npm" => return None,
+        "pnpm" | "yarn" | "bun" => {
+            let index = positional(args)?;
+            if args[index] != "dlx" && !(program == "bun" && args[index] == "x") {
+                return None;
+            }
+            &args[index + 1..]
+        }
+        _ => return None,
+    };
+    if args.iter().take_while(|arg| **arg != "--").any(|arg| {
+        matches!(*arg, "-p" | "-c" | "--call" | "--package") || arg.starts_with("--package=")
+    }) {
+        return Some(None);
+    }
+    Some(positional(args).map(|i| args[i]))
+}
+
+fn split_npm(value: &str) -> Option<(&str, &str)> {
+    let (name, spec) = value
+        .rsplit_once('@')
+        .filter(|(name, _)| !name.is_empty())
+        .unwrap_or((value, "latest"));
+    let pattern =
+        regex_lite::Regex::new(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$").unwrap();
+    (!spec.is_empty() && pattern.is_match(name)).then_some((name, spec))
+}
+
+fn pypi_argument<'a>(program: &str, args: &'a [&str]) -> Option<&'a str> {
+    let remaining = match program {
+        "uvx" => args,
+        "uv" => args.strip_prefix(&["tool", "run"][..])?,
+        "pipx" => args.strip_prefix(&["run"][..])?,
+        _ => return None,
+    };
+    for (i, arg) in remaining.iter().enumerate() {
+        if matches!(*arg, "--from" | "--spec") {
+            return Some(remaining.get(i + 1).copied().unwrap_or_default());
+        }
+        if let Some(value) = arg.strip_prefix("--from=") {
+            return Some(value);
+        }
+    }
+    Some(
+        remaining
+            .first()
+            .copied()
+            .filter(|arg| !arg.starts_with('-'))
+            .unwrap_or_default(),
+    )
+}
+
+fn docker_image<'a>(args: &'a [&str]) -> Option<&'a str> {
+    let mut args = args.strip_prefix(&["run"][..])?.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "-e" | "--env" | "--env-file" | "-v" | "--volume" | "--mount" | "-p" | "--publish"
+            | "--name" | "--network" | "--net" | "-w" | "--workdir" | "--entrypoint" | "-u"
+            | "--user" | "-l" | "--label" | "--platform" | "--pull" | "-m" | "--memory"
+            | "--cpus" | "-h" | "--hostname" | "--add-host" => {
+                args.next();
+            }
+            "-i" | "-t" | "-it" | "-ti" | "-d" | "--rm" | "--init" | "--interactive" | "--tty"
+            | "--detach" | "--read-only" | "--privileged" => {}
+            _ if !arg.starts_with('-') => return Some(arg),
+            _ if arg.contains('=') => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn npm_registry(server: &Value) -> String {
+    let keys = ["npm_config_registry", "NPM_CONFIG_REGISTRY"];
+    let provided = keys
+        .iter()
+        .map(|key| string(&server["env"], key).to_owned());
+    provided
+        .chain(keys.iter().filter_map(|key| env::var(key).ok()))
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "https://registry.npmjs.org".into())
+        .trim()
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn resolve_npm(registry: &str, name: &str, spec: &str) -> Result<(String, String), String> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let spec =
+        percent_encoding::utf8_percent_encode(spec, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let endpoint = format!("{registry}/{}/{}", name.replace('/', "%2F"), spec);
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build(),
+    );
+    let mut response = agent
+        .get(endpoint)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| format!("registry {registry} is unreachable"))?;
+    let status = response.status();
+    if status == 404 {
+        return Err(format!("registry {registry} has no {name}@{spec}"));
+    }
+    if status != 200 {
+        return Err(format!("registry {registry} answered {status}"));
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(16 << 20)
+        .read_to_vec()
+        .map_err(|_| format!("registry {registry} sent an unreadable answer for {name}@{spec}"))?;
+    let data: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| format!("registry {registry} sent an unreadable answer for {name}@{spec}"))?;
+    let version = string(&data, "version");
+    if semver::Version::parse(version).is_err() {
+        return Err(format!(
+            "registry {registry} sent no exact version for {name}@{spec}"
+        ));
+    }
+    let mut integrity = string(&data["dist"], "integrity").to_owned();
+    if integrity.is_empty() {
+        use base64::Engine;
+        let shasum = string(&data["dist"], "shasum");
+        if shasum.len() == 40 && shasum.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let bytes: Vec<_> = (0..shasum.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&shasum[i..i + 2], 16).unwrap())
+                .collect();
+            integrity = format!(
+                "sha1-{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            );
+        }
+    }
+    if integrity.is_empty() {
+        return Err(format!(
+            "registry {registry} sent no integrity for {name}@{version}"
+        ));
+    }
+    Ok((version.into(), integrity))
+}

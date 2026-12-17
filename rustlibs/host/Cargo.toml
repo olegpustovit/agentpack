@@ -42,10 +42,12 @@ tungstenite = "0.28"
 vte = { version = "0.15", default-features = false }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+ignore = "0.4"
+gix-packetline = { version = "0.24", features = ["blocking-io"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
-toml_edit = "0.25"
 
 libc = "0.2"
 nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }
