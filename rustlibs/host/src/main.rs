@@ -29,7 +29,16 @@ fn main() -> ExitCode {
         }
         [] => gateway::entrypoint::open(),
         [command] if command == "ap" => gateway::entrypoint::open(),
-        [command, action, args @ ..] if command == "gateway" && (action == "sharing" || action == "join") => gateway::mesh::cli::command(action, args),
+        [command, action, rest @ ..] if command == "gateway" && (action == "sharing" || action == "join") => {
+            match gateway::mesh::cli::command(action, rest) {
+                Ok(operation) => operation.run(),
+                Err(error) => {
+                    state::obs::command_failure(&args);
+                    eprintln!("ap-host: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
         [command, action] if command == "gateway" && action == "start" => {
             gateway::entrypoint::start()
         }

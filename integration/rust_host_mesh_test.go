@@ -75,6 +75,8 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 	compare(1, "", "sharing", "allow", "bad id")
 	compare(1, "", "sharing", "on")
 	compare(0, "", "sharing", "status")
+	compare(2, "", "join", "..")
+	compare(2, "", "sharing", "allow")
 	compare(1, "no\n", "join", "peer-a")
 	compare(0, "trust\n", "join", "peer-a")
 	compare(1, "trust\n", "join", "peer-b")

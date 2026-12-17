@@ -189,6 +189,11 @@ pub(super) fn whois(ip: IpAddr) -> Result<Peer, Failure> {
         ip.to_string().replace(':', "%3A")
     ))
     .map_err(|_| refused)?;
+    identity(ip, &reply)
+}
+
+fn identity(ip: IpAddr, reply: &Value) -> Result<Peer, Failure> {
+    let refused = (403, "peer identity unavailable");
     let node = &reply["Node"];
     if !node["Addresses"].as_array().is_some_and(|addresses| {
         addresses.iter().any(|value| {
@@ -208,4 +213,30 @@ pub(super) fn whois(ip: IpAddr) -> Result<Peer, Failure> {
         tags: serde_json::from_value(node["Tags"].clone()).map_err(|_| refused)?,
         ..Peer::default()
     })
+}
+
+#[test]
+fn policy_requires_an_exact_address_and_an_allowed_stable_identity() {
+    let mut reply =
+        json!({"Node":{"StableID":"build", "User":7, "Addresses":["fd7a:115c:a1e0::3/64"]}});
+    let ip = "fd7a:115c:a1e0::3".parse().unwrap();
+    assert!(identity(ip, &reply).is_err());
+    reply["Node"]["Addresses"][0] = json!("fd7a:115c:a1e0::3/128");
+    let me = Peer {
+        user: 7,
+        ..Peer::default()
+    };
+    let mut config = Sharing::default();
+    let mut peer = identity(ip, &reply).unwrap();
+    assert!(me.allows(&peer, &config));
+    peer.tags = Some(vec!["tag:builder".into()]);
+    assert!(!me.allows(&peer, &config));
+    for id in ["tag:builder", "build"] {
+        config.allow = vec![id.into()];
+        assert!(me.allows(&peer, &config));
+    }
+    config.enabled = false;
+    assert!(!me.allows(&peer, &config));
+    peer.ips = Some(vec!["127.0.0.1".parse().unwrap(), ip]);
+    assert_eq!(peer.address(), Some(SocketAddr::new(ip, 7421)));
 }

@@ -152,7 +152,7 @@ func TestRustMeshGoParity(t *testing.T) {
 	reserved.Close()
 	ports := strings.Split(peer.Listener.Addr().String(), ":")[1] + "," + strings.Split(addr, ":")[1]
 	command := exec.CommandContext(t.Context(), binary, "gateway", "serve", "--listen", "127.0.0.1:0")
-	command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustNode.options.Home, "TS_SOCKET="+socket, "AGENTPACK_TEST_MESH_PORTS="+ports, "AGENTPACK_PUBLIC_URL=")
+	command.Env = append(os.Environ(), "AGENTPACK_HOME="+rustNode.options.Home, "TS_SOCKET="+socket, "AGENTPACK_TEST_MESH_PORTS="+ports, "AGENTPACK_PUBLIC_URL=https://gateway.test")
 	command.Stderr = os.Stderr
 	pipe, err := command.StdoutPipe()
 	check(err)
@@ -187,6 +187,26 @@ func TestRustMeshGoParity(t *testing.T) {
 	case <-probe:
 	case <-time.After(time.Second):
 		t.Fatal("no initial discovery")
+	}
+	goNode.options.PublicURL = "https://gateway.test"
+	check(goNode.loadPublic(t.Context()))
+	for _, test := range []struct {
+		method, path string
+		code         int
+		want         string
+	}{
+		{"GET", "/api/settings", 200, `"pinned":true`},
+		{"POST", "/api/settings/public", 409, "AGENTPACK_PUBLIC_URL"},
+	} {
+		req := httptest.NewRequest(test.method, goNode.origin.String()+test.path, strings.NewReader("{}"))
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		req.Header.Set("Origin", goNode.origin.String())
+		w := httptest.NewRecorder()
+		goNode.Handler().ServeHTTP(w, req)
+		if w.Code != test.code || !strings.Contains(w.Body.String(), test.want) {
+			t.Fatalf("Go %s got %d %s", test.path, w.Code, w.Body.String())
+		}
+		fromRust(test.method, test.path, test.code, test.want)
 	}
 	fromRust("GET", "/api/nodes?discover=1", 200, "go-node")
 	fromRust("GET", "/api/sessions?node=go-node", 200, `"id":"saved"`)
