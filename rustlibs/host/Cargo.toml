@@ -45,6 +45,7 @@ subtle = "2.6.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
+toml_edit = "0.25"
 
 libc = "0.2"
 nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }

@@ -24,6 +24,8 @@ import (
 
 func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("claude", testRustClaudeLaunchGoParity)
+	t.Run("codex", testRustCodexLaunchGoParity)
+	t.Run("grok", func(t *testing.T) { testRustStagedLaunchGoParity(t, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH") })
 	t.Run("omp", func(t *testing.T) { testRustStagedLaunchGoParity(t, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH") })
 	t.Run("agy", func(t *testing.T) { testRustStagedLaunchGoParity(t, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH") })
 }

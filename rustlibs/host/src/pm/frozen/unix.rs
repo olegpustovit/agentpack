@@ -161,6 +161,9 @@ pub(super) fn sync(project: &Path, output: super::Output<'_>) -> Result<serde_js
         require_frozen_launch(manifest.as_ref())?;
     }
     let mode_all = staging_profile(&project, manifest.as_ref(), &lock)?;
+    if matches!(output, Output::LaunchOverlay(_)) && mode_all && lock.packages.iter().any(|entry| entry.kind == "plugin") {
+        return Err(unsupported("target-specific frozen plugin projection"));
+    }
     let selections = overlay(&mut pm, &lock)?;
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?

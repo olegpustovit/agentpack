@@ -107,7 +107,7 @@ pub(super) fn fingerprints(
     fingerprints_for(home, state, definition, workspace, stage, mode, "claude", &[])
 }
 
-pub(super) fn fingerprints_for(
+pub(crate) fn fingerprints_for(
     home: &Path,
     state: &Path,
     definition: &Path,
@@ -117,7 +117,7 @@ pub(super) fn fingerprints_for(
     target: &str,
     inherited: &[PathBuf],
 ) -> Result<(String, String), &'static str> {
-    let per_target = (target == "omp")
+    let per_target = matches!(target, "omp" | "codex" | "grok")
         .then(|| fingerprint_files(inherited).map_err(|_| "cannot fingerprint OMP configuration"))
         .transpose()?;
     let staged = staged_digest(home, state, definition, workspace, stage, mode, target, per_target.as_deref())?;

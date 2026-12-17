@@ -56,12 +56,12 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 72 | 4 | 133 | 0 |
+| commands | 209 | 72 | 5 | 132 | 0 |
 | routes | 238 | 54 | 18 | 166 | 0 |
 | side-routes | 47 | 13 | 0 | 34 | 0 |
 | tasks | 63 | 17 | 2 | 44 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
-| harness | 83 | 0 | 12 | 71 | 0 |
+| harness | 83 | 0 | 14 | 69 | 0 |
 | packages | 45 | 4 | 21 | 16 | 4 |
 <!-- /inventory:summary -->
 
@@ -280,7 +280,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap agy` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap ap` | partial | `rustlibs/host/src/main.rs#command == "ap"` | — | WP03 |
 | `ap claude` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `ap codex` | missing | — | — | WP04 |
+| `ap codex` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap config` | missing | — | — | WP03 |
 | `ap config compare` | missing | — | — | WP03 |
 | `ap config compare --json` | missing | — | — | WP03 |
@@ -931,8 +931,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `codex/auth_keyring_other.go` | missing | — | — | WP11 |
 | `codex/auth_keyring_windows.go` | missing | — | — | WP11 |
 | `codex/daemon.go` | missing | — | — | WP06 |
-| `codex/generation.go` | missing | — | — | WP04 |
-| `codex/harness.go` | missing | — | — | WP04 |
+| `codex/generation.go` | partial | `rustlibs/host/src/launch/codex/generation.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `codex/harness.go` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/history.go` | missing | — | — | WP06 |
 | `codex/hooks.go` | missing | — | — | WP04 |
 | `codex/limits.go` | missing | — | — | WP14 |

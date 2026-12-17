@@ -1,0 +1,175 @@
+//go:build linux || darwin
+
+package integration
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/harness/codex"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/paths"
+)
+
+func testRustCodexLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, library := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CODEX")
+	if pm == "" || library == "" {
+		t.Skip("set AGENTPACK_RUST_PM and AGENTPACK_RUST_CODEX to the candidate libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_codex", library)
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, contents string, permissions os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), permissions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanHomes := func() {
+		t.Helper()
+		dir, err := codex.ProjectHomes(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	cleanHomes()
+	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
+	t.Setenv("AGENTPACK_SESSION_WORKER", "")
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	fake := filepath.Join(t.TempDir(), "codex")
+	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n", 0700)
+	t.Setenv("CODEX_PATH", fake)
+	native := filepath.Join(os.Getenv("HOME"), ".codex")
+	write(filepath.Join(native, "config.toml"), "commit_attribution = 'fixture'\nmodel = 'fixture'\n", 0644)
+	write(filepath.Join(native, "auth.json"), `{"OPENAI_API_KEY":"fixture"}`, 0600)
+	history := filepath.Join(native, "history.jsonl")
+	write(history, "fixture", 0600)
+	if err := os.Truncate(history, 32<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	lock := lockfile.EmptyForProject(project)
+	source := t.TempDir()
+	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
+	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:codex-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	lockData, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(paths.LockPath(project), string(lockData), 0644)
+	args := []string{"--debug", "codex", "--workspace", project, "--yolo", "exec", "--", "--mode=child"}
+	var goOut, goErr bytes.Buffer
+	runner := cli.NewRunner()
+	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
+	if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+		t.Fatalf("Go launch status %d, %v: %s", code, err, goErr.Bytes())
+	}
+	goStage, err := paths.StagingRootForMode(project, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectStage, _, err := paths.StagingProjectDir(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(projectStage) })
+	wantArgs := bytes.Split(goOut.Bytes(), []byte{0})
+	goHome := string(wantArgs[1])
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	cleanHomes()
+	run := func(warm bool) string {
+		t.Helper()
+		var diagnostics bytes.Buffer
+		command := exec.CommandContext(t.Context(), binary, args...)
+		command.Stderr = &diagnostics
+		out, err := command.Output()
+		if err != nil {
+			t.Fatalf("Rust Codex launch: %v: %s", err, diagnostics.Bytes())
+		}
+		if !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
+			t.Fatalf("launch diagnostics: %s", diagnostics.Bytes())
+		}
+		gotArgs := bytes.Split(out, []byte{0})
+		if len(gotArgs) != len(wantArgs) {
+			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
+		}
+		home := string(gotArgs[1])
+		gotArgs[1] = wantArgs[1]
+		if !reflect.DeepEqual(gotArgs, wantArgs) {
+			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
+		}
+		return home
+	}
+	rustHome := run(false)
+	if warm := run(true); warm != rustHome {
+		t.Fatalf("warm launch used %q, want %q", warm, rustHome)
+	}
+	stageRoot, err := paths.StagingRootForMode(project, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDigest, err := cache.TreeDigest(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cache.TreeDigest(rustHome); err != nil || got != wantDigest {
+		t.Errorf("Rust Codex home digest %s (%v), Go digest %s", got, err, wantDigest)
+		for _, name := range []string{"config.toml", "skills/fixture/SKILL.md"} {
+			goData, goErr := os.ReadFile(filepath.Join(goHome, name))
+			rustData, rustErr := os.ReadFile(filepath.Join(rustHome, name))
+			t.Logf("%s: Go %q (%v), Rust %q (%v)", name, goData, goErr, rustData, rustErr)
+		}
+	}
+	for _, name := range []string{"auth.json", "history.jsonl", "sessions", "archived_sessions", "thread-writer-locks"} {
+		actual, err := os.Stat(filepath.Join(rustHome, name))
+		expected, nativeErr := os.Stat(filepath.Join(native, name))
+		if err != nil || nativeErr != nil || !os.SameFile(actual, expected) {
+			t.Errorf("Codex %s must refer to the native inode: %v, %v", name, err, nativeErr)
+		}
+	}
+	inventory := func(stage string) map[string]map[string]map[string]any {
+		t.Helper()
+		var entries map[string]map[string]map[string]any
+		data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &entries); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range entries {
+			for _, fields := range target {
+				delete(fields, "mtime")
+			}
+		}
+		return entries
+	}
+	if want, got := inventory(goStage), inventory(stageRoot); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Rust Codex inventory %v, Go inventory %v", got, want)
+	}
+}

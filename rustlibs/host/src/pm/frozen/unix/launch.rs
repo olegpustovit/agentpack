@@ -32,7 +32,7 @@ pub(in crate::pm::frozen) fn prepare(project: &Path, companions: &[u8]) -> Resul
                 project,
                 super::super::Output::ClaudeLaunch(bundle, companions),
             )?;
-            Ok(())
+            Ok((bundle.to_owned(), ()))
         },
         |()| Ok(()),
     )
@@ -53,7 +53,8 @@ pub(in crate::pm::frozen) fn prepare_omp(
         |_, _| Ok(true),
         |root, _| {
             super::sync(project, super::super::Output::LaunchOverlay(root))?;
-            Ok(render(root)?)
+            render(root)?;
+            Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
     )
@@ -76,7 +77,53 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         verify,
         |root, state| {
             super::sync(project, super::super::Output::LaunchOverlay(root))?;
+            Ok((root.to_owned(), render(root, state)?))
+        },
+        finish,
+    )
+}
+
+pub(in crate::pm::frozen) fn prepare_codex<T>(
+    project: &Path,
+    inherited: &[PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<(PathBuf, T), String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "codex",
+        "codex-home",
+        "launch-sync-default.codex-57de4cf4.state",
+        inherited,
+        &[],
+        verify,
+        |root, state| {
+            super::sync(project, super::super::Output::LaunchOverlay(root))?;
             Ok(render(root, state)?)
+        },
+        finish,
+    )
+}
+
+pub(in crate::pm::frozen) fn prepare_grok<T>(
+    project: &Path,
+    inherited: &[PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project,
+        "grok",
+        "grok/agentpack-bundle",
+        "launch-sync-default.grok-add92b9c.state",
+        inherited,
+        &["plugin.json"],
+        verify,
+        |root, state| {
+            super::sync(project, super::super::Output::LaunchOverlay(root))?;
+            Ok((root.to_owned(), render(root, state)?))
         },
         finish,
     )
@@ -90,7 +137,7 @@ fn prepare_target<T>(
     inherited: &[PathBuf],
     required: &[&str],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    stage: impl FnOnce(&Path, &Path) -> Result<T, Error>,
+    stage: impl FnOnce(&Path, &Path) -> Result<(PathBuf, T), Error>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     let builder = Builder::open_launch(project)?;
@@ -177,7 +224,7 @@ fn prepare_target<T>(
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let staged = stage(&bundle, &builder.state)?;
+        let (bundle, staged) = stage(&bundle, &builder.state)?;
         let mut roots = target.as_bytes().to_vec();
         roots.push(0);
         roots.extend(bundle.as_os_str().as_encoded_bytes());
@@ -208,6 +255,17 @@ fn prepare_target<T>(
             ));
         }
         let (materialized, launch) = records_for(root)?;
+        if target == "codex" {
+            finish(staged)?;
+            return publication::publish_target(
+                &builder,
+                root,
+                target,
+                record,
+                &materialized,
+                &launch,
+            );
+        }
         if target == "claude" {
             publication::publish_launch(&builder, root, materialized, launch)?;
         } else {

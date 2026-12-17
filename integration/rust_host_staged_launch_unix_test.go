@@ -49,7 +49,11 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	}
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	fake := filepath.Join(t.TempDir(), target)
-	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	if target == "grok" {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n", 0700)
+	} else {
+		write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	}
 	t.Setenv(binaryKey, fake)
 	overlay := filepath.Join(apHome, "omp", "settings.yml")
 	write(overlay, "theme: fixture\n", 0600)
@@ -90,6 +94,13 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		if target == "omp" {
 			return string(args[2])
 		}
+		if target == "grok" {
+			path, err := os.Readlink(filepath.Join(string(args[1]), "plugins", "agentpack-bundle"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
 		data, err := os.ReadFile(marker)
 		if err != nil {
 			t.Fatal(err)
@@ -117,6 +128,8 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		bundle := getBundle(gotArgs)
 		if target == "omp" {
 			gotArgs[2] = wantArgs[2]
+		} else if target == "grok" {
+			gotArgs[1] = wantArgs[1]
 		} else {
 			root := filepath.Dir(filepath.Dir(bundle))
 			pointer, err := os.ReadFile(filepath.Join(filepath.Dir(root), "default.current"))
@@ -153,7 +166,7 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 	inventory := func(bundle string) map[string]map[string]map[string]any {
 		t.Helper()
 		stage := filepath.Dir(bundle)
-		if target == "agy" {
+		if target == "agy" || target == "grok" {
 			stage = filepath.Dir(stage)
 		}
 		data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
@@ -179,6 +192,9 @@ func testRustStagedLaunchGoParity(t *testing.T, target, envKey, binaryKey string
 		if rebuilt := run(false); rebuilt == rustBundle {
 			t.Fatal("edited OMP configuration reused the previous generation")
 		}
+		return
+	}
+	if target == "grok" {
 		return
 	}
 	wantSkill, err := os.ReadFile(filepath.Join(rustBundle, "skills", "fixture", "SKILL.md"))

@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+pub(crate) use unix::launch::Prepared;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
 #[cfg(target_os = "linux")]
@@ -105,6 +107,28 @@ pub(crate) fn prepare_agy<T>(
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_agy(project, inherited, verify, render, finish).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_codex<T>(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<(std::path::PathBuf, T), String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<unix::launch::Prepared, String> {
+    unix::launch::prepare_codex(project, inherited, verify, render, finish).map_err(launch_error)
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_grok<T>(
+    project: &Path,
+    inherited: &[std::path::PathBuf],
+    verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
+    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    finish: impl FnOnce(T) -> Result<(), String>,
+) -> Result<Prepared, String> {
+    unix::launch::prepare_grok(project, inherited, verify, render, finish).map_err(launch_error)
 }
 
 #[cfg(unix)]

@@ -6,6 +6,12 @@ mod agy;
 #[cfg(unix)]
 mod claude;
 #[cfg(unix)]
+mod codex;
+#[cfg(unix)]
+mod files;
+#[cfg(unix)]
+mod grok;
+#[cfg(unix)]
 mod omp;
 #[cfg(unix)]
 mod presence;
@@ -114,6 +120,8 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     let result = match target {
         "agy" => agy::run(launch),
         "claude" => claude::run(launch),
+        "codex" => codex::run(launch),
+        "grok" => grok::run(launch),
         "omp" => omp::run(launch),
         _ => unreachable!("unknown launcher"),
     };
@@ -144,10 +152,12 @@ fn parse(args: &[OsString]) -> Option<Result<Invocation, String>> {
                 break;
             }
             "--" => return None,
-            "agy" | "claude" | "omp" if !selected => {
+            "agy" | "claude" | "codex" | "grok" | "omp" if !selected => {
                 launch.target = match text {
                     "agy" => "agy",
                     "claude" => "claude",
+                    "codex" => "codex",
+                    "grok" => "grok",
                     _ => "omp",
                 };
                 selected = true;
