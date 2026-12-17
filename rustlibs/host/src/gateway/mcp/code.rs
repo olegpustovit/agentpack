@@ -1,4 +1,5 @@
 mod guest;
+pub(in crate::gateway) mod remote;
 mod runtime;
 #[path = "code/worker.rs"]
 mod transcript_worker;

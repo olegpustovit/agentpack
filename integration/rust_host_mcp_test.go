@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -192,6 +193,10 @@ func TestRustMCPGoParity(t *testing.T) {
 		got, rustBody := send(rustURL, method, path, header, body)
 		compare(label, want, got)
 		return got, [2][]byte{goBody, rustBody}
+	}
+	denied, _ := both("remote command refuses a local owner", "POST", "/api/exec", map[string]string{"Cookie": "agentpack_session=owner", "Content-Type": "application/json", "Origin": "BASE"}, `{"cmd":"exit 5"}`)
+	if denied.Status != 403 {
+		t.Fatalf("local browser reached /api/exec: %+v", denied)
 	}
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
 	jsonHeader := map[string]string{"Content-Type": "application/json"}
@@ -1021,5 +1026,161 @@ func pinMCPCodeGuest(t *testing.T, home, path string) {
 	lock := fmt.Sprintf(`{"pins":{"codemode":{"abi_major":1,"libraries":[{"name":"codemode","version":"0.1.0","sha256":{"%s/%s":"%s"}}]}}}`, runtime.GOOS, runtime.GOARCH, digest)
 	if err := os.WriteFile(filepath.Join(home, "libs.lock"), []byte(lock), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRustMCPWorkerExecGoParity exercises the private worker protocol with a live fake agent.
+func TestRustMCPWorkerExecGoParity(t *testing.T) {
+	host, db, pm := rustHost(t), os.Getenv("AGENTPACK_RUST_DB"), os.Getenv("AGENTPACK_RUST_PM")
+	if runtime.GOOS == "windows" || db == "" || pm == "" {
+		t.Skip("requires POSIX fake adapter and the DB and PM libraries")
+	}
+	claude := filepath.Join(filepath.Dir(db), rustParityLibraryName("harness_claude"))
+	if _, err := os.Stat(claude); err != nil {
+		t.Skip("build the Claude harness dylib beside ap_db")
+	}
+	root := isolatedConversationHome(t)
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
+	t.Setenv("AGENTPACK_TEST_ACP", "")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	binary := installBrowserParity(t, root, host, db)
+	installProjectParityLibrary(t, root, "pm", pm)
+	installProjectParityLibrary(t, root, "harness_claude", claude)
+	fake := filepath.Join(root, "node")
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	writeACPFile(t, fake, `#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
+while IFS= read -r line; do
+ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ case "$line" in
+ *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+ *'"method":"session/new"'*) result='{"sessionId":"mcp-code-worker"}' ;;
+ *'"id":'*) result='{}' ;;
+ *) continue ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+	for _, lane := range []struct{ name, host string }{{"go", ""}, {"rust", binary}} {
+		t.Run(lane.name, func(t *testing.T) {
+			home := filepath.Join(root, lane.name)
+			t.Setenv("AGENTPACK_HOME", home)
+			seedWorkerCancellation(t, home)
+			seedTestAdapters(t, home)
+			workspace := filepath.Join(root, "work-"+lane.name)
+			if err := os.Mkdir(workspace, 0700); err != nil {
+				t.Fatal(err)
+			}
+			owner := session.Actor{Kind: "browser", Node: "fixture-cancel-node", User: "owner@example.com", Incarnation: "owner-fixture"}
+			launch := network.WorkerLaunch{Program: fake, Directory: workspace, StageInWorker: true, Transport: "acp", Session: session.SessionInfo{Harness: "claude", Transport: "acp", Directory: workspace, StartedBy: &owner}}
+			id := startParityWorker(t, home, lane.host, launch)
+			rec, err := network.ReadWorkerRecord(home, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = network.StopWorker(context.Background(), home, id) })
+			const cell = "0123456789abcdef"
+			const tag = "script-cell-" + cell
+			post := func(path, body string) []byte {
+				t.Helper()
+				status, raw := conversationCall(t, rec, "POST", path, []byte(body))
+				if status != 200 {
+					t.Fatalf("%s: %d %s", path, status, raw)
+				}
+				return raw
+			}
+			post("/exec/script", `{"cell_id":"`+cell+`","code":"return 42;"}`)
+			started := post("/exec/start", `{"cell":"`+tag+`","title":"list_sessions","input":{}}`)
+			var call struct{ Call string }
+			if err := json.Unmarshal(started, &call); err != nil || call.Call == "" {
+				t.Fatalf("start response: %s", started)
+			}
+			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"done"}}`, call.Call, tag))
+			post("/exec/script", `{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","result":42}}`)
+			client := &http.Client{Timeout: 2 * time.Second}
+			t.Cleanup(client.CloseIdleConnections)
+			answered := map[string]bool{}
+			send := func(path, body, decision string) []byte {
+				t.Helper()
+				req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+rec.Address+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+rec.Secret)
+				req.Header.Set("Content-Type", "application/json")
+				type response struct {
+					status int
+					body   []byte
+					err    error
+				}
+				done := make(chan response, 1)
+				go func() {
+					res, err := client.Do(req)
+					if err != nil {
+						done <- response{err: err}
+						return
+					}
+					defer res.Body.Close()
+					bytes, err := io.ReadAll(res.Body)
+					done <- response{res.StatusCode, bytes, err}
+				}()
+				var ask string
+				requestID := regexp.MustCompile(`"requestId":"([^"]+)"`)
+				deadline := time.Now().Add(time.Second)
+				for time.Now().Before(deadline) {
+					_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+					matches := requestID.FindAllSubmatch(history, -1)
+					for i := len(matches) - 1; i >= 0; i-- {
+						candidate := string(matches[i][1])
+						if !answered[candidate] {
+							ask = candidate
+							break
+						}
+					}
+					if ask != "" {
+						break
+					}
+					select {
+					case answer := <-done:
+						t.Fatalf("command returned before permission: %+v", answer)
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+				if ask == "" {
+					t.Fatal("worker never asked for permission")
+				}
+				answered[ask] = true
+				post("/conversation/permission", fmt.Sprintf(`{"request_id":%q,"option_id":%q}`, ask, decision))
+				select {
+				case answer := <-done:
+					if answer.err != nil || answer.status != 200 {
+						t.Fatalf("%s: %d %s %v", path, answer.status, answer.body, answer.err)
+					}
+					return answer.body
+				case <-t.Context().Done():
+					t.Fatal("worker request did not finish")
+					return nil
+				}
+			}
+			raw := send("/exec", `{"cmd":"printf out; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
+			var out network.ExecResult
+			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "out" || out.Stderr != "err" || out.Truncated {
+				t.Fatalf("exec result: %s", raw)
+			}
+			asked := send("/exec/ask", `{"cmd":"printf harmless","machine":"fixture-peer","cell":"`+tag+`"}`, "allow")
+			if err := json.Unmarshal(asked, &call); err != nil || call.Call == "" {
+				t.Fatalf("ask response: %s", asked)
+			}
+			post("/exec/done", fmt.Sprintf(`{"call":%q,"cell":"%s","result":{"output":"remote result"}}`, call.Call, tag))
+			_, history := conversationCall(t, rec, "GET", "/conversation", nil)
+			for _, value := range []string{`"_cell":"` + tag + `"`, `"title":"execute"`, `"title":"list_sessions"`, `"rawOutput":"done"`} {
+				if !bytes.Contains(history, []byte(value)) {
+					t.Errorf("missing transcript match %s", value)
+				}
+			}
+		})
 	}
 }

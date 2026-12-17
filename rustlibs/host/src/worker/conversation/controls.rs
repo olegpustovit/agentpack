@@ -96,6 +96,9 @@ impl Chat<'_> {
                 Err((s, msg)) => return fail(req, s, msg),
             }
         };
+        if method == "POST" && matches!(path.as_str(), "/exec" | "/exec/ask") {
+            return self.exec_command(req, p, path == "/exec/ask");
+        }
         if method == "POST"
             && matches!(path.as_str(), "/exec/script" | "/exec/start" | "/exec/done")
         {

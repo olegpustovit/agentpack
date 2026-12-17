@@ -3,7 +3,7 @@
 // Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
 mod apps;
-mod code;
+pub(super) mod code;
 pub(super) mod oauth;
 pub(super) mod tasks;
 mod tools;
@@ -46,6 +46,7 @@ pub(super) struct Actor {
     pub chat: String,
     // A person's client on this machine's loopback origin may attach images by absolute path.
     pub local_paths: bool,
+    pub crew_delivery: Option<(zeroize::Zeroizing<String>, zeroize::Zeroizing<String>)>,
 }
 
 fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failure> {
@@ -187,14 +188,10 @@ fn chat_caller(
     if !worker::valid_id(id) {
         return Ok(None);
     }
-    let stored = std::fs::read(
-        g.archive
-            .home
-            .join("network/sessions")
-            .join(id)
-            .join("tools.token"),
-    )
-    .unwrap_or_default();
+    let stored = zeroize::Zeroizing::new(
+        worker_conversation::read_private_session_file(g.archive.home, id, "tools.token")
+            .unwrap_or_default(),
+    );
     if stored.is_empty()
         || !bool::from(subtle::ConstantTimeEq::ct_eq(
             stored.as_slice(),
@@ -218,6 +215,16 @@ fn chat_caller(
         owner,
         chat: id.to_owned(),
         local_paths: false,
+        crew_delivery: row.crew().then(|| {
+            let proof = unique_header(request, "Agentpack-Crew-Delivery")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (
+                zeroize::Zeroizing::new(token.to_owned()),
+                zeroize::Zeroizing::new(proof.to_owned()),
+            )
+        }),
     };
     let flavour = match (row.crew(), row.code_mode()) {
         (true, true) => "crew_code",
@@ -499,6 +506,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl Ctx<'_> {
     fn tools_enabled(&self) -> Result<(), String> {
+        self.crew_delivery()?;
         if self.actor.chat.is_empty() {
             return Ok(());
         }
@@ -513,6 +521,54 @@ impl Ctx<'_> {
             Ok(Some(1)) => Ok(()),
             Ok(_) => Err("agentpack tools are off for this chat".into()),
             Err(_) => Err("gateway operation failed".into()),
+        }
+    }
+
+    fn crew_delivery(&self) -> Result<(), String> {
+        let Some((bearer, proof)) = self.actor.crew_delivery.clone() else {
+            return Ok(());
+        };
+        let denied = "crew tool call denied";
+        if proof.is_empty() || !self.actor.owner {
+            return Err(denied.into());
+        }
+        let chat = self.actor.chat.clone();
+        let account = self.actor.incarnation.clone();
+        let authorized = self.gateway(move |g| {
+            let Some((operation, _)) = proof.split_once('.') else { return false; };
+            if !worker_conversation::WorkerRecord::load(g.archive.home,&chat).is_ok_and(|rec|rec.proves_crew_delivery(g.archive.home,&bearer,operation,&proof)) {
+                return false;
+            }
+            let mut active = false;
+            let result = bound_rows(g.db,DB_PREPARE,br#"
+                SELECT t.id, json_extract(t.execution,'$.attempt')
+                FROM crew_turns t JOIN sessions s ON s.id=?1 JOIN users u ON u.incarnation=t.account
+                JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
+                JOIN crew_members m ON m.thread_id=t.thread_id AND m.account=t.account AND m.agent_id=t.agent_id
+                JOIN crew_agents a ON a.id=t.agent_id AND a.account=t.account
+                WHERE u.incarnation=?2 AND u.disabled=0 AND u.role='owner'
+                AND json_extract(t.execution,'$.status')='running' AND json_type(t.execution,'$.attempt')='integer'
+                AND json_extract(t.execution,'$.session_id')=s.id AND json_type(t.execution,'$.receipt')='object'
+                AND s.archived_at=0 AND s.ended_at=0 AND s.closed_at=0 AND s.tools=1 AND s.transport='acp'
+                AND s.node_id=(SELECT node_id FROM local_node WHERE id=1) AND s.node_id=h.node_id
+                AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0
+                AND coalesce(json_extract(a.spec,'$.retired_at'),0)=0 AND json_extract(m.spec,'$.active')=1
+                AND json_extract(s.started_by,'$.incarnation')=u.incarnation AND json_extract(s.started_by,'$.user')=u.email
+                AND json_extract(s.crew_link,'$.turn_chat')=1
+                AND json_extract(s.crew_link,'$.thread_id')=t.thread_id AND json_extract(s.crew_link,'$.agent_id')=t.agent_id
+            "#,&[&text_param(&chat),&text_param(&account)],2,|row| {
+                let turn = db_string(row)?;
+                let attempt = take_integer(row)?;
+                if attempt > 0 && worker_conversation::crew_attempt_id(&turn,attempt) == operation { active = true; }
+                Ok(())
+            });
+            if result.is_err() { g.logs.hook.fail_msg("read Crew tool delivery failed"); }
+            result.is_ok() && active
+        })?;
+        if authorized {
+            Ok(())
+        } else {
+            Err(denied.into())
         }
     }
 

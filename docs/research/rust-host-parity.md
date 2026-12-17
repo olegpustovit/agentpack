@@ -57,9 +57,9 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
-| routes | 238 | 165 | 32 | 41 | 0 |
-| side-routes | 47 | 40 | 4 | 3 | 0 |
-| tasks | 63 | 40 | 8 | 15 | 0 |
+| routes | 238 | 165 | 33 | 40 | 0 |
+| side-routes | 47 | 40 | 6 | 1 | 0 |
+| tasks | 63 | 40 | 9 | 14 | 0 |
 | tools | 53 | 30 | 3 | 20 | 0 |
 | harness | 83 | 30 | 23 | 30 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
@@ -626,7 +626,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/crew/wakes` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/crew/wakes/{id}/run` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes/{id}/run` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
-| `POST /api/exec` | missing | — | — | WP08 |
+| `POST /api/exec` | partial | `rustlibs/host/src/gateway/mcp/code/remote.rs#fn serve` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
 | `POST /api/folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#fn create` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `POST /api/git-identities` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_create_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/git-identities/github/login` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_start_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -768,11 +768,11 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `worker: POST /conversation/queue/{queueId}/steer` | done | `rustlibs/host/src/worker/conversation/prompt.rs#fn queue` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `worker: POST /conversation/revert` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn revert` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `worker: POST /conversation/show` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn show` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
-| `worker: POST /exec` | missing | — | — | WP08 |
-| `worker: POST /exec/ask` | missing | — | — | WP08 |
-| `worker: POST /exec/done` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | — | WP08 |
-| `worker: POST /exec/script` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | — | WP08 |
-| `worker: POST /exec/start` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | — | WP08 |
+| `worker: POST /exec` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_command` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |
+| `worker: POST /exec/ask` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_command` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |
+| `worker: POST /exec/done` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |
+| `worker: POST /exec/script` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |
+| `worker: POST /exec/start` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity` | WP08 |
 | `worker: POST /input` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker: POST /restart` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker: POST /stop` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
@@ -840,7 +840,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.worktrees` | missing | — | — | WP07 |
 | `mcp.first_prompt` | missing | — | — | WP08 |
 | `worker.acp_agent` | done | `rustlibs/host/src/worker/conversation/mod.rs#fn serve` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
-| `worker.chat_tools_relay` | missing | — | — | WP08 |
+| `worker.chat_tools_relay` | partial | `rustlibs/host/src/worker/conversation/relay.rs#fn serve` | — | WP08 |
 | `worker.http` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker.record_environment` | done | `rustlibs/host/src/worker/conversation/mod.rs#fn record_environment` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `worker.replace_lost_agent` | done | `rustlibs/host/src/worker/conversation/mod.rs#fn connect` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |

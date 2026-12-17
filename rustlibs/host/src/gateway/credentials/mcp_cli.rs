@@ -5,11 +5,11 @@
 //!   ap mcp approve REF MODULE
 //!   ap mcp-bridge ID [--url URL] [--sse] [--header K=V...] [-- COMMAND...]
 
-use super::mcp::{canonical_mcp_url, McpCredentialInfo};
+use super::mcp::{McpCredentialInfo, canonical_mcp_url};
 use super::secrets::SecretsCodec;
 use super::vault_fence::local_gateway_call;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -183,7 +183,9 @@ fn run_login(args: &[&str]) -> Result<(), String> {
         }))
         .map_err(|e| e.to_string())?;
         local_gateway_call("POST", "/api/mcp/credentials", Some(&payload))?;
-        println!("Saved MCP connection {label:?} for every node. Local servers use it with credential = {label:?}.");
+        println!(
+            "Saved MCP connection {label:?} for every node. Local servers use it with credential = {label:?}."
+        );
         return Ok(());
     }
     let url = target.ok_or("mcp login requires one server name or URL")?;
@@ -312,9 +314,47 @@ fn run_mcp_bridge_inner(args: &[OsString]) -> Result<i32, (i32, String)> {
         return Err((2, "mcp-bridge requires --url or -- COMMAND".into()));
     }
     let enc = percent_encoding::utf8_percent_encode(&cred_id, percent_encoding::NON_ALPHANUMERIC);
-    let secret_body = local_gateway_call("GET", &format!("/api/mcp/credentials/{enc}/secret"), None)
-        .map_err(|e| (1, e))?;
-    let secret: Value = serde_json::from_str(&secret_body).map_err(|e| (1, e.to_string()))?;
+    let chat = cred_id.strip_prefix("chat:");
+    let secret: Value = if let Some(chat) = chat {
+        let endpoint = url
+            .as_deref()
+            .and_then(|value| url::Url::parse(value).ok())
+            .ok_or((2, "chat MCP bridge requires a loopback URL".into()))?;
+        if !command.is_empty()
+            || endpoint.scheme() != "http"
+            || endpoint.host_str() != Some("127.0.0.1")
+            || endpoint.port().is_none()
+            || endpoint.path() != "/mcp"
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || !extra_headers.is_empty()
+        {
+            return Err((2, "chat MCP bridge requires a loopback URL".into()));
+        }
+        let home = crate::libraries::agentpack_home()
+            .ok_or((1, "cannot find the Agentpack home".into()))?;
+        let token = crate::gateway::worker_conversation::read_private_session_file(
+            &home,
+            chat,
+            "tools.token",
+        )
+        .map_err(|_| (1, "chat MCP token is unavailable".into()))?;
+        let token =
+            String::from_utf8(token).map_err(|_| (1, "chat MCP token is invalid".into()))?;
+        if token.split_once('.').is_none_or(|(id, secret)| {
+            id != chat || secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return Err((1, "chat MCP token is invalid".into()));
+        }
+        json!({"headers":{"Authorization":format!("Bearer {token}")}})
+    } else {
+        let secret_body =
+            local_gateway_call("GET", &format!("/api/mcp/credentials/{enc}/secret"), None)
+                .map_err(|e| (1, e))?;
+        serde_json::from_str(&secret_body).map_err(|e| (1, e.to_string()))?
+    };
 
     if !command.is_empty() {
         let mut cmd = Command::new(&command[0]);
@@ -349,13 +389,20 @@ fn run_mcp_bridge_inner(args: &[OsString]) -> Result<i32, (i32, String)> {
             }
         }
     }
-    let mut generation = secret.get("generation").and_then(Value::as_i64).unwrap_or(0);
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .build(),
-    );
+    let mut generation = secret
+        .get("generation")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let agent = if chat.is_some() {
+        crate::gateway::lifecycle::local_client(Duration::from_secs(60))
+    } else {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(60)))
+                .build(),
+        )
+    };
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -374,7 +421,7 @@ fn run_mcp_bridge_inner(args: &[OsString]) -> Result<i32, (i32, String)> {
             }
             let mut resp = req.send(line.as_bytes()).map_err(|e| (1, e.to_string()))?;
             let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
+            if chat.is_none() && status == 401 && attempt == 0 {
                 attempt += 1;
                 let refresh_body = serde_json::to_vec(&json!({"generation": generation}))
                     .map_err(|e| (1, e.to_string()))?;

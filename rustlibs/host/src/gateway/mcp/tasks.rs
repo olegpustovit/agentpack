@@ -436,7 +436,9 @@ fn ask(
         .first()
         .map_or((0, String::new()), |r| (i(&r[0]), s(&r[1])));
     if hops > MAX_HOPS {
-        return Err(format!("this request already passed through {MAX_HOPS} chats; answer it instead of asking further"));
+        return Err(format!(
+            "this request already passed through {MAX_HOPS} chats; answer it instead of asking further"
+        ));
     }
     let (task, now) = (new_task_id()?, now_ns());
     let context = [context, &inherited, &task]
@@ -848,6 +850,7 @@ fn send_from_answerer(
         owner,
         chat: answering.to_owned(),
         local_paths: false,
+        crew_delivery: None,
     };
     let as_answerer = Ctx {
         sender: ctx.sender,
@@ -950,7 +953,10 @@ fn task_pass(ctx: &Ctx, pass: &mut Pass) -> Result<(), String> {
             }
             continue;
         } else if ended && stopped && !progress.is_empty() {
-            answer = format!("The chat stopped while background work it started for this task was still running. restart_session resumes it; ask again after.\n{}\n\nIts last message:\n\n{progress}", stop_detail(ctx, &session, since, active, &request));
+            answer = format!(
+                "The chat stopped while background work it started for this task was still running. restart_session resumes it; ask again after.\n{}\n\nIts last message:\n\n{progress}",
+                stop_detail(ctx, &session, since, active, &request)
+            );
             "failed"
         } else if ended {
             if answer.trim().is_empty() {
@@ -963,7 +969,10 @@ fn task_pass(ctx: &Ctx, pass: &mut Pass) -> Result<(), String> {
             // shortcut: Go also waits while the reaper's own resume is pending (host.ResumePending); the Rust reaper is WP07's.
             continue; // a turn cut off by a dead worker resumes by itself, and then answers
         } else if stopped {
-            answer = format!("The chat stopped before answering. restart_session resumes its conversation; ask again after.\n{}", stop_detail(ctx, &session, since, active, &request));
+            answer = format!(
+                "The chat stopped before answering. restart_session resumes its conversation; ask again after.\n{}",
+                stop_detail(ctx, &session, since, active, &request)
+            );
             "failed"
         } else {
             if turn.started && state == "submitted" {
