@@ -262,7 +262,7 @@ mod tests {
                 {"seq": 1, "kind": "prompt", "text": "hi", "images": [{"blob": "sha256:a"}]},
                 {"seq": 3, "kind": "message", "text": "ab"},
                 {"seq": 4, "kind": "tool", "text": "Run", "id": "t", "status": "completed"},
-                {"seq": 7, "kind": "question", "text": "Open https://x", "id": "e", "options": [{"id": "done", "label": "done"}, {"id": "decline", "label": "decline"}]},
+                {"seq": 7, "kind": "question", "text": "Open  https://x", "id": "e", "options": [{"id": "done", "label": "done"}, {"id": "decline", "label": "decline"}]},
                 {"seq": 8, "kind": "permission_result", "text": "cancelled", "id": "r"},
             ])
         );
