@@ -13,7 +13,7 @@ use std::ops::Range;
 mod decode;
 
 pub(super) const MAX_TEXT: usize = 32 * 1024;
-const DFA_BYTES: usize = 64 * 1024;
+const DFA_BYTES: usize = 32 * 1024;
 
 type Requirement = (usize, Option<usize>, Option<usize>);
 struct RuleSpec {

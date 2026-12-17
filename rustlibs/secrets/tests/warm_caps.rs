@@ -130,3 +130,28 @@ fn warm_advertised_operations_do_not_allocate() {
     }
     libap_secrets_close(handle);
 }
+
+#[test]
+fn thread_local_handle_outlives_the_buffer_pool() {
+    struct LocalHandle(*mut c_void);
+    impl Drop for LocalHandle {
+        fn drop(&mut self) {
+            libap_secrets_close(self.0);
+        }
+    }
+    thread_local! {
+        static HANDLE: LocalHandle = {
+            let mut handle = ptr::null_mut();
+            assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
+            LocalHandle(handle)
+        };
+    }
+    std::thread::spawn(|| {
+        HANDLE.with(|handle| {
+            let output = call(handle.0, 15, &[b"notes for the release"]);
+            unsafe { libap_secrets_free(output) };
+        })
+    })
+    .join()
+    .unwrap();
+}
