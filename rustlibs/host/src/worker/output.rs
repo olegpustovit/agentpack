@@ -34,7 +34,15 @@ impl Output {
         self.local.or_else(|| self.viewers.keys().next().copied())
     }
     pub fn state(&self) -> Value {
-        let mut state = json!({"interactive":true,"shared_input":true,"running":self.exit.is_none(),"restarting":self.restarting,"exit_code":self.exit.unwrap_or(-1),"rows":self.rows,"columns":self.columns});
+        let mut state = json!({
+            "interactive":true,
+            "shared_input":true,
+            "running":self.exit.is_none(),
+            "restarting":self.restarting,
+            "exit_code":self.exit.unwrap_or(-1),
+            "rows":self.rows,
+            "columns":self.columns
+        });
         if let Some(id) = self.responder() {
             state["responder"] = json!(id);
         }
@@ -120,9 +128,13 @@ impl Output {
             let start = offset.max(self.start);
             (start, (start + limit).min(end), offset < self.start)
         };
-        Ok(
-            json!({"offset":start,"next_offset":next,"output":String::from_utf8_lossy(&self.copy(start,next)),"truncated":truncated,"state":self.state()}),
-        )
+        Ok(json!({
+            "offset":start,
+            "next_offset":next,
+            "output":String::from_utf8_lossy(&self.copy(start,next)),
+            "truncated":truncated,
+            "state":self.state()
+        }))
     }
 }
 

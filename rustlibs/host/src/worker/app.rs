@@ -35,7 +35,22 @@ struct Spec {
 
 fn phase(db: &mut Handle, id: &str, state: &str, code: &str, exit: Option<i32>) -> Result<()> {
     let exit = exit.map(|n| integer(n.into()));
-    execute(db,DB_EXEC,&[b"UPDATE app_instances SET state=?2,error_code=?3,exit_code=?4,updated_at=?5,ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?5 ELSE 0 END WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND run_id=?1 AND state IN ('preparing','starting','running','stopping') AND (state<>'stopping' OR ?2 NOT IN ('preparing','starting','running'))",&text_param(id),&text_param(state),&text_param(code),exit.as_ref().map_or(&[5][..],|x|x.as_slice()),&integer(now()/1_000_000)])?;
+    execute(
+        db,
+        DB_EXEC,
+        &[
+            b"UPDATE app_instances SET state=?2, error_code=?3, exit_code=?4, updated_at=?5,
+             ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?5 ELSE 0 END
+             WHERE node_id=(SELECT node_id FROM local_node WHERE id=1)
+             AND run_id=?1 AND state IN ('preparing','starting','running','stopping')
+             AND (state<>'stopping' OR ?2 NOT IN ('preparing','starting','running'))",
+            &text_param(id),
+            &text_param(state),
+            &text_param(code),
+            exit.as_ref().map_or(&[5][..], |x| x.as_slice()),
+            &integer(now() / 1_000_000),
+        ],
+    )?;
     Ok(())
 }
 impl App {
@@ -78,7 +93,22 @@ impl App {
                 continue;
             }
             let mut claimed = false;
-            bound_rows(db,DB_PREPARE,b"UPDATE app_instances SET port=?2 WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND run_id=?1 AND state IN ('preparing','starting') AND NOT EXISTS (SELECT 1 FROM app_instances WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND state IN ('preparing','starting','running','stopping') AND port<>0 AND port BETWEEN ?2-9 AND ?2+9) RETURNING 1",&[&text_param(&self.run),&integer(base.into())],1,|r|{claimed=take_integer(r)?==1;Ok(())})?;
+            bound_rows(
+                db,
+                DB_PREPARE,
+                b"UPDATE app_instances SET port=?2 WHERE node_id=(SELECT node_id
+             FROM local_node WHERE id=1) AND run_id=?1 AND state IN ('preparing','starting')
+             AND NOT EXISTS (SELECT 1 FROM app_instances WHERE node_id=(SELECT node_id
+             FROM local_node WHERE id=1) AND state IN
+             ('preparing','starting','running','stopping') AND port<>0
+             AND port BETWEEN ?2-9 AND ?2+9) RETURNING 1",
+                &[&text_param(&self.run), &integer(base.into())],
+                1,
+                |r| {
+                    claimed = take_integer(r)? == 1;
+                    Ok(())
+                },
+            )?;
             if claimed {
                 return Ok(Some((base, held)));
             }
@@ -135,9 +165,24 @@ impl App {
             return Err("invalid app launch".into());
         }
         let mut path = None;
-        bound_rows(db,DB_PREPARE,b"SELECT url_path FROM app_instances WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND run_id=? AND directory=? AND state IN ('preparing','starting','running','stopping')",&[&text_param(&self.run),&text_param(self.checkout.to_str().ok_or("invalid directory")?)],1,|r|{path=Some(state::db_string(r)?);Ok(())})?;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT url_path FROM app_instances WHERE node_id=(SELECT node_id
+             FROM local_node WHERE id=1) AND run_id=? AND directory=?
+             AND state IN ('preparing','starting','running','stopping')",
+            &[
+                &text_param(&self.run),
+                &text_param(self.checkout.to_str().ok_or("invalid directory")?),
+            ],
+            1,
+            |r| {
+                path = Some(state::db_string(r)?);
+                Ok(())
+            },
+        )?;
         let path = path.ok_or("app claim unavailable")?;
-        let endpoint = Endpoint::create(home, "apps", self.run.clone())?;
+        let endpoint = Endpoint::create(db, home, "apps", self.run.clone())?;
         let logs = Arc::new(Logs::default());
         let mut runtime = Runtime {
             db,
@@ -147,7 +192,7 @@ impl App {
             path,
             port: 0,
             deadline: Instant::now() + Duration::from_secs(1200),
-            stop: Vec::new(),
+            stop: None,
             saved: None,
         };
         let result = runtime.launch(home, announced);
@@ -157,9 +202,12 @@ impl App {
             "stopped" => ("stopped", ""),
             _ => ("failed", code),
         };
+        if state != "stopped" {
+            failure("app.reap_child", 1, "");
+        }
         let saved = logs.save(&endpoint.dir);
         let commit = phase(runtime.db, &self.run, state, code, exit);
-        for req in runtime.stop {
+        if let Some(req) = runtime.stop {
             let _ = req.respond(Response::empty(
                 if code == "process_cleanup" || commit.is_err() {
                     409
@@ -186,7 +234,7 @@ struct Runtime<'a> {
     path: String,
     port: u16,
     deadline: Instant,
-    stop: Vec<Request>,
+    stop: Option<Request>,
     saved: Option<Instant>,
 }
 type Outcome = (&'static str, Option<i32>);
@@ -242,7 +290,31 @@ impl Runtime<'_> {
         #[cfg(windows)]
         cmd.args(["-NoProfile", "-NonInteractive", "-Command"]);
         cmd.arg(script).current_dir(cwd).env_clear();
-        for key in "PATH HOME USER LOGNAME SHELL TMPDIR TMP TEMP LANG LC_ALL TERM SYSTEMROOT WINDIR COMSPEC PATHEXT USERPROFILE APPDATA LOCALAPPDATA PROGRAMFILES".split_whitespace(){if let Some(v)=std::env::var_os(key){cmd.env(key,v);}}
+        for key in [
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         if let Some(plain) = &app.plain {
             cmd.envs(plain);
         }
@@ -274,7 +346,8 @@ impl Runtime<'_> {
             let read = scope.spawn(move || -> io::Result<()> {
                 let mut buf = [0; 16384];
                 loop {
-                    let n = os::read(&mut reader, &mut buf, flag)?;
+                    let n = os::read(&mut reader, &mut buf, flag)
+                        .inspect_err(|_| failure("app.read_output", 1, ""))?;
                     logs.append(&filter.push(&buf[..n]));
                     if n == 0 {
                         return Ok(());
@@ -377,7 +450,7 @@ impl Runtime<'_> {
                     let _ = req.respond(Response::empty(204));
                 }
                 ("POST", "/stop") => {
-                    self.stop.push(req);
+                    self.stop = Some(req);
                     return Ok(("stopped", None));
                 }
                 _ => fail(req, 404, "404 page not found"),

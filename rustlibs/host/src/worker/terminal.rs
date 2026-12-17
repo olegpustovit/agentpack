@@ -149,7 +149,11 @@ impl<'a> Worker<'a> {
             info["folder_id"] = json!(current);
         }
         if info["started_by"].is_null() {
-            info["started_by"] = json!({"kind":"local","user":std::env::var(if cfg!(windows){"USERNAME"}else{"USER"}).unwrap_or_default(),"node":hostname::get()?.to_string_lossy()});
+            info["started_by"] = json!({
+                "kind":"local",
+                "user":std::env::var(if cfg!(windows){"USERNAME"}else{"USER"}).unwrap_or_default(),
+                "node":hostname::get()?.to_string_lossy()
+            });
         }
         info["id"] = json!(endpoint.id);
         if launch.transport == "shell" {
@@ -175,10 +179,47 @@ impl<'a> Worker<'a> {
             .and_then(|d| d.timestamp_nanos_opt())
             .unwrap_or(at);
         let mut inserted = false;
-        bound_rows(db,DB_PREPARE,br#"INSERT INTO sessions
-        (id,node_id,last_used,folder_id,name,directory,definition_root,harness,mode,transport,agent_capabilities,conversation_state,state,started_at,started_by,title,worktree_of,project_origin,project_key,owner_email,parent_id,tools,keep_native_subagents,code_mode,replace_shell,git_identity,account_private,origin_id,crew_link)
-        SELECT j->>'id',(SELECT node_id FROM local_node WHERE id=1),?2,coalesce(j->>'folder_id',''),coalesce(j->>'name',''),coalesce(j->>'directory',''),coalesce(j->>'definition_root',''),coalesce(j->>'harness',''),coalesce(j->>'mode',''),coalesce(j->>'transport',''),coalesce(j->>'agent_capabilities','null'),coalesce(j->>'conversation_state',''),coalesce(j->>'state','{}'),?3,j->>'started_by',coalesce(j->>'title',''),coalesce(j->>'worktree_of',''),coalesce(j->>'project_origin',''),coalesce(j->>'project_key',''),lower(coalesce(json_extract(j,'$.started_by.user'),'')),coalesce(j->>'parent_id',''),coalesce(j->>'tools',0),coalesce(j->>'keep_native_subagents',0),coalesce(j->>'code_mode',0),coalesce(j->>'replace_shell',0),coalesce(j->>'git_identity',''),coalesce(j->>'account_private',0),coalesce(j->>'origin_id',''),coalesce(j->>'crew_link','') FROM (SELECT ?1 AS j) WHERE true
-        ON CONFLICT(id) DO UPDATE SET last_used=excluded.last_used,folder_id=excluded.folder_id,directory=excluded.directory,definition_root=excluded.definition_root,harness=excluded.harness,mode=excluded.mode,transport=excluded.transport,conversation_state=excluded.conversation_state,started_at=excluded.started_at,started_by=excluded.started_by,owner_email=excluded.owner_email,ended_at=0 WHERE archived_at=0 AND node_id=excluded.node_id AND sessions.transport<>'acp' RETURNING 1"#,&[&text_param(&info.to_string()),&integer(at),&integer(started)],1,|r|{inserted=take_integer(r)?==1;Ok(())})?;
+        bound_rows(
+            db,
+            DB_PREPARE,
+            br#"INSERT INTO sessions (id, node_id, last_used, folder_id, name, directory,
+             definition_root, harness, mode, transport, agent_capabilities, conversation_state,
+             state, started_at, started_by, title, worktree_of, project_origin, project_key,
+             owner_email, parent_id, tools, keep_native_subagents, code_mode, replace_shell,
+             git_identity, account_private, origin_id, crew_link)
+             SELECT j->>'id',(SELECT node_id FROM local_node
+             WHERE id=1), ?2, coalesce(j->>'folder_id',''), coalesce(j->>'name',''),
+             coalesce(j->>'directory',''), coalesce(j->>'definition_root',''),
+             coalesce(j->>'harness',''), coalesce(j->>'mode',''), coalesce(j->>'transport',''),
+             coalesce(j->>'agent_capabilities','null'), coalesce(j->>'conversation_state',''),
+             coalesce(j->>'state','{}'), ?3, j->>'started_by', coalesce(j->>'title',''),
+             coalesce(j->>'worktree_of',''), coalesce(j->>'project_origin',''),
+             coalesce(j->>'project_key',''),
+             lower(coalesce(json_extract(j,'$.started_by.user'),'')),
+             coalesce(j->>'parent_id',''), coalesce(j->>'tools',0),
+             coalesce(j->>'keep_native_subagents',0), coalesce(j->>'code_mode',0),
+             coalesce(j->>'replace_shell',0), coalesce(j->>'git_identity',''),
+             coalesce(j->>'account_private',0), coalesce(j->>'origin_id',''),
+             coalesce(j->>'crew_link','') FROM (SELECT ?1 AS j)
+             WHERE true ON CONFLICT(id) DO UPDATE SET last_used=excluded.last_used,
+             folder_id=excluded.folder_id, directory=excluded.directory,
+             definition_root=excluded.definition_root, harness=excluded.harness,
+             mode=excluded.mode, transport=excluded.transport,
+             conversation_state=excluded.conversation_state, started_at=excluded.started_at,
+             started_by=excluded.started_by, owner_email=excluded.owner_email, ended_at=0
+             WHERE archived_at=0 AND node_id=excluded.node_id
+             AND sessions.transport<>'acp' RETURNING 1"#,
+            &[
+                &text_param(&info.to_string()),
+                &integer(at),
+                &integer(started),
+            ],
+            1,
+            |r| {
+                inserted = take_integer(r)? == 1;
+                Ok(())
+            },
+        )?;
         if !inserted {
             return Err("session unavailable".into());
         }
@@ -194,6 +235,39 @@ impl<'a> Worker<'a> {
             return Err("workspace changed".into());
         }
         Ok(())
+    }
+    fn agent_secrets(&self) -> Result<BTreeMap<String, String>> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Secrets {
+            env: BTreeMap<String, String>,
+            masked: Vec<String>,
+        }
+        let network = self.home.join("network");
+        if !network.join("node.json").try_exists()? {
+            return Ok(BTreeMap::new());
+        }
+        let (node, addr) = load_node(&network)?;
+        let mut response = local_client(Duration::from_secs(5))
+            .get(format!(
+                "http://{addr}/api/sessions/{}/agent-env?masked=1",
+                self.endpoint.id
+            ))
+            .header("Authorization", format!("Bearer {}", node.secret))
+            .call()?;
+        if response.status() != 200 {
+            return Err("agent environment refused".into());
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(1 << 20)
+            .read_to_vec()?;
+        let Secrets { mut env, masked } = serde_json::from_slice(&bytes)?;
+        if !masked.is_empty() {
+            env.insert("AGENTPACK_MASKED_ENV".into(), masked.join(","));
+        }
+        Ok(env)
     }
     fn env(&self) -> Result<BTreeMap<String, String>> {
         let mut env: BTreeMap<String, String> = match &self.launch.environment {
@@ -216,49 +290,23 @@ impl<'a> Worker<'a> {
         let mut extra = BTreeMap::from([
             ("AGENTPACK_SESSION".into(), "1".into()),
             ("AGENTPACK_SESSION_ID".into(), self.endpoint.id.clone()),
-            ("AGENTPACK_TRACE".into(), token()?[..32].to_string()),
+            (
+                "AGENTPACK_TRACE".into(),
+                SESSION.get().unwrap().trace_id.clone(),
+            ),
         ]);
         if self.launch.transport != "shell" {
-            if let Ok((node, addr)) = load_node(&self.home.join("network")) {
-                let request = local_client(Duration::from_secs(5))
-                    .get(format!(
-                        "http://{addr}/api/sessions/{}/agent-env?masked=1",
-                        self.endpoint.id
-                    ))
-                    .header("Authorization", format!("Bearer {}", node.secret));
-                if let Ok(mut response) = request.call() {
-                    if response.status() == 200 {
-                        if let Ok(bytes) = response
-                            .body_mut()
-                            .with_config()
-                            .limit(1 << 20)
-                            .read_to_vec()
-                        {
-                            if let Ok(data) = serde_json::from_slice::<Value>(&bytes) {
-                                if let Some(vars) = data["env"].as_object() {
-                                    for (k, v) in vars {
-                                        if let Some(v) = v.as_str() {
-                                            extra.insert(k.clone(), v.into());
-                                        }
-                                    }
-                                }
-                                if let Some(names) = data["masked"].as_array() {
-                                    extra.insert(
-                                        "AGENTPACK_MASKED_ENV".into(),
-                                        names
-                                            .iter()
-                                            .filter_map(Value::as_str)
-                                            .collect::<Vec<_>>()
-                                            .join(","),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
+            match self.agent_secrets() {
+                Ok(vars) => extra.extend(vars),
+                Err(_) => failure("worker.agent_env", 1, ""),
             }
         }
-        shared.extend(extra.keys().cloned());
+        shared.extend(
+            extra
+                .keys()
+                .filter(|k| env.get(*k) != extra.get(*k))
+                .cloned(),
+        );
         env.extend(extra);
         env.insert(
             "AGENTPACK_SHARED_ENV".into(),
@@ -307,7 +355,8 @@ impl<'a> Worker<'a> {
             let mut buf = [0; CHUNK];
             let mut tail = Vec::new();
             loop {
-                let n = os::read(&mut reader, &mut buf, &s.finished)?;
+                let n = os::read(&mut reader, &mut buf, &s.finished)
+                    .inspect_err(|_| failure("worker.read_output", 1, ""))?;
                 if n == 0 {
                     return Ok(());
                 }
@@ -326,7 +375,18 @@ impl<'a> Worker<'a> {
     }
     pub fn publish(&self, db: &mut Handle) -> Result<()> {
         let state = self.session().output.lock().unwrap().state();
-        execute(db,DB_EXEC,&[b"UPDATE sessions SET state=?,last_used=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(&state.to_string()),&integer(now()),&text_param(&self.endpoint.id)])?;
+        execute(
+            db,
+            DB_EXEC,
+            &[
+                b"UPDATE sessions SET state=?, last_used=? WHERE id=?
+             AND archived_at=0 AND node_id=(SELECT node_id FROM local_node
+             WHERE id=1)",
+                &text_param(&state.to_string()),
+                &integer(now()),
+                &text_param(&self.endpoint.id),
+            ],
+        )?;
         Ok(())
     }
     pub fn finish(&mut self, db: &mut Handle) -> Result<()> {
@@ -337,7 +397,18 @@ impl<'a> Worker<'a> {
             json!({"running":false,"exit_code":1})
         };
         state["restarting"] = json!(false);
-        execute(db,DB_EXEC,&[b"UPDATE sessions SET state=?,ended_at=?,waiting='',subagents='' WHERE id=? AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(&state.to_string()),&integer(now()),&text_param(&self.endpoint.id)])?;
+        execute(
+            db,
+            DB_EXEC,
+            &[
+                b"UPDATE sessions SET state=?, ended_at=?, waiting='', subagents=''
+             WHERE id=? AND ended_at=0 AND node_id=(SELECT node_id
+             FROM local_node WHERE id=1)",
+                &text_param(&state.to_string()),
+                &integer(now()),
+                &text_param(&self.endpoint.id),
+            ],
+        )?;
         if let Some(r) = &self.running {
             let _drain = r
                 .session
@@ -383,7 +454,17 @@ impl<'a> Worker<'a> {
     }
     fn report(&mut self, db: &mut Handle, state: &str) -> Result<()> {
         if state != self.state {
-            execute(db,DB_EXEC,&[b"UPDATE sessions SET conversation_state=?1 WHERE id=?2 AND archived_at=0 AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND conversation_state<>?1",&text_param(state),&text_param(&self.endpoint.id)])?;
+            execute(
+                db,
+                DB_EXEC,
+                &[
+                    b"UPDATE sessions SET conversation_state=?1 WHERE id=?2
+             AND archived_at=0 AND ended_at=0 AND node_id=(SELECT node_id
+             FROM local_node WHERE id=1) AND conversation_state<>?1",
+                    &text_param(state),
+                    &text_param(&self.endpoint.id),
+                ],
+            )?;
             self.state = state.into();
         }
         if state == "idle" && self.endpoint.dir.join("restart_pending").exists() {
@@ -406,6 +487,9 @@ impl<'a> Worker<'a> {
                 if self.session().output.lock().unwrap().attached
                     || since.elapsed() >= Duration::from_secs(10)
                 {
+                    if code != 0 {
+                        failure("worker.watch", code.into(), "");
+                    }
                     return Ok(code);
                 }
             }

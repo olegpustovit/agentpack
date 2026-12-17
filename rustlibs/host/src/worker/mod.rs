@@ -1,4 +1,5 @@
 use super::lifecycle::{load_node, local_client, private_network, publish_private};
+use crate::state::obs::{self, Event};
 use crate::{
     libraries::{self, Handle},
     state::{self, bound_rows, execute, integer, take_integer, text_param, DB_EXEC, DB_PREPARE},
@@ -50,13 +51,39 @@ struct Launch {
     columns: u16,
 }
 
+// Each private worker process serves exactly one session.
+static SESSION: std::sync::OnceLock<Event> = std::sync::OnceLock::new();
+
+fn failure(name: &'static str, status: i64, parent: &str) {
+    let Some(home) = libraries::agentpack_home() else {
+        return;
+    };
+    let session = SESSION.get();
+    let node = session.map_or("local", |s| s.node_id.as_str());
+    let mut event = Event::new(node, "worker", "worker", name, parent);
+    if let Some(session) = session {
+        event.session_id.clone_from(&session.session_id);
+        if obs::trace_parent(parent).is_none() {
+            event.trace_id.clone_from(&session.trace_id);
+        }
+    }
+    event.status = status;
+    event.fail(&format!("{name} failed"));
+    if obs::spool::write(&home, event).is_err() {
+        eprintln!("worker diagnostic could not be saved");
+    }
+}
+
 fn token() -> Result<String> {
     let mut secret = [0; 32];
     getrandom::fill(&mut secret).map_err(|_| "randomness unavailable")?;
     Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
 }
 fn valid_id(id: &str) -> bool {
-    id.starts_with("session-") && !id.contains(['/', '\\', '\0'])
+    id.starts_with("session-")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -71,20 +98,24 @@ fn now() -> i64 {
 pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
     if command == "session-signal" {
         let [pid] = args else {
+            failure("session-signal", 2, "");
             eprintln!("session-signal requires a process ID");
             return ExitCode::from(2);
         };
         let Some(pid) = pid
             .to_str()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|p| *p > 0)
         else {
+            failure("session-signal", 2, "");
             eprintln!("invalid session process ID");
             return ExitCode::from(2);
         };
         return match os::signal(pid) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
+                failure("session-signal", 1, "");
                 eprintln!("{e}");
                 ExitCode::FAILURE
             }
@@ -104,12 +135,14 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
         None
     };
     let Some(launch) = launch else {
+        failure("session-worker", 2, "");
         println!("error \"invalid private worker launch specification\"");
         return ExitCode::from(2);
     };
     match start(launch, &mut announced) {
         Ok(code) => ExitCode::from(code as u8),
         Err(_) => {
+            failure("session-worker", 1, "");
             if !announced {
                 println!("error \"worker startup failed\"");
             }
@@ -133,10 +166,28 @@ impl Drop for Endpoint {
     }
 }
 impl Endpoint {
-    fn create(home: &Path, kind: &str, id: String) -> Result<Self> {
+    fn create(db: &mut Handle, home: &Path, kind: &str, id: String) -> Result<Self> {
         if !valid_id(&id) {
             return Err("invalid session ID".into());
         }
+        let mut node = String::new();
+        state::statement_rows(
+            db,
+            DB_PREPARE,
+            b"SELECT node_id FROM local_node WHERE id=1",
+            1,
+            |row| {
+                node = state::db_string(row)?;
+                Ok(())
+            },
+        )?;
+        let mut parent = std::env::var("AGENTPACK_TRACE").unwrap_or_default();
+        if parent.len() == 32 {
+            parent = format!("00-{parent}-0000000000000001-01");
+        }
+        let mut session = Event::new(&node, "worker", "worker", "session-worker", &parent);
+        session.session_id = id.clone();
+        SESSION.set(session).map_err(|_| "worker already started")?;
         let root = private_network(home)?.join(kind);
         let dir = root.join(&id);
         #[cfg(unix)]
@@ -167,7 +218,10 @@ impl Endpoint {
         })
     }
     fn publish(&self) -> Result<()> {
-        let record = json!({"id":self.id,"address":self.server.server_addr().to_string(),"pid":std::process::id(),"secret":self.secret});
+        let record = json!({
+            "id": self.id, "address": self.server.server_addr().to_string(),
+            "pid": std::process::id(), "secret": self.secret
+        });
         publish_private(&self.dir.join("worker.json"), record.to_string().as_bytes())?;
         Ok(())
     }
@@ -204,7 +258,7 @@ fn start(mut launch: Launch, announced: &mut bool) -> Result<i32> {
     } else {
         format!("session-{}", &token()?[..26])
     };
-    let endpoint = Endpoint::create(&home, "sessions", id)?;
+    let endpoint = Endpoint::create(&mut db, &home, "sessions", id)?;
     let mut worker = terminal::Worker::new(&mut launch, &endpoint, &home)?;
     worker.register(&mut db)?;
     let result = (|| {
@@ -233,11 +287,16 @@ fn respond(req: Request, status: u16, mime: &str, body: String) {
         .with_status_code(status)
         .with_header(tiny_http::Header::from_bytes("Content-Type", mime).unwrap())
         .with_header(tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap());
-    let _ = req.respond(response);
+    if req.respond(response).is_err() {
+        failure("worker.http.write", 500, "");
+    }
 }
 fn reply(req: Request, value: Value) {
     respond(req, 200, "application/json", format!("{value}\n"))
 }
 fn fail(req: Request, status: u16, msg: &str) {
+    if status >= 409 {
+        failure("worker.http", status.into(), header(&req, "traceparent"));
+    }
     respond(req, status, "text/plain; charset=utf-8", format!("{msg}\n"))
 }

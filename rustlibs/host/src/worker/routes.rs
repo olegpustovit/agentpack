@@ -68,7 +68,11 @@ pub(in crate::gateway) fn shells(
         return Err((404, "chat not found"));
     }
     let mut shells = Vec::new();
-    let sql=format!("SELECT {} FROM sessions WHERE transport='shell' AND parent_id=? AND node_id=? AND hidden=0 AND ended_at=0 ORDER BY started_at,id",saved_sessions::COLUMNS);
+    let sql = format!(
+        "SELECT {} FROM sessions WHERE transport='shell'
+             AND parent_id=? AND node_id=? AND hidden=0 AND ended_at=0 ORDER BY started_at, id",
+        saved_sessions::COLUMNS
+    );
     saved_sessions::query_rows(
         g.db,
         &sql,
@@ -87,7 +91,18 @@ pub(in crate::gateway) fn detach(
     call: &Call,
 ) -> Result<Reply, Failure> {
     let (id, _) = authorize(g, call)?;
-    if integer_query(g.db,b"UPDATE sessions SET parent_id='' WHERE id=? AND transport='shell' AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING 1",&[&text_param(&id)]).map_err(|_|UNAVAILABLE)?!=Some(1){return Err((409,"terminal has ended"));}
+    if integer_query(
+        g.db,
+        b"UPDATE sessions SET parent_id='' WHERE id=? AND transport='shell'
+             AND ended_at=0 AND archived_at=0 AND node_id=(SELECT node_id
+             FROM local_node WHERE id=1) RETURNING 1",
+        &[&text_param(&id)],
+    )
+    .map_err(|_| UNAVAILABLE)?
+        != Some(1)
+    {
+        return Err((409, "terminal has ended"));
+    }
     Ok(json_response("{\"detached\":true}\n".to_owned()))
 }
 pub(in crate::gateway) fn data(g: &mut Gateway, mut request: Request, call: &Call) {
@@ -103,6 +118,10 @@ pub(in crate::gateway) fn data(g: &mut Gateway, mut request: Request, call: &Cal
 }
 fn forward(req: &mut Request, worker: WorkerRecord) -> Result<Reply, Failure> {
     let client = lifecycle::local_client(Duration::from_secs(5));
+    let trace = super::header(req, "traceparent");
+    let parent = crate::state::obs::trace_parent(trace)
+        .map_or("", |_| trace)
+        .to_owned();
     let auth = format!("Bearer {}", worker.secret);
     let mut response = if req.method() == &Method::Post {
         let mut data = Vec::new();
@@ -116,12 +135,14 @@ fn forward(req: &mut Request, worker: WorkerRecord) -> Result<Reply, Failure> {
         client
             .post(format!("http://{}/input", worker.address))
             .header("Authorization", auth)
+            .header("traceparent", &parent)
             .send(&data)
     } else {
         let query = req.url().split_once('?').map_or("", |(_, q)| q);
         client
             .get(format!("http://{}/output?{query}", worker.address))
             .header("Authorization", auth)
+            .header("traceparent", &parent)
             .call()
     }
     .map_err(|_| FAILED)?;

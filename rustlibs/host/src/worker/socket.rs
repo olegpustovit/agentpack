@@ -1,4 +1,5 @@
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::net::{Shutdown, TcpStream};
 use terminal::Session;
 use tungstenite::{
@@ -27,7 +28,7 @@ impl<R> Write for Half<R> {
 }
 type Reader = WebSocket<Half<Box<dyn Read + Send>>>;
 type Writer = WebSocket<Half<io::Empty>>;
-struct Socket {
+pub(super) struct Socket {
     reader: Reader,
     writer: Writer,
     control: TcpStream,
@@ -40,7 +41,7 @@ fn upgrade(req: Request) -> Result<Socket> {
             .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
         || header(&req, "Sec-WebSocket-Version") != "13"
         || key.len() != 24
-        || !key.ends_with("==")
+        || !STANDARD.decode(key).is_ok_and(|bytes| bytes.len() == 16)
     {
         fail(req, 400, "Bad Request");
         return Err("invalid WebSocket request".into());
@@ -243,10 +244,7 @@ fn stream(
     }
 }
 
-pub(super) struct Connection {
-    socket: Socket,
-}
-pub(super) fn connect(worker: &WorkerRecord, since: u64) -> Result<Connection> {
+pub(super) fn connect(worker: &WorkerRecord, since: u64) -> Result<Socket> {
     use tungstenite::client::IntoClientRequest;
     let mut request =
         format!("ws://{}/attach?since={since}", worker.address).into_client_request()?;
@@ -279,12 +277,10 @@ pub(super) fn connect(worker: &WorkerRecord, since: u64) -> Result<Connection> {
         Role::Client,
         None,
     );
-    Ok(Connection {
-        socket: Socket {
-            reader,
-            writer,
-            control,
-        },
+    Ok(Socket {
+        reader,
+        writer,
+        control,
     })
 }
 fn copy(mut reader: Reader, mut writer: Writer) -> Result<()> {
@@ -313,13 +309,8 @@ fn still_authorized(hash: &[u8; 33]) -> Result<bool> {
     )?;
     Ok(crate::gateway::browser_auth::authenticate(&mut db, hash, state::now_ms()?)?.is_some())
 }
-pub(super) fn relay(
-    request: Request,
-    connection: Connection,
-    hash: Option<[u8; 33]>,
-) -> Result<()> {
+pub(super) fn relay(request: Request, worker: Socket, hash: Option<[u8; 33]>) -> Result<()> {
     let browser = upgrade(request)?;
-    let worker = connection.socket;
     let (done, wait) = std::sync::mpsc::channel();
     thread::scope(|scope| {
         let closed = done.clone();

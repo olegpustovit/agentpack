@@ -27,6 +27,38 @@ pub fn signal(_: u32) -> Result<()> {
     Err("terminal sharing is not supported on this platform".into())
 }
 
+#[cfg(target_os = "linux")]
+fn process_ids() -> io::Result<Vec<i32>> {
+    let mut ids = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        if let Ok(pid) = entry?.file_name().to_string_lossy().parse() {
+            ids.push(pid);
+        }
+    }
+    Ok(ids)
+}
+
+#[cfg(target_os = "macos")]
+fn process_ids() -> io::Result<Vec<i32>> {
+    let mut ids = vec![0i32; 1024];
+    loop {
+        let count = unsafe {
+            libc::proc_listallpids(
+                ids.as_mut_ptr().cast(),
+                std::mem::size_of_val(ids.as_slice()) as i32,
+            )
+        };
+        if count <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (count as usize) < ids.len() {
+            ids.truncate(count as usize);
+            return Ok(ids);
+        }
+        ids.resize(ids.len() * 2, 0);
+    }
+}
+
 pub struct Pty {
     master: File,
     pid: Pid,
@@ -63,18 +95,14 @@ impl Pty {
             .stdout(pair.slave.try_clone()?)
             .stderr(pair.slave);
         // Child stdio already points to the slave. Only async-signal-safe syscalls here.
-        if !controlling {
-            cmd.process_group(0);
-        } else {
-            unsafe {
-                cmd.pre_exec(|| {
-                    setsid()?;
-                    if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+        unsafe {
+            cmd.pre_exec(move || {
+                setsid()?;
+                if controlling && libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
         let child = cmd.spawn()?;
         Ok((
@@ -171,24 +199,26 @@ impl Pty {
         } else {
             Signal::SIGTERM
         };
+        let signal_group = |group| match killpg(group, sig) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+            Err(e) => Err(e),
+        };
+        signal_group(self.pid)?;
         if force {
-            // Job-control shells put each pipeline in a separate process group.
-            if let Ok(list) = Command::new("/bin/ps").args(["-axo", "pgid="]).output() {
-                let groups = String::from_utf8_lossy(&list.stdout)
-                    .split_whitespace()
-                    .filter_map(|s| s.parse::<i32>().ok())
-                    .collect::<std::collections::BTreeSet<_>>();
-                for group in groups {
-                    if group > 1 && unsafe { libc::getsid(group) } == self.pid.as_raw() {
-                        let _ = killpg(Pid::from_raw(group), sig);
-                    }
+            // A pipeline can outlive both its group leader and the job-control shell.
+            let mut groups = std::collections::BTreeSet::new();
+            for pid in process_ids()? {
+                let group = unsafe { libc::getpgid(pid) };
+                if group > 1
+                    && group != self.pid.as_raw()
+                    && unsafe { libc::getsid(pid) } == self.pid.as_raw()
+                    && groups.insert(group)
+                {
+                    signal_group(Pid::from_raw(group))?;
                 }
             }
         }
-        match killpg(self.pid, sig) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(())
     }
 }
 
@@ -208,4 +238,34 @@ pub fn read(reader: &mut File, buf: &mut [u8], finished: &AtomicBool) -> io::Res
             other => return other,
         }
     }
+}
+
+#[test]
+fn shutdown_kills_nested_job_after_shell_exits() -> Result<()> {
+    let mut cmd = Command::new("/bin/sh");
+    // The background job keeps the slave open even after the session leader exits.
+    cmd.args(["-c", "set -m; trap '' HUP; sleep 4 & echo $!; wait"]);
+    let (pty, mut child, mut reader) = Pty::start(cmd, 24, 80, true)?;
+    assert_eq!(
+        poll(
+            &mut [PollFd::new(reader.as_fd(), PollFlags::POLLIN)],
+            1000u16
+        )?,
+        1
+    );
+    let mut buf = [0; 128];
+    let n = reader.read(&mut buf)?;
+    let pid = std::str::from_utf8(&buf[..n])?.trim().parse::<i32>()?;
+    child.0.kill()?;
+    child.0.wait()?;
+    let group = unsafe { libc::getpgid(pid) };
+    pty.stop(true, true)?;
+    assert_eq!(group, pid);
+    let mut poll_fd = [PollFd::new(reader.as_fd(), PollFlags::POLLIN)];
+    assert_eq!(poll(&mut poll_fd, 1000u16)?, 1);
+    assert!(poll_fd[0]
+        .revents()
+        .unwrap()
+        .intersects(PollFlags::POLLHUP | PollFlags::POLLIN));
+    Ok(())
 }
