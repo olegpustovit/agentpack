@@ -1,6 +1,9 @@
 mod browser_auth;
+pub(crate) mod credentials;
 mod diagnostics;
 mod http;
+pub(crate) mod presence;
+pub(crate) mod replication;
 pub(crate) mod mesh;
 mod routes;
 use http::{Call, Caller, Request};
@@ -114,6 +117,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let mut db = crate::state::bootstrap::open(&home, &library)?;
     if managed {
+        replication::restore(&mut db, &home)?;
         mesh::bind_initial(&mut db)?;
     }
     let logs = diagnostics::Logs::open(&home)?;
@@ -130,6 +134,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let router = routes::Router::new();
     let mut gateway = Gateway {
+        replication: replication::start(&mut db, &home, managed, &logs)?,
         db: &mut db,
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),
@@ -143,10 +148,25 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             library: &library,
         },
         login_limits: browser_auth::LoginLimits::default(),
+        credentials: credentials::Credentials::default(),
         worker_slots: worker_conversation::DispatchSlots::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
+    if let Some(lc) = lifecycle.as_ref() {
+        let stop = lc.stop_signal();
+        credentials::agent_sync::spawn_agent_credentials_loop(
+            home.clone(),
+            Arc::clone(&stop),
+            Arc::clone(&gateway.credentials.agents.refresh_failed),
+            gateway.logs.hook.logs(),
+        );
+        credentials::mcp::spawn_mcp_credentials_loop(
+            home.clone(),
+            stop,
+            gateway.logs.hook.logs(),
+        );
+    }
     let stopping = || {
         lifecycle
             .as_ref()
@@ -174,6 +194,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
 }
 
 struct Gateway<'a> {
+    replication: replication::Replication,
     mesh: mesh::Mesh,
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
@@ -184,6 +205,7 @@ struct Gateway<'a> {
     lifecycle: Option<&'a lifecycle::Lifecycle>,
     archive: conversation::ArchiveSource<'a>,
     login_limits: browser_auth::LoginLimits,
+    credentials: credentials::Credentials,
     worker_slots: worker_conversation::DispatchSlots,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
@@ -248,6 +270,11 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
                 return g.launches.follow(g.db, request, g.archive.home, id);
             }
         }
+    }
+    match replication::archive::route(g, call, &request) {
+        Ok(Some(target)) => return replication::archive::forward(g, request, call, target),
+        Err(e) => return call.finish(request, Err(e)),
+        Ok(None) => (),
     }
     let result = conversation::read(g.db, call, id, &call.query, &request, &g.archive);
     // Go serves stored pages during session routing, before conditional encoding.

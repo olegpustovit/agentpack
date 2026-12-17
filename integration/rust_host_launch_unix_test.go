@@ -1,0 +1,197 @@
+//go:build linux || darwin
+
+package integration
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
+	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/paths"
+)
+
+func TestRustLaunchGoParity(t *testing.T) {
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set AGENTPACK_RUST_PM and AGENTPACK_RUST_CLAUDE to the candidate libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, contents string, permissions os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), permissions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AGENTPACK_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "")
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	t.Setenv("AGENTPACK_FULL_VERIFY", "")
+	t.Setenv("AGENTPACK_SESSION_WORKER", "")
+	fake := filepath.Join(t.TempDir(), "claude")
+	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n", 0700)
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	lock := lockfile.EmptyForProject(project)
+	source := t.TempDir()
+	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
+	key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	lockData, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(paths.LockPath(project), string(lockData), 0644)
+	args := []string{"--debug", "claude", "--workspace", project, "--yolo", "fixture", "--", "--mode=child"}
+	var goOut, goErr bytes.Buffer
+	runner := cli.NewRunner()
+	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
+	if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+		t.Fatalf("Go launch status %d, %v: %s", code, err, goErr.Bytes())
+	}
+	goBundle, err := paths.StagingBundleDir(project, "default", "plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goStage, _, err := paths.StagingProjectDir(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(goStage) })
+	wantArgs := bytes.Split(goOut.Bytes(), []byte{0})
+
+	// The same pinned inputs feed two independently published generations.
+	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+	state, err := paths.LaunchSyncStatePath(project, "default", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{state, filepath.Join(filepath.Dir(state), "materialized-default-claude.json")} {
+		if err := os.Remove(suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(warm bool) string {
+		t.Helper()
+		var diagnostics bytes.Buffer
+		command := exec.CommandContext(t.Context(), binary, args...)
+		command.Stderr = &diagnostics
+		out, err := command.Output()
+		if err != nil {
+			t.Fatalf("Rust launch: %v: %s", err, diagnostics.Bytes())
+		}
+		if !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
+			t.Fatalf("launch diagnostics: %s", diagnostics.Bytes())
+		}
+		gotArgs := bytes.Split(out, []byte{0})
+		if len(gotArgs) != len(wantArgs) {
+			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
+		}
+		bundle := string(gotArgs[4])
+		gotArgs[4] = wantArgs[4]
+		if !reflect.DeepEqual(gotArgs, wantArgs) {
+			t.Fatalf("Rust argv %q, Go argv %q", gotArgs, wantArgs)
+		}
+		return bundle
+	}
+	rustBundle := run(false)
+	if warm := run(true); warm != rustBundle {
+		t.Fatalf("warm launch used %q, want %q", warm, rustBundle)
+	}
+	t.Setenv("AGENTPACK_FULL_VERIFY", "1")
+	if verified := run(true); verified != rustBundle {
+		t.Fatalf("fully verified launch used %q, want %q", verified, rustBundle)
+	}
+	wantDigest, err := cache.TreeDigest(goBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cache.TreeDigest(rustBundle); err != nil || got != wantDigest {
+		t.Fatalf("Rust bundle digest %s (%v), Go digest %s", got, err, wantDigest)
+	}
+	inventory := func(bundle string) map[string]map[string]map[string]any {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(bundle)), ".staged.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries map[string]map[string]map[string]any
+		if err := json.Unmarshal(data, &entries); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range entries {
+			for _, fields := range target {
+				delete(fields, "mtime")
+			}
+		}
+		return entries
+	}
+	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	}
+	manifestPath := paths.ManifestPath(project)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(manifestPath, string(data)+"\"github.com/fixture/changed\" = {}\n", 0644)
+	if out, err := exec.CommandContext(t.Context(), binary, args...).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("manifest dependencies require resolution")) {
+		t.Fatalf("launch accepted a definition edit it cannot resolve: %s (%v)", out, err)
+	}
+}
+
+func appendLaunchLibrary(t *testing.T, binary, name, library string) {
+	t.Helper()
+	root := filepath.Dir(binary)
+	pinPath := filepath.Join(root, "release-manifest.json")
+	pinData, err := os.ReadFile(pinPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin struct {
+		ABI       int              "json:\"abi_major\""
+		Libraries []map[string]any "json:\"libraries\""
+	}
+	if err := json.Unmarshal(pinData, &pin); err != nil {
+		t.Fatal(err)
+	}
+	libraryDir := filepath.Join(root, "agentpack-libs", name, "0.1.0")
+	if err := os.MkdirAll(libraryDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := copyParityFile(t, library, filepath.Join(libraryDir, rustParityLibraryName(name)), 0700)
+	pin.Libraries = append(pin.Libraries, map[string]any{"name": name, "version": "0.1.0", "sha256": map[string]string{runtime.GOOS + "/" + runtime.GOARCH: fmt.Sprintf("%x", sha256.Sum256(data))}})
+	pinData, err = json.Marshal(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pinPath, pinData, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+}

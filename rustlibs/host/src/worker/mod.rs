@@ -30,7 +30,7 @@ use super::worker_conversation::WorkerRecord;
 mod logs;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
-mod os;
+pub(super) mod os;
 mod output;
 pub(super) mod socket;
 mod terminal;

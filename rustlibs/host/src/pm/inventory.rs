@@ -2,24 +2,24 @@ use std::{path::Path, process::ExitCode};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn verify_prepared(generation: &Path, owner: u32, required: bool) -> bool {
-    linux::verify_prepared(generation, owner, required, false).is_ok()
+    unix::verify_prepared(generation, owner, required, false).is_ok()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(super) fn write_and_verify(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
-    linux::inventory(std::ffi::OsStr::new("write"), generation)?;
-    linux::verify_prepared(generation, owner, true, true)
+    unix::inventory(std::ffi::OsStr::new("write"), generation)?;
+    unix::verify_prepared(generation, owner, true, true)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(super) fn verify_claude_only(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
-    linux::verify_prepared(generation, owner, true, true)
+    unix::verify_prepared(generation, owner, true, true)
 }
 
 pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        match linux::inventory(action, generation) {
+        match unix::inventory(action, generation) {
             Ok(()) => ExitCode::SUCCESS,
             Err((code, message)) => {
                 eprintln!("{message}");
@@ -27,7 +27,7 @@ pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
         let _ = (action, generation);
         eprintln!("stage inventory is unsupported on this platform");
@@ -35,8 +35,8 @@ pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(unix)]
+mod unix {
     use rustix::fs::{
         openat, readlinkat, renameat_with, statat, AtFlags, Dir, FileType, Mode, OFlags,
         RenameFlags, Stat, CWD,

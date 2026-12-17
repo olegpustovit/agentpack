@@ -225,7 +225,6 @@ func TestDetachedWorkerHasItsOwnHiddenConsole(t *testing.T) {
 
 // These subprocesses exercise the real control-event path used by the CLI.
 func TestMain(m *testing.M) {
-	paths.ClearGitLocalEnv()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "session-signal":
@@ -273,7 +272,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(paths.RunIsolated(m))
 }
 
 func TestWindowsSessionStopPreservesWrapperCleanup(t *testing.T) {
