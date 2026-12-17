@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -857,4 +858,168 @@ func withoutTailnetIssues(value any) any {
 		}
 	}
 	return value
+}
+
+// TestRustMCPCodeGoParity compares the code catalogue, guest results and cell wait protocol.
+func TestRustMCPCodeGoParity(t *testing.T) {
+	host := rustHost(t)
+	db := os.Getenv("AGENTPACK_RUST_DB")
+	if db == "" {
+		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
+	}
+	guest := os.Getenv("AGENTPACK_RUST_CODEMODE")
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	realHome, _ := os.UserHomeDir()
+	isolateProcessHome(t, realHome)
+	root := t.TempDir()
+	goHome, rustHome := gatewayParityHomes(t, root, "mcp-code-node")
+	for _, home := range []string{goHome, rustHome} {
+		if guest != "" {
+			pinMCPCodeGuest(t, home, guest)
+		}
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"session-code", "session-other"} {
+			now := time.Now()
+			owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
+			chat := session.SessionInfo{ID: id, Directory: root, Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, Tools: true, CodeMode: true, State: session.TerminalState{Running: true}}
+			if err := session.UpsertSession(t.Context(), store.DB, chat); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(home, "network", "sessions", id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "tools.token"), []byte(id+".secret"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The Go native loader reads the process-level pin before the first script.
+	t.Setenv("AGENTPACK_HOME", goHome)
+	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, db)
+	client := &http.Client{Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	type toolResult struct {
+		Content []struct{ Text string } `json:"content"`
+		IsError bool                    `json:"isError"`
+	}
+	request := func(base, chat, method string, params any) toolResult {
+		t.Helper()
+		message, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), "POST", base+"/mcp", bytes.NewReader(message))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+chat+".secret")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Result toolResult      `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if res.StatusCode != 200 || json.Unmarshal(data, &out) != nil || len(out.Error) != 0 || len(out.Result.Content) == 0 {
+			t.Fatalf("%s %s: %d %s", base, method, res.StatusCode, data)
+		}
+		return out.Result
+	}
+	tool := func(base, chat, name string, args map[string]any) toolResult {
+		return request(base, chat, "tools/call", map[string]any{"name": name, "arguments": args})
+	}
+	both := func(name string, args map[string]any) toolResult {
+		t.Helper()
+		want := tool(goURL, "session-code", name, args)
+		got := tool(rustURL, "session-code", name, args)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s Rust %+v, Go %+v", name, got, want)
+		}
+		return got
+	}
+	searched := both("tool_search", map[string]any{"query": "tools.list_sessions", "limit": 1})
+	if searched.IsError || !strings.Contains(searched.Content[0].Text, "declare function list_sessions") {
+		t.Fatalf("tool_search did not find list_sessions: %+v", searched)
+	}
+	t.Run("pinned guest", func(t *testing.T) {
+		if guest == "" {
+			t.Skip("set AGENTPACK_RUST_CODEMODE to the release Code Mode dylib")
+		}
+		for _, tc := range [][2]string{
+			{"text('hello'); return 40 + 2;", "hello\n42"},
+			{"const [a,b] = await Promise.all([tools.list_sessions({}), tools.list_sessions({})]); return a.sessions.length + b.sessions.length;", "4"},
+			{"store('key', {answer:42}); return load('key').answer;", "42"},
+			{"await new Promise(resolve => setTimeout(resolve, 1)); return 'timer';", "timer"},
+			{"throw Error('fixture error');", "Error at line 1: fixture error"},
+			{"text('before'); exit(); text('after');", "before"},
+		} {
+			got := both("execute", map[string]any{"code": tc[0]})
+			if got.IsError || got.Content[0].Text != tc[1] {
+				t.Errorf("execute %q: %+v", tc[0], got)
+			}
+		}
+		for _, base := range []string{goURL, rustURL} {
+			got := tool(base, "session-code", "execute", map[string]any{"code": "text('first'); yield_control(); return 'second';"})
+			id := regexp.MustCompile("cell ID ([0-9a-f]{16})").FindStringSubmatch(got.Content[0].Text)
+			if got.IsError || len(id) != 2 || !strings.HasPrefix(got.Content[0].Text, "first\n") {
+				t.Fatalf("%s did not yield: %+v", base, got)
+			}
+			args := map[string]any{"cell_id": id[1]}
+			foreign := tool(base, "session-other", "wait_cell", args)
+			if !foreign.IsError || !strings.Contains(foreign.Content[0].Text, "unknown cell") {
+				t.Errorf("%s exposed a foreign cell: %+v", base, foreign)
+			}
+			for i := 0; i < 2; i++ {
+				end := tool(base, "session-code", "wait_cell", args)
+				if end.IsError || end.Content[0].Text != "second" {
+					t.Errorf("%s returned the wrong cell result: %+v", base, end)
+				}
+			}
+			spinning := tool(base, "session-code", "execute", map[string]any{"code": "// @exec: {\"yield_time_ms\": 5}\nwhile (true) {}"})
+			id = regexp.MustCompile("cell ID ([0-9a-f]{16})").FindStringSubmatch(spinning.Content[0].Text)
+			if len(id) != 2 {
+				t.Fatalf("%s did not return the running cell: %+v", base, spinning)
+			}
+			terminated := tool(base, "session-code", "wait_cell", map[string]any{"cell_id": id[1], "terminate": true})
+			if terminated.IsError || terminated.Content[0].Text != "Error: Stopped by wait_cell terminate" {
+				t.Errorf("%s did not cancel the guest: %+v", base, terminated)
+			}
+		}
+	})
+}
+
+func pinMCPCodeGuest(t *testing.T, home, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	dir := filepath.Join(home, "agentpack-libs", "codemode", "0.1.0", digest)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libap_codemode"+filepath.Ext(path)), data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock := fmt.Sprintf(`{"pins":{"codemode":{"abi_major":1,"libraries":[{"name":"codemode","version":"0.1.0","sha256":{"%s/%s":"%s"}}]}}}`, runtime.GOOS, runtime.GOARCH, digest)
+	if err := os.WriteFile(filepath.Join(home, "libs.lock"), []byte(lock), 0600); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -58,9 +58,9 @@ row; WP15 decides which of them ship.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
 | routes | 238 | 165 | 32 | 41 | 0 |
-| side-routes | 47 | 40 | 1 | 6 | 0 |
+| side-routes | 47 | 40 | 4 | 3 | 0 |
 | tasks | 63 | 40 | 8 | 15 | 0 |
-| tools | 53 | 29 | 1 | 23 | 0 |
+| tools | 53 | 30 | 3 | 20 | 0 |
 | harness | 83 | 30 | 23 | 30 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -770,9 +770,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `worker: POST /conversation/show` | done | `rustlibs/host/src/worker/conversation/controls.rs#fn show` | `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity` | — |
 | `worker: POST /exec` | missing | — | — | WP08 |
 | `worker: POST /exec/ask` | missing | — | — | WP08 |
-| `worker: POST /exec/done` | missing | — | — | WP08 |
-| `worker: POST /exec/script` | missing | — | — | WP08 |
-| `worker: POST /exec/start` | missing | — | — | WP08 |
+| `worker: POST /exec/done` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | — | WP08 |
+| `worker: POST /exec/script` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | — | WP08 |
+| `worker: POST /exec/start` | partial | `rustlibs/host/src/worker/conversation/exec.rs#fn exec_log` | — | WP08 |
 | `worker: POST /input` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker: POST /restart` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
 | `worker: POST /stop` | done | `rustlibs/host/src/worker/terminal.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
@@ -858,7 +858,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ask_owner` | missing | — | — | WP13 |
 | `cancel` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `define_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"define_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `execute` | missing | — | — | WP08 |
+| `execute` | partial | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | WP08 |
 | `forget` | missing | — | — | WP13 |
 | `fork_session` | missing | — | — | WP08 |
 | `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -901,10 +901,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tell_agent` | missing | — | — | WP13 |
-| `tool_search` | missing | — | — | WP08 |
+| `tool_search` | partial | `rustlibs/host/src/gateway/mcp/code.rs#fn search` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | WP08 |
 | `update_charter` | missing | — | — | WP13 |
 | `wait` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"wait" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `wait_cell` | missing | — | — | WP08 |
+| `wait_cell` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn wait` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `write_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"write_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 <!-- /inventory:tools -->
 

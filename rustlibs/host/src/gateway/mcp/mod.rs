@@ -3,6 +3,7 @@
 // Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
 mod apps;
+mod code;
 pub(super) mod oauth;
 pub(super) mod tasks;
 mod tools;
@@ -130,6 +131,7 @@ fn start(
 
 // Link is how an MCP thread reaches the gateway: the event channel, and the obs event of the
 // request it serves, so a step's failures land on that request's trace and no other.
+#[derive(Clone)]
 pub(super) struct Link {
     sender: mesh::Sender,
     event: Arc<std::sync::Mutex<crate::state::obs::Event>>,
@@ -329,7 +331,12 @@ fn transport(sender: &Link, request: &mut Request, actor: &Actor, flavour: &str)
         message => (vec![message], false),
     };
     if batch && version.as_str() >= "2025-06-18" {
-        return text(400, &format!("JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"));
+        return text(
+            400,
+            &format!(
+                "JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"
+            ),
+        );
     }
     if messages.is_empty() {
         return text(400, "malformed payload: empty batch");
@@ -343,14 +350,14 @@ fn transport(sender: &Link, request: &mut Request, actor: &Actor, flavour: &str)
         let call = CALLS.contains(&method);
         match message.get("id") {
             None | Some(Value::Null) if call => {
-                return text(400, &format!("invalid request: missing id for {method:?}"))
+                return text(400, &format!("invalid request: missing id for {method:?}"));
             }
             None | Some(Value::Null) => continue,
             Some(_) if !call => {
                 return text(
                     400,
                     &format!("JSON RPC not handled: {method:?} unsupported"),
-                )
+                );
             }
             Some(id) => calls.push((id, method, message.get("params").unwrap_or(&Value::Null))),
         }
@@ -445,7 +452,7 @@ fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Va
                     "validating \"arguments\": validating root: {problem}"
                 )));
             }
-            result(call_tool(sender, actor, name, arguments))
+            result(call_tool(sender, actor, flavour, name, arguments))
         }
         _ => result(serde_json::json!({})), // ping, logging/setLevel
     }
@@ -456,30 +463,22 @@ fn tool_error(message: &str) -> Value {
 }
 
 // guardToolCalls: the chat's tools switch, then the tool, then the result bound.
-fn call_tool(sender: &Link, actor: &Actor, name: &str, arguments: Value) -> Value {
+fn call_tool(sender: &Link, actor: &Actor, flavour: &str, name: &str, arguments: Value) -> Value {
     let ctx = Ctx { sender, actor };
-    if !actor.chat.is_empty() {
-        let chat = actor.chat.clone();
-        let on = ctx.gateway(move |g| {
-            integer_query(
-                g.db,
-                b"SELECT tools FROM sessions WHERE id=?",
-                &[&text_param(&chat)],
-            )
-        });
-        match on {
-            Ok(Ok(Some(1))) => (),
-            Ok(Ok(_)) => return tool_error("agentpack tools are off for this chat"),
-            _ => return tool_error("gateway operation failed"),
-        }
+    if let Err(message) = ctx.tools_enabled() {
+        return tool_error(&message);
     }
-    let result = match tools::call(&ctx, name, arguments) {
-        Ok(out) => {
-            let text =
-                saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
-            serde_json::json!({"content": [{"type": "text", "text": text}], "structuredContent": out})
+    let result = if matches!(name, "execute" | "wait_cell" | "tool_search") {
+        code::call(&ctx, flavour, name, arguments).unwrap_or_else(|e| tool_error(&e))
+    } else {
+        match tools::call(&ctx, name, arguments) {
+            Ok(out) => {
+                let text =
+                    saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
+                serde_json::json!({"content": [{"type": "text", "text": text}], "structuredContent": out})
+            }
+            Err(message) => tool_error(&message),
         }
-        Err(message) => tool_error(&message),
     };
     if serde_json::to_string(&result).map_or(true, |data| data.len() > RESULT_LIMIT) {
         return tool_error("result exceeds 1 MB; narrow the request or follow next_cursor");
@@ -499,6 +498,24 @@ const RESPONSE_LIMIT: usize = 4 << 20;
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl Ctx<'_> {
+    fn tools_enabled(&self) -> Result<(), String> {
+        if self.actor.chat.is_empty() {
+            return Ok(());
+        }
+        let chat = self.actor.chat.clone();
+        match self.gateway(move |g| {
+            integer_query(
+                g.db,
+                b"SELECT tools FROM sessions WHERE id=?",
+                &[&text_param(&chat)],
+            )
+        })? {
+            Ok(Some(1)) => Ok(()),
+            Ok(_) => Err("agentpack tools are off for this chat".into()),
+            Err(_) => Err("gateway operation failed".into()),
+        }
+    }
+
     pub(super) fn gateway<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
