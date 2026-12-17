@@ -250,6 +250,7 @@ pub(crate) fn resolve_staging_dependencies(
     project: &Path,
     manifest: &[u8],
     refresh: bool,
+    repair: bool,
 ) -> Result<(), String> {
     let text = std::str::from_utf8(manifest).map_err(|_| "agentpack.toml must be UTF-8")?;
     let definition = decode_manifest(pm, text, base(project))?;
@@ -271,6 +272,7 @@ pub(crate) fn resolve_staging_dependencies(
         &previous,
         false,
         refresh,
+        repair,
         &[],
         &mut github::Client::new(home),
     )?;

@@ -207,6 +207,7 @@ pub(super) fn run(
         &previous,
         progress,
         refresh,
+        false,
         &selected,
         &mut remote,
     )?;
@@ -415,6 +416,7 @@ pub(super) fn resolve(
     previous: &Lock,
     progress: bool,
     refresh: bool,
+    repair: bool,
     selected: &[String],
     remote: &mut github::Client<'_>,
 ) -> Result<Vec<Package>, String> {
@@ -467,7 +469,7 @@ pub(super) fn resolve(
                     source.display().to_string()
                 ));
             }
-            install_path(pm, home, &source, &name, previous)?
+            install_path(pm, home, &source, &name, previous, repair)?
         } else {
             let source = github::Source::from_spec(&name)?;
             let module = source.module();
@@ -519,7 +521,7 @@ pub(super) fn resolve(
                 reference.into()
             };
             remote
-                .package(pm, source, &selected_ref, old, refresh, false)
+                .package(pm, source, &selected_ref, old, refresh, repair)
                 .map_err(String::from)?
         };
         let mut package = package;
@@ -553,6 +555,7 @@ fn install_path(
     source: &Path,
     name: &str,
     previous: &Lock,
+    repair: bool,
 ) -> Result<Package, String> {
     let cache = home.join("cache");
     let staged = tempfile::Builder::new()
@@ -659,6 +662,16 @@ fn install_path(
     };
     let destination = cache.join(&pkg.cache_key);
     if destination.exists() {
+        #[cfg(unix)]
+        if repair && old.is_some() {
+            if let Some(previous) = cache_mismatch(pm, home, &pkg)? {
+                github::replace_cache_tree(staged.path(), &destination)?;
+                github::record_repair(home, &pkg, &previous)?;
+            }
+            return Ok(pkg);
+        }
+        #[cfg(not(unix))]
+        let _ = repair;
         verify(pm, home, &pkg)?;
     } else if let Err(error) = fs::rename(staged.path(), &destination) {
         if !destination.exists() {
@@ -862,8 +875,16 @@ pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
     Ok(flags.into_iter().filter(|flag| flag & 2 != 0).count())
 }
 
-fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str) -> Result<(), String> {
-    let changes = staged_drift(pm, home, root, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+fn verify_staging(
+    pm: &mut Handle,
+    home: &Path,
+    root: &Path,
+    workspace: &Path,
+    mode: &str,
+) -> Result<(), String> {
+    let state = super::state_dir(home, root);
+    let staging = Staging::read(&state, &super::mode_component(mode))?;
+    let changes = staged_drift(pm, &staging, &state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
@@ -877,38 +898,55 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, m
     ))
 }
 
+pub(super) struct Staging {
+    pub(super) generation: PathBuf,
+    record: PathBuf,
+    #[cfg(unix)]
+    _lease: Option<crate::launch::files::LockedFile>,
+}
+
+impl Staging {
+    pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
+        let hash = state.file_name().unwrap().to_string_lossy();
+        let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
+            || env::temp_dir().join(format!("agentpack-{hash}")),
+            |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
+        );
+        let modes = stage.join("modes");
+        #[cfg(unix)]
+        let published = crate::pm::frozen::lease_published(&modes, state, component)?;
+        #[cfg(not(unix))]
+        let published: Option<(PathBuf, ())> = None;
+        let (generation, record) = match &published {
+            Some((root, _)) => (root.clone(), root.join(".staged.json")),
+            None => (
+                modes.join(component),
+                state.join(format!("staged-{component}.json")),
+            ),
+        };
+        Ok(Self {
+            generation,
+            record,
+            #[cfg(unix)]
+            _lease: published.map(|(_, lease)| lease),
+        })
+    }
+}
+
 pub(super) fn staged_drift(
     pm: &mut Handle,
-    home: &Path,
-    root: &Path,
+    staging: &Staging,
+    state: &Path,
     workspace: &Path,
     mode: &str,
     selected_target: &str,
 ) -> Result<Option<Vec<String>>, String> {
-    let state = super::state_dir(home, root);
-    let hash = state.file_name().unwrap().to_string_lossy();
-    let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
-        || env::temp_dir().join(format!("agentpack-{hash}")),
-        |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
-    );
     let component = super::mode_component(mode);
-    let modes = stage.join("modes");
-    #[cfg(unix)]
-    let published = crate::pm::frozen::lease_published(&modes, &state, &component)?;
-    #[cfg(not(unix))]
-    let published: Option<(PathBuf, ())> = None;
-    let (generation, record) = match &published {
-        Some((root, _)) => (root.clone(), root.join(".staged.json")),
-        None => (
-            modes.join(&component),
-            state.join(format!("staged-{component}.json")),
-        ),
-    };
-    let Some(staged) = read(&record)? else {
+    let Some(staged) = read(&staging.record)? else {
         return Ok(None);
     };
     let expected: Value = serde_json::from_str(&staged)
-        .map_err(|error| format!("read staged manifest {}: {error}", record.display()))?;
+        .map_err(|error| format!("read staged manifest {}: {error}", staging.record.display()))?;
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -926,7 +964,7 @@ pub(super) fn staged_drift(
         {
             continue;
         }
-        let mut path = generation.join(dir);
+        let mut path = staging.generation.join(dir);
         if target == "codex" {
             if let Some(selected) = read(
                 &state

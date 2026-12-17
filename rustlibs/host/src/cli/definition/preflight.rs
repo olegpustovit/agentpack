@@ -1,9 +1,9 @@
 use super::{
-    Failure, Invocation, LOCK, MANIFEST, Roots, base, decode_manifest, env, fs, home, io_detail,
-    libraries, lock, no_args, package, read, state_dir,
+    base, decode_manifest, env, fs, home, io_detail, libraries, lock, no_args, package, read,
+    state_dir, Failure, Invocation, Roots, LOCK, MANIFEST,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::Digest;
 use std::{
     io::{self, Read, Write},
@@ -395,14 +395,16 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
         findings.push(item);
     }
     let component = super::mode_component(mode);
+    let stage = package::Staging::read(&state, &component);
     let identity = if options.target.is_empty() {
         Ok(None)
     } else {
         read(&state.join(format!("materialized-{component}-{}.json", options.target)))
     }
     .and_then(|record| match record {
-        None => read(&state.join(format!("materialized-{component}.json"))),
-        Some(_) => Ok(record),
+        None => read(&state.join(format!("materialized-{component}.json")))
+            .map(|record| record.map(|text| ("", text))),
+        Some(text) => Ok(Some((options.target, text))),
     });
     match identity {
         Ok(None) => findings.push(staging(
@@ -412,20 +414,41 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             "unknown",
         )),
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "unknown")),
-        Ok(Some(text))
-            if !serde_json::from_str::<Value>(&text)
-                .is_ok_and(|record| record["digest"].is_string()) =>
-        {
-            findings.push(staging(
-                "STAGING_UNREADABLE",
-                "error",
-                "invalid staging materialization record",
-                "unknown",
-            ));
+        Ok(Some((record_target, text))) => {
+            let record = serde_json::from_str::<Value>(&text).ok();
+            match record.as_ref().and_then(|record| record["digest"].as_str()) {
+                None => findings.push(staging(
+                    "STAGING_UNREADABLE",
+                    "error",
+                    "invalid staging materialization record",
+                    "unknown",
+                )),
+                #[cfg(unix)]
+                Some(recorded) if record_target == "claude" => {
+                    if let Ok(stage) = &stage {
+                        match crate::pm::frozen::provenance::fingerprints_for(
+                            &home, &state, root, workspace, &stage.generation, mode, "claude", &[],
+                        ) {
+                            Ok((_, current)) if current != recorded => findings.push(staging(
+                                "STAGING_INPUTS_STALE",
+                                "violation",
+                                "staged configuration was built from different definition, mode, workspace, or inherited inputs",
+                                "generated",
+                            )),
+                            Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", error, "unknown")),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {
+                    let _ = record_target;
+                }
+            }
         }
-        _ => {}
     }
-    match package::staged_drift(&mut pm, &home, root, workspace, mode, options.target) {
+    match stage.and_then(|stage| {
+        package::staged_drift(&mut pm, &stage, &state, workspace, mode, options.target)
+    }) {
         Ok(None) => findings.push(staging(
             "STAGING_NOT_RECORDED",
             "warning",
@@ -514,7 +537,9 @@ fn conclude(inv: &Invocation, report: &Value, probe: bool) -> Result<(), Failure
             item["severity"] == "error"
                 || matches!(
                     item["code"].as_str(),
-                    Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED")
+                    Some(
+                        "STAGING_INPUTS_UNKNOWN" | "STAGING_INPUTS_STALE" | "STAGING_NOT_RECORDED"
+                    )
                 )
         }) {
             let code = blocker["code"].as_str().unwrap_or_default();
@@ -643,7 +668,8 @@ const TARGETS: &[Harness] = &[
         name: "omp",
         program: "omp",
         override_var: "OMP_PATH",
-        capability: "external: uses --plugin-dir; native profile, settings and credentials remain in place",
+        capability:
+            "external: uses --plugin-dir; native profile, settings and credentials remain in place",
         overlay: None,
     },
 ];

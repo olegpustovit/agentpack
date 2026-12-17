@@ -139,6 +139,7 @@ fn sync_with_pm(
         Output::Overlay(path)
         | Output::ClaudeBundle(path)
         | Output::ClaudeLaunch(path, _)
+        | Output::ModeOverlay(path)
         | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
@@ -165,21 +166,18 @@ fn sync_with_pm(
         .as_deref()
         .map(|bytes| decode_manifest(pm, bytes, &project))
         .transpose()?;
+    let supports_mcp = match output {
+        Output::ClaudeLaunch(_, _) => true,
+        Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
+        _ => false,
+    };
     let mode_all = staging_profile(
         workspace,
         manifest.as_ref(),
         &lock,
         mode,
-        matches!(output, Output::ClaudeLaunch(_, _)),
+        supports_mcp,
     )?;
-    let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
-    if matches!(output, Output::LaunchOverlay(_, _))
-        && !cursor
-        && mode_all
-        && lock.packages.iter().any(|entry| entry.kind == "plugin")
-    {
-        return Err(unsupported("target-specific frozen plugin projection"));
-    }
     let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
@@ -251,8 +249,12 @@ fn sync_with_pm(
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
-                    staged +=
-                        plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, cursor)?;
+                    let layout = match output {
+                        Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
+                        Output::LaunchOverlay(_, _) | Output::ModeOverlay(_) => plugin::Layout::Skills,
+                        _ => plugin::Layout::Claude,
+                    };
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -264,7 +266,7 @@ fn sync_with_pm(
             return Err(rejected("project definition changed during frozen sync"));
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None
         } else {
             let companions = match output {
@@ -458,6 +460,10 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
         }
         _ => Err(rejected("invalid native pin decision")),
     }
+}
+
+fn supports_direct_mcp(target: &str) -> bool {
+    matches!(target, "claude" | "agy")
 }
 
 fn staging_profile(

@@ -8,7 +8,7 @@ pub(crate) use unix::worker::{launch_stamp, selected_environment};
 pub(crate) use unix::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) use unix::provenance;
 
 use std::{path::Path, process::ExitCode};
@@ -20,6 +20,8 @@ pub(crate) enum Output<'a> {
     ClaudeLaunch(&'a Path, &'a [u8]),
     #[cfg(unix)]
     LaunchOverlay(&'a Path, &'static str),
+    #[cfg(unix)]
+    ModeOverlay(&'a Path),
     CheckGeneration,
 }
 
@@ -144,7 +146,7 @@ pub(crate) fn prepare_agy<T>(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_agy(project, workspace, mode, strict_external, inherited, verify, render, finish)
