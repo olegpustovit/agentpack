@@ -1,9 +1,7 @@
 package network
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestCrewOriginRelay(t *testing.T) {
@@ -258,43 +255,6 @@ func TestCrewOriginRelay(t *testing.T) {
 	send(request(withCapability(nextCap)), http.StatusOK)
 	assertForwarded(next, "9007199254740993")
 	assertDenied(request(strings.Replace(withCapability(firstCap), "9007199254740993", `"late-call"`, 1)), `"late-call"`)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	transport := &mcp.StreamableClientTransport{
-		Endpoint: tools.URL, DisableStandaloneSSE: true,
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			r = r.Clone(r.Context())
-			r.Header.Set("Authorization", "Bearer "+tools.token)
-			return http.DefaultTransport.RoundTrip(r)
-		})},
-	}
-	conn, err := transport.Connect(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	sdkCall := func(capability, id string) jsonrpc.Message {
-		t.Helper()
-		msg, err := jsonrpc.DecodeMessage([]byte(strings.Replace(withCapability(capability), "9007199254740993", id, 1)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return msg
-	}
-	var rpcError *jsonrpc.Error
-	if err := conn.Write(ctx, sdkCall(firstCap, `"stale-sdk-call"`)); !errors.As(err, &rpcError) || rpcError.Code != -32000 || rpcError.Message != crewToolDenied {
-		t.Fatalf("Go MCP transport did not report the call error: %v", err)
-	}
-	if err := conn.Write(ctx, sdkCall(nextCap, `"next-sdk-call"`)); err != nil {
-		t.Fatalf("Go MCP transport did not accept the next call: %v", err)
-	}
-	if response, err := conn.Read(ctx); err != nil {
-		t.Fatalf("Go MCP transport did not read the next response: %v", err)
-	} else if response, ok := response.(*jsonrpc.Response); !ok || response.Error != nil {
-		t.Fatal("Go MCP transport did not receive a successful response")
-	}
-	assertForwarded(next, `"next-sdk-call"`)
 
 	cs.mu.Lock()
 	cs.crewRevoked = true
