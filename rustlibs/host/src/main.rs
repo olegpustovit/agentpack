@@ -87,6 +87,7 @@ fn main() -> ExitCode {
         [command, action, email] if command == "gateway" && action == "passwd" => account_email(email, state::accounts::Command::Password),
         [command, args @ ..] if command == "logs" => state::obs::cli::run(args),
         [command, args @ ..] if command == "lib" => libraries::upgrade::run(args),
+        [command, args @ ..] if command == "hook-exec" => return launch::hook::run(args),
         [command, args @ ..] if command == "claude-acp" => claude_acp::run(args),
         [command] if command == "verify-installed" => libraries::verify_installed(None),
         [command, root] if command == "verify-installed" => {
@@ -187,3 +188,6 @@ mod state;
 
 #[cfg(any(unix, windows))]
 mod gateway;
+
+#[cfg(any(unix, windows))]
+mod launch;
