@@ -18,6 +18,7 @@ use crate::gateway::{self, http::Call, lifecycle, Failure, Request};
 use crate::libraries::Handle;
 use serde::de::DeserializeOwned;
 use std::io::Read;
+use std::path::Path;
 
 const BODY_LIMIT: u64 = 1 << 20;
 
@@ -84,4 +85,35 @@ pub(crate) fn node_id(db: &mut Handle) -> Result<String, Failure> {
     )
     .map_err(|_| gateway::UNAVAILABLE)?;
     out.filter(|s| !s.is_empty()).ok_or(gateway::UNAVAILABLE)
+}
+
+/// Whether a gateway whose state lives in `home` may read, renew, lend or replace the agent sign-ins
+/// under the user's home (Go's `paths.OwnsAgentCredentials`). A home in the temporary directory
+/// other than the default one belongs to a test or fixture: it owns them only when the user's home
+/// is temporary too.
+pub(crate) fn owns_agent_credentials(home: &Path) -> bool {
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let temp = std::env::temp_dir();
+    // Both spellings: macOS links /var, and the path need not exist yet.
+    let inside =
+        |path: &Path| path.starts_with(&temp) || resolved(path).starts_with(resolved(&temp));
+    crate::libraries::default_agentpack_home()
+        .is_some_and(|default| resolved(&default) == resolved(home))
+        || !inside(home)
+        || harnesses::user_home_dir().is_some_and(|user| inside(&user))
+}
+
+/// Records a background loop's refusal to touch sign-ins a temporary home does not own.
+pub(crate) fn may_touch_agent_credentials(
+    home: &Path,
+    logs: &crate::state::obs::runtime::Runtime,
+    name: &str,
+) -> bool {
+    if owns_agent_credentials(home) {
+        return true;
+    }
+    let mut event = crate::state::obs::Event::new(&logs.node, "gateway", "gateway", name, "");
+    event.fail("a gateway in a temporary home leaves the user's agent sign-ins alone");
+    logs.record(event);
+    false
 }
