@@ -189,13 +189,43 @@ func (g *Gateway) loadCodeMCPCredential(ctx context.Context, id string) (mcpCred
 	return metadata, err
 }
 
+func (g *Gateway) decodeStaticMCP(row state.MCPCredential) (mcpCredential, error) {
+	if !row.Sealed {
+		return g.decodeMCPCredential(row)
+	}
+	cell, err := readMCPSealedCell(row)
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	var view native.StaticMCPDelivery
+	err = g.withVaultReader(func(codec vaultCodec) error {
+		record := mcpSealRecord(row)
+		record.Revision = cell.Revision
+		var err error
+		view, err = codec.codec.SealedStaticMCPDelivery(record, codec.key, cell.Payload, cell.Generation)
+		return err
+	})
+	if err != nil {
+		return mcpCredential{}, err
+	}
+	credential := mcpCredentialFromRow(row)
+	credential.State = native.MCPCredentialState{
+		Generation: view.Generation,
+		Status:     view.Status,
+		Headers:    view.Headers,
+		Env:        view.Env,
+		UpdatedAt:  view.UpdatedAt,
+	}
+	return credential, nil
+}
+
 func (g *Gateway) loadMCPForBridge(ctx context.Context, id string) (mcpCredential, error) {
 	row, err := g.loadMCPRow(ctx, id)
 	if err != nil {
 		return mcpCredential{}, err
 	}
 	if row.Kind != mcp.CredentialOAuth {
-		return g.decodeMCPCredential(row)
+		return g.decodeStaticMCP(row)
 	}
 	var view native.OAuthDelivery
 	if !row.Sealed {

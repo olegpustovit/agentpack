@@ -64,7 +64,7 @@ use super::{
     sqlite3_reset, sqlite3_step, sqlite_error, ApBuf, Db, Statement, SQLITE_BLOB, SQLITE_DONE,
     SQLITE_INTEGER, SQLITE_NULL, SQLITE_ROW, SQLITE_TEXT,
 };
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::HashMap;
 use std::ptr::null_mut;
 
 pub(crate) const ARCHIVE_JOURNAL_INSERT: &[u8] = br#"INSERT OR IGNORE INTO archive_edits(id,edit,body)
@@ -842,10 +842,15 @@ pub(crate) unsafe fn apply_typed_field(
     // The writer lock keeps the schema stable for the lifetime of an apply page.
     let uncached;
     let schema = match page {
-        PageTransaction::Applying { schema, .. } => match schema.entry(table_name.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(FieldSchema::read(db, table, table_name)?),
-        },
+        PageTransaction::Applying { schema, .. } => {
+            if !schema.contains_key(table_name) {
+                schema.insert(
+                    table_name.to_owned(),
+                    FieldSchema::read(db, table, table_name)?,
+                );
+            }
+            &schema[table_name]
+        }
         PageTransaction::Idle => {
             if query_integer(db, b"SELECT applying FROM sync_meta WHERE id=1", &[])? != 1 {
                 return Err(b"field mutation requires paused capture".to_vec());

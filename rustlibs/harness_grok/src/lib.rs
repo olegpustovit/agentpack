@@ -1,5 +1,7 @@
 use std::ffi::c_void;
 
+use ap_abi::output::{publish, reclaim, Output};
+
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 #[global_allocator]
@@ -116,78 +118,73 @@ unsafe fn command_plan(op: u32, input: &[ApBuf], out: *mut ApBuf) -> i32 {
     {
         return ERR_UNSUPPORTED;
     }
-    let mut args = Vec::with_capacity(input.len());
-    for arg in input {
-        let Ok(arg) = std::str::from_utf8(unsafe { input_bytes(arg) }) else {
-            return ERR_UNSUPPORTED;
-        };
-        if arg.contains('\0') {
-            return ERR_UNSUPPORTED;
-        }
-        args.push(arg);
+    fn bytes(arg: &ApBuf) -> &[u8] {
+        unsafe { input_bytes(arg) }
     }
-    let mut fields = vec!["plan"];
-    let home_env;
-    match (op, args.as_slice()) {
-        (12, [home, workspace, yolo @ ("true" | "false"), argv @ ..]) => {
-            home_env = format!("GROK_HOME={home}");
-            fields.push(&home_env);
-            append_launch_args(&mut fields, workspace, *yolo == "true", argv);
-        }
-        (13, [home]) => {
-            home_env = format!("GROK_HOME={home}");
-            fields.extend([
-                home_env.as_str(),
-                "GROK_LOGIN_DEVICE_FLOW=true",
-                "login",
-                "--device-auth",
-            ]);
-        }
-        (
-            OP_ACP_COMMAND,
-            [home, workspace, yolo @ ("true" | "false"), code @ ("true" | "false")],
-        ) => {
-            home_env = format!("GROK_HOME={home}");
-            let policy = if *code == "true" {
-                "code-mode"
-            } else {
-                "plain"
-            };
-            fields.extend(["grok.com", policy, home_env.as_str()]);
-            append_launch_args(&mut fields, workspace, *yolo == "true", &["agent", "stdio"]);
-        }
-        _ => return ERR_UNSUPPORTED,
-    }
-    let bytes = fields.join("\0");
-    if bytes.len() > FRAME_LIMIT {
+    if input.iter().any(|arg| {
+        let bytes = bytes(arg);
+        bytes.contains(&0) || std::str::from_utf8(bytes).is_err()
+    }) {
         return ERR_UNSUPPORTED;
     }
-    let mut bytes = bytes.into_bytes().into_boxed_slice();
-    let buf = ApBuf {
-        ptr: bytes.as_mut_ptr(),
-        len: bytes.len(),
+    let (home, workspace, yolo, argv, header) = match (op, input) {
+        (12, [home, workspace, yolo, argv @ ..]) => {
+            (home, Some(workspace), bytes(yolo), argv, b"plan".as_slice())
+        }
+        (13, [home]) => {
+            (home, None, b"false".as_slice(), &[][..], b"plan".as_slice())
+        }
+        (OP_ACP_COMMAND, [home, workspace, yolo, code]) => {
+            let header = match bytes(code) {
+                b"true" => b"plan\0grok.com\0code-mode".as_slice(),
+                b"false" => b"plan\0grok.com\0plain".as_slice(),
+                _ => return ERR_UNSUPPORTED,
+            };
+            (home, Some(workspace), bytes(yolo), &[][..], header)
+        }
+        _ => return ERR_UNSUPPORTED,
     };
-    let _ = Box::into_raw(bytes);
-    unsafe { out.write(buf) };
+    let yolo = match yolo {
+        b"true" => true,
+        b"false" => false,
+        _ => return ERR_UNSUPPORTED,
+    };
+    let mut plan = PLAN.with(Output::take);
+    plan.extend_from_slice(header);
+    plan.extend_from_slice(b"\0GROK_HOME=");
+    plan.extend_from_slice(bytes(home));
+    if let Some(workspace) = workspace {
+        if yolo && !argv.iter().any(|arg| bytes(arg) == b"--always-approve") {
+            plan.extend_from_slice(b"\0--always-approve");
+        }
+        let has_workspace = argv.iter().enumerate().any(|(index, arg)| {
+            let arg = bytes(arg);
+            arg.starts_with(b"--cwd=") || (arg == b"--cwd" && index + 1 < argv.len())
+        });
+        if !has_workspace {
+            plan.extend_from_slice(b"\0--cwd\0");
+            plan.extend_from_slice(bytes(workspace));
+        }
+        if op == OP_ACP_COMMAND {
+            plan.extend_from_slice(b"\0agent\0stdio");
+        }
+        for arg in argv {
+            plan.push(0);
+            plan.extend_from_slice(bytes(arg));
+        }
+    } else {
+        plan.extend_from_slice(b"\0GROK_LOGIN_DEVICE_FLOW=true\0login\0--device-auth");
+    }
+    if plan.len() > FRAME_LIMIT {
+        PLAN.with(|slot| slot.recycle(plan));
+        return ERR_UNSUPPORTED;
+    }
+    unsafe { out.write(publish(plan)) };
     ERR_OK
 }
 
-fn append_launch_args<'a>(
-    fields: &mut Vec<&'a str>,
-    workspace: &'a str,
-    yolo: bool,
-    argv: &[&'a str],
-) {
-    if yolo && !argv.contains(&"--always-approve") {
-        fields.push("--always-approve");
-    }
-    let has_workspace = argv.iter().enumerate().any(|(index, arg)| {
-        arg.starts_with("--cwd=") || (*arg == "--cwd" && index + 1 < argv.len())
-    });
-    if !has_workspace {
-        fields.extend(["--cwd", workspace]);
-    }
-    fields.extend(argv);
+thread_local! {
+    static PLAN: Output = const { Output::new() };
 }
 
 /// # Safety
@@ -198,11 +195,8 @@ pub unsafe extern "C" fn libap_harness_grok_free(buf: ApBuf) {
         && buf.len >= 5
         && unsafe { std::slice::from_raw_parts(buf.ptr, 5) } == b"plan\0"
     {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
+        let plan = unsafe { reclaim(buf) };
+        let _ = PLAN.try_with(|slot| slot.recycle(plan));
     }
 }
 
@@ -241,8 +235,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_grok_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_grok_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[][..]),
         (2, &[]),
@@ -252,15 +249,26 @@ fn warm_calls_do_not_allocate() {
         (10, &[input(b"session/load")]),
         (11, &[input(b"x.ai/session/update"), input(b"true")]),
         (OP_REFUSE_TOOL, &[input(b"other__tool")]),
+        (OP_ACP_COMMAND, &[input(b"/grok"), input(b"/workspace"), input(b"true"), input(b"true")]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_grok_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_grok_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                unsafe { libap_harness_grok_free(out) };
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_grok_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_grok_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        covered |= 1 << (op - 1);
     }
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    libap_harness_grok_close(handle);
 }

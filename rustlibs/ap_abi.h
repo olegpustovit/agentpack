@@ -282,6 +282,22 @@ typedef struct {
            4 record get (sealed, key, aad). Capability bit 0 advertises 3/4.
            Key: 32 bytes. Nonce: 24 random bytes, unique per key.
            Sealed: nonce || ciphertext || tag. Record AAD must be nonempty.
+           5 keychain_modified (cap bit 1; attribute text -> 14 UTC digits or empty),
+           6 oauth_authorization (cap bit 2; token_type, access_token -> Authorization value),
+           7 github_redaction (cap bit 3; text, token -> text with raw and Basic token redacted),
+           8 mcp_environment (cap bit 4; name, value -> name=value),
+           9 mcp_headers (cap bit 5; sorted UTF-8 name/value pairs -> canonical JSON object),
+           10 mcp_vault_screen (cap bit 6; UTF-8 text + tracked literals -> 0 or 1 byte),
+           11 agent_sign_in_decode (cap bit 7; unescaped base64 -> decoded bytes),
+           12 git_delivery (cap bit 8; sealed, key, aad, le-i64 generation -> framed UTF-8
+              ssh_private, ssh_public, gh_token, gh_login, aliases...; status 3 compat),
+           13 oauth_delivery (ABI 1.1, cap bit 9; same inputs -> access-present byte + 7
+              framed fields: authorization, status, renewer, headers, env, issued_at, expiry;
+              status 3 compat, status 4 invalid payload),
+           14 static_mcp_delivery (ABI 1.2, cap bit 10; same inputs -> 4 framed fields:
+              status, updated_at JSON, headers map, env map; each map is empty for null/absent
+              or 0x01 followed by framed UTF-8 key/value pairs; status 3 compat, status 5
+              generation mismatch).
    Grok harness ABI 1.1 uses typed inputs. Op 10 selects the session profile
    JSON constant from a method. Op 11 takes method and an object-params
    flag (true/false), returning unchanged, drop, or session/update.

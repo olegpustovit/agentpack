@@ -37,21 +37,25 @@ type oauthRefresh struct {
 }
 
 func (c SecretCodec) PrepareSealedOAuthRefresh(record SecretRecord, key *[32]byte, envelope []byte, generation int64) (OAuthRefreshSnapshot, error) {
-	data, err := c.Open(record, key, envelope)
+	var snapshot OAuthRefreshSnapshot
+	var refresh oauthRefresh
+	_, err := c.openRecord(record, key, envelope, func(data []byte) error {
+		var payload struct {
+			Client json.RawMessage `json:"client"`
+			State  json.RawMessage `json:"state"`
+		}
+		if json.Unmarshal(data, &payload) != nil {
+			return errors.New("invalid sealed OAuth refresh payload")
+		}
+		var err error
+		snapshot, refresh, err = parseOAuthRefresh(payload.Client, payload.State)
+		if err != nil || snapshot.Generation != generation {
+			return errors.New("invalid sealed OAuth refresh payload")
+		}
+		return nil
+	})
 	if err != nil {
 		return OAuthRefreshSnapshot{}, err
-	}
-	defer clear(data)
-	var payload struct {
-		Client json.RawMessage `json:"client"`
-		State  json.RawMessage `json:"state"`
-	}
-	if json.Unmarshal(data, &payload) != nil {
-		return OAuthRefreshSnapshot{}, errors.New("invalid sealed OAuth refresh payload")
-	}
-	snapshot, refresh, err := parseOAuthRefresh(payload.Client, payload.State)
-	if err != nil || snapshot.Generation != generation {
-		return OAuthRefreshSnapshot{}, errors.New("invalid sealed OAuth refresh payload")
 	}
 	refresh.record = record
 	snapshot.PrepareRotation = func(renewer, connected string) (OAuthRotation, error) {

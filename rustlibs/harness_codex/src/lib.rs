@@ -341,8 +341,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_codex_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_codex_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[input(b"exec")][..]),
         (2, &[]),
@@ -364,16 +367,26 @@ fn warm_calls_do_not_allocate() {
         (11, &[]),
         (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_codex_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                unsafe { libap_harness_codex_free(out) };
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_codex_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_codex_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        covered |= 1 << (op - 1);
     }
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    let mut out = input(b"");
     for (op, args, expected) in [
         (4, &[input(b"true"), input(b"login"), input(b"status")][..], &b"plan\0normal\0CODEX_HOME=\0login\0--dangerously-bypass-approvals-and-sandbox\0status"[..]),
         (4, &[input(b"false"), input(b"-c"), input(b"x=y"), input(b"login"), input(b"")][..], &b"plan\0login\0CODEX_HOME=\0-c\0x=y\0login\0"[..]),
@@ -385,4 +398,5 @@ fn warm_calls_do_not_allocate() {
         unsafe { libap_harness_codex_free(out) };
         out = input(b"");
     }
+    libap_harness_codex_close(handle);
 }

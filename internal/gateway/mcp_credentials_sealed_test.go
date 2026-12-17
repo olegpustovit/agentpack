@@ -20,6 +20,7 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 	"golang.org/x/oauth2"
 )
@@ -771,5 +772,106 @@ func TestLegacyMCPRefreshProviderAndPeerParity(t *testing.T) {
 				t.Fatal("peer bridge disclosed a provider credential or contacted the provider")
 			}
 		})
+	}
+}
+
+func TestSealedStaticMCPDeliveryAndMetadataIsolation(t *testing.T) {
+	ctx := t.Context()
+	g, home := startCredentialGateway(t)
+	key := [32]byte{88, 19, 42}
+	keyDir := filepath.Join(home, "vault-keys")
+	if err := os.Mkdir(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keyDir, "mesh.key"), key[:], 0600); err != nil {
+		t.Fatal(err)
+	}
+	g.vault.writeFence = func(_ context.Context, _ native.SecretCapability, write func() error) error {
+		return write()
+	}
+	if _, err := g.store.DB.Exec("UPDATE users SET incarnation = ? WHERE email=?", "fixture-owner", testBrowserEmail); err != nil {
+		t.Fatal(err)
+	}
+
+	const linear = "https://mcp.linear.app/mcp"
+	headerCred, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialHeader, linear, "Linear", native.NewMCPEnvironment(map[string]string{"Authorization": "Bearer fixture-hdr"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headerID, err := g.saveMCPCredential(ctx, headerCred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envCred, err := newStaticMCPCredential(testBrowserEmail, mcp.CredentialEnv, "", "OpenRouter", native.NewMCPEnvironment(map[string]string{"OPENROUTER_API_KEY": "fixture-env-val"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envID, err := g.saveMCPCredential(ctx, envCred)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert an unrelated sealed OAuth row with an unreadable ciphertext to prove
+	// static delivery, project matching, and agent secrets never open OAuth rows.
+	nodeID, err := g.store.NodeID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenOAuth := `{"seal_format":1,"seal_revision":1,"payload":"AQID","generation":1,"status":"connected"}`
+	if _, err := g.store.DB.ExecContext(ctx, "INSERT INTO mcp_credentials(id,match,kind,label,account,client,state,created_node,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+		"mcpc-broken-oauth", "https://broken.example.test/mcp", mcp.CredentialOAuth, "Broken", testBrowserEmail, "", brokenOAuth, nodeID, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bridge delivery of sealed header credential works via op 14 / Go fallback.
+	data, err := NodeRequest(ctx, home, http.MethodGet, "/api/mcp/credentials/"+headerID+"/secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bridge mcpBridgeSecret
+	if json.Unmarshal(data, &bridge) != nil || bridgeAuthorization(bridge) != "Bearer fixture-hdr" {
+		t.Fatalf("sealed static header bridge mismatch: %s", data)
+	}
+
+	// Project app secret lookup (bound and owner-matched) ignores the broken OAuth row.
+	if val, ok := g.appSecret(ctx, testBrowserEmail, envID, "OPENROUTER_API_KEY"); !ok || val.IsZero() {
+		t.Fatal("bound sealed env appSecret failed")
+	}
+	if val, ok := g.appSecret(ctx, testBrowserEmail, "", "OPENROUTER_API_KEY"); !ok || val.IsZero() {
+		t.Fatal("matched sealed env appSecret failed despite unrelated broken OAuth row")
+	}
+
+	// Session agentSecrets delivers named sealed env without touching broken OAuth row.
+	actor := session.BrowserActor(testBrowserEmail)
+	info := session.SessionInfo{ID: "sess-static-sealed", Harness: "codex", Transport: "acp", Directory: t.TempDir(), StartedBy: &actor}
+	if err := session.UpsertSession(ctx, g.store.DB, info); err != nil {
+		t.Fatal(err)
+	}
+	g.noteNamedSecrets(ctx, actor, info, "please use OpenRouter for this")
+	prepared, err := g.agentSecrets(ctx, info.ID, true, true)
+	if err != nil {
+		t.Fatalf("agentSecrets failed with unrelated broken OAuth row: %v", err)
+	}
+	body, err := json.Marshal(prepared)
+	if err != nil || !bytes.Contains(body, []byte("fixture-env-val")) {
+		t.Fatalf("agentSecrets did not deliver named sealed env: %v", err)
+	}
+
+	// Remove the mesh key: metadata-only paths (noteNamedSecrets, validateProjectLogin) still succeed.
+	if err := os.Remove(filepath.Join(keyDir, "mesh.key")); err != nil {
+		t.Fatal(err)
+	}
+	info2 := session.SessionInfo{ID: "sess-static-nokey", Harness: "codex", Transport: "acp", Directory: t.TempDir(), StartedBy: &actor}
+	g.noteNamedSecrets(ctx, actor, info2, "please use OPENROUTER_API_KEY")
+	g.chatSecretsMu.Lock()
+	gotNamed := slices.Clone(g.chatSecrets[info2.ID])
+	g.chatSecretsMu.Unlock()
+	if !slices.Contains(gotNamed, envID) {
+		t.Fatalf("noteNamedSecrets needed the mesh key: got %v, want %s", gotNamed, envID)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/projects/mcp-login", nil)
+	rec := httptest.NewRecorder()
+	if canonical, ok := g.validateProjectLogin(rec, req, testBrowserEmail, linear, headerID); !ok || canonical != linear {
+		t.Fatalf("validateProjectLogin needed the mesh key: ok=%t status=%d", ok, rec.Code)
 	}
 }

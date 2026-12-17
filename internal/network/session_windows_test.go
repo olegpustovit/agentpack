@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"golang.org/x/sys/windows"
 )
 
@@ -224,6 +225,7 @@ func TestDetachedWorkerHasItsOwnHiddenConsole(t *testing.T) {
 
 // These subprocesses exercise the real control-event path used by the CLI.
 func TestMain(m *testing.M) {
+	paths.ClearGitLocalEnv()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "session-signal":

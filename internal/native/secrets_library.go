@@ -49,6 +49,19 @@ func LoadSecretCodec(manifest, path, version string) (SecretCodec, error) {
 	return loadSecretCodec(path)
 }
 
+func validateSecretsABI(info abiInfo) error {
+	if info.major != 1 || info.size != uint32(unsafe.Sizeof(info)) || info.caps&1 == 0 {
+		return errors.New("incompatible libap_secrets ABI")
+	}
+	if info.caps&(1<<9) != 0 && info.minor < 1 {
+		return errors.New("incompatible libap_secrets OAuth delivery ABI")
+	}
+	if info.caps&(1<<10) != 0 && info.minor < 2 {
+		return errors.New("incompatible libap_secrets static MCP delivery ABI")
+	}
+	return nil
+}
+
 func loadSecretCodec(path string) (SecretCodec, error) {
 	lookup, unload, err := openLibrary(path)
 	if err != nil {
@@ -73,13 +86,13 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 	}
 	var info abiInfo
 	info.size = uint32(unsafe.Sizeof(info))
-	if abi(&info) != 0 || info.major != 1 || info.size != uint32(unsafe.Sizeof(info)) || info.caps&1 == 0 {
+	if abi(&info) != 0 {
 		unload()
 		return SecretCodec{}, errors.New("incompatible libap_secrets ABI")
 	}
-	if info.caps&(1<<9) != 0 && info.minor < 1 {
+	if err := validateSecretsABI(info); err != nil {
 		unload()
-		return SecretCodec{}, errors.New("incompatible libap_secrets OAuth delivery ABI")
+		return SecretCodec{}, err
 	}
 	var handle uintptr
 	if status := open(&handle); status != 0 || handle == 0 {
@@ -281,6 +294,7 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 	callProjection := func(op uint32, payload, key, aad []byte, generation int64, use func([]byte) error) (bool, error) {
 		const compatibility = 3
 		const invalidOAuthPayload = 4
+		const invalidStaticGeneration = 5
 		var expected [8]byte
 		binary.LittleEndian.PutUint64(expected[:], uint64(generation))
 		inputs := [...][]byte{payload, key, aad, expected[:]}
@@ -303,8 +317,11 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			if op == secretGitDelivery {
 				return false, errors.New("libap_secrets Git identity delivery failed")
 			}
-			if status == invalidOAuthPayload {
+			if op == secretOAuthDelivery && status == invalidOAuthPayload {
 				return false, errSealedOAuthDelivery
+			}
+			if op == secretStaticMCPDelivery && status == invalidStaticGeneration {
+				return false, errSealedStaticMCPGeneration
 			}
 			return false, errors.New("libap_secrets record operation failed")
 		}
@@ -327,6 +344,17 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			projected, err := callProjection(secretOAuthDelivery, payload, key, aad, generation, func(body []byte) error {
 				var err error
 				delivery, err = decodeOAuthDeliveryProjection(body, generation)
+				return err
+			})
+			return delivery, projected, err
+		}
+	}
+	if info.caps&(1<<10) != 0 {
+		codec.staticMCPDelivery = func(payload, key, aad []byte, generation int64) (StaticMCPDelivery, bool, error) {
+			var delivery StaticMCPDelivery
+			projected, err := callProjection(secretStaticMCPDelivery, payload, key, aad, generation, func(body []byte) error {
+				var err error
+				delivery, err = decodeStaticMCPDeliveryProjection(body, generation)
 				return err
 			})
 			return delivery, projected, err
@@ -419,4 +447,61 @@ func decodeOAuthDeliveryProjection(body []byte, generation int64) (OAuthDelivery
 		return OAuthDelivery{}, errSealedOAuthDelivery
 	}
 	return view, nil
+}
+
+func decodeStaticMCPDeliveryProjection(body []byte, generation int64) (StaticMCPDelivery, error) {
+	var fields [4][]byte
+	for i := range fields {
+		value, ok := readProjectionField(&body)
+		if !ok {
+			return StaticMCPDelivery{}, errSealedStaticMCPPayload
+		}
+		fields[i] = value
+	}
+	status, updated, headersRaw, envRaw := fields[0], fields[1], fields[2], fields[3]
+	if len(body) != 0 || !utf8.Valid(status) {
+		return StaticMCPDelivery{}, errSealedStaticMCPPayload
+	}
+	view := StaticMCPDelivery{Generation: generation, Status: string(status)}
+	if len(updated) != 0 && json.Unmarshal(updated, &view.UpdatedAt) != nil {
+		return StaticMCPDelivery{}, errSealedStaticMCPPayload
+	}
+	headers, err := decodeProjectionStringMap(headersRaw)
+	if err != nil {
+		return StaticMCPDelivery{}, err
+	}
+	if headers != nil {
+		view.Headers = NewMCPBridgeHeaders(headers)
+	}
+	env, err := decodeProjectionStringMap(envRaw)
+	if err != nil {
+		return StaticMCPDelivery{}, err
+	}
+	if env != nil {
+		view.Env = NewMCPEnvironment(env)
+	}
+	return view, nil
+}
+
+func decodeProjectionStringMap(raw []byte) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if raw[0] != 1 {
+		return nil, errSealedStaticMCPPayload
+	}
+	raw = raw[1:]
+	result := map[string]string{}
+	for len(raw) != 0 {
+		key, ok := readProjectionField(&raw)
+		if !ok || !utf8.Valid(key) {
+			return nil, errSealedStaticMCPPayload
+		}
+		value, ok := readProjectionField(&raw)
+		if !ok || !utf8.Valid(value) {
+			return nil, errSealedStaticMCPPayload
+		}
+		result[string(key)] = string(value)
+	}
+	return result, nil
 }
