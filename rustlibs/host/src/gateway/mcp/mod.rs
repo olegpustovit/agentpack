@@ -4,15 +4,19 @@
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
 pub(super) mod oauth;
 mod tools;
+mod transcript;
 
 use super::*;
-use routes::{Handler, Policy, Router};
+use routes::{Policy, Router};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 // Base64 plus JSON and message text.
 const MESSAGE_LIMIT: u64 = 12 << 20;
 // Every tool result stays inside codemode's 1 MB limit.
 const RESULT_LIMIT: usize = 1 << 20;
+// MCP requests in flight; each holds a thread, not the receiver.
+const MAX_ACTIVE: usize = 32;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SUPPORTED: &str = "2026-07-28,2025-11-25,2025-06-18,2025-03-26,2024-11-05";
 const APP_TOOLS: [&str; 6] = [
@@ -45,20 +49,23 @@ fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failur
 }
 
 // GET and POST /mcp for OAuth clients; Go's mcp.Server.handler before the SDK.
-pub(super) fn serve(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
-    let base = oauth::base_url(g, request);
-    if unique_header(request, "Origin")
+pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
+    let base = oauth::base_url(g, &request);
+    if unique_header(&request, "Origin")
         .ok()
         .flatten()
         .is_some_and(|o| !o.is_empty() && o != base)
     {
-        return Ok(oauth::oauth_error(403, "invalid_origin"));
+        return call.finish(request, Ok(oauth::oauth_error(403, "invalid_origin")));
     }
-    let Some(verified) = oauth::authenticate(g, request) else {
+    let Some(verified) = oauth::authenticate(g, &request) else {
         let reply = oauth::oauth_error(401, "invalid_token");
-        return Ok(add(reply, "WWW-Authenticate", &format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\"")));
+        return call.finish(request, Ok(add(reply, "WWW-Authenticate", &format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\""))));
     };
-    let owner = owner(g.db, &verified.email, &verified.incarnation)?;
+    let owner = match owner(g.db, &verified.email, &verified.incarnation) {
+        Ok(owner) => owner,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
     let actor = Actor {
         kind: "mcp".into(),
         email: verified.email,
@@ -66,21 +73,63 @@ pub(super) fn serve(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<
         owner,
         ..Actor::default()
     };
-    Ok(transport(g, request, &actor, "std"))
+    start(g, request, actor, "std", |request, reply| {
+        http::respond(request, reply)
+    });
 }
 
 // A chat's own agentpack tools credential: loopback only, never through a proxy, and the token
 // file written for that chat. The agent acts as the account that started the chat.
-pub(super) fn serve_chat(g: &mut Gateway, mut request: Request) {
-    let reply = match chat_caller(g, &request) {
-        Ok(Some((actor, flavour))) => transport(g, &mut request, &actor, flavour),
-        Ok(None) => oauth::oauth_error(401, "invalid_token"),
+pub(super) fn serve_chat(g: &mut Gateway, request: Request) {
+    let chat = |request: Request, reply: Reply| {
+        let _ = request.respond(private_headers(reply, true));
+    };
+    match chat_caller(g, &request) {
+        Ok(Some((actor, flavour))) => start(g, request, actor, flavour, chat),
+        Ok(None) => chat(request, oauth::oauth_error(401, "invalid_token")),
         Err(_) => {
             g.logs.hook.fail_msg("read chat tools session failed");
-            oauth::oauth_error(401, "invalid_token")
+            chat(request, oauth::oauth_error(401, "invalid_token"))
         }
+    }
+}
+
+// The verified request leaves the receiver thread: its body, its JSON-RPC exchange and any
+// waiting run on a bounded MCP thread, which reaches the gateway in short steps (on_gateway).
+fn start(
+    g: &mut Gateway,
+    mut request: Request,
+    actor: Actor,
+    flavour: &'static str,
+    respond: fn(Request, Reply),
+) {
+    let Some(slot) = worker_conversation::DispatchSlot::take(&g.mcp.active, MAX_ACTIVE) else {
+        return respond(request, text(503, "too many MCP requests"));
     };
-    let _ = request.respond(private_headers(reply, true));
+    let sender = g.mesh.sender.clone();
+    let spawned = std::thread::Builder::new()
+        .name("mcp".into())
+        .spawn(move || {
+            let _slot = slot;
+            let reply = transport(&sender, &mut request, &actor, flavour);
+            respond(request, reply);
+        });
+    if spawned.is_err() {
+        g.logs.hook.fail_msg("start MCP request thread failed");
+    }
+}
+
+// on_gateway runs one step of an MCP request on the receiver thread, which owns the database
+// and the route table, and waits for its result. Never call it on the receiver thread.
+fn on_gateway<T: Send + 'static>(
+    sender: &mesh::Sender,
+    work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    sender.post(Box::new(move |g, _| {
+        let _ = tx.send(work(g));
+    }));
+    rx.recv().ok()
 }
 
 fn chat_caller(
@@ -152,25 +201,8 @@ fn text(status: u16, message: &str) -> Reply {
     error(status, message)
 }
 
-fn rpc(id: &Value, body: Value) -> Reply {
-    let mut message = serde_json::json!({"jsonrpc": "2.0", "id": id});
-    message
-        .as_object_mut()
-        .unwrap()
-        .extend(body.as_object().unwrap().clone());
-    let reply = json_response(serde_json::to_string(&message).unwrap_or_default());
-    add(reply, "Cache-Control", "no-cache, no-transform")
-}
-
-fn rpc_error(id: &Value, code: i64, message: &str) -> Reply {
-    rpc(
-        id,
-        serde_json::json!({"error": {"code": code, "message": message}}),
-    )
-}
-
 // The stateless streamable HTTP transport with JSON responses.
-fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
+fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
     let version = unique_header(request, "Mcp-Protocol-Version")
         .ok()
         .flatten()
@@ -258,27 +290,89 @@ fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &st
         Ok(message) => message,
         Err(e) => return text(400, &format!("malformed payload: {e}")),
     };
-    if message.is_array() {
-        // shortcut: batches are refused for every version; the SDK still accepts them before 2025-06-18.
-        let version = if version.is_empty() {
-            "2025-03-26"
-        } else {
-            &version
-        };
+    let version = if version.is_empty() {
+        "2025-03-26".to_owned()
+    } else {
+        version
+    };
+    let (messages, batch) = match message {
+        Value::Array(messages) => (messages, true),
+        message => (vec![message], false),
+    };
+    if batch && version.as_str() >= "2025-06-18" {
         return text(400, &format!("JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"));
     }
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        return Response::from_data(Vec::new()).with_status_code(202); // a response from the client
-    };
-    let id = match message.get("id") {
-        None => return Response::from_data(Vec::new()).with_status_code(202), // a notification
-        Some(Value::Null) => {
-            return text(400, &format!("invalid request: missing id for {method:?}"))
+    if messages.is_empty() {
+        return text(400, "malformed payload: empty batch");
+    }
+    // Every request is checked before any runs; responses and notifications need no answer.
+    let mut calls = Vec::new();
+    for message in &messages {
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        let call = CALLS.contains(&method);
+        match message.get("id") {
+            None | Some(Value::Null) if call => {
+                return text(400, &format!("invalid request: missing id for {method:?}"))
+            }
+            None | Some(Value::Null) => continue,
+            Some(_) if !call => {
+                return text(
+                    400,
+                    &format!("JSON RPC not handled: {method:?} unsupported"),
+                )
+            }
+            Some(id) => calls.push((id, method, message.get("params").unwrap_or(&Value::Null))),
         }
-        Some(id) => id.clone(),
+    }
+    if calls.is_empty() {
+        return Response::from_data(Vec::new()).with_status_code(202);
+    }
+    let mut responses: Vec<Value> = calls
+        .into_iter()
+        .map(|(id, method, params)| {
+            let mut response = serde_json::json!({"jsonrpc": "2.0", "id": id});
+            let body = answer(sender, actor, flavour, method, params);
+            response
+                .as_object_mut()
+                .unwrap()
+                .extend(body.as_object().unwrap().clone());
+            response
+        })
+        .collect();
+    let body = if batch {
+        Value::Array(responses)
+    } else {
+        responses.remove(0)
     };
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let reply = json_response(serde_json::to_string(&body).unwrap_or_default());
+    add(reply, "Cache-Control", "no-cache, no-transform")
+}
+
+// The methods this server answers.
+const CALLS: [&str; 7] = [
+    "initialize",
+    "ping",
+    "logging/setLevel",
+    "resources/list",
+    "prompts/list",
+    "tools/list",
+    "tools/call",
+];
+
+// answer is one call's result or error object.
+fn answer(
+    sender: &mesh::Sender,
+    actor: &Actor,
+    flavour: &str,
+    method: &str,
+    params: &Value,
+) -> Value {
     let server = &SERVERS[flavour];
+    let error =
+        |code: i64, message: &str| serde_json::json!({"error": {"code": code, "message": message}});
+    let result = |value: Value| serde_json::json!({"result": value});
     match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or("");
@@ -287,33 +381,29 @@ fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &st
             } else {
                 VERSIONS[0]
             };
-            rpc(
-                &id,
-                serde_json::json!({"result": {"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}}),
+            result(
+                serde_json::json!({"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}),
             )
         }
-        "ping" | "logging/setLevel" => rpc(&id, serde_json::json!({"result": {}})),
-        "resources/list" => rpc(
-            &id,
-            serde_json::json!({"result": {"ttlMs": 0, "cacheScope": "public", "resources": []}}),
-        ),
-        "prompts/list" => rpc(
-            &id,
-            serde_json::json!({"result": {"ttlMs": 0, "cacheScope": "public", "prompts": []}}),
-        ),
+        "resources/list" => {
+            result(serde_json::json!({"ttlMs": 0, "cacheScope": "public", "resources": []}))
+        }
+        "prompts/list" => {
+            result(serde_json::json!({"ttlMs": 0, "cacheScope": "public", "prompts": []}))
+        }
         "tools/list" => {
             if params["cursor"].as_str().is_some_and(|c| !c.is_empty()) {
-                return rpc_error(&id, -32602, "invalid params");
+                return error(-32602, "invalid params");
             }
-            let mut result = server["list"].clone();
-            if let Some(list) = result["tools"].as_array_mut() {
-                list.retain(|tool| {
+            let mut list = server["list"].clone();
+            if let Some(tools) = list["tools"].as_array_mut() {
+                tools.retain(|tool| {
                     let name = tool["name"].as_str().unwrap_or("");
                     !(name == "show" && actor.kind == "mcp" && actor.chat.is_empty()
                         || APP_TOOLS.contains(&name) && !actor.owner)
                 });
             }
-            rpc(&id, serde_json::json!({"result": result}))
+            result(list)
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
@@ -321,27 +411,20 @@ fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &st
                 .as_array()
                 .and_then(|tools| tools.iter().find(|t| t["name"] == name))
             else {
-                return rpc_error(&id, -32602, &format!("unknown tool {name:?}"));
+                return error(-32602, &format!("unknown tool {name:?}"));
             };
             let arguments = match params.get("arguments") {
                 None | Some(Value::Null) => Value::Object(Default::default()),
                 Some(arguments) => arguments.clone(),
             };
             if let Err(problem) = schema::validate(&tool["inputSchema"], &arguments) {
-                return rpc(
-                    &id,
-                    serde_json::json!({"result": tool_error(&format!("validating \"arguments\": validating root: {problem}"))}),
-                );
+                return result(tool_error(&format!(
+                    "validating \"arguments\": validating root: {problem}"
+                )));
             }
-            rpc(
-                &id,
-                serde_json::json!({"result": call_tool(g, actor, name, arguments)}),
-            )
+            result(call_tool(sender, actor, name, arguments))
         }
-        _ => text(
-            400,
-            &format!("JSON RPC not handled: {method:?} unsupported"),
-        ),
+        _ => result(serde_json::json!({})), // ping, logging/setLevel
     }
 }
 
@@ -350,20 +433,24 @@ fn tool_error(message: &str) -> Value {
 }
 
 // guardToolCalls: the chat's tools switch, then the tool, then the result bound.
-fn call_tool(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value) -> Value {
+fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value) -> Value {
+    let ctx = Ctx { sender, actor };
     if !actor.chat.is_empty() {
-        let on = integer_query(
-            g.db,
-            b"SELECT tools FROM sessions WHERE id=?",
-            &[&text_param(&actor.chat)],
-        );
+        let chat = actor.chat.clone();
+        let on = ctx.gateway(move |g| {
+            integer_query(
+                g.db,
+                b"SELECT tools FROM sessions WHERE id=?",
+                &[&text_param(&chat)],
+            )
+        });
         match on {
-            Ok(Some(1)) => (),
-            Ok(_) => return tool_error("agentpack tools are off for this chat"),
-            Err(_) => return tool_error("gateway operation failed"),
+            Ok(Ok(Some(1))) => (),
+            Ok(Ok(_)) => return tool_error("agentpack tools are off for this chat"),
+            _ => return tool_error("gateway operation failed"),
         }
     }
-    let result = match tools::call(g, actor, name, arguments) {
+    let result = match tools::call(&ctx, name, arguments) {
         Ok(out) => {
             let text =
                 saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
@@ -377,38 +464,134 @@ fn call_tool(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value) -> Va
     result
 }
 
-// do: an in-process REST call through the route table, as the MCP actor, under the route's
-// policy. Returns the body of a 2xx answer, or the answer's text as the tool error.
-fn api(
+// What a tool runs with on its MCP thread: the caller, and steps on the gateway.
+pub(super) struct Ctx<'a> {
+    sender: &'a mesh::Sender,
+    pub actor: &'a Actor,
+}
+
+// mcpResponse is byte-bounded like Go's: a larger answer fails the call.
+const RESPONSE_LIMIT: usize = 4 << 20;
+// Go bounds each in-process call with a two-minute context.
+const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+impl Ctx<'_> {
+    pub(super) fn gateway<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        on_gateway(self.sender, work).ok_or_else(|| "gateway stopping".into())
+    }
+
+    // do: an in-process REST call through the route table as the MCP actor, under the route's
+    // policy and mesh routing, buffered or streamed. Returns the body of a 2xx answer, or the
+    // answer's status and text.
+    pub(super) fn api(
+        &self,
+        method: Method,
+        target: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, (u16, String)> {
+        self.fetch(method, target, body).map(|(body, _)| body)
+    }
+
+    // fetch is api with the answer's headers.
+    pub(super) fn fetch(
+        &self,
+        method: Method,
+        target: &str,
+        body: Vec<u8>,
+    ) -> Result<(Vec<u8>, Vec<(String, String)>), (u16, String)> {
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        let capture = Capture {
+            data: Arc::default(),
+            done: Some(done),
+        };
+        let data = Arc::clone(&capture.data);
+        let (actor, target) = (self.actor.clone(), target.to_owned());
+        let refused = self
+            .gateway(move |g| dispatch(g, &actor, method, &target, body, capture))
+            .map_err(|e| (503, e))?;
+        if let Some((status, message)) = refused {
+            return Err(failure(status, &message));
+        }
+        let unavailable = || (502, "gateway response unavailable or too large".to_owned());
+        finished
+            .recv_timeout(CALL_TIMEOUT)
+            .map_err(|_| unavailable())?;
+        let data = std::mem::take(&mut *data.lock().unwrap());
+        let (status, body, headers) =
+            parse(&data.ok_or_else(unavailable)?).ok_or_else(unavailable)?;
+        if !(200..300).contains(&status) {
+            return Err(failure(status, &String::from_utf8_lossy(&body)));
+        }
+        Ok((body, headers))
+    }
+}
+
+// apiError: a gateway answer outside 2xx; its text is the tool's error message.
+fn failure(status: u16, message: &str) -> (u16, String) {
+    let message = message.trim();
+    let message = if message.is_empty() {
+        status_text(status)
+    } else {
+        message.to_owned()
+    };
+    (status, message)
+}
+
+// The in-process response: what the handler writes, until it lets the request go.
+struct Capture {
+    data: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    done: Option<std::sync::mpsc::SyncSender<()>>,
+}
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut data = self.data.lock().unwrap();
+        let out = data.get_or_insert_default();
+        if out.len() + buf.len() > RESPONSE_LIMIT + (64 << 10) {
+            *data = None;
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
+        out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+// Runs on the receiver thread: the route's policy for an MCP caller, then the gateway's own
+// serving path. Returns a refusal that happened before the route ran.
+fn dispatch(
     g: &mut Gateway,
     actor: &Actor,
     method: Method,
     target: &str,
     body: Vec<u8>,
-) -> Result<Vec<u8>, (u16, String)> {
-    // apiError: a gateway answer outside 2xx; its text is the tool's error message.
-    let refused = |status: u16, message: &str| {
-        let message = message.trim();
-        Err((
-            status,
-            if message.is_empty() {
-                status_text(status)
-            } else {
-                message.to_owned()
-            },
-        ))
-    };
+    capture: Capture,
+) -> Option<(u16, String)> {
     let path = target.split('?').next().unwrap_or_default().to_owned();
     let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
-        return refused(404, "404 page not found");
+        return Some((404, "404 page not found".into()));
     };
     if route.mesh_only {
-        return refused(403, "mesh access only");
+        return Some((403, "mesh access only".into()));
     }
     match route.policy {
-        Policy::Cli => return refused(403, "local access only"),
-        Policy::Machine => return refused(403, "machine access only"),
-        Policy::Owner if !actor.owner => return refused(OWNER.0, OWNER.1),
+        Policy::Cli => return Some((403, "local access only".into())),
+        Policy::Machine => return Some((403, "machine access only".into())),
+        Policy::Owner if !actor.owner => return Some((OWNER.0, OWNER.1.into())),
         _ => (),
     }
     let raw: tiny_http::Request = tiny_http::TestRequest::new()
@@ -416,8 +599,9 @@ fn api(
         .with_path(target)
         .with_body_bytes(body)
         .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())
+        .with_writer(Box::new(capture))
         .into();
-    let mut request = Request::start(raw, route.pattern, None);
+    let request = Request::start(raw, route.pattern, None);
     let query = target.split_once('?').map_or(Vec::new(), |(_, q)| {
         url::form_urlencoded::parse(q.as_bytes())
             .into_owned()
@@ -432,23 +616,49 @@ fn api(
         hash: None,
         actor: Some(actor.clone()),
     };
-    // shortcut: stream routes (conversation pages, nodes, worker dispatch) are not called in-process yet.
-    let Handler::Serve(handler) = route.handler else {
-        return refused(502, "gateway response unavailable or too large");
+    g.run(request, &call, &path);
+    None
+}
+
+// The status and decoded body of a response the gateway wrote.
+fn parse(raw: &[u8]) -> Option<(u16, Vec<u8>, Vec<(String, String)>)> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut response = httparse::Response::new(&mut headers);
+    let httparse::Status::Complete(at) = response.parse(raw).ok()? else {
+        return None;
     };
-    let reply = match handler(g, &mut request, &call) {
-        Ok(reply) => reply,
-        Err((status, message)) => return refused(status, message),
+    let header = |name: &str| {
+        response
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| String::from_utf8_lossy(h.value).to_ascii_lowercase())
     };
-    let status = reply.status_code().0;
-    let mut data = Vec::new();
-    if reply.into_reader().read_to_end(&mut data).is_err() {
-        return refused(502, "gateway response unavailable or too large");
+    let mut body = raw[at..].to_vec();
+    if header("Transfer-Encoding").is_some_and(|v| v.contains("chunked")) {
+        body.clear();
+        chunked_transfer::Decoder::new(&raw[at..])
+            .read_to_end(&mut body)
+            .ok()?;
     }
-    if !(200..300).contains(&status) {
-        return refused(status, &String::from_utf8_lossy(&data));
+    if header("Content-Encoding").is_some_and(|v| v.contains("gzip")) {
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(body.as_slice())
+            .read_to_end(&mut plain)
+            .ok()?;
+        body = plain;
     }
-    Ok(data)
+    let headers = response
+        .headers
+        .iter()
+        .map(|h| {
+            (
+                h.name.to_owned(),
+                String::from_utf8_lossy(h.value).into_owned(),
+            )
+        })
+        .collect();
+    (body.len() <= RESPONSE_LIMIT).then_some((response.code?, body, headers))
 }
 
 fn status_text(status: u16) -> String {
@@ -472,6 +682,14 @@ mod schema {
     // The subset of JSON Schema the tool inputs use, with jsonschema-go's messages.
     pub(super) fn validate(schema: &Value, value: &Value) -> Result<(), String> {
         check(schema, value, "")
+    }
+
+    // Go's %v of a decoded JSON value: strings bare, the rest as JSON.
+    fn go_value(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }
     }
 
     fn type_name(value: &Value) -> &'static str {
@@ -517,14 +735,17 @@ mod schema {
                 format!("{types:?}")
             };
             return Err(inner(format!(
-                "type: {value} has type {actual:?}, want {want}"
+                "type: {} has type {actual:?}, want {want}",
+                go_value(value)
             )));
         }
         if let Some(options) = schema["enum"].as_array() {
             if !options.contains(value) {
+                let options: Vec<String> = options.iter().map(go_value).collect();
                 return Err(inner(format!(
-                    "enum: {value} does not equal any of: {}",
-                    Value::Array(options.clone())
+                    "enum: {} does not equal any of: [{}]",
+                    go_value(value),
+                    options.join(" ")
                 )));
             }
         }

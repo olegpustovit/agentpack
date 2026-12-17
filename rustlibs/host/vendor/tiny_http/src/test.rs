@@ -48,6 +48,7 @@ pub struct TestRequest {
     path: String,
     http_version: HTTPVersion,
     headers: Vec<Header>,
+    writer: Option<Box<dyn std::io::Write + Send + 'static>>,
 }
 
 impl From<TestRequest> for Request {
@@ -72,7 +73,7 @@ impl From<TestRequest> for Request {
             mock.headers,
             Some(mock.remote_addr),
             std::io::Cursor::new(mock.body.into_owned()),
-            std::io::sink(),
+            mock.writer.unwrap_or_else(|| Box::new(std::io::sink())),
         )
         .unwrap()
     }
@@ -88,6 +89,7 @@ impl Default for TestRequest {
             path: "/".to_string(),
             http_version: HTTPVersion::from((1, 1)),
             headers: Vec::new(),
+            writer: None,
         }
     }
 }
@@ -98,6 +100,10 @@ impl TestRequest {
     }
     pub fn with_body(mut self, body: &'static str) -> Self {
         self.body = std::borrow::Cow::Borrowed(body.as_bytes());
+        self
+    }
+    pub fn with_writer(mut self, writer: Box<dyn std::io::Write + Send + 'static>) -> Self {
+        self.writer = Some(writer);
         self
     }
     pub fn with_body_bytes(mut self, body: Vec<u8>) -> Self {

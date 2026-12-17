@@ -387,17 +387,23 @@ impl Gateway<'_> {
             Ok(call) => call,
             Err((status, msg)) => return respond(request, error(status, msg)),
         };
-        match mesh::route(self, &call, &request, path) {
+        self.run(request, &call, path);
+    }
+
+    // run serves an authorized call: its owner on the mesh, or the route's handler. In-process
+    // MCP tool calls enter here too.
+    pub(super) fn run(&mut self, mut request: Request, call: &Call, path: &str) {
+        match mesh::route(self, call, &request, path) {
             Err((s, m)) => return respond(request, error(s, m)),
-            Ok(Some(id)) => return mesh::forward(self, request, &call, &id),
+            Ok(Some(id)) => return mesh::forward(self, request, call, &id),
             Ok(None) => (),
         }
         match call.route.handler {
             Handler::Serve(handler) => {
-                let result = handler(self, &mut request, &call);
+                let result = handler(self, &mut request, call);
                 call.finish(request, result);
             }
-            Handler::Stream(handler) => handler(self, request, &call),
+            Handler::Stream(handler) => handler(self, request, call),
         }
     }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
-// Both gateways reap every 15 s, so this test waits for one pass.
 func TestRustReaperGoParity(t *testing.T) {
 	host := rustHost(t)
 	library := os.Getenv("AGENTPACK_RUST_DB")
@@ -32,6 +31,7 @@ func TestRustReaperGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	t.Setenv("AGENTPACK_TEST_REAP_INTERVAL", "100ms")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-reaper-node")
 	store := openCrewThreadStore(t, goHome)
@@ -98,7 +98,7 @@ func TestRustReaperGoParity(t *testing.T) {
 	}
 	ids := []string{"session-reap-starting", "session-reap-closed", "session-reap-terminal", "session-reap-working", "session-reap-settled"}
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
-	deadline := time.Now().Add(40 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var goRows, rustRows []outcome
 		for _, id := range ids {
@@ -111,12 +111,12 @@ func TestRustReaperGoParity(t *testing.T) {
 		if time.Now().After(deadline) {
 			for i := range ids {
 				if goRows[i] != rustRows[i] || !reaped {
-					t.Errorf("%s (reaped %v):\nGo   %q\nRust %q", ids[i], reaped, goRows[i].events, rustRows[i].events)
+					t.Errorf("%s (reaped %v):\nGo   %v %v %s %q\nRust %v %v %s %q", ids[i], reaped, goRows[i].ended, goRows[i].hidden, goRows[i].state, goRows[i].events, rustRows[i].ended, rustRows[i].hidden, rustRows[i].state, rustRows[i].events)
 				}
 			}
 			t.FailNow()
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 	for _, home := range []string{goHome, rustHome} {
 		waitWorkerGone(t, home, "session-reap-closed")

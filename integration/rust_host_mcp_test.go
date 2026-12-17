@@ -7,16 +7,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
@@ -69,8 +72,11 @@ func TestRustMCPGoParity(t *testing.T) {
 		for _, chat := range []struct {
 			id, parent string
 			tools      bool
-		}{{"session-chat", "", true}, {"session-helper", "session-chat", true}, {"session-off", "", false}} {
+		}{{"session-chat", "", true}, {"session-helper", "session-chat", true}, {"session-off", "", false}, {"session-foreign", "", false}} {
 			info := session.SessionInfo{ID: chat.id, Directory: "/fixture", Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, ParentID: chat.parent, Tools: chat.tools, State: session.TerminalState{Running: true}}
+			if chat.id == "session-foreign" {
+				info.StartedBy = &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "previous"}
+			}
 			if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +87,23 @@ func TestRustMCPGoParity(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "tools.token"), []byte(chat.id+".secret"), 0600); err != nil {
 				t.Fatal(err)
 			}
+		}
+		events := []string{
+			`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"hello"}}}`,
+			`{"seq":2,"ts":2,"kind":"agent_message_chunk","payload":{"text":{"text":"Hi, "}}}`,
+			`{"seq":3,"ts":3,"kind":"agent_message_chunk","payload":{"text":{"text":"there"}}}`,
+			`{"seq":4,"ts":4,"kind":"tool_call","payload":{"toolCallId":"t1","title":"Read","status":"pending"}}`,
+			`{"seq":5,"ts":5,"kind":"tool_call_update","payload":{"toolCallId":"t1","status":"completed"}}`,
+			`{"seq":6,"ts":6,"kind":"permission_request","payload":{"requestId":"p1","summary":"Write","options":[{"id":"ok","label":"Allow","kind":"allow_once"},{"id":"odd","label":"Odd","kind":"strange"}]}}`,
+			`{"seq":7,"ts":7,"kind":"turn_end","payload":{"stopReason":"end_turn"}}`,
+		}
+		for i, body := range events {
+			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES('session-chat',?,?)", i+1, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=? WHERE id='session-chat'", len(events)); err != nil {
+			t.Fatal(err)
 		}
 		_ = store.Close()
 	}
@@ -365,15 +388,58 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"list_issues after resolving", `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"list_issues","arguments":{"status":"resolved"}}}`},
 		{"get_trace seeded", `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"get_trace","arguments":{"trace_id":"` + issue.TraceID + `"}}}`},
 		{"list_secrets", `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
+		{"list_nodes", `{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"list_nodes","arguments":{}}}`},
+		{"list_recent_folders", `{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"list_recent_folders","arguments":{}}}`},
+		{"list_chat_options", `{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"codex"}}}`},
+		{"list_packages missing folder", `{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"list_packages","arguments":{"directory":"/fixture"}}}`},
+		{"read_terminal without worker", `{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"read_terminal","arguments":{"session_id":"session-chat","limit":10}}}`},
+		{"write_terminal empty", `{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":""}}}`},
+		{"write_terminal without worker", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-chat","input":"ls\r"}}}`},
+		{"write_terminal read-only", `{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-foreign","input":"ls\r"}}}`},
+		{"stop_session read-only", `{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"session-foreign"}}}`},
+		{"restart_session without worker", `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"session-chat","operation_id":"op-0123456789abcdef"}}}`},
+		{"stop_session unknown", `{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"nope"}}}`},
+		{"read_conversation seeded", `{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat"}}}`},
+		{"read_conversation after a cursor", `{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat","cursor":"3"}}}`},
+		{"read_conversation bad cursor", `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat","cursor":"-1"}}}`},
+		{"read_conversation unknown", `{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-nope"}}}`},
+		{"respond_permission by decision", `{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","decision":"allow_once"}}}`},
+		{"respond_permission no such decision", `{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","decision":"reject_once"}}}`},
+		{"respond_permission unknown request", `{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"nope","option_id":"ok"}}}`},
+		{"respond_permission bad decision", `{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","decision":"maybe"}}}`},
+		{"answer_question unknown", `{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"answer_question","arguments":{"session_id":"session-chat","question_id":"q","answer":"yes"}}}`},
+		{"cancel neither", `{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"cancel","arguments":{}}}`},
+		{"cancel without worker", `{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"session-chat","subagent":"s"}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
 		got := rpcEach("oauth "+call.label, oauthToken, call.body)
 		message, _ := got.Body.(map[string]any)
 		result, _ := message["result"].(map[string]any)
-		if (strings.HasSuffix(call.label, "seeded") || call.label == "list_sessions" || call.label == "list_secrets") && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
+		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options", "read_conversation seeded", "read_conversation after a cursor"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
 		}
+	}
+	// Batches: accepted before 2025-06-18 (the default without a version header), checked whole first.
+	batch := func(version string) func(string) string { return func(string) string { return version } }
+	for _, call := range []struct{ label, version, body string }{
+		{"batch", "", `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"list_issues","arguments":{"status":"resolved"}}}]`},
+		{"batch of one", "2025-03-26", `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`},
+		{"batch of notifications", "", `[{"jsonrpc":"2.0","method":"notifications/initialized"}]`},
+		{"batch with an unknown method", "", `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"nope"}]`},
+		{"batch on a current version", "2025-06-18", `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`},
+		{"ping without id", "", `{"jsonrpc":"2.0","method":"ping"}`},
+	} {
+		header := func(base string) map[string]string {
+			h := mcpHeader(oauthToken(base))
+			if v := batch(call.version)(base); v != "" {
+				h["Mcp-Protocol-Version"] = v
+			}
+			return h
+		}
+		want, _ := send(goURL, "POST", "/mcp", header(goURL), call.body)
+		got, _ := send(rustURL, "POST", "/mcp", header(rustURL), call.body)
+		compare("oauth "+call.label, want, got)
 	}
 	both("mcp wrong content type", "POST", "/mcp", map[string]string{"Content-Type": "text/plain", "Accept": "application/json, text/event-stream", "Authorization": "Bearer x"}, "{}")
 
@@ -384,8 +450,98 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"tools/list", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`},
 		{"list_sessions", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`},
 		{"list_secrets", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
+		{"write_terminal", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_terminal","arguments":{"session_id":"session-helper","input":"x"}}}`},
+		{"stop_session outside its tree", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"public"}}}`},
+		{"restart_session outside its tree", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"public","operation_id":"op-0123456789abcdef"}}}`},
+		{"respond_permission", `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"respond_permission","arguments":{"session_id":"session-chat","request_id":"p1","option_id":"ok"}}}`},
+		{"cancel outside its tree", `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"public"}}}`},
+		{"cancel its helper", `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"session-helper"}}}`},
+		{"list_chat_options", `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_chat_options","arguments":{"directory":"/fixture","agent":"claude"}}}`},
 	} {
 		rpcEach("chat "+call.label, chat("session-chat"), call.body)
+	}
+	// show: a chat's agent adds cards to its own chat, through each gateway to a live worker.
+	rpcEach("show from an OAuth client", oauthToken, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"show","arguments":{"title":"T","markdown":"m"}}}`)
+	for _, call := range []struct{ label, args string }{
+		{"no body", `{"title":"T"}`},
+		{"height without HTML", `{"title":"T","markdown":"m","height":100}`},
+		{"long title", `{"title":"` + strings.Repeat("t", 201) + `","markdown":"m"}`},
+		{"image not base64", `{"title":"T","image":{"data":"%%%"}}`},
+		{"image not an image", `{"title":"T","image":{"data":"aGVsbG8="}}`},
+		{"missing image file", `{"title":"T","image_path":"missing.png"}`},
+		{"wide table", `{"title":"T","table":{"columns":["a"],"rows":[["1","2"]]}}`},
+		{"no worker", `{"title":"T","markdown":"m"}`},
+	} {
+		rpcEach("chat show "+call.label, chat("session-chat"), `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"show","arguments":`+call.args+`}}`)
+	}
+	acpFixture := filepath.Join(t.TempDir(), "chat.jsonl")
+	if err := os.WriteFile(acpFixture, []byte(`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"show me"}}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "1")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", acpFixture)
+	workers := map[string]network.WorkerRecord{}
+	for _, base := range []string{goURL, rustURL} {
+		home := map[string]string{goURL: goHome, rustURL: rustHome}[base]
+		worker := conversationWorker(t, home, "", t.TempDir(), "opencode")
+		store, err := state.Open(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET tools=1 WHERE id=?", worker.ID); err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+		if err := os.WriteFile(filepath.Join(home, "network", "sessions", worker.ID, "tools.token"), []byte(worker.ID+".secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		workers[base] = worker
+	}
+	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfixture"))
+	for _, args := range []string{
+		`{"title":" Card ","markdown":"**m**","table":{"columns":["a","b"],"rows":[["1"]]}}`,
+		`{"title":"Chart","html":"<p>x</p>","height":5000}`,
+		`{"title":"Shot","image":{"data":"` + png + `"}}`,
+	} {
+		got := rpcEach("chat show "+args, func(base string) string { return workers[base].ID + ".secret" }, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"show","arguments":`+args+`}}`)
+		if result, _ := got.Body.(map[string]any)["result"].(map[string]any); result == nil || result["isError"] == true {
+			t.Errorf("show %s failed: %+v", args, got.Body)
+		}
+	}
+	read := func(base string) exchange {
+		got, _ := send(base, "POST", "/mcp", mcpHeader(workers[base].ID+".secret"), `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"`+workers[base].ID+`"}}}`)
+		return got
+	}
+	// Both gateways read the chat from state, which the worker writes behind its own log.
+	for _, base := range []string{goURL, rustURL} {
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			_, raw := send(base, "GET", "/api/sessions/"+workers[base].ID+"/conversation?since=4", map[string]string{"Cookie": "agentpack_session=owner"}, "")
+			if bytes.Contains(raw, []byte(`"seq":5`)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the chat's cards never reached state: %s", base, raw)
+			}
+		}
+	}
+	compare("chat read_conversation of its live chat", read(goURL), read(rustURL))
+	var cards [2]string
+	for i, base := range []string{goURL, rustURL} {
+		_, history := conversationCall(t, workers[base], "GET", "/conversation", nil)
+		var blocks []string
+		for _, line := range strings.Split(string(history), "\n") {
+			var entry struct {
+				Kind    string          `json:"kind"`
+				Payload json.RawMessage `json:"payload"`
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Kind == "rich_block" {
+				blocks = append(blocks, string(entry.Payload))
+			}
+		}
+		cards[i] = strings.Join(blocks, "\n")
+	}
+	if cards[0] != cards[1] || strings.Count(cards[1], "\n") != 2 {
+		t.Errorf("cards differ:\nGo   %s\nRust %s", cards[0], cards[1])
 	}
 	rpcEach("chat tools off", chat("session-off"), `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_issues","arguments":{}}}`)
 	rpcEach("chat wrong secret", chat("session-chat.wrong"), `{"jsonrpc":"2.0","id":5,"method":"ping"}`)
@@ -400,6 +556,19 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	third := parse(each("code for revocation", "POST", tokenPath, form, tokenForm(nil)))
 	rpcEach("before revocation", func(base string) string { return third[index(base)].Access }, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	// A slow MCP client (here, a stalled body) holds its own MCP thread, never the gateway.
+	for _, base := range []string{goURL, rustURL} {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: 100\r\n\r\n{", strings.TrimPrefix(base, "http://"), third[index(base)].Access)
+		time.Sleep(100 * time.Millisecond) // let the gateway take the stalled request first
+		if got, _ := send(base, "GET", "/healthz", nil, ""); got.Status != 200 {
+			t.Errorf("%s: a stalled MCP request blocked the gateway: %+v", base, got)
+		}
+		_ = conn.Close()
+	}
 	revoke := func(string) string { return "/oauth/revoke" }
 	each("revoke by another client", "POST", revoke, form, func(base string) string {
 		return url.Values{"token": {third[index(base)].Refresh}, "client_id": {"other"}}.Encode()
