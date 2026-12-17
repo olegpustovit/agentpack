@@ -332,6 +332,7 @@ pub(in crate::gateway) fn fork(g: &mut Gateway, mut request: Request, call: &Cal
                 keep_native_subagents: source.keep_native_subagents,
                 code_mode: source.code_mode(),
                 replace_shell: source.replace_shell,
+                account_private: source.is_account_private(),
             },
         )
     })();

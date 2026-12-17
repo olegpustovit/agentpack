@@ -690,7 +690,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/sessions/{id}/conversation/revert` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/revert` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/show` | done | `rustlibs/host/src/gateway/routes.rs#conversation/show` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `POST /api/sessions/{id}/detach-shell` | done | `rustlibs/host/src/worker/routes.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerTerminalGoParity` | — |
-| `POST /api/sessions/{id}/fork` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn fork` | — | WP07 |
+| `POST /api/sessions/{id}/fork` | partial | `rustlibs/host/src/gateway/sessions/resume.rs#fn fork` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | WP07 |
 | `POST /api/sessions/{id}/git/commit` | done | `rustlibs/host/src/gateway/worktrees/session.rs#fn commit` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | — |
 | `POST /api/sessions/{id}/git/merge` | done | `rustlibs/host/src/gateway/worktrees/session.rs#fn merge` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | — |
 | `POST /api/sessions/{id}/git/pr` | done | `rustlibs/host/src/gateway/worktrees/session.rs#fn pull_request` | `integration/rust_host_worktrees_test.go#TestRustWorktreesGoParity` | — |
