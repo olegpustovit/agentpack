@@ -1,0 +1,602 @@
+// The agentpack MCP server at /mcp: OAuth clients and each chat's own bearer, the stateless
+// JSON transport of the Go SDK (StreamableHTTPOptions{Stateless, JSONResponse}), and the tools.
+// Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
+// the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
+pub(super) mod oauth;
+mod tools;
+
+use super::*;
+use routes::{Handler, Policy, Router};
+use std::sync::LazyLock;
+
+// Base64 plus JSON and message text.
+const MESSAGE_LIMIT: u64 = 12 << 20;
+// Every tool result stays inside codemode's 1 MB limit.
+const RESULT_LIMIT: usize = 1 << 20;
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const SUPPORTED: &str = "2026-07-28,2025-11-25,2025-06-18,2025-03-26,2024-11-05";
+const APP_TOOLS: [&str; 6] = [
+    "list_apps",
+    "define_app",
+    "set_project_env",
+    "start_app",
+    "stop_app",
+    "read_app_logs",
+];
+
+static SERVERS: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("tools.json")).expect("valid tools.json"));
+static ROUTER: LazyLock<Router> = LazyLock::new(Router::new);
+
+// The verified caller of an MCP request: an OAuth client acting for an account, or a chat's agent
+// acting for the account that started the chat.
+#[derive(Clone, Default)]
+pub(super) struct Actor {
+    pub kind: String,
+    pub email: String,
+    pub incarnation: String,
+    pub owner: bool,
+    pub chat: String,
+}
+
+fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failure> {
+    let owner = integer_query(db, b"SELECT EXISTS (SELECT 1 FROM users WHERE email=? AND incarnation=? AND role='owner' AND disabled=0)", &[&text_param(email), &text_param(incarnation)]).map_err(|_| UNAVAILABLE)?;
+    Ok(owner == Some(1))
+}
+
+// GET and POST /mcp for OAuth clients; Go's mcp.Server.handler before the SDK.
+pub(super) fn serve(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {
+    let base = oauth::base_url(g, request);
+    if unique_header(request, "Origin")
+        .ok()
+        .flatten()
+        .is_some_and(|o| !o.is_empty() && o != base)
+    {
+        return Ok(oauth::oauth_error(403, "invalid_origin"));
+    }
+    let Some(verified) = oauth::authenticate(g, request) else {
+        let reply = oauth::oauth_error(401, "invalid_token");
+        return Ok(add(reply, "WWW-Authenticate", &format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\", scope=\"agentpack\"")));
+    };
+    let owner = owner(g.db, &verified.email, &verified.incarnation)?;
+    let actor = Actor {
+        kind: "mcp".into(),
+        email: verified.email,
+        incarnation: verified.incarnation,
+        owner,
+        ..Actor::default()
+    };
+    Ok(transport(g, request, &actor, "std"))
+}
+
+// A chat's own agentpack tools credential: loopback only, never through a proxy, and the token
+// file written for that chat. The agent acts as the account that started the chat.
+pub(super) fn serve_chat(g: &mut Gateway, mut request: Request) {
+    let reply = match chat_caller(g, &request) {
+        Ok(Some((actor, flavour))) => transport(g, &mut request, &actor, flavour),
+        Ok(None) => oauth::oauth_error(401, "invalid_token"),
+        Err(_) => {
+            g.logs.hook.fail_msg("read chat tools session failed");
+            oauth::oauth_error(401, "invalid_token")
+        }
+    };
+    let _ = request.respond(private_headers(reply, true));
+}
+
+fn chat_caller(
+    g: &mut Gateway,
+    request: &Request,
+) -> Result<Option<(Actor, &'static str)>, Failure> {
+    let loopback = request
+        .remote_addr()
+        .is_some_and(|a| a.ip().to_canonical().is_loopback());
+    let forwarded = request
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("X-Forwarded-For") || h.field.equiv("Forwarded"));
+    if http::route_path(request.url()).ok().as_deref() != Some("/mcp") || !loopback || forwarded {
+        return Ok(None);
+    }
+    let Some(token) = unique_header(request, "Authorization")
+        .ok()
+        .flatten()
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return Ok(None);
+    };
+    let id = token.split('.').next().unwrap_or_default();
+    if !worker::valid_id(id) {
+        return Ok(None);
+    }
+    let stored = std::fs::read(
+        g.archive
+            .home
+            .join("network/sessions")
+            .join(id)
+            .join("tools.token"),
+    )
+    .unwrap_or_default();
+    if stored.is_empty()
+        || !bool::from(subtle::ConstantTimeEq::ct_eq(
+            stored.as_slice(),
+            token.as_bytes(),
+        ))
+    {
+        return Ok(None);
+    }
+    let local = mesh::node_id(g.db)?;
+    let Some(row) = saved_sessions::lookup(g.db, id, false, &local)? else {
+        return Ok(None);
+    };
+    let Some(started) = row.started_by() else {
+        return Ok(None);
+    };
+    let owner = owner(g.db, &started.user, &started.incarnation)?;
+    let actor = Actor {
+        kind: started.kind.clone(),
+        email: started.user.clone(),
+        incarnation: started.incarnation.clone(),
+        owner,
+        chat: id.to_owned(),
+    };
+    let flavour = match (row.crew(), row.code_mode()) {
+        (true, true) => "crew_code",
+        (true, false) => "crew",
+        (false, true) => "code",
+        (false, false) => "std",
+    };
+    Ok(Some((actor, flavour)))
+}
+
+fn text(status: u16, message: &str) -> Reply {
+    error(status, message)
+}
+
+fn rpc(id: &Value, body: Value) -> Reply {
+    let mut message = serde_json::json!({"jsonrpc": "2.0", "id": id});
+    message
+        .as_object_mut()
+        .unwrap()
+        .extend(body.as_object().unwrap().clone());
+    let reply = json_response(serde_json::to_string(&message).unwrap_or_default());
+    add(reply, "Cache-Control", "no-cache, no-transform")
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Reply {
+    rpc(
+        id,
+        serde_json::json!({"error": {"code": code, "message": message}}),
+    )
+}
+
+// The stateless streamable HTTP transport with JSON responses.
+fn transport(g: &mut Gateway, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
+    let version = unique_header(request, "Mcp-Protocol-Version")
+        .ok()
+        .flatten()
+        .unwrap_or("")
+        .to_owned();
+    if !version.is_empty()
+        && !SUPPORTED.split(',').any(|v| v == version)
+        && version.as_str() < "2026-07-28"
+    {
+        return text(
+            400,
+            &format!("Bad Request: Unsupported protocol version (supported versions: {SUPPORTED})"),
+        );
+    }
+    if *request.method() != Method::Post {
+        return add(text(405, "Method Not Allowed"), "Allow", "POST");
+    }
+    if request
+        .body_length()
+        .is_some_and(|n| n as u64 > MESSAGE_LIMIT)
+    {
+        return text(
+            413,
+            "request exceeds 12 MiB; message images can total at most 8 MiB before base64 encoding",
+        );
+    }
+    let media = unique_header(request, "Content-Type")
+        .ok()
+        .flatten()
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if media != "application/json" {
+        return text(415, "Content-Type must be 'application/json'");
+    }
+    let accept: Vec<String> = request
+        .headers()
+        .iter()
+        .filter(|h| h.field.equiv("Accept"))
+        .flat_map(|h| {
+            h.value
+                .as_str()
+                .split(',')
+                .map(|s| {
+                    s.split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let any = accept.iter().any(|a| a == "*/*");
+    if !(any
+        || accept
+            .iter()
+            .any(|a| a == "application/json" || a == "application/*"))
+        || !(any
+            || accept
+                .iter()
+                .any(|a| a == "text/event-stream" || a == "text/*"))
+    {
+        return text(
+            400,
+            "Accept must contain both 'application/json' and 'text/event-stream'",
+        );
+    }
+    let mut body = Vec::new();
+    if request
+        .as_reader()
+        .take(MESSAGE_LIMIT + 1)
+        .read_to_end(&mut body)
+        .is_err()
+    {
+        return text(400, "failed to read body");
+    }
+    if body.len() as u64 > MESSAGE_LIMIT {
+        return text(413, &format!("request body exceeds {MESSAGE_LIMIT} bytes"));
+    }
+    let message: Value = match serde_json::from_slice(&body) {
+        Ok(message) => message,
+        Err(e) => return text(400, &format!("malformed payload: {e}")),
+    };
+    if message.is_array() {
+        // shortcut: batches are refused for every version; the SDK still accepts them before 2025-06-18.
+        let version = if version.is_empty() {
+            "2025-03-26"
+        } else {
+            &version
+        };
+        return text(400, &format!("JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"));
+    }
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Response::from_data(Vec::new()).with_status_code(202); // a response from the client
+    };
+    let id = match message.get("id") {
+        None => return Response::from_data(Vec::new()).with_status_code(202), // a notification
+        Some(Value::Null) => {
+            return text(400, &format!("invalid request: missing id for {method:?}"))
+        }
+        Some(id) => id.clone(),
+    };
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let server = &SERVERS[flavour];
+    match method {
+        "initialize" => {
+            let requested = params["protocolVersion"].as_str().unwrap_or("");
+            let negotiated = if VERSIONS.contains(&requested) {
+                requested
+            } else {
+                VERSIONS[0]
+            };
+            rpc(
+                &id,
+                serde_json::json!({"result": {"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}}),
+            )
+        }
+        "ping" | "logging/setLevel" => rpc(&id, serde_json::json!({"result": {}})),
+        "resources/list" => rpc(
+            &id,
+            serde_json::json!({"result": {"ttlMs": 0, "cacheScope": "public", "resources": []}}),
+        ),
+        "prompts/list" => rpc(
+            &id,
+            serde_json::json!({"result": {"ttlMs": 0, "cacheScope": "public", "prompts": []}}),
+        ),
+        "tools/list" => {
+            if params["cursor"].as_str().is_some_and(|c| !c.is_empty()) {
+                return rpc_error(&id, -32602, "invalid params");
+            }
+            let mut result = server["list"].clone();
+            if let Some(list) = result["tools"].as_array_mut() {
+                list.retain(|tool| {
+                    let name = tool["name"].as_str().unwrap_or("");
+                    !(name == "show" && actor.kind == "mcp" && actor.chat.is_empty()
+                        || APP_TOOLS.contains(&name) && !actor.owner)
+                });
+            }
+            rpc(&id, serde_json::json!({"result": result}))
+        }
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or("");
+            let Some(tool) = server["list"]["tools"]
+                .as_array()
+                .and_then(|tools| tools.iter().find(|t| t["name"] == name))
+            else {
+                return rpc_error(&id, -32602, &format!("unknown tool {name:?}"));
+            };
+            let arguments = match params.get("arguments") {
+                None | Some(Value::Null) => Value::Object(Default::default()),
+                Some(arguments) => arguments.clone(),
+            };
+            if let Err(problem) = schema::validate(&tool["inputSchema"], &arguments) {
+                return rpc(
+                    &id,
+                    serde_json::json!({"result": tool_error(&format!("validating \"arguments\": validating root: {problem}"))}),
+                );
+            }
+            rpc(
+                &id,
+                serde_json::json!({"result": call_tool(g, actor, name, arguments)}),
+            )
+        }
+        _ => text(
+            400,
+            &format!("JSON RPC not handled: {method:?} unsupported"),
+        ),
+    }
+}
+
+fn tool_error(message: &str) -> Value {
+    serde_json::json!({"content": [{"type": "text", "text": message}], "isError": true})
+}
+
+// guardToolCalls: the chat's tools switch, then the tool, then the result bound.
+fn call_tool(g: &mut Gateway, actor: &Actor, name: &str, arguments: Value) -> Value {
+    if !actor.chat.is_empty() {
+        let on = integer_query(
+            g.db,
+            b"SELECT tools FROM sessions WHERE id=?",
+            &[&text_param(&actor.chat)],
+        );
+        match on {
+            Ok(Some(1)) => (),
+            Ok(_) => return tool_error("agentpack tools are off for this chat"),
+            Err(_) => return tool_error("gateway operation failed"),
+        }
+    }
+    let result = match tools::call(g, actor, name, arguments) {
+        Ok(out) => {
+            let text =
+                saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
+            serde_json::json!({"content": [{"type": "text", "text": text}], "structuredContent": out})
+        }
+        Err(message) => tool_error(&message),
+    };
+    if serde_json::to_string(&result).map_or(true, |data| data.len() > RESULT_LIMIT) {
+        return tool_error("result exceeds 1 MB; narrow the request or follow next_cursor");
+    }
+    result
+}
+
+// do: an in-process REST call through the route table, as the MCP actor, under the route's
+// policy. Returns the body of a 2xx answer, or the answer's text as the tool error.
+fn api(
+    g: &mut Gateway,
+    actor: &Actor,
+    method: Method,
+    target: &str,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let path = target.split('?').next().unwrap_or_default().to_owned();
+    let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
+        return Err("404 page not found".into());
+    };
+    let refused = |(status, message): Failure| {
+        Err(if message.is_empty() {
+            status.to_string()
+        } else {
+            message.to_owned()
+        })
+    };
+    if route.mesh_only {
+        return refused((403, "mesh access only"));
+    }
+    if matches!(route.policy, Policy::Cli | Policy::Machine) {
+        return refused((
+            403,
+            if route.policy == Policy::Cli {
+                "local access only"
+            } else {
+                "machine access only"
+            },
+        ));
+    }
+    if route.policy == Policy::Owner && !actor.owner {
+        return refused(OWNER);
+    }
+    let raw: tiny_http::Request = tiny_http::TestRequest::new()
+        .with_method(method)
+        .with_path(target)
+        .with_body_bytes(body)
+        .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())
+        .into();
+    let mut request = Request::start(raw, route.pattern, None);
+    let query = target.split_once('?').map_or(Vec::new(), |(_, q)| {
+        url::form_urlencoded::parse(q.as_bytes())
+            .into_owned()
+            .collect()
+    });
+    let call = Call {
+        route,
+        params,
+        query,
+        caller: Caller::Mcp,
+        peer: None,
+        hash: None,
+        actor: Some(actor.clone()),
+    };
+    let Handler::Serve(handler) = route.handler else {
+        return Err("gateway response unavailable or too large".into());
+    };
+    let reply = match handler(g, &mut request, &call) {
+        Ok(reply) => reply,
+        Err(failure) => return refused(failure),
+    };
+    let status = reply.status_code().0;
+    let mut data = Vec::new();
+    reply
+        .into_reader()
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        let message = String::from_utf8_lossy(&data).trim().to_owned();
+        return Err(if message.is_empty() {
+            status.to_string()
+        } else {
+            message
+        });
+    }
+    Ok(data)
+}
+
+mod schema {
+    use serde_json::Value;
+
+    // The subset of JSON Schema the tool inputs use, with jsonschema-go's messages.
+    pub(super) fn validate(schema: &Value, value: &Value) -> Result<(), String> {
+        check(schema, value, "")
+    }
+
+    fn type_name(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(n)
+                if n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0) =>
+            {
+                "integer"
+            }
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
+        let inner = |problem: String| {
+            if at.is_empty() {
+                problem
+            } else {
+                format!("validating {at}: {problem}")
+            }
+        };
+        let actual = type_name(value);
+        let types: Vec<&str> = match &schema["type"] {
+            Value::String(t) => vec![t.as_str()],
+            Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
+            _ => schema["types"].as_array().map_or(Vec::new(), |ts| {
+                ts.iter().filter_map(Value::as_str).collect()
+            }),
+        };
+        if !types.is_empty()
+            && !types
+                .iter()
+                .any(|t| *t == actual || *t == "number" && actual == "integer")
+        {
+            let want = if types.len() == 1 {
+                format!("{:?}", types[0])
+            } else {
+                format!("{types:?}")
+            };
+            return Err(inner(format!(
+                "type: {value} has type {actual:?}, want {want}"
+            )));
+        }
+        if let Some(options) = schema["enum"].as_array() {
+            if !options.contains(value) {
+                return Err(inner(format!(
+                    "enum: {value} does not equal any of: {}",
+                    Value::Array(options.clone())
+                )));
+            }
+        }
+        let none = serde_json::Map::new();
+        if let Some(object) = value.as_object() {
+            let properties = schema["properties"].as_object().unwrap_or(&none);
+            if let Some(required) = schema["required"].as_array() {
+                let missing: Vec<&str> = required
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|k| !object.contains_key(*k))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(inner(format!("required: missing properties: {missing:?}")));
+                }
+            }
+            if schema["additionalProperties"] == Value::Bool(false) {
+                let extra: Vec<&str> = object
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|k| !properties.contains_key(*k))
+                    .collect();
+                if !extra.is_empty() {
+                    return Err(inner(format!("unexpected additional properties {extra:?}")));
+                }
+            }
+            for (key, property) in properties {
+                if let Some(item) = object.get(key) {
+                    check(property, item, &format!("{at}/properties/{key}"))?;
+                }
+            }
+        }
+        if let (Some(items), Some(schema)) = (value.as_array(), schema.get("items")) {
+            for (index, item) in items.iter().enumerate() {
+                check(schema, item, &format!("{at}/items/{index}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_json_lists_every_flavour() {
+        for flavour in ["std", "code", "crew", "crew_code"] {
+            assert!(SERVERS[flavour]["instructions"].is_string(), "{flavour}");
+            assert!(
+                !SERVERS[flavour]["list"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{flavour}"
+            );
+        }
+        let issue = SERVERS["std"]["list"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "get_issue")
+            .unwrap();
+        assert_eq!(
+            schema::validate(
+                &issue["inputSchema"],
+                &serde_json::json!({"fingerprint": 5})
+            )
+            .unwrap_err(),
+            "validating /properties/fingerprint: type: 5 has type \"integer\", want \"string\""
+        );
+        let nodes = SERVERS["std"]["list"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "list_nodes")
+            .unwrap();
+        assert_eq!(
+            schema::validate(&nodes["inputSchema"], &serde_json::json!({"bogus": 1})).unwrap_err(),
+            "unexpected additional properties [\"bogus\"]"
+        );
+    }
+}

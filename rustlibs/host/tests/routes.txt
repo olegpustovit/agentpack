@@ -1,5 +1,7 @@
 /
 /api/
+/mcp
+/oauth/
 DELETE /api/agents/{harness}/login/{id}
 DELETE /api/crew/threads/{id}
 DELETE /api/git-identities/github/login/{step}
@@ -13,6 +15,10 @@ DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
+GET /.well-known/oauth-authorization-server
+GET /.well-known/oauth-authorization-server/mcp
+GET /.well-known/oauth-protected-resource
+GET /.well-known/oauth-protected-resource/mcp
 GET /api/agents
 GET /api/agents/defaults
 GET /api/agents/shared
@@ -64,6 +70,7 @@ GET /api/topology
 GET /api/ui-usage
 GET /healthz
 GET /mcp-oauth/callback
+GET /oauth/authorize
 PATCH /api/crew/threads/{id}
 PATCH /api/git-identities/{id}
 PATCH /api/sessions/{id}/conversation/goal
@@ -124,6 +131,10 @@ POST /api/settings/sharing
 POST /api/sync/main/release
 POST /api/sync/vault/mcp-proof
 POST /api/telemetry
+POST /oauth/authorize
+POST /oauth/register
+POST /oauth/revoke
+POST /oauth/token
 PUT /api/agents/defaults
 PUT /api/git-identities/default
 PUT /api/git-identities/{id}/github

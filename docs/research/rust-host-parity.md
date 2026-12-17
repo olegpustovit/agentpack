@@ -58,11 +58,11 @@ row; WP15 decides which of them ship.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 148 | 29 | 32 | 0 |
 | routes | 238 | 116 | 17 | 105 | 0 |
-| side-routes | 47 | 24 | 7 | 16 | 0 |
+| side-routes | 47 | 33 | 8 | 6 | 0 |
 | tasks | 63 | 26 | 12 | 25 | 0 |
-| tools | 53 | 0 | 0 | 53 | 0 |
+| tools | 53 | 5 | 0 | 48 | 0 |
 | harness | 83 | 14 | 16 | 53 | 0 |
-| packages | 45 | 6 | 26 | 9 | 4 |
+| packages | 45 | 6 | 27 | 8 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -725,16 +725,16 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `app-worker: GET /logs` | done | `rustlibs/host/src/worker/logs.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerAppGoParity` | — |
 | `app-worker: GET /state` | done | `rustlibs/host/src/worker/app.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerAppGoParity` | — |
 | `app-worker: POST /stop` | done | `rustlibs/host/src/worker/app.rs` | `integration/rust_host_worker_terminal_test.go#TestRustWorkerAppGoParity` | — |
-| `mcp: /mcp` | missing | — | — | WP08 |
-| `mcp: GET /.well-known/oauth-authorization-server` | missing | — | — | WP08 |
-| `mcp: GET /.well-known/oauth-authorization-server/mcp` | missing | — | — | WP08 |
-| `mcp: GET /.well-known/oauth-protected-resource` | missing | — | — | WP08 |
-| `mcp: GET /.well-known/oauth-protected-resource/mcp` | missing | — | — | WP08 |
-| `mcp: GET /oauth/authorize` | missing | — | — | WP08 |
-| `mcp: POST /oauth/authorize` | missing | — | — | WP08 |
-| `mcp: POST /oauth/register` | missing | — | — | WP08 |
-| `mcp: POST /oauth/revoke` | missing | — | — | WP08 |
-| `mcp: POST /oauth/token` | missing | — | — | WP08 |
+| `mcp: /mcp` | partial | `rustlibs/host/src/gateway/mcp/mod.rs#fn transport` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
+| `mcp: GET /.well-known/oauth-authorization-server` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn metadata` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: GET /.well-known/oauth-authorization-server/mcp` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn metadata` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: GET /.well-known/oauth-protected-resource` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn metadata` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: GET /.well-known/oauth-protected-resource/mcp` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn metadata` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: GET /oauth/authorize` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn authorize_request` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: POST /oauth/authorize` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn authorize_request` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: POST /oauth/register` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn register` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: POST /oauth/revoke` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn revoke` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
+| `mcp: POST /oauth/token` | done | `rustlibs/host/src/gateway/mcp/oauth.rs#fn token_request` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `presence: GET /attach` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
 | `presence: GET /state` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
 | `presence: POST /stop` | done | `rustlibs/host/src/launch/presence.rs#fn handle` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | — |
@@ -855,21 +855,21 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `forget` | missing | — | — | WP13 |
 | `fork_session` | missing | — | — | WP08 |
 | `get_attention` | missing | — | — | WP08 |
-| `get_issue` | missing | — | — | WP08 |
+| `get_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_limits` | missing | — | — | WP08 |
-| `get_trace` | missing | — | — | WP08 |
+| `get_trace` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_trace" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_usage` | missing | — | — | WP08 |
 | `handoff` | missing | — | — | WP13 |
 | `install_package` | missing | — | — | WP08 |
 | `list_apps` | missing | — | — | WP08 |
 | `list_chat_options` | missing | — | — | WP08 |
-| `list_issues` | missing | — | — | WP08 |
+| `list_issues` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_issues" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_nodes` | missing | — | — | WP08 |
 | `list_packages` | missing | — | — | WP08 |
 | `list_project_artifacts` | missing | — | — | WP08 |
 | `list_recent_folders` | missing | — | — | WP08 |
 | `list_secrets` | missing | — | — | WP08 |
-| `list_sessions` | missing | — | — | WP08 |
+| `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `post_update` | missing | — | — | WP13 |
 | `read_app_logs` | missing | — | — | WP08 |
 | `read_conversation` | missing | — | — | WP08 |
@@ -878,7 +878,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `remember` | missing | — | — | WP13 |
 | `reply` | missing | — | — | WP08 |
 | `report_progress` | missing | — | — | WP13 |
-| `resolve_issue` | missing | — | — | WP08 |
+| `resolve_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"resolve_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `respond_permission` | missing | — | — | WP08 |
 | `restart_session` | missing | — | — | WP08 |
 | `run_helper` | missing | — | — | WP08 |
@@ -1009,7 +1009,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/environment/definitions` | partial | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
 | `internal/gateway/crew` | partial | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity` | WP13 |
-| `internal/gateway/mcp` | missing | — | — | WP08 |
+| `internal/gateway/mcp` | partial | `rustlibs/host/src/gateway/mcp/mod.rs` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `internal/gateway/projectartifacts` | missing | — | — | WP12 |
 | `internal/github` | partial | `rustlibs/host/src/cli/definition/github.rs` | — | WP03 |
