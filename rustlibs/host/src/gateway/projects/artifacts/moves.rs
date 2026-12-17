@@ -200,19 +200,14 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
     if !packages::read_packages(home, &directory, &node)?.is_empty() {
         return Err((409, "A selected item has a packaging conflict."));
     }
-    let modes = vec!["default".into()];
-    if let Some(data) = before[0].bytes.as_deref() {
-        let project: Value = toml_edit::de::from_slice(data).map_err(|_| UNAVAILABLE_MOVE)?;
-        if project
-            .get("modes")
-            .and_then(Value::as_object)
-            .is_some_and(|modes| !modes.is_empty())
-        {
-            return Err(UNAVAILABLE_MOVE);
-        }
+    let declared = declared_modes(before[0].bytes.as_deref())?;
+    // shortcut: authored .agents resources need the shared mode projection before review.
+    if !declared.is_empty() && files.iter().any(|file| file.path.starts_with(".agents/")) {
+        return Err(UNAVAILABLE_MOVE);
     }
+    let modes = with_default(declared);
     // The fingerprint covers the same original files, index, mode and checkout identity as the review.
-    let review = serde_json::json!({"directory":directory,"root":root,"key":key,"identity":id,"head":head.trim(),"index":index,"before":before,"files":files,"visible":visible,"items":chosen,"request":edit});
+    let review = serde_json::json!({"directory":directory,"root":root,"key":key,"identity":id,"head":head.trim(),"index":index,"before":before,"files":files,"visible":visible,"items":chosen,"modes":modes,"request":edit});
     let digest = snapshot::sha256(json_string(review)?.as_bytes());
     if !input.preview_digest.is_empty() {
         if input.preview_digest != digest {
@@ -308,7 +303,41 @@ fn preview_put_back(
     {
         return Err(STALE);
     }
-    let selection = serde_json::json!({"receipt":record,"operation":operation,"head":checkout::git(directory,&["rev-parse","--verify","HEAD"]).ok_or(GIT)?,"snapshot":Snapshot::read(&root)?.digest(&root,receipt)});
+    let snapshot = Snapshot::read(&root)?;
+    let id = record["Package"]["id"].as_str().ok_or(STALE)?;
+    let module = format!(
+        "library/{}",
+        self::operation(id)
+            .filter(|canonical| canonical == id)
+            .ok_or(STALE)?
+    );
+    let commit = record["Package"]["commit"].as_str().ok_or(STALE)?;
+    let name = record["Package"]["name"]
+        .as_str()
+        .filter(|name| saved::valid_name(name))
+        .ok_or(STALE)?;
+    let cache_key = snapshot::sha256(format!("agentpack-library:{id}@{commit}").as_bytes());
+    let hash = record["Package"]["content_hash"].as_str().ok_or(STALE)?;
+    if record["Package"]["module"] != module || record["Package"]["cache_key"] != cache_key {
+        return Err(STALE);
+    }
+    let lock = snapshot.lock.as_deref().ok_or(STALE)?;
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| UNAVAILABLE)?;
+    if !super::super::library::packages::decode_lock(&mut pm, lock)?
+        .iter()
+        .any(|pin| {
+            pin["module"] == module
+                && pin["commit"] == commit
+                && pin["cacheKey"] == cache_key
+                && pin["contentHash"] == hash
+        })
+    {
+        return Err(STALE);
+    }
+    let modes = with_default(declared_modes(snapshot.manifest.as_deref())?);
+    let selection = serde_json::json!({"receipt":record,"operation":operation,"head":checkout::git(directory,&["rev-parse","--verify","HEAD"]).ok_or(GIT)?,"snapshot":snapshot.digest(&root,receipt)});
     let digest = snapshot::sha256(json_string(selection)?.as_bytes());
     if !expected.is_empty() {
         if expected != digest {
@@ -316,19 +345,29 @@ fn preview_put_back(
         }
         return Err(BLOCKED);
     }
-    let modes = record["Modes"]
-        .as_array()
-        .ok_or(STALE)?
-        .iter()
-        .map(|mode| mode.as_str().map(str::to_owned).ok_or(STALE))
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(Preview {
         preview_digest: digest,
         paths,
-        package_name: record["Package"]["name"].as_str().ok_or(STALE)?.to_owned(),
+        package_name: name.to_owned(),
         definition: if root == directory { "repo" } else { "folded" },
         modes,
     })
+}
+
+fn declared_modes(manifest: Option<&[u8]>) -> Result<BTreeSet<String>, Failure> {
+    let mut names = BTreeSet::new();
+    if let Some(data) = manifest {
+        let project: Value = toml_edit::de::from_slice(data).map_err(|_| UNAVAILABLE_MOVE)?;
+        if let Some(modes) = project.get("modes") {
+            names.extend(modes.as_object().ok_or(UNAVAILABLE_MOVE)?.keys().cloned());
+        }
+    }
+    Ok(names)
+}
+
+fn with_default(mut names: BTreeSet<String>) -> Vec<String> {
+    names.insert("default".into());
+    names.into_iter().collect()
 }
 
 fn finish(g: &Gateway, result: Result<Preview, Failure>) -> Result<Reply, Failure> {
