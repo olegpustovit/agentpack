@@ -129,10 +129,22 @@ pub(super) struct Router(HashMap<&'static str, matchit::Router<&'static Route>>)
 
 impl Router {
     pub(super) fn new() -> Self {
+        Self::build(ROUTES)
+    }
+
+    fn build(rows: &'static [Route]) -> Self {
         let mut routes = Self(HashMap::new());
-        for row in ROUTES {
+        for row in rows {
             let (method, path) = row.split();
             let tree = routes.0.entry(method).or_default();
+            // Go's final {name...} also matches the empty subtree root.
+            if let Some((prefix, name)) = path.strip_suffix("...}").and_then(|s| s.rsplit_once('{'))
+            {
+                tree.insert(prefix, row).expect(row.pattern);
+                tree.insert(format!("{prefix}{{*{name}}}"), row)
+                    .expect(row.pattern);
+                continue;
+            }
             tree.insert(path, row).expect(row.pattern);
             if path.ends_with('/') {
                 tree.insert(format!("{path}{{*rest}}"), row)
@@ -158,6 +170,17 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_wildcard_captures_the_remaining_path() {
+        static ROWS: &[Route] = &[route!("GET /api/debug/pprof/{name...}", Serve(not_found))];
+        let mux = Router::build(ROWS);
+        let (row, params) = mux.lookup("GET", "/api/debug/pprof/profile/a").unwrap();
+        assert_eq!(row.pattern, ROWS[0].pattern);
+        assert_eq!(params.get("name"), Some("profile/a"));
+        assert!(mux.lookup("HEAD", "/api/debug/pprof/").is_some());
+        assert!(mux.lookup("GET", "/api/debug/pprofile/").is_none());
+    }
 
     #[test]
     fn route_table_covers_mux() {

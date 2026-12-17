@@ -1,7 +1,7 @@
 mod browser_auth;
 mod http;
 mod routes;
-use http::{Call, Caller};
+use http::{Call, Caller, Request};
 #[cfg(target_os = "linux")]
 mod claude_launch;
 mod conversation;
@@ -37,7 +37,7 @@ use std::io::{Cursor, Read};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 const SESSION_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const SESSION_SLIDE_MS: i64 = 60 * 60 * 1000;
@@ -122,6 +122,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     let router = routes::Router::new();
     let mut gateway = Gateway {
         db: &mut db,
+        diagnostics: None,
         host: &host,
         origin: &origin,
         build,
@@ -156,6 +157,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
 
 struct Gateway<'a> {
     db: &'a mut Handle,
+    diagnostics: Option<Box<dyn http::Diagnostics>>,
     host: &'a str,
     origin: &'a str,
     build: ui::Build,
@@ -237,7 +239,10 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
         &g.archive,
     );
     // Go serves stored pages during session routing, before conditional encoding.
-    http::respond(request, result.unwrap_or_else(|(status, msg)| error(status, msg)));
+    http::respond(
+        request,
+        result.unwrap_or_else(|(status, msg)| error(status, msg)),
+    );
 }
 
 fn agent_defaults(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
