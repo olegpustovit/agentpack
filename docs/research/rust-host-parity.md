@@ -57,9 +57,9 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 149 | 54 | 6 | 0 |
-| routes | 238 | 165 | 32 | 41 | 0 |
+| routes | 238 | 167 | 32 | 39 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
-| tasks | 63 | 39 | 8 | 16 | 0 |
+| tasks | 63 | 40 | 8 | 15 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
 | harness | 83 | 30 | 23 | 30 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
@@ -531,8 +531,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/debug/pprof/{name...}` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn profile` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity`; `integration/rust_host_logs_test.go#TestRustLogsProfileGoParity` | — |
 | `GET /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity`; `integration/rust_host_logs_test.go#TestRustLogsProfileGoParity` | — |
 | `GET /api/events` | partial | `rustlibs/host/src/gateway/events.rs#fn serve` | `integration/rust_host_events_test.go#TestRustEventsGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch` | WP07 |
-| `GET /api/folders` | missing | — | — | WP07 |
-| `GET /api/folders/found` | missing | — | — | WP07 |
+| `GET /api/folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#fn list` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
+| `GET /api/folders/found` | done | `rustlibs/host/src/gateway/sessions/folders.rs#fn found` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `GET /api/git-identities` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_list_git_identities` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/git-identities/github/login/{step}` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_get_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/git-identities/github/login/{step}/profile` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_get_github_profile` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -807,7 +807,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.events.*` | partial | `rustlibs/host/src/gateway/events.rs#fn poll` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.events.nodes` | missing | — | — | WP07 |
 | `gateway.events.peer` | missing | — | — | WP07 |
-| `gateway.folders` | missing | — | — | WP07 |
+| `gateway.folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#gateway.folders` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `gateway.follow_conversation` | partial | `rustlibs/host/src/gateway/sessions/follow.rs#fn start` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.github_login` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_start_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.limits_after_turn` | missing | — | — | WP14 |

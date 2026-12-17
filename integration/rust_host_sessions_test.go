@@ -29,6 +29,16 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
+	userHome := filepath.Join(root, "user")
+	discovered := filepath.Join(userHome, "projects", "a-discovered-project")
+	if err := os.MkdirAll(discovered, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", discovered, "init", "-q", "-b", "trunk").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
 	fixture := filepath.Join(root, "replay.jsonl")
 	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -154,7 +164,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	if err := os.Symlink(filepath.Join(browse, "plain"), filepath.Join(browse, "link")); err != nil {
 		t.Fatal(err)
 	}
-	same := func(path string, status int) {
+	same := func(path string, status int) string {
 		t.Helper()
 		want, got := call(goRecord, "GET", path, "", "owner", ""), call(rustRecord, "GET", path, "", "owner", "")
 		var wantJSON, gotJSON any
@@ -164,12 +174,27 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		if want.status != status || got.status != want.status || !equal {
 			t.Fatalf("GET %s: expected %d, Go %d %s, Rust %d %s", path, status, want.status, want.body, got.status, got.body)
 		}
+		return got.body
 	}
 	same("/api/folders?path="+url.QueryEscape(browse), 200)
 	same("/api/folders?path="+url.QueryEscape(folders.available), 200)
 	same("/api/folders?path=relative", 400)
 	same("/api/folders?path="+url.QueryEscape(filepath.Join(browse, "missing")), 404)
 	same("/api/folders?path="+url.QueryEscape(filepath.Join(browse, "file.txt")), 404)
+	found := same("/api/folders/found", 200)
+	if !strings.Contains(found, "a-discovered-project") {
+		t.Fatalf("discovery missed the fixture project: %s", found)
+	}
+	later := filepath.Join(userHome, "projects", "a-later-project")
+	if err := os.Mkdir(later, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(later, "agentpack.toml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if after := same("/api/folders/found", 200); after != found {
+		t.Fatalf("discovery did not reuse its cached rows: %s", after)
+	}
 
 	// Agent snapshots and resumable agent sessions from replicated rows.
 	for _, db := range []*sql.DB{goStore.DB, rustStore.DB} {
