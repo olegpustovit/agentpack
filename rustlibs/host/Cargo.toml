@@ -17,6 +17,8 @@ serde_core = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 percent-encoding = "2"
 regex = "1"
+ring = "0.17"
+tar = { version = "0.4.46", default-features = false }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 tiny_http = { path = "vendor/tiny_http", version = "0.12" }
@@ -50,6 +52,3 @@ nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }
 [target.'cfg(windows)'.dependencies]
 portable-pty = "0.9"
 windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-ring = "0.17"

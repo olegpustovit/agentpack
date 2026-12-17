@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 66 | 2 | 141 | 0 |
+| commands | 209 | 68 | 2 | 139 | 0 |
 | routes | 238 | 43 | 16 | 179 | 0 |
 | side-routes | 47 | 13 | 0 | 34 | 0 |
 | tasks | 63 | 12 | 0 | 51 | 0 |
@@ -426,8 +426,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap mcp-bridge --header` | missing | — | — | WP11 |
 | `ap mcp-bridge --sse` | missing | — | — | WP11 |
 | `ap mcp-bridge --url` | missing | — | — | WP11 |
-| `ap mcp-exec` | missing | — | — | WP04 |
-| `ap mcp-exec --spec` | missing | — | — | WP04 |
+| `ap mcp-exec` | done | `rustlibs/host/src/launch/mcp.rs` | `integration/rust_host_mcp_exec_test.go#TestRustMCPExecGoParity` | — |
+| `ap mcp-exec --spec` | done | `rustlibs/host/src/launch/mcp.rs` | `integration/rust_host_mcp_exec_test.go#TestRustMCPExecGoParity` | — |
 | `ap mode` | missing | — | — | WP03 |
 | `ap mode base` | missing | — | — | WP03 |
 | `ap mode create` | missing | — | — | WP03 |

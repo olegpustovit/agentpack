@@ -226,21 +226,7 @@ fn http(
         .as_deref()
         .map(str::as_bytes)
         .or_else(|| (method != "GET" && !input.is_empty()).then_some(input));
-    #[allow(deprecated)]
-    let tls = ureq::tls::TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(rustls::crypto::ring::default_provider().into())
-        .root_certs(ureq::tls::RootCerts::from(
-            rustls_native_certs::load_native_certs()
-                .certs
-                .into_iter()
-                .map(|cert| ureq::tls::Certificate::from_der(cert.as_ref()).to_owned()),
-        ))
-        .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .tls_config(tls)
-        .build()
-        .into();
+    let agent = crate::launch::http_agent(None);
     let mut request = ureq::http::Request::builder().method(method).uri(url);
     for (key, value) in headers.into_iter().flatten() {
         if !key.eq_ignore_ascii_case("content-type") || body.is_none() {

@@ -1,4 +1,5 @@
 pub(crate) mod hook;
+pub(crate) mod mcp;
 
 #[cfg(unix)]
 mod claude;
@@ -94,4 +95,23 @@ fn parse(args: &[OsString]) -> Option<Result<Invocation, String>> {
         }
     }
     selected.then_some(Ok(launch))
+}
+
+fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
+    #[allow(deprecated)]
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(rustls::crypto::ring::default_provider().into())
+        .root_certs(ureq::tls::RootCerts::from(
+            rustls_native_certs::load_native_certs()
+                .certs
+                .into_iter()
+                .map(|cert| ureq::tls::Certificate::from_der(cert.as_ref()).to_owned()),
+        ))
+        .build();
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(tls)
+        .timeout_global(timeout)
+        .build()
+        .into()
 }
