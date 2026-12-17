@@ -1131,11 +1131,13 @@ impl Message {
             ("node", &self.from_node),
             ("agent", &self.from_agent),
             ("name", &self.from_name),
-            ("state", &self.state),
         ] {
             if !value.is_empty() {
                 from[key] = json!(value);
             }
+        }
+        if self.kind == "reply" {
+            from["state"] = json!(self.state);
         }
         let mut data = json!({"text":self.envelope(),"steer":self.kind=="ask"&&self.send_now});
         let mut path = "prompt";
@@ -1253,6 +1255,7 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
             }
             execute(g.db,DB_EXEC,&[b"UPDATE agent_tasks SET state=?,result=?,updated_at=? WHERE id=? AND role='out'",&text_param(&msg.state),&text,&now,&task]).map_err(|_|ERROR)?;
             if stopped {
+                g.events.emit(events::Message::topic("agent-tasks"));
                 return Err((409, "the asking chat is stopped"));
             }
         }
@@ -1263,6 +1266,9 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
             if !matches!(state.as_str(), "submitted" | "working" | "input_required") {
                 return Err((409, "task already ended"));
             }
+            execute(g.db, DB_EXEC, &[
+                b"UPDATE agent_tasks SET state='canceled',delivered=1,updated_at=? WHERE id=? AND role='in'", &now,&task
+            ]).map_err(|_|ERROR)?;
             // An intervening prompt or turn end means this task no longer owns the turn.
             let active=integer_query(g.db,br#"SELECT seq=(SELECT max(seq) FROM conversation_events
                 WHERE session_id=?1 AND kind IN ('prompt','turn_end')) FROM conversation_events
@@ -1292,8 +1298,8 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
                     return Ok(response);
                 }
             }
-            execute(g.db,DB_EXEC,&[b"UPDATE agent_tasks SET state='canceled',delivered=1,updated_at=? WHERE id=? AND role='in'",&now,&task]).map_err(|_|ERROR)?;
         }
     }
+    g.events.emit(events::Message::topic("agent-tasks"));
     accepted()
 }

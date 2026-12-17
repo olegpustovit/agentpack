@@ -635,11 +635,27 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	cancel := `{"kind":"cancel","task":"t_abcdefgh12345678","from_session":"session-sender"}`
 	compare("owner", "POST", "/conversation/message", cancel, 200)
 	compare("owner", "POST", "/conversation/message", cancel, 409)
+	reply := `{"kind":"reply","task":"t_wp06reply1234567","from_session":"session-sender","operation":"wp06-starting-reply","state":"completed","text":"fixture reply"}`
+	compare("owner", "POST", "/conversation/message", reply, 410)
 	for _, home := range []string{goHome, rustHome} {
+		if _, err := openCrewThreadStore(t, home).DB.Exec(`INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06reply1234567','out',?,'session-sender','submitted',1,1)`, starting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare("owner", "POST", "/conversation/message", `{"kind":"status","task":"t_wp06reply1234567","from_session":"session-sender","text":"running"}`, 200)
+	for range 2 {
+		compare("owner", "POST", "/conversation/message", reply, 200)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		var received int
+		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT count(*) FROM agent_tasks a JOIN conversation_events c ON c.session_id=a.from_session WHERE a.id='t_wp06reply1234567' AND a.state='completed' AND a.result='fixture reply' AND json_extract(c.body,'$.payload.from.task')=a.id AND json_extract(c.body,'$.payload.from.state')=a.state`).Scan(&received)
+		if err != nil || received != 1 {
+			t.Fatalf("reply metadata on %s: %d, %v", filepath.Base(home), received, err)
+		}
 		var title, model string
 		var seq, spoof, removed int
-		err := openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_extract(body,'$.payload.from.session')='session-spoof'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND kind='dequeued_prompt' AND json_extract(body,'$.payload.queueId')='wp06-starting-task') FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof, &removed)
-		if err != nil || title != "first prompt" || model != "one" || seq != 4 || spoof != 0 || removed != 1 {
+		err = openCrewThreadStore(t, home).DB.QueryRow(`SELECT title,last_seq,json_extract(wanted_config,'$.model'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND json_extract(body,'$.payload.from.session')='session-spoof'),(SELECT count(*) FROM conversation_events WHERE session_id=id AND kind='dequeued_prompt' AND json_extract(body,'$.payload.queueId')='wp06-starting-task') FROM sessions WHERE id=?`, starting).Scan(&title, &seq, &model, &spoof, &removed)
+		if err != nil || title != "first prompt" || model != "one" || seq != 5 || spoof != 0 || removed != 1 {
 			t.Fatalf("%s: starting prompt metadata %d events, %d forged, title=%t, config=%t, err=%v", filepath.Base(home), seq, spoof, title == "first prompt", model == "one", err)
 		}
 	}
