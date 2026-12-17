@@ -15,6 +15,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 // LoginMethods are the ways the web UI signs Claude in.
@@ -106,6 +107,10 @@ func ShellEnv() []string {
 // every chat started with this fallback was signed out. Only the item's attributes are read, never
 // its secret, so macOS shows no password prompt.
 func clearStaleSyncedKeychain(dir string, fileModified time.Time) {
+	// A test or fixture home never deletes the user's Keychain entries.
+	if home, err := paths.UserAgentpackHome(); err != nil || !paths.OwnsAgentCredentials(home) {
+		return
+	}
 	service := keychainService(dir)
 	if modified, ok := keychainItemModified(service); ok && modified.Before(fileModified.Truncate(time.Second)) {
 		_ = deleteKeychainItem(service)
