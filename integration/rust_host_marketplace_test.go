@@ -1,0 +1,199 @@
+package integration
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	packSync "github.com/olegpustovit/agentpack/internal/sync"
+)
+
+func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, []string) (int, string, string)) {
+	t.Helper()
+	good, bad := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	files := map[string]string{
+		"one/.claude-plugin/plugin.json": "{\"name\":\"one\",\"version\":\"1.0.0\"}",
+		"two/.claude-plugin/plugin.json": "{\"name\":\"two\",\"version\":\"1.0.0\"}",
+	}
+	archives := map[string][]byte{}
+	for commit, plugins := range map[string]string{
+		good: "[{\"name\":\"two\",\"source\":\"./two\"},{\"name\":\"one\",\"source\":\"./one\"}]",
+		bad:  "[{\"name\":\"one\",\"source\":\"./one\"},{\"name\":\"registry\",\"source\":{\"source\":\"npm\",\"package\":\"fixture\"}}]",
+	} {
+		files[".claude-plugin/marketplace.json"] = "{\"name\":\"fixture\",\"plugins\":" + plugins + "}"
+		archives["/acme/market/tar.gz/"+commit] = makeMarketplaceArchive(t, files)
+	}
+	backend, transport := marketplaceUpstream(t, root, archives)
+	// The Rust CLI uses production GitHub URLs and trusts only the fixture certificate.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "codeload.github.com:443" {
+			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
+			return
+		}
+		upstream, err := net.DialTimeout("tcp", backend, 2*time.Second)
+		if err != nil {
+			http.Error(w, "connect to fixture", http.StatusBadGateway)
+			return
+		}
+		defer upstream.Close()
+		client, buffer, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		if _, err := buffer.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buffer.Flush() != nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(upstream, buffer)
+			_ = upstream.Close()
+		}()
+		_, _ = io.Copy(client, upstream)
+		_ = client.Close()
+		<-done
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("ALL_PROXY", proxy.URL)
+	t.Setenv("PATH", t.TempDir())
+	for _, key := range []string{"NO_PROXY", "no_proxy", "SSL_CERT_DIR"} {
+		t.Setenv(key, "")
+	}
+
+	for _, engine := range []string{"go", "rust"} {
+		dir := filepath.Join(root, "market-"+engine)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		setParityAgentpackHome(t, root, "market-home-"+engine)
+		manifest, lock := filepath.Join(dir, "agentpack.toml"), filepath.Join(dir, "pack.lock")
+		original := []byte("name = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n")
+		if err := os.WriteFile(manifest, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		service := packSync.Service{Client: &http.Client{Transport: transport}}
+		for _, commit := range []string{bad, good} {
+			spec := "acme/market@" + commit
+			switch engine {
+			case "go":
+				added, err := service.AddAll(t.Context(), dir, spec)
+				if commit == good && (err != nil || len(added) != 2) || commit == bad && (err == nil || !strings.Contains(err.Error(), "npm")) {
+					t.Fatalf("Go add %s: %v, %v", spec, added, err)
+				}
+			case "rust":
+				code, out, err := run(t, []string{"--definition-root", dir, "--no-progress", "add", spec})
+				want := "Adding: " + spec + "\nThe marketplace lists 2 plugins; added each one.\n"
+				for _, name := range []string{"one", "two"} {
+					want += "Recorded github.com/acme/market/" + name + " in agentpack.toml and refreshed pack.lock.\n"
+				}
+				if commit == good && (code != 0 || out != want || err != "") || commit == bad && (code != 1 || !strings.Contains(err, "npm")) {
+					t.Fatalf("Rust add %s: exit=%d, stdout=%q, stderr=%q", spec, code, out, err)
+				}
+			}
+			if commit == bad {
+				if data, err := os.ReadFile(manifest); err != nil || !bytes.Equal(data, original) {
+					t.Fatalf("%s modified the manifest after a failed add: %q, %v", engine, data, err)
+				}
+				if _, err := os.Stat(lock); !os.IsNotExist(err) {
+					t.Fatalf("%s wrote a lock after a failed add: %v", engine, err)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"agentpack.toml", "pack.lock"} {
+		goData, goErr := os.ReadFile(filepath.Join(root, "market-go", name))
+		rustData, rustErr := os.ReadFile(filepath.Join(root, "market-rust", name))
+		if goErr != nil || rustErr != nil || !bytes.Equal(goData, rustData) {
+			t.Errorf("%s mismatch\nGo (%v):\n%s\nRust (%v):\n%s", name, goErr, goData, rustErr, rustData)
+		}
+	}
+}
+
+func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var result bytes.Buffer
+	zip := gzip.NewWriter(&result)
+	writer := tar.NewWriter(zip)
+	for name, body := range files {
+		if err := writer.WriteHeader(&tar.Header{Name: "archive/" + name, Mode: 0644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(writer, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return result.Bytes()
+}
+
+func marketplaceUpstream(t *testing.T, root string, archives map[string][]byte) (string, *http.Transport) {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"codeload.github.com"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	caFile := filepath.Join(root, "marketplace-ca.pem")
+	if err := os.WriteFile(caFile, ca, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", caFile)
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		t.Fatal("load fixture trust root")
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "codeload.github.com" || r.Method != http.MethodGet || len(archives[r.URL.Path]) == 0 {
+			http.Error(w, "unexpected fixture request", http.StatusGone)
+			return
+		}
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(archives[r.URL.Path])
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	backend := server.Listener.Addr().String()
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != "codeload.github.com:443" {
+				return nil, fmt.Errorf("unexpected fixture request to %s", addr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, backend)
+		},
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return backend, transport
+}

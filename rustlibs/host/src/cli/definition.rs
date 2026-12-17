@@ -1,4 +1,5 @@
 pub(crate) mod document;
+mod eject;
 mod environment;
 mod extra;
 mod github;
@@ -6,6 +7,7 @@ mod lock;
 mod mcp;
 mod mode;
 mod package;
+mod preflight;
 mod receipts;
 
 use super::{parse::Invocation, Failure};
@@ -33,6 +35,9 @@ pub(super) fn owns(path: &str) -> bool {
             | "update"
             | "list"
             | "sync"
+            | "preflight"
+            | "probe"
+            | "eject"
             | "mcp add"
             | "mcp remove"
             | "mcp list"
@@ -50,6 +55,12 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     let roots = Roots::resolve(inv)?;
     let action = inv.command.path;
     let args = inv.args()?;
+    if action == "eject" {
+        return eject::run(inv, &args, &roots.workspace);
+    }
+    if matches!(action, "preflight" | "probe") {
+        return preflight::run(inv, &args, &roots);
+    }
     if matches!(action, "config compare" | "support export") {
         return receipts::run(inv, &args, &roots.workspace);
     }

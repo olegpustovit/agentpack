@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 148 | 37 | 24 | 0 |
+| commands | 209 | 149 | 50 | 10 | 0 |
 | routes | 238 | 134 | 29 | 75 | 0 |
 | side-routes | 47 | 24 | 7 | 16 | 0 |
 | tasks | 63 | 27 | 15 | 21 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 15 | 34 | 34 | 0 |
-| packages | 45 | 6 | 28 | 7 | 4 |
+| packages | 45 | 6 | 29 | 6 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -127,6 +127,12 @@ on the PM library ops (extend `ap_pm` where an op is missing; `github` ref/tag l
 `index.db` caching move with it). Owns `rustlibs/host/src/cli/` and new `rustlibs/pm` ops.
 Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fixture matrix),
 `TestRustPMGoParity`, byte-identical `pack.lock` and `agentpack.toml` after each mutating command.
+
+The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
+with and without descriptions. The preflight fixture checks input errors and verifies that
+probe refuses an unmaterialized project without executing the native CLI. The artifact plan,
+contract evaluation, materialization freshness validation and native receipts remain open.
+
 
 ### WP04 Launchers, staging publication and launch-side helpers
 
@@ -288,8 +294,8 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap deploy` | missing | — | — | WP15 |
 | `ap deploy --binary` | missing | — | — | WP15 |
 | `ap deploy --dry-run` | missing | — | — | WP15 |
-| `ap eject` | missing | — | — | WP03 |
-| `ap eject --remove` | missing | — | — | WP03 |
+| `ap eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap eject --remove` | done | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap env` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap env bind` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap env bind --project` | done | `rustlibs/host/src/cli/definition/environment.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
@@ -441,18 +447,18 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap pack` | missing | — | — | WP03 |
 | `ap pack eject` | missing | — | — | WP03 |
 | `ap pack fold` | missing | — | — | WP03 |
-| `ap preflight` | missing | — | — | WP03 |
-| `ap preflight --agent` | missing | — | — | WP03 |
-| `ap preflight --contract` | missing | — | — | WP03 |
-| `ap preflight --json` | missing | — | — | WP03 |
-| `ap preflight --policy` | missing | — | — | WP03 |
-| `ap preflight --receipt` | missing | — | — | WP03 |
-| `ap preflight --target` | missing | — | — | WP03 |
-| `ap probe` | missing | — | — | WP03 |
-| `ap probe --agent` | missing | — | — | WP03 |
-| `ap probe --json` | missing | — | — | WP03 |
-| `ap probe --policy` | missing | — | — | WP03 |
-| `ap probe --target` | missing | — | — | WP03 |
+| `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --contract` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | — | WP03 |
+| `ap preflight --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --policy` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --receipt` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | — | WP03 |
+| `ap preflight --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --policy` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap remove` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap service` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap service run` | done | `rustlibs/host/src/main.rs#action == "run"`; `rustlibs/host/src/gateway/mod.rs#fn serve_service` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
@@ -1004,7 +1010,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/cache/indexdb` | partial | `rustlibs/host/src/cli/definition/github.rs#fn index` | — | WP03 |
 | `internal/cli` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/crew` | missing | — | — | WP13 |
-| `internal/eject` | missing | — | — | WP03 |
+| `internal/eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment` | partial | `rustlibs/host/src/cli/definition/environment.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment/definitions` | partial | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
