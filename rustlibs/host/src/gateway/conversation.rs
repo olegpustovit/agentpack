@@ -1009,7 +1009,7 @@ fn relay(req: Request, mut input: impl Read, mut allowed: impl FnMut() -> bool) 
     out.write_all(b"0\r\n\r\n")
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Message {
     task: String,
@@ -1026,7 +1026,7 @@ struct Message {
     send_now: bool,
     operation: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageImage {
     #[serde(default)]
@@ -1218,7 +1218,24 @@ pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result
             if canceled == 1 {
                 return accepted();
             }
-            if !stopped {
+            // While the asking agent waits for this task, its reply is stored and queued after the wait.
+            let held = !stopped && {
+                let (sender, chat, message, images) = (g.mesh.sender.clone(), id.clone(), msg.clone(), images.clone());
+                mcp::tasks::hold(&msg.task, Box::new(move |taken| {
+                    sender.post(Box::new(move |g, _| {
+                        let (mut message, mut images) = (message, images);
+                        if taken {
+                            message.text = mcp::tasks::TAKEN_REPLY.into();
+                            message.images.clear();
+                            images.clear();
+                        }
+                        if !message.queue(g, &chat, images).is_ok_and(|a| a.status_code().0 == 200) {
+                            g.logs.hook.fail_msg("queue a reply no wait took");
+                        }
+                    }))
+                }))
+            };
+            if !stopped && !held {
                 let answer = msg.queue(g, &id, images)?;
                 if answer.status_code().0 != 200 {
                     return Ok(answer);

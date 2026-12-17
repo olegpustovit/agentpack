@@ -3,6 +3,7 @@
 // Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
 pub(super) mod oauth;
+pub(super) mod tasks;
 mod tools;
 mod transcript;
 
@@ -41,6 +42,8 @@ pub(super) struct Actor {
     pub incarnation: String,
     pub owner: bool,
     pub chat: String,
+    // A person's client on this machine's loopback origin may attach images by absolute path.
+    pub local_paths: bool,
 }
 
 fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failure> {
@@ -71,6 +74,7 @@ pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
         email: verified.email,
         incarnation: verified.incarnation,
         owner,
+        local_paths: browser_auth::client_address(&request).1 && !request.secure,
         ..Actor::default()
     };
     start(g, request, actor, "std", |request, reply| {
@@ -210,6 +214,7 @@ fn chat_caller(
         incarnation: started.incarnation.clone(),
         owner,
         chat: id.to_owned(),
+        local_paths: false,
     };
     let flavour = match (row.crew(), row.code_mode()) {
         (true, true) => "crew_code",

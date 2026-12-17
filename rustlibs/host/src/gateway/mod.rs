@@ -182,6 +182,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         );
         crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs());
     }
+    mcp::tasks::spawn(&mut gateway);
     let stopping = || {
         lifecycle
             .as_ref()

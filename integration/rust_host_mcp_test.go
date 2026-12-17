@@ -119,7 +119,20 @@ func TestRustMCPGoParity(t *testing.T) {
 	random := regexp.MustCompile("[0-9a-f]{64}")
 	// Each gateway records its own resolution time.
 	resolvedAt := regexp.MustCompile(`(resolved_at\\*":\\*")[^"\\]+`)
+	// Values each gateway makes for itself, written as one placeholder in comparisons.
+	own := map[string][]string{}
+	taskID := regexp.MustCompile(`t_[0-9a-f]{16}`)
+	stamp := regexp.MustCompile(`"(updated_at|last_event_at|last_used)":"[0-9T:.+-]+Z?"`)
+	escapedStamp := regexp.MustCompile(`\\"(updated_at|last_event_at|last_used)\\":\\"[0-9T:.+-]+Z?\\"`)
+	agnostic := false
 	normalize := func(base, text string) string {
+		for _, value := range own[base] {
+			text = strings.ReplaceAll(text, value, "OWN")
+		}
+		if agnostic {
+			text = stamp.ReplaceAllString(taskID.ReplaceAllString(text, "TASK"), `"$1":"TIME"`)
+			text = escapedStamp.ReplaceAllString(text, `\"$1\":\"TIME\"`)
+		}
 		once := url.QueryEscape(base)
 		text = strings.NewReplacer(base, "BASE", once, "BASE", url.QueryEscape(once), "BASE").Replace(text)
 		return resolvedAt.ReplaceAllString(random.ReplaceAllString(text, "RANDOM"), "${1}TIME")
@@ -545,6 +558,86 @@ func TestRustMCPGoParity(t *testing.T) {
 	if cards[0] != cards[1] || strings.Count(cards[1], "\n") != 2 {
 		t.Errorf("cards differ:\nGo   %s\nRust %s", cards[0], cards[1])
 	}
+	// Agent tasks: session-chat asks each gateway's live chat, which answers.
+	agnostic = true
+	for _, base := range []string{goURL, rustURL} {
+		own[base] = append(own[base], workers[base].ID)
+	}
+	perBase := func(label string, auth func(string) string, body func(string) string) exchange {
+		t.Helper()
+		want, _ := send(goURL, "POST", "/mcp", mcpHeader(auth(goURL)), body(goURL))
+		got, _ := send(rustURL, "POST", "/mcp", mcpHeader(auth(rustURL)), body(rustURL))
+		compare(label, want, got)
+		return got
+	}
+	call := func(name, args string) string {
+		return `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+	}
+	live := func(base string) string { return workers[base].ID + ".secret" }
+	asked := map[string]string{}
+	for _, base := range []string{goURL, rustURL} {
+		_, raw := send(base, "POST", "/mcp", mcpHeader("session-chat.secret"), call("send_message", `{"session_id":"`+workers[base].ID+`","text":"Summarize the cards."}`))
+		var answer struct {
+			Result struct {
+				Structured struct {
+					TaskID string `json:"task_id"`
+				} `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &answer) != nil || answer.Result.Structured.TaskID == "" {
+			t.Fatalf("%s: send_message from a chat failed: %s", base, raw)
+		}
+		asked[base] = answer.Result.Structured.TaskID
+	}
+	perBase("tasks of the asking chat", chat("session-chat"), func(string) string { return call("tasks", `{}`) })
+	perBase("tasks of the asked chat", live, func(string) string { return call("tasks", `{}`) })
+	// The asking agent waits for its task while the answer arrives: the answer completes the wait.
+	waited := map[string]chan exchange{goURL: make(chan exchange, 1), rustURL: make(chan exchange, 1)}
+	for _, base := range []string{goURL, rustURL} {
+		go func() {
+			got, _ := send(base, "POST", "/mcp", mcpHeader("session-chat.secret"), call("wait", `{"task_ids":["`+asked[base]+`"],"timeout_seconds":10}`))
+			waited[base] <- got
+		}()
+	}
+	time.Sleep(500 * time.Millisecond)
+	perBase("reply", live, func(base string) string { return call("reply", `{"task_id":"`+asked[base]+`","text":"Three cards."}`) })
+	answered := <-waited[rustURL]
+	compare("wait for the answer", <-waited[goURL], answered)
+	if text, _ := json.Marshal(answered.Body); !bytes.Contains(text, []byte(`"reached":true`)) || !bytes.Contains(text, []byte(`"state":"completed"`)) {
+		t.Errorf("the answer did not complete the asking agent's wait: %s", text)
+	}
+	perBase("reply again", live, func(base string) string { return call("reply", `{"task_id":"`+asked[base]+`","text":"Again."}`) })
+	perBase("tasks after the reply", live, func(base string) string { return call("tasks", `{"task_ids":["`+asked[base]+`"]}`) })
+	perBase("wait for an answered task", chat("session-chat"), func(base string) string {
+		return call("wait", `{"task_ids":["`+asked[base]+`"],"timeout_seconds":1}`)
+	})
+	perBase("wait for sessions", chat("session-chat"), func(base string) string {
+		return call("wait", `{"session_ids":["session-helper","session-gone"],"until":"idle","timeout_seconds":1}`)
+	})
+	perBase("cancel the task", chat("session-chat"), func(base string) string { return call("cancel", `{"task_id":"`+asked[base]+`"}`) })
+	perBase("cancel a task it did not send", live, func(base string) string { return call("cancel", `{"task_id":"`+asked[base]+`"}`) })
+	perBase("a person's message", oauthToken, func(base string) string {
+		return call("send_message", `{"session_id":"`+workers[base].ID+`","text":"Thanks."}`)
+	})
+	for _, refusal := range []struct{ label, auth, args string }{
+		{"reply from a person", "oauth", call("reply", `{"task_id":"t_0123456789abcdef","text":"x"}`)},
+		{"tasks from a person", "oauth", call("tasks", `{}`)},
+		{"ask itself", "chat", call("send_message", `{"session_id":"session-chat","text":"x"}`)},
+		{"ask an invalid chat", "chat", call("send_message", `{"session_id":"public","text":"x"}`)},
+		{"empty message", "chat", call("send_message", `{"session_id":"session-helper","text":"  "}`)},
+		{"unknown reply state", "chat", call("reply", `{"task_id":"t_0123456789abcdef","text":"x","state":"working"}`)},
+		{"reply to an unknown task", "chat", call("reply", `{"task_id":"t_0123456789abcdef","text":"x"}`)},
+		{"wait for nothing", "chat", call("wait", `{}`)},
+		{"remote image path", "oauth", call("send_message", `{"session_id":"session-helper","text":"x","images":[{"path":"/tmp/x.png"}]}`)},
+		{"two image sources", "chat", call("send_message", `{"session_id":"session-helper","text":"x","images":[{"path":"a.png","data":"aGk="}]}`)},
+	} {
+		auth := oauthToken
+		if refusal.auth == "chat" {
+			auth = chat("session-chat")
+		}
+		perBase(refusal.label, auth, func(string) string { return refusal.args })
+	}
+	agnostic = false
 	rpcEach("chat tools off", chat("session-off"), `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_issues","arguments":{}}}`)
 	rpcEach("chat wrong secret", chat("session-chat.wrong"), `{"jsonrpc":"2.0","id":5,"method":"ping"}`)
 	each("chat bearer elsewhere", "GET", func(string) string { return "/api/sessions" }, map[string]string{"Authorization": "Bearer session-chat.secret"}, none)

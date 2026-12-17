@@ -72,6 +72,19 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
         }
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
+        "send_message" => tasks::send_message(ctx, &input),
+        "reply" => tasks::reply(ctx, &input),
+        "tasks" => {
+            let ids: Vec<String> = input["task_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            Ok(json!({"tasks": tasks::list(ctx, &field("context_id"), &ids)?}))
+        }
+        "wait" => tasks::wait(ctx, &input),
         "respond_permission" => {
             refuse_agent(ctx)?;
             let (node, id, request_id) = (field("node"), field("session_id"), field("request_id"));
@@ -135,7 +148,7 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
                 return Err("pass task_id or session_id".into());
             }
             if !field("task_id").is_empty() {
-                return Err(unserved("cancel with task_id")); // agent tasks are not in the Rust gateway yet
+                return tasks::cancel(ctx, &field("task_id"));
             }
             agent_may_change(ctx, &field("node"), &field("session_id"))?;
             let body = if field("subagent").is_empty() {
@@ -556,7 +569,7 @@ fn answer_once(
 const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";
 
 // The stored session as /api/sessions/{id} shows it, or None.
-fn stored(ctx: &Ctx, id: &str) -> Result<Option<Value>, String> {
+pub(super) fn stored(ctx: &Ctx, id: &str) -> Result<Option<Value>, String> {
     let id = id.to_owned();
     ctx.gateway(move |g| {
         let local = mesh::node_id(g.db).ok()?;
@@ -591,12 +604,12 @@ fn unserved(name: &str) -> String {
     format!("{name} is not served by this gateway yet")
 }
 
-fn get(ctx: &Ctx, path: &str) -> Result<Value, String> {
+pub(super) fn get(ctx: &Ctx, path: &str) -> Result<Value, String> {
     decode(ctx.api(Method::Get, path, Vec::new()).map_err(|e| e.1)?)
 }
 
 // ServeAPI routes a call to another machine with ?node=, as the browser does.
-fn on_node(path: &str, node: &str) -> String {
+pub(super) fn on_node(path: &str, node: &str) -> String {
     if node.is_empty() {
         return path.to_owned();
     }
@@ -651,7 +664,7 @@ fn query(text: &str) -> String {
 }
 
 // url.PathEscape.
-fn segment(text: &str) -> String {
+pub(super) fn segment(text: &str) -> String {
     let mut out = String::new();
     for b in text.bytes() {
         match b {
@@ -677,7 +690,7 @@ fn segment(text: &str) -> String {
 }
 
 // viewState: a session's chat state.
-fn view_state(info: &Value) -> &str {
+pub(super) fn view_state(info: &Value) -> &str {
     let conversation = info["conversation_state"].as_str().unwrap_or_default();
     if conversation == "starting" {
         "starting"
@@ -691,7 +704,7 @@ fn view_state(info: &Value) -> &str {
 }
 
 // sessionView: the compact session every session tool returns.
-fn session_view(info: &Value) -> Value {
+pub(super) fn session_view(info: &Value) -> Value {
     let text = |key: &str| info[key].as_str().unwrap_or_default();
     let name = if text("name").is_empty() {
         text("title")

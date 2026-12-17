@@ -37,6 +37,9 @@ impl Sender {
             logs.record(event);
         }
     }
+    pub(super) fn alive(&self) -> bool {
+        self.server.strong_count() > 0
+    }
     pub(super) fn post(&self, event: Event) {
         if self.tx.send(event).is_ok() {
             if let Some(server) = self.server.upgrade() {
