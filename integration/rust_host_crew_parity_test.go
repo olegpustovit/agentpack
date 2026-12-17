@@ -1,0 +1,185 @@
+package integration
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/state"
+)
+
+// crewParity sends the same Crew request to a Go and a Rust gateway that
+// started from one state.db, and compares what a client sees.
+type crewParity struct {
+	t                *testing.T
+	goHome, rustHome string
+	goRecord, rust   network.NodeRecord
+	client           *http.Client
+	ids              map[string]map[string]string // home -> random ID -> alias, in order of appearance
+	normalize        []func(string) string
+}
+
+var (
+	crewRandomID = regexp.MustCompile(`\b[A-Z2-7]{26}\b`)
+	crewClock    = regexp.MustCompile(`"(at|created_at|retired_at|expires_at|last_slot|started_at|ended_at)":("[^"]*"|\d+)`)
+)
+
+// startCrewParity seeds both homes through seed, which receives the Go store's home before the copy.
+func startCrewParity(t *testing.T, node string, seed func(home string)) *crewParity {
+	t.Helper()
+	host := rustHost(t)
+	library := os.Getenv("AGENTPACK_RUST_DB")
+	if library == "" || runtime.GOOS == "windows" {
+		t.Skip("requires the native DB library and the Unix managed gateway fixture")
+	}
+	root := t.TempDir()
+	isolateCrewHome(t, root)
+	p := &crewParity{t: t, goHome: filepath.Join(root, "go"), rustHome: filepath.Join(root, "rust"), client: &http.Client{Timeout: 4 * time.Second}}
+	seedCrewThreadWrites(t, p.goHome, node)
+	if seed != nil {
+		seed(p.goHome)
+	}
+	p.goRecord, p.rust = startCrewThreadParity(t, root, p.goHome, p.rustHome, host, library)
+	p.ids = map[string]map[string]string{p.goHome: {}, p.rustHome: {}}
+	t.Cleanup(p.client.CloseIdleConnections)
+	return p
+}
+
+type crewReply struct {
+	status      int
+	body, ctype string
+}
+
+func (p *crewParity) call(record network.NodeRecord, home, method, path, body, who string, header ...string) crewReply {
+	t := p.t
+	t.Helper()
+	for id, alias := range p.ids[home] {
+		path = strings.ReplaceAll(path, alias, id)
+	}
+	origin := "http://" + record.Address
+	request, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if who == "cli" {
+		request.Header.Set("Authorization", "Bearer "+record.Secret)
+	} else if who != "" {
+		request.Header.Set("Origin", origin)
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: who})
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		request.Header.Set(header[i], header[i+1])
+	}
+	response, err := p.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(data), home, "HOME")
+	text = crewRandomID.ReplaceAllStringFunc(text, func(id string) string {
+		alias, ok := p.ids[home][id]
+		if !ok {
+			alias = "id-" + strconv.Itoa(len(p.ids[home])+1)
+			p.ids[home][id] = alias
+		}
+		return alias
+	})
+	text = crewClock.ReplaceAllString(text, `"$1":"AT"`)
+	for _, normalize := range p.normalize {
+		text = normalize(text)
+	}
+	return crewReply{response.StatusCode, text, response.Header.Get("Content-Type")}
+}
+
+func (p *crewParity) check(method, path, body, who string, status int, includes string, header ...string) {
+	p.t.Helper()
+	want := p.call(p.goRecord, p.goHome, method, path, body, who, header...)
+	got := p.call(p.rust, p.rustHome, method, path, body, who, header...)
+	if want.status != status || got != want || !strings.Contains(got.body, includes) {
+		p.t.Fatalf("%s %s expected %d and %q\nGo   %+v\nRust %+v", method, path, status, includes, want, got)
+	}
+}
+
+// id returns the random ID a home assigned to an alias.
+func (p *crewParity) id(home, alias string) string {
+	for id, name := range p.ids[home] {
+		if name == alias {
+			return id
+		}
+	}
+	p.t.Fatalf("no ID for %s", alias)
+	return ""
+}
+
+// isolateCrewHome keeps every gateway the test starts away from the user's sign-ins.
+func isolateCrewHome(t *testing.T, root string) {
+	t.Helper()
+	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_PUBLIC_URL", "")
+	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+		"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "OPENCODE_DATA_DIR"} {
+		t.Setenv(name, filepath.Join(root, "user", strings.ToLower(name)))
+	}
+}
+
+// crewRunStatus hides a queued turn's later status: Go's turn runtime picks it up and
+// fails it without a signed-in agent, while the Rust gateway has no turn runtime yet.
+var (
+	crewRunStatus = regexp.MustCompile(`"status":"(queued|running|failed)"`)
+	crewRunTimes  = regexp.MustCompile(`,"(started_at|ended_at)":"AT"`)
+)
+
+func hideCrewRunStatus(text string) string {
+	return crewRunTimes.ReplaceAllString(crewRunStatus.ReplaceAllString(text, `"status":"RUN"`), "")
+}
+
+func execCrew(t *testing.T, home string, queries ...string) {
+	t.Helper()
+	store := openCrewThreadStore(t, home)
+	for _, query := range queries {
+		if _, err := store.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// crewBatch reads the Crew captures after cursor. Background work commits its own
+// batches meanwhile: both hosts publish failed requests and background failures to the
+// issue tables, and startup records one-time markers in node_settings. It fails unless
+// every Crew change is in one batch, and returns that batch (0 when no Crew row
+// changed) and the next cursor.
+func crewBatch(t *testing.T, store *state.Store, cursor int64) ([]state.Change, int64, int64) {
+	t.Helper()
+	changes, next, err := store.Replicator().Changes(t.Context(), cursor, nil, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []state.Change
+	var batch int64
+	for _, change := range changes {
+		if !strings.HasPrefix(change.Table, "crew_") {
+			continue
+		}
+		if batch != 0 && change.DBVersion != batch {
+			t.Fatalf("Crew write used more than one capture batch after %d: %+v", cursor, changes)
+		}
+		batch = change.DBVersion
+		kept = append(kept, change)
+	}
+	return kept, batch, next
+}

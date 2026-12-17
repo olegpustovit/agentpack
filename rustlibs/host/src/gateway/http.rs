@@ -198,6 +198,8 @@ pub(super) struct Call<'a> {
     pub caller: Caller,
     pub peer: Option<mesh::Identity>,
     pub hash: Option<[u8; 33]>,
+    // The verified account of an in-process MCP tool call.
+    pub actor: Option<mcp::Actor>,
 }
 
 impl Call<'_> {
@@ -371,6 +373,9 @@ impl Gateway<'_> {
         } else {
             Caller::loopback(&request, self.lifecycle)
         };
+        if caller == Caller::ChatBearer && path == "/mcp" {
+            return mcp::serve_chat(self, request);
+        }
         if caller == Caller::ChatBearer {
             // Chat credentials never enter the cookie or CLI path, even on non-MCP URLs.
             let reply =
@@ -382,17 +387,23 @@ impl Gateway<'_> {
             Ok(call) => call,
             Err((status, msg)) => return respond(request, error(status, msg)),
         };
-        match mesh::route(self, &call, &request, path) {
+        self.run(request, &call, path);
+    }
+
+    // run serves an authorized call: its owner on the mesh, or the route's handler. In-process
+    // MCP tool calls enter here too.
+    pub(super) fn run(&mut self, mut request: Request, call: &Call, path: &str) {
+        match mesh::route(self, call, &request, path) {
             Err((s, m)) => return respond(request, error(s, m)),
-            Ok(Some(id)) => return mesh::forward(self, request, &call, &id),
+            Ok(Some(id)) => return mesh::forward(self, request, call, &id),
             Ok(None) => (),
         }
         match call.route.handler {
             Handler::Serve(handler) => {
-                let result = handler(self, &mut request, &call);
+                let result = handler(self, &mut request, call);
                 call.finish(request, result);
             }
-            Handler::Stream(handler) => handler(self, request, &call),
+            Handler::Stream(handler) => handler(self, request, call),
         }
     }
 
@@ -407,7 +418,12 @@ impl Gateway<'_> {
     ) -> Result<Call<'a>, Failure> {
         let read = matches!(request.method(), Method::Get | Method::Head);
         let api = path.starts_with("/api/");
-        if caller == Caller::Browser {
+        // The MCP and OAuth handlers check Origin themselves, as Go serves them before the mux.
+        if caller == Caller::Browser && mcp(path) {
+            if !browser_auth::claimed(self.db)? {
+                return Err((403, "unclaimed"));
+            }
+        } else if caller == Caller::Browser {
             let open = read && (path == "/api/status" || !api && !mcp(path))
                 || *request.method() == Method::Post && path == "/api/claim";
             if !open && !browser_auth::claimed(self.db)? {
@@ -450,6 +466,7 @@ impl Gateway<'_> {
             caller,
             hash: None,
             peer,
+            actor: None,
         };
         let owner = if caller == Caller::Browser {
             if route.policy != Policy::Public {

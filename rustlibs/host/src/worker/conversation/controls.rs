@@ -101,6 +101,18 @@ impl Chat<'_> {
             if !valid_config(&p) {
                 return fail(req, 400, "valid key and value are required");
             }
+            if self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.permission.local(field(&p, "key"), &p["value"]))
+            {
+                if self.save_config(&p).is_ok() {
+                    reply(req, json!({"accepted":true}));
+                } else {
+                    fail(req, 409, "could not set config");
+                }
+                return;
+            }
             if let Some(agent) = &mut self.agent {
                 let (method, params) = agent.config_call(field(&p, "key"), &p["value"]);
                 match agent.request(method, params) {
@@ -117,6 +129,28 @@ impl Chat<'_> {
             }
             return;
         }
+        if method == "PATCH"
+            && path == "/conversation/goal"
+            && p["action"] == "pause"
+            && self.goal_rpc()
+            && fields(&p, &["action", "objective", "checks", "limits"]).is_ok()
+        {
+            if self.pause.is_some() {
+                return fail(req, 409, "session unavailable");
+            }
+            let agent = self.agent.as_mut().unwrap();
+            match agent.request(
+                "_session/goal",
+                json!({"sessionId":agent.session,"action":"pause"}),
+            ) {
+                Ok(id) => self.pause = Some((id, req, Instant::now() + Duration::from_secs(10))),
+                Err(_) => {
+                    failure("acp.goal_pause", 500, "");
+                    fail(req, 409, "session unavailable");
+                }
+            }
+            return;
+        }
         match self.action(&req, &method, &path, &p) {
             Ok(v) => reply(req, v),
             Err((s, msg)) if s < 300 => respond(req, s, "text/plain", msg.into()),
@@ -126,18 +160,28 @@ impl Chat<'_> {
     pub(super) fn save_config(&mut self, p: &Value) -> Result<()> {
         let patch = json!({(field(p,"key")):&p["value"]});
         execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0",&text_param(&patch.to_string()),&text_param(&self.log.id)])?;
+        if let Some(agent) = self.agent.as_mut() {
+            let key = field(p, "key");
+            if key == agent.permission.key {
+                agent.permission.select(key, &p["value"]);
+                let setting = format!("permission_mode.{}", field(&self.launch.session, "harness"));
+                if execute(self.log.db,DB_EXEC,&[b"INSERT INTO mesh_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",&text_param(&setting),&text_param(field(p,"value"))]).is_err(){failure("worker.remember_permissions",500,"")}
+            }
+            agent.snapshot(&mut self.log)?;
+        }
         Ok(())
     }
     fn action(&mut self, req: &Request, method: &str, path: &str, p: &Value) -> Api<Value> {
         let parts: Vec<_> = path.split('/').skip(1).collect();
         match (method, parts.as_slice()) {
             ("POST", ["stop"]) => {
+                self.pause_goal("chat stopped").map_err(|_| FAILED)?;
                 self.endpoint.stop.store(true, Ordering::Release);
                 return Ok(json!({"stopped":true}));
             }
             ("POST", ["restart"]) => {
                 let key = header(req, "Idempotency-Key");
-                if !valid_operation(key) {
+                if !valid_operation_id(key) {
                     return Err((400, "restart requires a valid Idempotency-Key"));
                 }
                 if !self.restarts.iter().any(|s| s == key) {
@@ -158,11 +202,9 @@ impl Chat<'_> {
                 return Ok(json!({"restarted":true}));
             }
             ("POST", ["conversation", "prompt"]) => {
-                fields(p, &["text", "image", "resource_link", "steer"])?;
                 return self.submit(req, p, false);
             }
             ("POST", ["conversation", "prompt", "images"]) => {
-                fields(p, &["text", "images", "steer"])?;
                 return self.submit(req, p, true);
             }
             ("DELETE" | "PATCH", ["conversation", "queue", key])
@@ -173,9 +215,13 @@ impl Chat<'_> {
             ("POST", ["conversation", "cancel"]) => {
                 let child = field(p, "subagent");
                 if !child.is_empty() {
-                    let mut known = false;
-                    bound_rows(self.log.db,DB_PREPARE,b"SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload._subagent')=? LIMIT 1",&[&text_param(&self.log.id),&text_param(child)],1,|r|{known=take_integer(r)?==1;Ok(())}).map_err(|_|FAILED)?;
-                    if !known || child == self.session {
+                    if child == self.session
+                        || child.starts_with("tool:")
+                        || !self
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| a.children.get(child) == Some(&true))
+                    {
                         return Err((400, "subagent cannot be cancelled"));
                     }
                     self.agent
@@ -225,114 +271,6 @@ impl Chat<'_> {
         }
         Ok(json!({"accepted":true}))
     }
-    fn goal(&mut self, method: &str, p: &Value) -> Api<()> {
-        fields(p, &["action", "objective", "checks", "limits"])?;
-        let action = field(p, "action");
-        if !matches!(action, "" | "pause" | "resume") {
-            return Err((400, "action must be pause or resume"));
-        }
-        let time = now() / 1_000_000;
-        let objective = field(p, "objective").trim();
-        if (method == "POST" || p.get("objective").is_some()) && objective.is_empty() {
-            return Err((400, "objective is required"));
-        }
-        let mut g = if method == "POST" {
-            json!({"engine":"gateway","state":"active","started_at":time,"resumed_at":time,"active_ms":0,"turns":0})
-        } else {
-            self.log.goal.clone()
-        };
-        if g.is_null() {
-            return Err((404, "no goal is set"));
-        }
-        if !objective.is_empty() {
-            g["objective"] = json!(objective);
-        }
-        if p.get("checks").is_some() {
-            g["checks"] = json!(field(p, "checks").trim());
-        }
-        if !p["limits"].is_null() {
-            fields(&p["limits"], &["turns", "minutes", "cost_usd", "tokens"])?;
-            if p["limits"]
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|v| !v.is_number())
-            {
-                return Err(BAD);
-            }
-            g["limits"] = p["limits"].clone();
-        }
-        if method == "DELETE" {
-            g["state"] = json!("cleared");
-        } else if action == "pause" {
-            park(&mut g, "paused", time);
-        } else if action == "resume" || method == "POST" {
-            g["state"] = json!("active");
-            g["resumed_at"] = json!(time);
-            self.cancelled = false;
-            self.goal_idle = 0;
-            self.goal_blocked = 0;
-        }
-        g["updated_at"] = json!(time);
-        self.log.append("goal_update", g).map_err(|_| FAILED)
-    }
-    pub(super) fn pause_goal(&mut self) -> Result<()> {
-        if self.log.goal["state"] == "active" {
-            let mut goal = self.log.goal.clone();
-            park(&mut goal, "paused", now() / 1_000_000);
-            self.log.append("goal_update", goal)?;
-        }
-        Ok(())
-    }
-    pub(super) fn finish_goal(&mut self) -> Result<()> {
-        let mut g = self.log.goal.clone();
-        if g["state"] != "active" || g["engine"] != "gateway" {
-            return Ok(());
-        }
-        let now = now() / 1_000_000;
-        let turns = g["turns"].as_i64().unwrap_or_default() + 1;
-        g["turns"] = json!(turns);
-        g["updated_at"] = json!(now);
-        let text = self.last.to_lowercase();
-        let verdict = text
-            .lines()
-            .rev()
-            .find_map(|s| s.trim().strip_prefix("goal:"))
-            .unwrap_or_default()
-            .trim();
-        if self.used_tools {
-            self.goal_idle = 0;
-        } else {
-            self.goal_idle += 1;
-        }
-        if verdict.starts_with("blocked") {
-            self.goal_blocked += 1;
-        } else {
-            self.goal_blocked = 0;
-        }
-        let limits = &g["limits"];
-        let elapsed = now - g["resumed_at"].as_i64().unwrap_or(now)
-            + g["active_ms"].as_i64().unwrap_or_default();
-        let state = if verdict == "met" {
-            "met"
-        } else if self.goal_idle >= 3 || self.goal_blocked >= 3 {
-            "blocked"
-        } else if limits["turns"]
-            .as_i64()
-            .is_some_and(|n| n > 0 && turns >= n)
-            || limits["minutes"]
-                .as_f64()
-                .is_some_and(|n| n > 0. && elapsed as f64 >= n * 60000.)
-        {
-            "limited"
-        } else {
-            "active"
-        };
-        if state != "active" {
-            park(&mut g, state, now);
-        }
-        self.log.append("goal_update", g)
-    }
     fn revert(&mut self, p: &Value) -> Api<Value> {
         fields(p, &["turn"])?;
         if self.fixture == "1" {
@@ -344,54 +282,71 @@ impl Chat<'_> {
         let turn = p["turn"].as_i64().unwrap_or_default();
         let mut n = 0;
         let mut echo = false;
-        let mut changes: BTreeMap<PathBuf, (Option<String>, String)> = BTreeMap::new();
-        let mut refusal = None;
-        state::scan_bound_rows(
-            self.log.db,
-            DB_PREPARE,
-            b"SELECT body FROM conversation_events WHERE session_id=? ORDER BY seq",
-            &[&text_param(&self.log.id)],
-            1,
-            (4 << 20) + 64,
-            |row| {
-                let entry: Value =
-                    serde_json::from_str(&state::db_string(row)?).map_err(|_| "invalid event")?;
-                let kind = field(&entry, "kind");
-                if kind == "prompt" || kind == "user_message_chunk" && !echo {
-                    n += 1;
+        let mut tools: Vec<Value> = Vec::new();
+        let mut calls = BTreeMap::new();
+        for entry in self.log.snapshot().map_err(|_| FAILED)? {
+            let kind = field(&entry, "kind");
+            if kind == "prompt" || kind == "user_message_chunk" && !echo {
+                n += 1;
+            }
+            echo = matches!(kind, "prompt" | "user_message_chunk");
+            if !matches!(kind, "tool_call" | "tool_call_update") {
+                continue;
+            }
+            let p = &entry["payload"];
+            let key = (
+                field(p, "_subagent").to_owned(),
+                field(p, "toolCallId").to_owned(),
+            );
+            if let Some(&i) = calls.get(&key) {
+                let prev: &mut Value = &mut tools[i];
+                if p["_codeModeRefused"] == true {
+                    *prev = Value::Null;
+                    continue;
                 }
-                echo = matches!(kind, "prompt" | "user_message_chunk");
-                if n == turn && matches!(kind, "tool_call" | "tool_call_update") {
-                    for block in entry["payload"]["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|b| b["type"] == "diff")
-                    {
-                        let Some(after) = block["newText"].as_str() else {
-                            refusal = Some((409, "the change is missing its new text"));
-                            return Ok(false);
-                        };
-                        let Ok(path) =
-                            terminal::resolve(&self.launch.directory, field(block, "path"))
-                        else {
-                            refusal = Some((400, "path is outside the working directory"));
-                            return Ok(false);
-                        };
-                        changes
-                            .entry(path)
-                            .or_insert_with(|| {
-                                (block["oldText"].as_str().map(str::to_owned), String::new())
-                            })
-                            .1 = after.into();
+                if kind == "tool_call_update" {
+                    if let (Some(previous), Some(fields)) = (prev.as_object_mut(), p.as_object()) {
+                        previous.extend(fields.clone());
                     }
+                    continue;
                 }
-                Ok(true)
-            },
-        )
-        .map_err(|_| FAILED)?;
-        if let Some(err) = refusal {
-            return Err(err);
+                calls.remove(&key);
+            }
+            if n == turn && p["_codeModeRefused"] != true {
+                if !key.1.is_empty() {
+                    calls.insert(key, tools.len());
+                }
+                tools.push(p.clone());
+            }
+        }
+        let mut changes: Vec<(PathBuf, Option<String>, String)> = Vec::new();
+        for tool in &tools {
+            for block in tool["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "diff" && !field(b, "path").is_empty())
+            {
+                let after = if block["newTextFromInput"] == true {
+                    &tool["rawInput"]["content"]
+                } else {
+                    &block["newText"]
+                };
+                let after = after
+                    .as_str()
+                    .ok_or((409, "the change is missing its new text"))?;
+                let path = terminal::resolve(&self.launch.directory, field(block, "path"))
+                    .map_err(|_| (400, "path is outside the working directory"))?;
+                if let Some(change) = changes.iter_mut().find(|c| c.0 == path) {
+                    change.2 = after.into();
+                } else {
+                    changes.push((
+                        path,
+                        block["oldText"].as_str().map(str::to_owned),
+                        after.into(),
+                    ));
+                }
+            }
         }
         if turn < 1 || turn > n {
             return Err((400, "unknown turn"));
@@ -399,33 +354,31 @@ impl Chat<'_> {
         if changes.is_empty() {
             return Err((409, "this turn changed no files"));
         }
-        for (path, (_, expected)) in &changes {
+        for (path, _, expected) in &changes {
             if !path.is_file() || fs::read_to_string(path).as_ref().ok() != Some(expected) {
                 return Err((409, "file changed since this turn"));
             }
         }
-        for (path, (before, _)) in &changes {
-            match before {
-                Some(s) => terminal::replace(path, s.as_bytes())
-                    .map_err(|_| (500, "could not revert file"))?,
-                None => fs::remove_file(path).map_err(|_| (500, "could not revert file"))?,
+        for (i, (path, before, _)) in changes.iter().enumerate().rev() {
+            let result = match before {
+                Some(s) => terminal::replace(path, s.as_bytes()),
+                None => fs::remove_file(path).map_err(Into::into),
+            };
+            if result.is_err() {
+                for (completed, _, after) in &changes[i + 1..] {
+                    if terminal::replace(completed, after.as_bytes()).is_err() {
+                        failure("acp.revert_rollback", 500, "");
+                    }
+                }
+                return Err((500, "could not revert file"));
             }
         }
         Ok(json!({"reverted":changes.len()}))
     }
 }
-fn park(goal: &mut Value, state: &str, time: i64) {
-    if goal["state"] == "active" {
-        goal["active_ms"] = json!(
-            goal["active_ms"].as_i64().unwrap_or_default()
-                + (time - goal["resumed_at"].as_i64().unwrap_or(time)).max(0)
-        );
-    }
-    goal["state"] = json!(state);
-    goal["updated_at"] = json!(time);
-    goal["resumed_at"] = json!(0);
-}
-fn show(dir: &Path, p: &Value) -> Api<Value> {
+// validBlock: the card's fields and limits (RichBlock.Valid), before its attachments are checked.
+// The gateway's show tool checks a card with it before uploading anything.
+pub(in crate::gateway) fn valid_block(p: &Value) -> Api<Value> {
     fields(p, &["title", "markdown", "table", "image", "html"])?;
     let mut block = p.clone();
     let title = field(p, "title").trim();
@@ -478,6 +431,11 @@ fn show(dir: &Path, p: &Value) -> Api<Value> {
             }
         }
     }
+    Ok(block)
+}
+
+fn show(dir: &Path, p: &Value) -> Api<Value> {
+    let mut block = valid_block(p)?;
     for key in ["image", "html"] {
         if p[key].is_null() {
             continue;

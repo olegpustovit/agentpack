@@ -186,7 +186,7 @@ use std::{
     time::{Duration, Instant},
 };
 type Contacts = Arc<Mutex<HashMap<String, Value>>>;
-fn failure(logs: &Runtime, name: &str, message: &str) {
+pub(super) fn failure(logs: &Runtime, name: &str, message: &str) {
     let mut event = obs::Event::new(&logs.node, "gateway", "background", name, "");
     event.fail(message);
     logs.record(event)
@@ -408,6 +408,39 @@ fn state_peer(
     }
 }
 impl Replication {
+    /// Go's stateCaughtUp(false), for background owners acting on replicated rows: state was pulled
+    /// from an enrolled peer since the start or last wake, nothing is enrolled, or 3 minutes passed.
+    pub(in crate::gateway) fn caught_up(&self) -> impl FnMut(&mut Handle) -> bool + Send + 'static {
+        const LIMIT: chrono::TimeDelta = chrono::TimeDelta::minutes(3);
+        // More than this between two looks means the machine slept: wait for a fresh pull.
+        const WAKE_GAP: chrono::TimeDelta = chrono::TimeDelta::seconds(90);
+        let contacts = self.contacts.clone();
+        let clock = || chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+        let (mut since, mut last) = (clock(), clock());
+        move |db| {
+            let now = clock();
+            if now - last > WAKE_GAP {
+                since = now;
+            }
+            last = now;
+            if now - since >= LIMIT {
+                return true;
+            }
+            let Ok(peers) = strings(db, "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1", &[], 1) else {
+                return false;
+            };
+            let view = contacts.lock().unwrap();
+            peers.is_empty()
+                || peers.iter().any(|row| {
+                    view.get(&row[0])
+                        .and_then(|contact| contact.get("last_sync"))
+                        .and_then(Value::as_str)
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .is_some_and(|at| at > since)
+                })
+        }
+    }
+
     // nodeContact: a peer is reachable while its last state pull answered within 90 seconds.
     pub(in crate::gateway) fn contact(&self, node: &str, local: &str) -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
         if node == local {

@@ -161,7 +161,7 @@ pub(in crate::gateway) fn snapshot(
 }
 
 // What encoding/json writes for a json.RawMessage: compact, with HTML-sensitive characters escaped.
-fn compact_json(raw: &str) -> Option<String> {
+pub(in crate::gateway) fn compact_json(raw: &str) -> Option<String> {
     let value: &serde_json::value::RawValue = serde_json::from_str(raw).ok()?;
     let raw = value.get();
     let mut out = String::with_capacity(raw.len());

@@ -217,7 +217,7 @@ impl Event {
     }
 }
 
-mod store;
+pub(crate) mod store;
 use store::*;
 pub(crate) mod issues;
 pub(crate) mod spool;

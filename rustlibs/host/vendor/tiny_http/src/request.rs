@@ -118,7 +118,8 @@ impl From<IoError> for RequestCreationError {
 }
 
 pub(crate) fn blob_upload(path: &str) -> bool {
-    path.split('?').next().unwrap_or_default().ends_with("/conversation/blobs")
+    // Chat and Crew thread attachment uploads.
+    path.split('?').next().unwrap_or_default().ends_with("/blobs")
 }
 
 /// Builds a new request.

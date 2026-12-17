@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -96,6 +97,12 @@ func TestRustEventsGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
+	fixture := filepath.Join(root, "replay.jsonl")
+	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"live <reply>\"}}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
@@ -160,6 +167,90 @@ func TestRustEventsGoParity(t *testing.T) {
 		awaitFrame(t, l.frames, l.name+" sessions state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "sessions") })
 		awaitFrame(t, l.frames, l.name+" sessions topic", func(f eventFrame) bool { return f.Topic == "sessions" })
 	}
+	// ?session= follows one chat: its live worker, its stored log, or a fallback for other chats.
+	const stored = "session-follow-stored"
+	const live = "session-follow-live"
+	for _, home := range []string{goHome, rustHome} {
+		seedLiveChat(t, home, stored)
+		seedLiveChat(t, home, live)
+		store := openCrewThreadStore(t, home)
+		for seq, body := range []string{
+			`{"seq":1,"ts":5,"kind":"prompt","payload":{"text":{"text":"stored <one>"}}}`,
+			`{ "kind": "agent_message_chunk", "seq": 2, "ts": 6, "payload": { "text": {"text":"two"} } }`,
+		} {
+			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", stored, seq+1, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=2 WHERE id=?", stored); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		startReplayWorker(t, home, live)
+	}
+	follow := func(record network.NodeRecord, query string, count int) []string {
+		t.Helper()
+		origin := "http://" + record.Address
+		request, err := http.NewRequestWithContext(t.Context(), "GET", origin+"/api/events?"+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Origin", origin)
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
+		response, err := (&http.Client{}).Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		got := make(chan []string, 1)
+		go func() {
+			var frames []string
+			for event, err := range sse.Read(response.Body, nil) {
+				if err != nil {
+					break
+				}
+				if event.Type != "" {
+					frames = append(frames, event.Type+" "+event.LastEventID+" "+event.Data)
+					if len(frames) == count {
+						break
+					}
+				}
+			}
+			got <- frames
+		}()
+		select {
+		case frames := <-got:
+			return frames
+		case <-time.After(6 * time.Second):
+			t.Fatalf("%s %s: fewer than %d conversation frames", record.Address, query, count)
+			return nil
+		}
+	}
+	for _, c := range []struct {
+		query string
+		count int
+	}{
+		{"session=" + stored, 2},
+		{"session=" + stored + "&since=1", 1},
+		{"session=" + live, 1},
+		{"session=session-cancel-archived", 1},
+	} {
+		want, got := follow(goRecord, c.query, c.count), follow(rustRecord, c.query, c.count)
+		// Each worker stamps its own start time.
+		stamp := regexp.MustCompile(`"ts":[0-9]+`)
+		for i := range want {
+			want[i] = stamp.ReplaceAllString(want[i], `"ts":0`)
+		}
+		for i := range got {
+			got[i] = stamp.ReplaceAllString(got[i], `"ts":0`)
+		}
+		if !slices.Equal(want, got) {
+			t.Fatalf("follow %s: Go %q, Rust %q", c.query, want, got)
+		}
+	}
+
 	// Signing out ends that account's streams and leaves the others open.
 	for _, l := range lanes {
 		if status := send(l.record, "POST", "/api/logout", "", "member"); status != 200 && status != 204 {

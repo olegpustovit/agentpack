@@ -15,6 +15,7 @@ ap_abi = { path = "../ap_abi" }
 serde = { version = "1", features = ["derive"] }
 serde_core = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 percent-encoding = "2"
 regex = "1"
 ring = "0.17"

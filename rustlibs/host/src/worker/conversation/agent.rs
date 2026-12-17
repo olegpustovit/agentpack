@@ -11,6 +11,28 @@ enum Frame {
     Data(Value),
     Oversize,
 }
+pub(super) fn auth_required(error: &Value) -> bool {
+    fn revoked(message: &str) -> bool {
+        message.contains("access token could not be refreshed")
+            || message.contains("refresh token was revoked")
+    }
+    error["code"] == -32000
+        || revoked(field(error, "message"))
+        || (!error["data"].is_null() && revoked(&error["data"].to_string()))
+}
+
+pub(super) fn sign_in_notice(target: &str, title: &str) -> Value {
+    use crate::gateway::credentials::harnesses::HarnessKind;
+    let methods = HarnessKind::from_name(target)
+        .map(|h| h.methods())
+        .unwrap_or_default();
+    let description = if target == "opencode" {
+        "Sign in again or choose a model you are already signed in to.".into()
+    } else {
+        format!("{} needs you to sign in again.", display_name(target))
+    };
+    json!({"sessionUpdate":"notice","severity":"error","code":"auth_required","title":title,"harness":target,"methods":methods,"description":description})
+}
 fn read_frames(
     reader: impl Read,
     tx: SyncSender<Frame>,
@@ -62,6 +84,13 @@ pub(super) struct Agent {
     child_updates: Option<String>,
     codex_index: Option<PathBuf>,
     retry: Option<history::Retry>,
+    pub children: BTreeMap<String, bool>,
+    pub goals: goal::Support,
+    pub permission: options::Permissions,
+    pub config: Value,
+    pub commands: Value,
+    version: String,
+    pub repaired: bool,
     pub prompt_steers: bool,
     group: Arc<terminal::Group>,
     dir: PathBuf,
@@ -110,6 +139,13 @@ impl Agent {
         let kind = if code { "code-acp" } else { "acp" };
         let key = match target {
             "cursor" => "CURSOR_AGENT_PATH".into(),
+            "claude"
+                if env
+                    .get("CLAUDE_CODE_EXECUTABLE")
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                "CLAUDE_CODE_EXECUTABLE".into()
+            }
             "claude" => "CLAUDE_CODE_PATH".into(),
             "opencode" | "codex" | "omp" | "agy" | "grok" => {
                 format!("{}_PATH", target.to_ascii_uppercase())
@@ -130,6 +166,8 @@ impl Agent {
         let mut auth = None;
         let mut lease = None;
         let mut steering = false;
+        let mut params = json!({"cwd":workspace,"mcpServers":[]});
+        let staging: Option<&Path> = None;
         let mut extra = BTreeMap::<String, String>::new();
         let native = std::env::home_dir().map(|dir| dir.join(format!(".{target}")));
         let mut codex_index = native.clone().filter(|_| target == "codex");
@@ -155,9 +193,13 @@ impl Agent {
                 let (adapter, lock) = cache::ensure_adapter(home, pin)?;
                 lease = Some(lock);
                 cmd = Command::new("node");
-                cmd.arg(adapter);
+                cmd.arg(&adapter);
                 steering = plan.get(2).is_some_and(|s| s == "true");
                 if target == "claude" {
+                    let options = options::claude(&mut harness, staging, &replace, code)?;
+                    if options != json!({}) {
+                        params["_meta"]["claudeCode"]["options"] = options;
+                    }
                     extra.insert("CLAUDE_CODE_EXECUTABLE".into(), binary.into());
                     if plan
                         .get(5)
@@ -165,7 +207,7 @@ impl Agent {
                     {
                         extra.insert("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into());
                     }
-                } else if let [_, _, _, _, _, agents, catalog, _, _] = plan.as_slice() {
+                } else if let [_, _, _, _, _, agents, catalog, prefix, suffix] = plan.as_slice() {
                     let mut config: Value =
                         serde_json::from_str(env.get("CODEX_CONFIG").map_or("{}", String::as_str))?;
                     if !config.is_object() {
@@ -179,8 +221,17 @@ impl Agent {
                     if !agents.is_empty() {
                         config[agents] = json!(false);
                     }
-                    if !catalog.is_empty() && config[catalog].is_null() {
-                        return Err("code mode needs a staged Codex model catalog".into());
+                    if !catalog.is_empty() {
+                        let root = env.get("CODEX_HOME").ok_or("missing Codex home")?;
+                        config[catalog] = json!(options::catalog(
+                            &mut harness,
+                            &adapter,
+                            Path::new(root),
+                            env
+                        )?);
+                        for name in options::code_servers(staging, "codex")? {
+                            config[format!("{prefix}{name}{suffix}")] = json!(false);
+                        }
                     }
                     extra.insert("CODEX_CONFIG".into(), config.to_string());
                 } else {
@@ -194,7 +245,16 @@ impl Agent {
             }
             _ => {
                 let (plan, start) = match target {
-                    "agy" => (recipe(&mut harness, 8, &[kind, "normal", workspace])?, 3),
+                    "agy" => {
+                        let plan = recipe(&mut harness, 8, &[kind, "normal", workspace])?;
+                        let seconds = plan
+                            .get(2)
+                            .and_then(|delay| delay.strip_suffix('s'))
+                            .ok_or("invalid settle delay")?
+                            .parse::<u32>()?;
+                        log.fold.settle.enable(Duration::from_secs(seconds.into()));
+                        (plan, 3)
+                    }
                     "cursor" => {
                         if code {
                             extra.insert("AGENTPACK_CODE_MODE".into(), "1".into());
@@ -206,6 +266,10 @@ impl Agent {
                             .get("GROK_HOME")
                             .map(String::as_str)
                             .ok_or("Grok home missing")?;
+                        if !options::grok_login(home, Path::new(grok))? {
+                            log.append("notice", sign_in_notice(target, "Sign in to continue"))?;
+                            return Err("Grok ACP requires a stored login".into());
+                        }
                         let plan = recipe(
                             &mut harness,
                             14,
@@ -215,7 +279,18 @@ impl Agent {
                         (plan, 4)
                     }
                     "omp" => {
-                        let bundle = env.get("OMP_PLUGIN_DIR").map_or(workspace, String::as_str);
+                        let root = staging.map(|s| s.join("omp"));
+                        let bundle = root
+                            .as_deref()
+                            .and_then(Path::to_str)
+                            .or_else(|| env.get("OMP_PLUGIN_DIR").map(String::as_str))
+                            .unwrap_or(workspace);
+                        let overlay = home.join("omp/settings.yml");
+                        let settings = if overlay.try_exists()? {
+                            overlay.to_str().ok_or("invalid OMP overlay")?
+                        } else {
+                            ""
+                        };
                         (
                             recipe(
                                 &mut harness,
@@ -227,7 +302,7 @@ impl Agent {
                                         kind
                                     },
                                     bundle,
-                                    "",
+                                    settings,
                                     "false",
                                 ],
                             )?,
@@ -279,6 +354,13 @@ impl Agent {
             child_updates,
             codex_index,
             retry: None,
+            children: BTreeMap::new(),
+            goals: Default::default(),
+            permission: Default::default(),
+            config: json!({}),
+            commands: Value::Null,
+            version: String::new(),
+            repaired: false,
             prompt_steers: false,
             _lease: lease,
             tx,
@@ -291,6 +373,8 @@ impl Agent {
             steering,
         };
         let init=agent.rpc("initialize",json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}}),log)?;
+        agent.goals = goal::Support::from_init(&init);
+        agent.version = field(&init["agentInfo"], "version").into();
         agent.capabilities = init["agentCapabilities"].clone();
         if let Some(method) = auth {
             if !init["authMethods"]
@@ -301,7 +385,6 @@ impl Agent {
             }
             agent.rpc("authenticate", json!({"methodId":method}), log)?;
         }
-        let mut params = json!({"cwd":workspace,"mcpServers":[]});
         if code && target == "grok" {
             let method = if load.is_empty() {
                 "session/new"
@@ -331,6 +414,13 @@ impl Agent {
                 )? == ["1"];
             }
         }
+        if info["crew_link"]["turn_chat"] == true {
+            agent.steering = false;
+            agent.prompt_steers = false;
+        }
+        if agent.steering || agent.prompt_steers {
+            agent.capabilities["steering"] = json!(true);
+        }
         let fork = &launch.fork_session_id;
         let thread = if load.is_empty() { fork.as_str() } else { load };
         if let (Some(native), Some(index)) = (&native, &agent.codex_index) {
@@ -338,6 +428,7 @@ impl Agent {
             if let Some(message) =
                 rollout::repair(&mut agent.harness, native, staged, index, thread)?
             {
+                agent.repaired = true;
                 log.append(
                     "notice",
                     json!({"title":"Recovered Codex conversation history","description":message}),
@@ -355,13 +446,25 @@ impl Agent {
             let method = if fork.is_empty() {
                 "session/new"
             } else {
+                if !agent.capabilities["sessionCapabilities"]["fork"].is_object() {
+                    return Err("fork unsupported".into());
+                }
                 params["sessionId"] = json!(fork);
                 "session/fork"
             };
-            let result = agent.rpc(method, params, log)?;
+            let mut result = agent.rpc(method, params.clone(), log)?;
             agent.session = field(&result, "sessionId").into();
             if agent.session.is_empty() || agent.session == *fork {
                 return Err("invalid native session ID".into());
+            }
+            if !fork.is_empty() && agent.capabilities["loadSession"] == true {
+                params["sessionId"] = json!(agent.session);
+                let loaded = agent.rpc("session/load", params, log)?;
+                for key in ["configOptions", "modes"] {
+                    if let Some(value) = loaded.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
             }
             result
         };
@@ -371,11 +474,24 @@ impl Agent {
                 config[k] = v.take();
             }
         }
-        agent.restore_config(log, &mut config)?;
-        log.append("agent_configuration", config)?;
+        agent.restore_config(log, &mut config, info)?;
+        agent.config = config;
+        agent.snapshot(log)?;
         Ok(agent)
     }
 
+    pub fn snapshot(&self, log: &mut Log) -> Result<()> {
+        let config = self.permission.display(&self.config);
+        let mut snapshot = json!({"config":config,"capabilities":self.capabilities});
+        if !self.commands.is_null() {
+            snapshot["commands"] = self.commands.clone();
+        }
+        if execute(log.db,DB_EXEC,&[b"INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot,updated_at)
+            SELECT node_id,harness,coalesce(nullif(definition_root,''),directory),coalesce(nullif(mode,''),'default'),?,?,? FROM sessions WHERE id=?
+            ON CONFLICT DO UPDATE SET snapshot=excluded.snapshot,updated_at=excluded.updated_at WHERE snapshot<>excluded.snapshot",
+            &text_param(&self.version),&text_param(&snapshot.to_string()),&integer(now()/1_000_000),&text_param(&log.id)]).is_err(){failure("worker.save_agent_snapshot",500,"");}
+        log.append("agent_configuration", config)
+    }
     pub fn config_call(&self, key: &str, value: &Value) -> (&'static str, Value) {
         if key == "mode" {
             (
@@ -396,12 +512,9 @@ impl Agent {
         key: &str,
         value: &Value,
     ) -> Result<()> {
-        fn choice(list: &Value, v: &Value) -> bool {
-            list.as_array().is_some_and(|options| {
-                options
-                    .iter()
-                    .any(|o| o["value"] == *v || o["id"] == *v || choice(&o["options"], v))
-            })
+        if self.permission.local(key, value) {
+            self.permission.select(key, value);
+            return Ok(());
         }
         if let Some(opt) = config["configOptions"]
             .as_array()
@@ -409,7 +522,7 @@ impl Agent {
         {
             let valid = match field(opt, "type") {
                 "boolean" => value.is_boolean(),
-                "select" => value.is_string() && choice(&opt["options"], value),
+                "select" => value.is_string() && options::has_choice(&opt["options"], value),
                 _ => false,
             };
             if !valid {
@@ -420,7 +533,7 @@ impl Agent {
             }
         } else if key == "mode"
             && value.is_string()
-            && choice(&config["modes"]["availableModes"], value)
+            && options::has_choice(&config["modes"]["availableModes"], value)
         {
             if config["modes"]["currentModeId"] == *value {
                 return Ok(());
@@ -430,6 +543,7 @@ impl Agent {
         }
         let (method, params) = self.config_call(key, value);
         let result = self.rpc(method, params, log)?;
+        self.permission.select(key, value);
         if key == "mode" {
             config["modes"]["currentModeId"] = value.clone();
         }
@@ -438,20 +552,21 @@ impl Agent {
         }
         Ok(())
     }
-    fn restore_config(&mut self, log: &mut Log, config: &mut Value) -> Result<()> {
-        let mut wanted = BTreeMap::<String, Value>::new();
-        bound_rows(
-            log.db,
-            DB_PREPARE,
-            b"SELECT wanted_config FROM sessions WHERE id=?",
-            &[&text_param(&log.id)],
-            1,
-            |r| {
-                wanted = serde_json::from_str(&state::db_string(r)?)
-                    .map_err(|_| "invalid saved config")?;
-                Ok(())
-            },
-        )?;
+    fn restore_config(&mut self, log: &mut Log, config: &mut Value, info: &Value) -> Result<()> {
+        self.permission = options::Permissions::from_config(
+            config,
+            matches!(field(info, "harness"), "cursor" | "agy"),
+        );
+        let (mode, exclude) = self.permission.defaults(log.db, info, config)?;
+        let key = self.permission.key.clone();
+        let mut wanted =
+            options::restore_choices(log.db, &log.id, if exclude { &key } else { "" })?;
+        if !mode.is_empty()
+            && !wanted.contains_key(&key)
+            && self.apply_config(log, config, &key, &json!(mode)).is_err()
+        {
+            failure("worker.apply_permissions", 409, "")
+        }
         if wanted.is_empty() {
             return Ok(());
         }
@@ -634,9 +749,42 @@ impl Agent {
         }
         Ok(true)
     }
-    pub(super) fn update(&self, p: &Value, log: &mut Log) -> Option<(String, Value)> {
+    pub(super) fn update(&mut self, p: &Value, log: &mut Log) -> Option<(String, Value)> {
         let mut u = p["update"].clone();
-        let kind = field(&u, "sessionUpdate").to_owned();
+        let mut kind = field(&u, "sessionUpdate").to_owned();
+        if matches!(kind.as_str(), "subagent_spawned" | "subagent_state_update") {
+            let id = field(&u, "subagentSessionId");
+            if id.is_empty() {
+                return None;
+            }
+            let mut item = json!({"sessionUpdate":"subagent_update","sessionId":id});
+            if kind == "subagent_spawned" {
+                if !field(&u, "name").is_empty() {
+                    item["title"] = u["name"].clone();
+                }
+                if !field(&u, "task").is_empty() {
+                    item["description"] = u["task"].clone();
+                }
+                item["state"] = json!({"state":"running"});
+            } else {
+                item["state"] = json!({"state":"idle"});
+                if !matches!(field(&u, "state"), "" | "completed") {
+                    item["state"]["stopReason"] = u["state"].clone();
+                }
+            }
+            u = item;
+            kind = "subagent_update".into();
+        }
+        if kind == "subagent_update" {
+            let id = field(&u, "sessionId");
+            if id.is_empty() {
+                return None;
+            }
+            let cancellable = self.children.entry(id.to_owned()).or_default();
+            if let Some(caps) = u.get("capabilities") {
+                *cancellable = !caps["cancel"].is_null();
+            }
+        }
         if kind.is_empty()
             || matches!(
                 kind.as_str(),
@@ -684,13 +832,27 @@ impl Agent {
             };
         }
         let child = field(p, "sessionId");
-        if !child.is_empty() && child != self.session {
+        let meta = &p["update"]["_meta"];
+        let parent = field(&meta["claudeCode"], "parentToolUseId");
+        let open = &meta["opencode/child-session"];
+        if self.children.contains_key(child) {
             u["_subagent"] = json!(child);
+        } else if !parent.is_empty() {
+            u["_subagent"] = json!(format!("tool:{parent}"));
+        } else if let Some(id) = open
+            .as_str()
+            .or_else(|| open["sessionId"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            u["_subagent"] = json!(id);
+        } else if let Some(map) = u.as_object_mut() {
+            map.remove("_subagent");
         }
         Some((kind, u))
     }
     fn rpc(&mut self, method: &str, params: Value, log: &mut store::Log) -> Result<Value> {
         let replay = method != "session/load" || log.seq == 0;
+        let fallback = (method == "session/load" && !replay).then(|| params.clone());
         let id = self.request(method, params)?;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -703,10 +865,26 @@ impl Agent {
             };
             if frame["method"].is_null() && frame["id"] == id {
                 if !frame["error"].is_null() {
-                    if frame["error"]["code"] == -32000 {
+                    let error = &frame["error"];
+                    if error["code"] == -32002
+                        || error["code"] == -32602
+                            && error["data"].to_string().contains("not found")
+                    {
+                        if let Some(mut new_params) = fallback {
+                            new_params.as_object_mut().unwrap().remove("sessionId");
+                            self.session.clear();
+                            let new = self.rpc("session/new", new_params, log)?;
+                            self.session = field(&new, "sessionId").into();
+                            if self.session.is_empty() {
+                                return Err("invalid native session ID".into());
+                            }
+                            return Ok(new);
+                        }
+                    }
+                    if auth_required(error) {
                         log.append(
                             "notice",
-                            json!({"kind":"auth_required","title":"Sign in to continue"}),
+                            sign_in_notice(&log.harness, "Sign in to continue"),
                         )?;
                     }
                     return Err("ACP handshake refused".into());
@@ -715,9 +893,22 @@ impl Agent {
             }
             if !frame["id"].is_null() {
                 self.reject(&frame["id"])?;
-            } else if replay && frame["method"] == "session/update" {
+            } else if frame["method"] == "session/update" {
                 if let Some((kind, update)) = self.update(&frame["params"], log) {
-                    log.append(&kind, update)?;
+                    if kind == "available_commands_update" {
+                        self.goals.commands(&update);
+                        self.commands = update["availableCommands"].clone();
+                    }
+                    let native = update["_meta"]["jetbrains"]["air"].get("goal");
+                    if kind == "session_info_update"
+                        && (replay || self.goals.reports)
+                        && native.is_some()
+                    {
+                        self.goals.initial = native.cloned();
+                    }
+                    if replay || self.goals.reports && native.is_some() {
+                        log.append(&kind, update)?;
+                    }
                 }
             }
         }
@@ -791,4 +982,17 @@ fn unterminated_frame_stops_blocked_reader() -> Result<()> {
     assert!(matches!(rx.recv()?, Frame::Oversize));
     assert!(!child.wait()?.success());
     Ok(())
+}
+
+#[test]
+fn expired_sign_in_is_actionable_without_echoing_the_failure() {
+    assert!(auth_required(&json!({"code":-32000})));
+    assert!(auth_required(
+        &json!({"code":-32603,"data":{"reason":"refresh token was revoked"}})
+    ));
+    assert!(!auth_required(&json!({"code":-32603,"message":"timeout"})));
+    let notice = sign_in_notice("codex", "Sign in to continue");
+    assert_eq!(notice["harness"], "codex");
+    assert_eq!(notice["description"], "Codex needs you to sign in again.");
+    assert_eq!(notice["code"], "auth_required");
 }

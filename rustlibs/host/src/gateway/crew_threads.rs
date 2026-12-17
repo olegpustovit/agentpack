@@ -1,4 +1,9 @@
+mod agents;
+mod wakes;
 mod write;
+
+pub(super) use agents::{detail as agent_detail, list as agents};
+pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes, Signal as WakeSignal};
 
 use super::*;
 use serde::de::DeserializeOwned;
@@ -73,6 +78,14 @@ pub(super) fn thread_items(
     })
 }
 
+pub(super) fn answer(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    respond(write::answer(g.db, request, call, &call.param("id")?, &call.param("seq")?).map(Some))
+}
+
+pub(super) fn resume(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    respond(write::resume(g.db, request, call, &call.param("id")?).map(Some))
+}
+
 pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     respond(
         write::stop(
@@ -102,6 +115,57 @@ pub(super) fn turn_receipt(
     })
 }
 
+/// The gateway that owns the thread a request writes to, when it is another one. Thread writes,
+/// attachments, progress and a wake's manual run run there (Go's threadRoute); a request a peer
+/// already forwarded, or one the local handler refuses, stays here.
+pub(super) fn owner(g: &mut Gateway, call: &Call, request: &Request) -> Option<String> {
+    let pattern = call.route.pattern;
+    let read = matches!(request.method(), Method::Get | Method::Head);
+    let wake = pattern == "POST /api/crew/wakes/{id}/run";
+    let thread_route = pattern.contains("/api/crew/threads/{id}")
+        && (!read || pattern.ends_with("/blobs/{sha}") || pattern.ends_with("/progress"));
+    if call.peer.is_some() || !(wake || thread_route) {
+        return None;
+    }
+    transaction(g.db, false, |db| {
+        let account = account(db, call)?;
+        let mut id = text_param(&call.param("id")?);
+        if wake {
+            let thread = rows(db, "SELECT thread_id FROM crew_wakes WHERE account=? AND id=?", &[&account, &id], 1, db_string)?;
+            id = text_param(&thread.into_iter().next().ok_or(NOT_FOUND)?);
+        }
+        let local = write::local_node(db)?;
+        let owner = thread(db, &account, &id)?.node_id;
+        Ok((!owner.is_empty() && owner != local).then_some(owner))
+    })
+    .ok()
+    .flatten()
+}
+
+// Thread attachments use the chat blob store's limits, in the owner's thread folder.
+pub(super) fn blob(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    use worker::conversation::blobs;
+    let id = call.param("id")?;
+    let found = transaction(g.db, false, |db| {
+        let account = account(db, call)?;
+        let node = write::local_node(db)?;
+        write::local_thread(db, &account, &text_param(&id), &node).map(|_| ())
+    });
+    if let Err(failure) = found {
+        return respond(Err(failure));
+    }
+    let dir = g.archive.home.join("crew").join("threads").join(&id);
+    if *request.method() != Method::Post {
+        let missing = (404, "blob not found");
+        let sha = blobs::sha(&call.param("sha")?).ok_or(missing)?;
+        return blobs::load(&dir, &sha).map(blobs::response).map_err(|_| missing);
+    }
+    let data = blobs::receive(request)?;
+    crate::state::obs::store::private_dir(&dir).map_err(|_| (400, "could not store blob"))?;
+    let saved = blobs::keep(&dir, &data)?;
+    Ok(json_response(format!("{saved}\n")))
+}
+
 fn read(
     db: &mut Handle,
     call: &Call,
@@ -125,12 +189,16 @@ fn respond(result: Result<Option<String>, Failure>) -> Result<Reply, Failure> {
 }
 
 fn crew_error(failure: Failure) -> Reply {
-    add(
+    let reply = add(
         Response::from_data(format!("{{\"error\":\"{}\"}}\n", failure.1))
             .with_status_code(failure.0),
         "Content-Type",
         "application/json",
-    )
+    );
+    if failure == write::OFFLINE {
+        return add(reply, "Cache-Control", "no-store");
+    }
+    reply
 }
 
 // Revalidate authority in the same snapshot as the protected rows.
@@ -172,6 +240,11 @@ fn decode<T: Default + DeserializeOwned>(source: &str) -> Result<T, String> {
     serde_json::from_str::<Option<T>>(source)
         .map(Option::unwrap_or_default)
         .map_err(|err| err.to_string())
+}
+
+// Go's decoder leaves a field at its zero value when the JSON holds null.
+fn nullable<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(input)?.unwrap_or_default())
 }
 
 fn date(ms: i64) -> String {
@@ -471,6 +544,30 @@ fn items(
         items,
         turns: turns.into_iter().map(Turn::view).collect(),
     })
+}
+
+// Each agent works in a private folder whose agentpack.toml stages its own packages.
+fn workspace(home: &std::path::Path, agent: &str) -> Result<std::path::PathBuf, Failure> {
+    if !home.is_absolute() || agent.is_empty() || agent == "." || agent == ".." || agent.contains(['/', '\\']) {
+        return Err(INVALID);
+    }
+    let dir = home.join("crew").join("agents").join(agent);
+    crate::state::obs::store::private_dir(&dir).map_err(|_| crew_failure())?;
+    let manifest = dir.join("agentpack.toml");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(&manifest) {
+        Ok(_) => Ok(dir),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => manifest
+            .symlink_metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map(|_| dir)
+            .ok_or(INVALID),
+        Err(_) => Err(crew_failure()),
+    }
 }
 
 pub(super) fn new_id() -> Result<String, Failure> {

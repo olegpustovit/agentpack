@@ -9,8 +9,12 @@ use worker_conversation::WorkerRecord;
 
 pub(super) mod agents;
 pub(super) mod folders;
+pub(super) mod follow;
 pub(super) mod paths;
+pub(super) mod reaper;
 pub(super) mod recent;
+pub(super) mod resume;
+pub(super) mod start;
 
 const READ_ONLY: Failure = (403, "read-only actor cannot modify this session");
 const STOP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -143,25 +147,39 @@ fn set_closed(g: &mut Gateway, id: &str, closed: bool) -> Result<Reply, Failure>
 
 // The worker's owner stops a closed chat in the background (gateway.close_stop).
 pub(super) fn finish_closed(g: &mut Gateway, id: &str, stamp: i64, remove_worktree: bool) {
-    let Some(guard) = g.sessions.begin_close(id) else {
-        return;
-    };
-    let home = g.archive.home.to_owned();
     let logs = g.logs.hook.logs();
-    let id = id.to_owned();
-    let spawned = std::thread::Builder::new()
-        .name("close-stop".into())
-        .spawn(move || {
-            let _guard = guard;
-            let mut event = obs::Event::new(&logs.node, "gateway", "background", "close_stop", "");
-            event.session_id = id.clone();
-            if let Err(message) = close_stop(&home, &id, stamp, remove_worktree) {
-                event.fail(&message);
-            }
-            logs.record(event);
-        });
-    if spawned.is_err() {
-        g.logs.hook.fail_msg("start close_stop");
+    g.sessions
+        .finish_closed_in(g.archive.home, &logs, id, stamp, remove_worktree);
+}
+
+impl Sessions {
+    pub(super) fn finish_closed_in(
+        &self,
+        home: &Path,
+        logs: &Arc<obs::runtime::Runtime>,
+        id: &str,
+        stamp: i64,
+        remove_worktree: bool,
+    ) {
+        let Some(guard) = self.begin_close(id) else {
+            return;
+        };
+        let (home, logs, id) = (home.to_owned(), Arc::clone(logs), id.to_owned());
+        let spawned = std::thread::Builder::new()
+            .name("close-stop".into())
+            .spawn(move || {
+                let _guard = guard;
+                let mut event =
+                    obs::Event::new(&logs.node, "gateway", "background", "close_stop", "");
+                event.session_id = id.clone();
+                if let Err(message) = close_stop(&home, &id, stamp, remove_worktree) {
+                    event.fail(&message);
+                }
+                logs.record(event);
+            });
+        if spawned.is_err() {
+            eprintln!("ap-host: could not start close_stop");
+        }
     }
 }
 
@@ -185,7 +203,7 @@ fn close_stop(home: &Path, id: &str, stamp: i64, remove_worktree: bool) -> Resul
     stop_worker(home, id, None)?;
     park_active_goal(&mut db, id)?;
     if remove_worktree {
-        // shortcut: closed-chat worktree removal lands with the Rust worktree routes.
+        worktrees::remove_closed(&mut db, home, &row.directory, &row.worktree_of)?;
     }
     Ok(())
 }
@@ -343,11 +361,15 @@ pub(super) fn stop_worker(home: &Path, id: &str, key: Option<&str>) -> Result<()
 }
 
 // In-memory session bookkeeping shared by the lifecycle routes and background loops.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Sessions {
     closing: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    // Chats this gateway is launching; their rows may have no worker yet.
+    starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub(super) auto_resume:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+    // A chat's automatic wait shows in session lists, which refresh on the sessions topic.
+    pub(super) events: Arc<std::sync::OnceLock<events::Hub>>,
 }
 
 pub(super) struct Closing(
@@ -370,8 +392,24 @@ impl Sessions {
             .then(|| Closing(Arc::clone(&self.closing), id.to_owned()))
     }
 
+    pub(super) fn starting(&self, id: &str) -> bool {
+        self.starting.lock().unwrap().contains(id)
+    }
+
     pub(super) fn drop_auto_resume(&self, id: &str) {
-        self.auto_resume.lock().unwrap().remove(id);
+        if self.auto_resume.lock().unwrap().remove(id).is_some() {
+            self.changed();
+        }
+    }
+
+    pub(super) fn resume_pending(&self, id: &str) -> bool {
+        self.auto_resume.lock().unwrap().contains_key(id)
+    }
+
+    fn changed(&self) {
+        if let Some(hub) = self.events.get() {
+            hub.emit(events::Message::topic("sessions"));
+        }
     }
 }
 
@@ -412,6 +450,28 @@ impl WorkerRecord {
             ));
         }
         Ok(())
+    }
+
+    // A refusal or a wrong answer settles a worker as dead; a slow answer is a busy worker.
+    pub(super) fn probe(&self) -> reaper::Probe {
+        match self.request("GET", "/state", None, Duration::from_secs(2)) {
+            Ok(mut response) if response.status() == 200 => {
+                let body = response
+                    .body_mut()
+                    .with_config()
+                    .limit(4096)
+                    .read_to_vec()
+                    .unwrap_or_default();
+                if serde_json::from_slice::<saved_sessions::Terminal>(&body).is_ok() {
+                    reaper::Probe::Alive
+                } else {
+                    reaper::Probe::Dead
+                }
+            }
+            Ok(_) => reaper::Probe::Dead,
+            Err(e) if e.contains("imeout") || e.contains("timed out") => reaper::Probe::Slow,
+            Err(_) => reaper::Probe::Dead,
+        }
     }
 
     // network.SessionState
@@ -491,4 +551,32 @@ pub(super) fn stop_agents(g: &mut Gateway, request: Request, call: &Call) {
     if spawned.is_err() {
         eprintln!("ap-host: could not start stopping agents");
     }
+}
+
+// knownDirectory: a local launch folder whose identity still matches its latest launch.
+// shortcut: project checkouts (WP12) and Crew workspaces (WP13) do not count here yet.
+pub(super) fn known_directory(db: &mut Handle, directory: &str) -> bool {
+    if !Path::new(directory).is_absolute() {
+        return false;
+    }
+    let Ok(identity) = presence::folder_id(Path::new(directory)) else {
+        return false;
+    };
+    integer_query(db, b"SELECT EXISTS(SELECT 1 FROM (SELECT folder_id FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1)
+        AND hidden=0 AND transport<>'shell' AND directory=? ORDER BY last_used DESC,id DESC LIMIT 1) WHERE folder_id=?)",
+        &[&text_param(&paths::clean(directory)), &text_param(&identity)])
+        == Ok(Some(1))
+}
+
+// startableDirectory: a known folder, or any existing folder for a person's browser account.
+pub(super) fn startable_directory(g: &mut Gateway, call: &Call, directory: &str) -> bool {
+    if known_directory(g.db, directory) {
+        return true;
+    }
+    let browser = match call.caller {
+        Caller::Browser => true,
+        Caller::Peer { forwarded, account } => forwarded && account,
+        _ => false,
+    };
+    browser && Path::new(directory).is_dir()
 }
