@@ -100,13 +100,13 @@ impl Caller {
         Self::Browser
     }
 
-    fn access(self, row: &Route, method: &Method, node: bool) -> Result<(), Failure> {
+    pub(super) fn access(self, row: &Route, method: &Method, node: bool) -> Result<(), Failure> {
         if let Self::Peer { account, .. } = self {
-            if *method == Method::Head
-                || row.peer == PeerAccess::None
-                || (row.peer == PeerAccess::Write && !account)
-            {
+            if !row.accepts_peer(method) {
                 return Err((403, "peer access denied"));
+            }
+            if row.peer == PeerAccess::Write && !account {
+                return Err((403, "forwarded account required"));
             }
         }
         if row.mesh_only && (node || !matches!(self, Self::Peer { .. })) {
@@ -366,12 +366,18 @@ impl Gateway<'_> {
             && api
             && !route.session
             && !path.starts_with("/api/crew/")
-            && !matches!(
-                route.pattern,
-                "GET /api/sessions" | "GET /api/sessions/{id}"
-            )
+            && route.pattern != "GET /api/sessions/{id}"
+            && !(path == "/api/sessions"
+                && *request.method() == Method::Get
+                && call.arg("history") == Some("1"))
         {
-            return Err((403, "peer routing is unavailable"));
+            if !route.accepts_peer(request.method()) {
+                return Err((400, "route unavailable on remote nodes"));
+            }
+            return Err((
+                502,
+                "The machine is unavailable. Try again when it reconnects.",
+            ));
         }
         if route.policy == Policy::Owner && !owner {
             return Err(OWNER);

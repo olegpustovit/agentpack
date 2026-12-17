@@ -158,6 +158,8 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	compare(request{method: "GET", cookie: "__Host-agentpack_session=owner"}, 401)
 	member := "agentpack_session=member"
 	owner := "agentpack_session=owner"
+	compare(request{method: "GET", path: "/api/sessions", cookie: owner}, 200)
+	compare(request{method: "GET", path: "/api/sessions?node=some-peer", cookie: member}, 502)
 	const history = "/api/sessions?history=1"
 	compare(request{method: "GET", path: history}, 401)
 	compare(request{method: "GET", path: history, cookie: "agentpack_session=revoked"}, 401)

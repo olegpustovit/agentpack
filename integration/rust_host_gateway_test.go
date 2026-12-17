@@ -2,18 +2,17 @@ package integration
 
 import (
 	"bytes"
-	"os/exec"
-	"strings"
-
-	"github.com/olegpustovit/agentpack/internal/cli"
-	"github.com/olegpustovit/agentpack/internal/state"
-
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustGatewayHeadersGoParity(t *testing.T) {
@@ -90,7 +89,7 @@ func TestRustGatewayHeadersGoParity(t *testing.T) {
 	for _, path := range []string{"/healthz", "/api/config", "/api/status", "/api/agents/defaults?stream=1"} {
 		compare("GET", path, "owner", "*", 200)
 	}
-	for _, path := range []string{"/api/agents/defaults", "/api/sessions?history=1", "/api/crew/threads"} {
+	for _, path := range []string{"/api/agents/defaults", "/api/sessions", "/api/sessions?history=1", "/api/crew/threads"} {
 		result := compare("GET", path, "owner", "", 200)
 		if result.etag == "" {
 			t.Fatalf("missing ETag for %s", path)

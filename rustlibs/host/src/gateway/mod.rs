@@ -492,7 +492,13 @@ fn private_headers(mut reply: Reply, api: bool) -> Reply {
     {
         reply = add(reply, "Cache-Control", "no-store");
     }
-    let reply = add(reply, "X-Content-Type-Options", "nosniff");
+    if !reply
+        .headers()
+        .iter()
+        .any(|header| header.field.equiv("X-Content-Type-Options"))
+    {
+        reply = add(reply, "X-Content-Type-Options", "nosniff");
+    }
     add(reply, "Referrer-Policy", "no-referrer")
 }
 
