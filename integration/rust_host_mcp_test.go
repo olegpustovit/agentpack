@@ -56,6 +56,15 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		seedSavedSessions(t, store, now)
+		for _, identity := range []string{
+			`('gh-1','owner@example.com','Work',1,'{"gh_token":"fixture-token","gh_login":"octo","gh_scopes":["repo"]}')`,
+			`('gh-2','owner@example.com','No token',2,'{"gh_login":"none"}')`,
+			`('gh-3','member@example.com','Other account',3,'{"gh_token":"fixture-token","gh_login":"other"}')`,
+		} {
+			if _, err := store.DB.Exec("INSERT INTO git_identities(id,account,label,created_at,secret) VALUES " + identity); err != nil {
+				t.Fatal(err)
+			}
+		}
 		owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
 		for _, chat := range []struct {
 			id, parent string
@@ -355,13 +364,14 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"resolve_issue seeded", `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"resolve_issue","arguments":{"fingerprint":"` + fingerprint + `","version":"v1.0.1","note":"fixed"}}}`},
 		{"list_issues after resolving", `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"list_issues","arguments":{"status":"resolved"}}}`},
 		{"get_trace seeded", `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"get_trace","arguments":{"trace_id":"` + issue.TraceID + `"}}}`},
+		{"list_secrets", `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
 		got := rpcEach("oauth "+call.label, oauthToken, call.body)
 		message, _ := got.Body.(map[string]any)
 		result, _ := message["result"].(map[string]any)
-		if (strings.HasSuffix(call.label, "seeded") || call.label == "list_sessions") && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
+		if (strings.HasSuffix(call.label, "seeded") || call.label == "list_sessions" || call.label == "list_secrets") && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
 		}
 	}
@@ -373,6 +383,7 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"initialize", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}`},
 		{"tools/list", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`},
 		{"list_sessions", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`},
+		{"list_secrets", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`},
 	} {
 		rpcEach("chat "+call.label, chat("session-chat"), call.body)
 	}

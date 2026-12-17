@@ -34,13 +34,10 @@ pub(super) fn call(
                 "/api/logs/issues/{}/resolve",
                 segment(&field("fingerprint"))
             );
-            decode(api(
-                g,
-                actor,
-                Method::Post,
-                &path,
-                body.to_string().into_bytes(),
-            )?)
+            decode(
+                api(g, actor, Method::Post, &path, body.to_string().into_bytes())
+                    .map_err(|e| e.1)?,
+            )
         }
         "get_trace" => {
             let mut values = vec![("after", field("cursor")), ("page", "1".to_owned())];
@@ -82,8 +79,69 @@ pub(super) fn call(
                 .collect();
             Ok(with_cursor(json!({"sessions": views}), next))
         }
+        "list_secrets" => list_secrets(g, actor),
         _ => Err(unserved(name)),
     }
+}
+
+// listSecrets: names of the account's sign-ins and connections; no field can carry a value.
+fn list_secrets(g: &mut Gateway, actor: &Actor) -> Result<Value, String> {
+    let agents = match api(g, actor, Method::Get, "/api/agents/shared", Vec::new()) {
+        Ok(data) => decode(data)?["agents"].clone(),
+        Err((403, _)) => Value::Null,
+        Err((_, message)) => return Err(message),
+    };
+    let agents = if agents.as_array().is_some_and(|a| !a.is_empty()) {
+        agents
+    } else {
+        json!([])
+    };
+    let list = get(g, actor, "/api/mcp/credentials")?;
+    let mut connections = Vec::new();
+    for credential in list["credentials"].as_array().into_iter().flatten() {
+        let env = credential["kind"] == "env";
+        let mut connection = json!({"id": credential["id"].as_str().unwrap_or_default(), "kind": credential["kind"].as_str().unwrap_or_default(), "label": credential["label"].as_str().unwrap_or_default(), "status": credential["status"].as_str().unwrap_or_default()});
+        if env
+            && credential["names"]
+                .as_array()
+                .is_some_and(|n| !n.is_empty())
+        {
+            connection["variables"] = credential["names"].clone();
+        }
+        let given = env
+            && credential["plugins"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|p| p == "agentpack:agents"));
+        connection["given_to_agents"] = given.into();
+        connections.push(connection);
+    }
+    let mut github = Vec::new();
+    if !actor.email.is_empty() {
+        let sealed = "CASE WHEN json_valid(secret) THEN json_type(secret,'$.seal_format') IS NOT NULL ELSE 0 END";
+        let sql = format!("SELECT id,label,coalesce(secret->>'gh_login',''),coalesce(secret->'gh_scopes','[]') FROM git_identities WHERE account=?1 AND (CASE WHEN ({sealed}) THEN coalesce(secret->>'gh_connected',0) ELSE coalesce(secret->>'gh_token','')<>'' END) AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id");
+        let read = bound_rows(
+            g.db,
+            DB_PREPARE,
+            sql.as_bytes(),
+            &[&text_param(&actor.email)],
+            4,
+            |row| {
+                let mut info = json!({"id": db_string(row)?, "label": db_string(row)?, "login": db_string(row)?});
+                let scopes: Value = serde_json::from_str(&db_string(row)?)
+                    .map_err(|_| "unreadable GitHub identity scopes")?;
+                if scopes.as_array().is_some_and(|s| !s.is_empty()) {
+                    info["scopes"] = scopes;
+                }
+                github.push(info);
+                Ok(())
+            },
+        );
+        if let Err(e) = read {
+            g.logs.hook.fail_msg(&e);
+            return Err("GitHub identities unavailable".into());
+        }
+    }
+    Ok(json!({"agents": agents, "connections": connections, "github": github}))
 }
 
 fn unserved(name: &str) -> String {
@@ -91,7 +149,7 @@ fn unserved(name: &str) -> String {
 }
 
 fn get(g: &mut Gateway, actor: &Actor, path: &str) -> Result<Value, String> {
-    decode(api(g, actor, Method::Get, path, Vec::new())?)
+    decode(api(g, actor, Method::Get, path, Vec::new()).map_err(|e| e.1)?)
 }
 
 fn decode(data: Vec<u8>) -> Result<Value, String> {

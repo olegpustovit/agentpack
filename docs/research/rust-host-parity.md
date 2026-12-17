@@ -60,7 +60,7 @@ row; WP15 decides which of them ship.
 | routes | 238 | 116 | 17 | 105 | 0 |
 | side-routes | 47 | 33 | 8 | 6 | 0 |
 | tasks | 63 | 26 | 12 | 25 | 0 |
-| tools | 53 | 5 | 0 | 48 | 0 |
+| tools | 53 | 6 | 0 | 47 | 0 |
 | harness | 83 | 14 | 16 | 53 | 0 |
 | packages | 45 | 6 | 27 | 8 | 4 |
 <!-- /inventory:summary -->
@@ -868,7 +868,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `list_packages` | missing | — | — | WP08 |
 | `list_project_artifacts` | missing | — | — | WP08 |
 | `list_recent_folders` | missing | — | — | WP08 |
-| `list_secrets` | missing | — | — | WP08 |
+| `list_secrets` | done | `rustlibs/host/src/gateway/mcp/tools.rs#fn list_secrets` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `post_update` | missing | — | — | WP13 |
 | `read_app_logs` | missing | — | — | WP08 |

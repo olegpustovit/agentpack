@@ -385,33 +385,31 @@ fn api(
     method: Method,
     target: &str,
     body: Vec<u8>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, (u16, String)> {
+    // apiError: a gateway answer outside 2xx; its text is the tool's error message.
+    let refused = |status: u16, message: &str| {
+        let message = message.trim();
+        Err((
+            status,
+            if message.is_empty() {
+                status_text(status)
+            } else {
+                message.to_owned()
+            },
+        ))
+    };
     let path = target.split('?').next().unwrap_or_default().to_owned();
     let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
-        return Err("404 page not found".into());
-    };
-    let refused = |(status, message): Failure| {
-        Err(if message.is_empty() {
-            status.to_string()
-        } else {
-            message.to_owned()
-        })
+        return refused(404, "404 page not found");
     };
     if route.mesh_only {
-        return refused((403, "mesh access only"));
+        return refused(403, "mesh access only");
     }
-    if matches!(route.policy, Policy::Cli | Policy::Machine) {
-        return refused((
-            403,
-            if route.policy == Policy::Cli {
-                "local access only"
-            } else {
-                "machine access only"
-            },
-        ));
-    }
-    if route.policy == Policy::Owner && !actor.owner {
-        return refused(OWNER);
+    match route.policy {
+        Policy::Cli => return refused(403, "local access only"),
+        Policy::Machine => return refused(403, "machine access only"),
+        Policy::Owner if !actor.owner => return refused(OWNER.0, OWNER.1),
+        _ => (),
     }
     let raw: tiny_http::Request = tiny_http::TestRequest::new()
         .with_method(method)
@@ -434,28 +432,38 @@ fn api(
         hash: None,
         actor: Some(actor.clone()),
     };
+    // shortcut: stream routes (conversation pages, nodes, worker dispatch) are not called in-process yet.
     let Handler::Serve(handler) = route.handler else {
-        return Err("gateway response unavailable or too large".into());
+        return refused(502, "gateway response unavailable or too large");
     };
     let reply = match handler(g, &mut request, &call) {
         Ok(reply) => reply,
-        Err(failure) => return refused(failure),
+        Err((status, message)) => return refused(status, message),
     };
     let status = reply.status_code().0;
     let mut data = Vec::new();
-    reply
-        .into_reader()
-        .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
+    if reply.into_reader().read_to_end(&mut data).is_err() {
+        return refused(502, "gateway response unavailable or too large");
+    }
     if !(200..300).contains(&status) {
-        let message = String::from_utf8_lossy(&data).trim().to_owned();
-        return Err(if message.is_empty() {
-            status.to_string()
-        } else {
-            message
-        });
+        return refused(status, &String::from_utf8_lossy(&data));
     }
     Ok(data)
+}
+
+fn status_text(status: u16) -> String {
+    match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => return status.to_string(),
+    }
+    .to_owned()
 }
 
 mod schema {
