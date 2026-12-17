@@ -245,7 +245,16 @@ impl Agent {
             }
             _ => {
                 let (plan, start) = match target {
-                    "agy" => (recipe(&mut harness, 8, &[kind, "normal", workspace])?, 3),
+                    "agy" => {
+                        let plan = recipe(&mut harness, 8, &[kind, "normal", workspace])?;
+                        let seconds = plan
+                            .get(2)
+                            .and_then(|delay| delay.strip_suffix('s'))
+                            .ok_or("invalid settle delay")?
+                            .parse::<u32>()?;
+                        log.fold.settle.enable(Duration::from_secs(seconds.into()));
+                        (plan, 3)
+                    }
                     "cursor" => {
                         if code {
                             extra.insert("AGENTPACK_CODE_MODE".into(), "1".into());

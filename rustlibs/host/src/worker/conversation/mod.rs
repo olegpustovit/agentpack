@@ -450,6 +450,14 @@ impl Chat<'_> {
                 failure("acp.goal_pause", 408, "");
                 fail(req, 409, "session unavailable");
             }
+            if self.current.is_none()
+                && !self.log.fold.in_turn
+                && self.log.fold.state.status() == "working"
+            {
+                if let Some(reason) = self.log.fold.settle.due(Instant::now()) {
+                    self.log.append("turn_end", json!({"stopReason":reason}))?;
+                }
+            }
             self.drain()?;
             let timeout = if self.current.is_some() {
                 Duration::from_millis(12)

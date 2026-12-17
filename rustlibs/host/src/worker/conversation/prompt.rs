@@ -334,6 +334,12 @@ impl Chat<'_> {
         self.pause_goal("stopped by the user")?;
         if let Some(agent) = &self.agent {
             agent.cancel(&agent.session)?;
+            if self.current.is_none()
+                && !self.log.fold.in_turn
+                && self.log.fold.state.status() == "working"
+            {
+                self.log.fold.settle.cancel();
+            }
         }
         Ok(())
     }
