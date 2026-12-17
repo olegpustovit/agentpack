@@ -117,6 +117,10 @@ impl From<IoError> for RequestCreationError {
     }
 }
 
+pub(crate) fn blob_upload(path: &str) -> bool {
+    path.split('?').next().unwrap_or_default().ends_with("/conversation/blobs")
+}
+
 /// Builds a new request.
 ///
 /// After the request line and headers have been read from the socket, a new `Request` object
@@ -192,7 +196,7 @@ where
     } else if let Some(content_length) = content_length {
         if content_length == 0 {
             Box::new(io::empty()) as Box<dyn Read + Send + 'static>
-        } else if content_length <= 1024 && !expects_continue {
+        } else if content_length <= 1024 && !expects_continue && !blob_upload(&path) {
             // if the content-length is small enough, we just read everything into a buffer
 
             let mut buffer = vec![0; content_length];

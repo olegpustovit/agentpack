@@ -59,20 +59,24 @@ func defaultAgentpackHome() (string, error) {
 
 // OwnsAgentCredentials reports whether a gateway whose state lives in home may read, renew, lend or
 // replace the agent sign-ins under the user's home. A home in the temporary directory other than the
-// default one belongs to a test or fixture, which must never spend or delete the user's sign-ins.
+// default one belongs to a test or fixture: it owns them only when the user's home is temporary too.
 func OwnsAgentCredentials(home string) bool {
 	if def, err := defaultAgentpackHome(); err == nil && resolvedPath(def) == resolvedPath(home) {
 		return true
 	}
-	// Compare both spellings: macOS links /tmp and /var, and home need not exist yet.
-	for _, temp := range []string{os.TempDir(), "/tmp"} {
-		for _, pair := range [][2]string{{absPath(temp), absPath(home)}, {resolvedPath(temp), resolvedPath(home)}} {
-			if rel, err := filepath.Rel(pair[0], pair[1]); err == nil && filepath.IsLocal(rel) {
-				return false
-			}
+	user, err := os.UserHomeDir()
+	return !inTempDir(home) || err == nil && inTempDir(user)
+}
+
+// inTempDir compares both spellings: macOS links /var, and the path need not exist yet.
+func inTempDir(path string) bool {
+	temp := os.TempDir()
+	for _, pair := range [][2]string{{absPath(temp), absPath(path)}, {resolvedPath(temp), resolvedPath(path)}} {
+		if rel, err := filepath.Rel(pair[0], pair[1]); err == nil && filepath.IsLocal(rel) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func absPath(path string) string {

@@ -1003,7 +1003,9 @@ pub(crate) fn claude_shell_env(
         return None;
     }
     let dir = format!("{}/.", path.parent()?.to_string_lossy());
-    if let Ok(mtime) = meta.modified() {
+    // A test or fixture home never deletes the user's Keychain entries.
+    let owned = super::owns_agent_credentials(agentpack_home);
+    if let Some(mtime) = meta.modified().ok().filter(|_| owned) {
         clear_stale_synced_claude_keychain(&dir, mtime, codec);
     }
     Some(("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), dir))

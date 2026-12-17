@@ -592,6 +592,9 @@ pub(crate) fn sync_all_agent_credentials(
     refresh_failed: &Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Option<&Runtime>,
 ) -> bool {
+    if !super::owns_agent_credentials(home) {
+        return false;
+    }
     let mut self_node = String::new();
     let _ = bound_rows(
         db,
@@ -896,6 +899,9 @@ pub(crate) fn spawn_agent_credentials_loop(
     logs: Arc<Runtime>,
 ) {
     use std::sync::atomic::Ordering;
+    if !super::may_touch_agent_credentials(&home, &logs, "agent_credentials") {
+        return;
+    }
     let started = std::time::Instant::now();
     let catchup_window = std::env::var("AGENTPACK_CATCHUP_SECONDS")
         .ok()

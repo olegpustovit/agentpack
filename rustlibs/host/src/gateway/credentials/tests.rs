@@ -1,7 +1,7 @@
 //! Focused unit tests for WP11 credentials modules.
 
 use super::agent_login::{is_loopback_http_url, strip_ansi};
-use super::agent_sync::{renewal_turn, MainRoles};
+use super::agent_sync::{renewal_turn, sync_all_agent_credentials, MainRoles};
 use super::git_identities::{
     git_remote_key, parse_git_identity_remote_binding, ssh_key_fingerprint,
 };
@@ -18,7 +18,12 @@ use crate::libraries;
 use crate::state::{execute, text_param, DB_EXEC};
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 fn debug_lib_path(name: &str) -> Option<PathBuf> {
@@ -368,4 +373,118 @@ fn renewal_turn_and_vault_authority_on_ap_db() {
             .unwrap();
         assert!(!redacted.contains("gho_secretToken1234567890"));
     }
+}
+
+const DECOY_CHILD: &str = "AP_TEST_DECOY_HOME_CHILD";
+
+fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    files
+}
+
+/// A gateway in a temporary home leaves the sign-ins under the user's home alone: test gateways once
+/// spent a developer's real Codex refresh token and deleted ~/.codex/auth.json. The round runs in a
+/// child process whose HOME is a decoy outside its temporary directory, as a real home is.
+#[test]
+fn temporary_gateway_leaves_user_sign_ins_alone() {
+    let Some(db_path) = debug_lib_path("db") else {
+        return;
+    };
+    if let Some(root) = std::env::var_os(DECOY_CHILD) {
+        let root = PathBuf::from(root);
+        let home = root.join("tmp").join("gateway");
+        assert!(
+            !super::owns_agent_credentials(&home),
+            "a fixture home owns the user's sign-ins"
+        );
+        assert!(super::owns_agent_credentials(&root.join("srv-agentpack")));
+        assert!(super::owns_agent_credentials(
+            &libraries::default_agentpack_home().unwrap()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let lib = libraries::open_test_lib(&db_path, "libap_db").unwrap();
+        let mut db = crate::state::bootstrap::open(&home, &lib).unwrap();
+        let failed = Arc::new(Mutex::new(BTreeMap::new()));
+        // Caught up: a gateway that owned these sign-ins would publish them, then renew both.
+        for _ in 0..4 {
+            sync_all_agent_credentials(&mut db, &home, &mut None, None, true, &failed, None);
+        }
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let due =
+        DateTime::<Utc>::from(SystemTime::now() - Duration::from_secs(30 * 86400)).to_rfc3339();
+    for (name, data) in [
+        (
+            ".codex/auth.json",
+            json!({"tokens": {"access_token": "decoy", "refresh_token": "decoy-refresh"}, "last_refresh": due}),
+        ),
+        (
+            ".claude/.credentials.json",
+            json!({"claudeAiOauth": {"accessToken": "decoy", "refreshToken": "decoy-refresh", "expiresAt": 1}}),
+        ),
+    ] {
+        let path = user.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data.to_string()).unwrap();
+    }
+    let before = tree(&user);
+    // Counts and refuses every token request: closing the connection fails the refresh at once.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    let temp = root.path().join("tmp");
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "gateway::credentials::tests::temporary_gateway_leaves_user_sign_ins_alone",
+        ])
+        .env(DECOY_CHILD, root.path())
+        .env("AGENTPACK_CODEX_TOKEN_URL", &url)
+        .env("AGENTPACK_CLAUDE_TOKEN_URL", &url)
+        .env_remove("AGENTPACK_HOME");
+    for key in ["HOME", "USERPROFILE"] {
+        child.env(key, &user);
+    }
+    for key in ["TMPDIR", "TMP", "TEMP"] {
+        child.env(key, &temp);
+    }
+    for key in [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ] {
+        child.env_remove(key);
+    }
+    let output = child.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(tree(&user) == before, "user sign-ins changed");
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "token refresh requests");
 }
