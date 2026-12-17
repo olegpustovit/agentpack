@@ -27,7 +27,12 @@ fn main() {
     println!("cargo:rerun-if-changed=sqlite3.c");
     println!("cargo:rerun-if-changed=sqlite.c");
     // The vendored SQLite 3.54.1 amalgamation comes from libsqlite3-sys 0.40.0.
-    cc::Build::new()
+    let mut sqlite = cc::Build::new();
+    // Optimizing the amalgamation dominates clean builds. Release builds still optimize it.
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        sqlite.opt_level(0);
+    }
+    sqlite
         .file("sqlite.c")
         .flag_if_supported("-fvisibility=hidden")
         .define("SQLITE_ENABLE_FTS5", None)

@@ -53,3 +53,6 @@ pub fn info() -> AbiInfo {
         caps: 0,
     }
 }
+
+#[doc(hidden)]
+pub mod output;

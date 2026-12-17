@@ -11,6 +11,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ap_abi = { path = "../ap_abi" }
+ap_mem = { path = "../ap_mem" }
+
+[dev-dependencies]
+ap_mem = { path = "../ap_mem", features = ["thread-count"] }
 
 [build-dependencies]
 cc = "1.2.60"

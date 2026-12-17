@@ -1,5 +1,7 @@
 use std::ffi::c_void;
 
+use ap_abi::output::{publish, reclaim, Output};
+
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 
 #[global_allocator]
@@ -9,6 +11,10 @@ const OP_LAUNCH: u32 = 6;
 const OP_LOGIN: u32 = 7;
 const OP_RUN_ERROR: u32 = 8;
 const OP_REFUSE: u32 = 9;
+thread_local! {
+    static PLAN: Output = const { Output::new() };
+}
+
 const PLAN_TAG: &[u8] = b"plan\0";
 const PLAN_LIMIT: usize = 1 << 20;
 
@@ -45,7 +51,7 @@ unsafe fn input_bytes(buf: &ApBuf) -> &[u8] {
     }
 }
 
-fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
+fn launch_plan(input: &[ApBuf]) -> Option<ApBuf> {
     let [kind, workspace, yolo, argv @ ..] = input else {
         return None;
     };
@@ -96,13 +102,14 @@ fn launch_plan(input: &[ApBuf]) -> Option<Box<[u8]>> {
         let len = len.checked_add(1)?.checked_add(arg.len())?;
         (len <= PLAN_LIMIT && !arg.contains(&0)).then_some(len)
     })?;
-    let mut plan = Vec::with_capacity(len);
+    let mut plan = PLAN.with(Output::take);
+    plan.reserve(len + size_of::<usize>());
     plan.extend_from_slice(b"plan");
     for arg in args() {
         plan.push(0);
         plan.extend_from_slice(arg);
     }
-    Some(plan.into_boxed_slice())
+    Some(publish(plan))
 }
 
 fn run_failed(line: &[u8]) -> bool {
@@ -141,15 +148,10 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
     if op == OP_LAUNCH {
-        let Some(mut plan) = launch_plan(input) else {
+        let Some(plan) = launch_plan(input) else {
             return ERR_UNSUPPORTED;
         };
-        let buf = ApBuf {
-            ptr: plan.as_mut_ptr(),
-            len: plan.len(),
-        };
-        let _ = Box::into_raw(plan);
-        unsafe { out.write(buf) };
+        unsafe { out.write(plan) };
         return ERR_OK;
     }
     let output: &[u8] = match (op, input) {
@@ -218,11 +220,8 @@ pub unsafe extern "C" fn libap_harness_cursor_free(buf: ApBuf) {
         && !buf.ptr.is_null()
         && unsafe { input_bytes(&buf) }.starts_with(PLAN_TAG)
     {
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                buf.ptr, buf.len,
-            )))
-        };
+        let plan = unsafe { reclaim(buf) };
+        let _ = PLAN.try_with(|slot| slot.recycle(plan));
     }
 }
 
@@ -251,8 +250,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_cursor_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_cursor_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[][..]),
         (2, &[]),
@@ -265,26 +267,37 @@ fn warm_calls_do_not_allocate() {
             &[input(b"Error: RetriableError: unavailable")],
         ),
         (OP_REFUSE, &[input(b"execute")]),
+        (OP_LAUNCH, &[input(b"terminal"), input(b"/workspace"), input(b"true"), input(b"--print")]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_cursor_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_cursor_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                unsafe { libap_harness_cursor_free(out) };
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_cursor_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_cursor_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        if op >= OP_LAUNCH {
+            covered |= 1 << (op - OP_LAUNCH);
+        }
     }
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    let mut out = input(b"");
     let args = [b"terminal".as_slice(), b"/workspace", b"true", b"--print"].map(input);
     let expected = b"plan\0--trust\0--force\0--workspace\0/workspace\0--print";
-    let before = ap_mem::alloc_bytes();
     let status = unsafe {
         libap_harness_cursor_call(handle, OP_LAUNCH, args.as_ptr(), args.len(), &mut out, 1)
     };
-    let allocated = ap_mem::alloc_bytes() - before;
     assert_eq!(status, ERR_OK);
     assert_eq!(unsafe { input_bytes(&out) }, expected);
-    assert_eq!(allocated, expected.len() as u64);
     unsafe { libap_harness_cursor_free(out) };
+    libap_harness_cursor_close(handle);
 }
