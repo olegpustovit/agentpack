@@ -72,6 +72,27 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
         }
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
+        "read_conversation" => {
+            let since = match field("cursor").as_str() {
+                "" => 0,
+                cursor => cursor
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|s| *s >= 0)
+                    .ok_or("invalid cursor")?,
+            };
+            let (entries, truncated) =
+                conversation(ctx, &field("node"), &field("session_id"), since)?;
+            let (items, next) = transcript::transcript(&entries);
+            let mut out = with_cursor(
+                json!({"items": items.iter().map(transcript::Item::json).collect::<Vec<_>>()}),
+                next,
+            );
+            if truncated {
+                out["truncated"] = true.into();
+            }
+            Ok(out)
+        }
         "list_nodes" => Ok(json!({"nodes": get(ctx, "/api/nodes")?})),
         "list_recent_folders" => {
             let folders = get(ctx, &on_node("/api/recent", &field("node")))?;
@@ -343,6 +364,22 @@ fn go_error(error: &std::io::Error) -> String {
         std::io::ErrorKind::IsADirectory => "is a directory".into(),
         _ => error.to_string(),
     }
+}
+
+// conversation reads a chat's log after since, and whether older entries are gone.
+fn conversation(ctx: &Ctx, node: &str, id: &str, since: i64) -> Result<(Vec<Value>, bool), String> {
+    let path = format!("/api/sessions/{}/conversation?since={since}", segment(id));
+    let (body, headers) = ctx
+        .fetch(Method::Get, &on_node(&path, node), Vec::new())
+        .map_err(|e| e.1)?;
+    let entries = serde_json::Deserializer::from_slice(&body)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("unexpected conversation: {e}"))?;
+    let truncated = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("X-Agentpack-Truncated") && v == "true");
+    Ok((entries, truncated))
 }
 
 const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";

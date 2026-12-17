@@ -4,6 +4,7 @@
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
 pub(super) mod oauth;
 mod tools;
+mod transcript;
 
 use super::*;
 use routes::{Policy, Router};
@@ -491,6 +492,16 @@ impl Ctx<'_> {
         target: &str,
         body: Vec<u8>,
     ) -> Result<Vec<u8>, (u16, String)> {
+        self.fetch(method, target, body).map(|(body, _)| body)
+    }
+
+    // fetch is api with the answer's headers.
+    pub(super) fn fetch(
+        &self,
+        method: Method,
+        target: &str,
+        body: Vec<u8>,
+    ) -> Result<(Vec<u8>, Vec<(String, String)>), (u16, String)> {
         let (done, finished) = std::sync::mpsc::sync_channel(1);
         let capture = Capture {
             data: Arc::default(),
@@ -509,11 +520,12 @@ impl Ctx<'_> {
             .recv_timeout(CALL_TIMEOUT)
             .map_err(|_| unavailable())?;
         let data = std::mem::take(&mut *data.lock().unwrap());
-        let (status, body) = parse(&data.ok_or_else(unavailable)?).ok_or_else(unavailable)?;
+        let (status, body, headers) =
+            parse(&data.ok_or_else(unavailable)?).ok_or_else(unavailable)?;
         if !(200..300).contains(&status) {
             return Err(failure(status, &String::from_utf8_lossy(&body)));
         }
-        Ok(body)
+        Ok((body, headers))
     }
 }
 
@@ -609,7 +621,7 @@ fn dispatch(
 }
 
 // The status and decoded body of a response the gateway wrote.
-fn parse(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
+fn parse(raw: &[u8]) -> Option<(u16, Vec<u8>, Vec<(String, String)>)> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut headers);
     let httparse::Status::Complete(at) = response.parse(raw).ok()? else {
@@ -636,7 +648,17 @@ fn parse(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
             .ok()?;
         body = plain;
     }
-    (body.len() <= RESPONSE_LIMIT).then_some((response.code?, body))
+    let headers = response
+        .headers
+        .iter()
+        .map(|h| {
+            (
+                h.name.to_owned(),
+                String::from_utf8_lossy(h.value).into_owned(),
+            )
+        })
+        .collect();
+    (body.len() <= RESPONSE_LIMIT).then_some((response.code?, body, headers))
 }
 
 fn status_text(status: u16) -> String {

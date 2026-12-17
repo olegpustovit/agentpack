@@ -60,7 +60,7 @@ row; WP15 decides which of them ship.
 | routes | 238 | 138 | 26 | 74 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 35 | 7 | 21 | 0 |
-| tools | 53 | 14 | 1 | 38 | 0 |
+| tools | 53 | 15 | 1 | 37 | 0 |
 | harness | 83 | 21 | 29 | 33 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -878,7 +878,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `post_update` | missing | — | — | WP13 |
 | `read_app_logs` | missing | — | — | WP08 |
-| `read_conversation` | missing | — | — | WP08 |
+| `read_conversation` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_conversation" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `read_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"read_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `recall` | missing | — | — | WP13 |
 | `remember` | missing | — | — | WP13 |

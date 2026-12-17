@@ -88,6 +88,23 @@ func TestRustMCPGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		events := []string{
+			`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"hello"}}}`,
+			`{"seq":2,"ts":2,"kind":"agent_message_chunk","payload":{"text":{"text":"Hi, "}}}`,
+			`{"seq":3,"ts":3,"kind":"agent_message_chunk","payload":{"text":{"text":"there"}}}`,
+			`{"seq":4,"ts":4,"kind":"tool_call","payload":{"toolCallId":"t1","title":"Read","status":"pending"}}`,
+			`{"seq":5,"ts":5,"kind":"tool_call_update","payload":{"toolCallId":"t1","status":"completed"}}`,
+			`{"seq":6,"ts":6,"kind":"permission_request","payload":{"requestId":"p1","summary":"Write","options":[{"id":"ok","label":"Allow","kind":"allow_once"},{"id":"odd","label":"Odd","kind":"strange"}]}}`,
+			`{"seq":7,"ts":7,"kind":"turn_end","payload":{"stopReason":"end_turn"}}`,
+		}
+		for i, body := range events {
+			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES('session-chat',?,?)", i+1, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=? WHERE id='session-chat'", len(events)); err != nil {
+			t.Fatal(err)
+		}
 		_ = store.Close()
 	}
 	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
@@ -382,13 +399,17 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"stop_session read-only", `{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"session-foreign"}}}`},
 		{"restart_session without worker", `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"restart_session","arguments":{"session_id":"session-chat","operation_id":"op-0123456789abcdef"}}}`},
 		{"stop_session unknown", `{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"stop_session","arguments":{"session_id":"nope"}}}`},
+		{"read_conversation seeded", `{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat"}}}`},
+		{"read_conversation after a cursor", `{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat","cursor":"3"}}}`},
+		{"read_conversation bad cursor", `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-chat","cursor":"-1"}}}`},
+		{"read_conversation unknown", `{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"session-nope"}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
 		got := rpcEach("oauth "+call.label, oauthToken, call.body)
 		message, _ := got.Body.(map[string]any)
 		result, _ := message["result"].(map[string]any)
-		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
+		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options", "read_conversation seeded", "read_conversation after a cursor"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
 		}
 	}
@@ -477,6 +498,23 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Errorf("show %s failed: %+v", args, got.Body)
 		}
 	}
+	read := func(base string) exchange {
+		got, _ := send(base, "POST", "/mcp", mcpHeader(workers[base].ID+".secret"), `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"read_conversation","arguments":{"session_id":"`+workers[base].ID+`"}}}`)
+		return got
+	}
+	// Both gateways read the chat from state, which the worker writes behind its own log.
+	for _, base := range []string{goURL, rustURL} {
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			_, raw := send(base, "GET", "/api/sessions/"+workers[base].ID+"/conversation?since=4", map[string]string{"Cookie": "agentpack_session=owner"}, "")
+			if bytes.Contains(raw, []byte(`"seq":5`)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the chat's cards never reached state: %s", base, raw)
+			}
+		}
+	}
+	compare("chat read_conversation of its live chat", read(goURL), read(rustURL))
 	var cards [2]string
 	for i, base := range []string{goURL, rustURL} {
 		_, history := conversationCall(t, workers[base], "GET", "/conversation", nil)
