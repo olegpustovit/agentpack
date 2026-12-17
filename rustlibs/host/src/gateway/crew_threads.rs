@@ -3,7 +3,7 @@ mod wakes;
 mod write;
 
 pub(super) use agents::{detail as agent_detail, list as agents};
-pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes};
+pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes, Signal as WakeSignal};
 
 use super::*;
 use serde::de::DeserializeOwned;

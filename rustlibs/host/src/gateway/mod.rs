@@ -161,6 +161,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         worker_slots: worker_conversation::DispatchSlots::default(),
         sessions: sessions::Sessions::default(),
         events: hub,
+        wakes: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -180,7 +181,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
         );
-        crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs());
+        gateway.wakes = crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs(), gateway.replication.caught_up());
     }
     let stopping = || {
         lifecycle
@@ -226,6 +227,7 @@ struct Gateway<'a> {
     worker_slots: worker_conversation::DispatchSlots,
     sessions: sessions::Sessions,
     events: events::Hub,
+    wakes: crew_threads::WakeSignal,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }
