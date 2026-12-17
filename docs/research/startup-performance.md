@@ -40,6 +40,16 @@ The named-mode follow-up at `8f123251` used the same Colima VM, tmpfs, and
 | `BenchmarkCodexSetup/cold` | 6330520, 5417859, 5945382, 6159584, 5639068 | 5.945 | <20 |
 | `BenchmarkCodexSetup/warm` | 203990, 170932, 109416, 105052, 104342 | 0.109 | <1 |
 
+The seven-harness worker build at `c42ba39d` used the same reference
+setup. The worker fixture also passed on that release build, including the
+shared lease on the staged Codex home.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 363293, 120822, 78636, 74910, 91624 | 0.092 | <1 |
+| `BenchmarkCodexSetup/cold` | 5395193, 5115679, 5253631, 4908097, 5571032 | 5.254 | <20 |
+| `BenchmarkCodexSetup/warm` | 127224, 109642, 102542, 139259, 104921 | 0.110 | <1 |
+
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
 
