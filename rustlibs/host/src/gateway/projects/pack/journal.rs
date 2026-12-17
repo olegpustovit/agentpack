@@ -120,7 +120,7 @@ pub(in crate::gateway::projects) fn remove(path: &Path) -> Result<(), Failure> {
     sync_parent(path)
 }
 
-pub(super) fn mode(path: &Path, exists: bool) -> Result<u32, Failure> {
+pub(in crate::gateway::projects) fn mode(path: &Path, exists: bool) -> Result<u32, Failure> {
     if !exists {
         return Ok(0);
     }

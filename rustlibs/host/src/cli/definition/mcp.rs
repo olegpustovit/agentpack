@@ -1,4 +1,5 @@
 mod npm;
+pub(crate) mod settings;
 
 use super::{
     atomic, base, decode_manifest, document, env, fs, lock::Lock, no_args, quoted, Failure, Handle,

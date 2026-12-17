@@ -19,22 +19,22 @@ pub(in crate::gateway::projects) struct Input {
 pub(in crate::gateway::projects) struct Revision {
     pub id: String,
     #[serde(default, skip_serializing_if = "is_zero")]
-    schema: u8,
+    pub(super) schema: u8,
     pub agentpack_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    parent_ids: Vec<String>,
+    pub(super) parent_ids: Vec<String>,
     pub manifest: String,
     pub lock: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    package_ids: Vec<String>,
+    pub(super) package_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    source_node: String,
+    pub(super) source_node: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    project: String,
+    pub(super) project: String,
     #[serde(serialize_with = "time")]
-    created_at: DateTime<Utc>,
+    pub(super) created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    label: String,
+    pub(super) label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -257,7 +257,7 @@ pub(super) fn store_object(db: &mut Handle, body: String) -> Result<String, Fail
     Ok(id)
 }
 
-fn put_bindings(
+pub(super) fn put_bindings(
     db: &mut Handle,
     id: &str,
     bindings: &BTreeMap<String, String>,

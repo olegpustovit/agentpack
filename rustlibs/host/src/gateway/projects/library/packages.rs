@@ -10,34 +10,34 @@ fn zero(value: &u8) -> bool {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-struct PackageRecord {
+pub(super) struct PackageRecord {
     id: String,
     #[serde(skip_serializing_if = "zero")]
     schema: u8,
-    module: String,
+    pub(super) module: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     direct: bool,
-    commit: String,
+    pub(super) commit: String,
     #[serde(alias = "contentHash", skip_serializing_if = "empty")]
-    content_hash: String,
+    pub(super) content_hash: String,
     kind: String,
-    url: String,
-    owner: String,
-    repo: String,
+    pub(super) url: String,
+    pub(super) owner: String,
+    pub(super) repo: String,
     #[serde(skip_serializing_if = "empty")]
     path: String,
     #[serde(alias = "cacheKey")]
-    cache_key: String,
+    pub(super) cache_key: String,
     #[serde(skip_serializing_if = "empty")]
-    name: String,
+    pub(super) name: String,
     #[serde(skip_serializing_if = "empty")]
-    source_node: String,
+    pub(super) source_node: String,
     #[serde(skip_serializing_if = "empty")]
     project: String,
 }
 
 impl PackageRecord {
-    fn decode(id: String, data: &str) -> Result<Self, Failure> {
+    pub(super) fn decode(id: String, data: &str) -> Result<Self, Failure> {
         const INVALID: Failure = (400, "invalid registry package object");
         verify(&id, data)?;
         let mut package: Self = serde_json::from_str(data).map_err(|_| INVALID)?;

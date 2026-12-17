@@ -471,7 +471,7 @@ struct Empty {}
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Terminal {
-    interactive: bool,
+    pub(super) interactive: bool,
     pub(super) running: bool,
     pub(super) restarting: bool,
     #[serde(skip_serializing_if = "String::is_empty")]

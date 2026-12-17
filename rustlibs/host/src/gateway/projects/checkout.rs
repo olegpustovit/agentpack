@@ -1,4 +1,7 @@
-use super::{command::run, *};
+use super::{
+    command::{Probe, run},
+    *,
+};
 use std::{fs, io, path::PathBuf, process::Command};
 
 pub(super) fn git(directory: &Path, args: &[&str]) -> Option<String> {
@@ -15,6 +18,16 @@ pub(super) fn git_run(
     index: Option<&Path>,
     stdin: std::process::Stdio,
 ) -> Option<String> {
+    let output = git_probe(directory, args, index, stdin)?;
+    String::from_utf8(output.success().ok()?.to_vec()).ok()
+}
+
+pub(super) fn git_probe(
+    directory: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    stdin: std::process::Stdio,
+) -> Option<Probe> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
@@ -33,8 +46,7 @@ pub(super) fn git_run(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    let output = run(&mut command, 2, stdin).ok()?;
-    String::from_utf8(output.success().ok()?.to_vec()).ok()
+    run(&mut command, 2, stdin).ok()
 }
 
 pub(super) struct Worktree<'a> {

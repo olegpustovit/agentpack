@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/registry"
+	"github.com/olegpustovit/agentpack/internal/session"
 )
 
 func TestRustLibrarySavedPackageGoParity(t *testing.T) {
@@ -163,5 +166,82 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, false); err != nil {
 		t.Fatalf("removal lost the pinned revision: %v", err)
 	}
-
+	t.Run("Rust authors and Go reads", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		checkout, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		git := exec.CommandContext(ctx, "git", "init", "-q")
+		git.Dir = checkout
+		if out, err := git.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v %s", err, out)
+		}
+		const content = "# Authored by the Rust gateway\n"
+		const location = ".claude/skills/authored/SKILL.md"
+		path := filepath.Join(checkout, filepath.FromSlash(location))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		folder, err := network.FolderIdentity(checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.UpsertSession(ctx, rustNode.store.DB, session.SessionInfo{ID: "library-author", Directory: checkout, FolderID: folder, NodeID: "rust-node", Transport: "acp", Harness: "codex", Mode: "default", StartedAt: time.Now(), LastUsed: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		hash := cache.TreeFilesDigest([]cache.TreeFile{{Path: "skills/authored/SKILL.md", Data: []byte(content)}})
+		body, err := json.Marshal(map[string]any{"directory": checkout, "name": "fixture-rust", "operation_id": strings.Repeat("d", 32), "items": []map[string]string{{"id": "skill:authored", "content_hash": hash}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/library/packages", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		request.Header.Set("Origin", base)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var authored registry.SavedPackage
+		err = json.NewDecoder(response.Body).Decode(&authored)
+		response.Body.Close()
+		if response.StatusCode != 200 || err != nil || authored.ID == "" {
+			t.Fatalf("Rust did not author package: %d, %v", response.StatusCode, err)
+		}
+		if _, _, err := pullState(ctx, goNode.store, client, peer, nil); err != nil {
+			t.Fatal(err)
+		}
+		pin, err := store.LookupSavedPackage(authored.ID, authored.Commit, true)
+		if err != nil || pin.ContentHash != authored.ContentHash {
+			t.Fatalf("Go rejected replicated Rust pin: %+v, %v", pin, err)
+		}
+		request, err = http.NewRequestWithContext(ctx, http.MethodGet, peer.String()+"/api/cache/"+authored.CacheKey+"?hash="+url.QueryEscape(authored.ContentHash), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err = client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != 200 {
+			t.Fatalf("Rust peer did not serve its authored bytes: %d", response.StatusCode)
+		}
+		received := t.TempDir()
+		if err := cache.ExtractPeerTar(response.Body, received); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(filepath.Join(received, "skills", "authored", "SKILL.md")); err != nil || string(b) != content {
+			t.Fatalf("Go got a different authored skill: %v", err)
+		}
+	})
 }

@@ -44,7 +44,9 @@ GET /api/git-identity
 GET /api/identity
 GET /api/library/agentpacks
 GET /api/library/agentpacks/{id}
+GET /api/library/agentpacks/{id}/conflict
 GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview
+GET /api/library/catalog
 GET /api/library/drafts
 GET /api/library/packages
 GET /api/library/replication/peers
@@ -67,6 +69,7 @@ GET /api/projects
 GET /api/projects/apps
 GET /api/projects/apps/{name}/instance
 GET /api/projects/apps/{name}/logs
+GET /api/projects/artifacts
 GET /api/projects/files
 GET /api/projects/mcp-command
 GET /api/recent
@@ -111,8 +114,13 @@ POST /api/git-identities/import
 POST /api/git-identities/{id}/github/keys
 POST /api/git-identities/{id}/key
 POST /api/library/agentpacks
+POST /api/library/agentpacks/{id}/resolve
 POST /api/library/agentpacks/{id}/revisions/{revision}/restore
+POST /api/library/draft-state
 POST /api/library/drafts
+POST /api/library/drafts/{id}/review
+POST /api/library/latest
+POST /api/library/packages
 POST /api/library/replication/peers
 POST /api/library/replication/sync
 POST /api/local/sessions/{id}/presence
@@ -140,6 +148,8 @@ POST /api/node/stop-agents
 POST /api/packages
 POST /api/projects/apps/{name}/start
 POST /api/projects/apps/{name}/stop
+POST /api/projects/artifacts/extract
+POST /api/projects/artifacts/put-back
 POST /api/projects/pack
 POST /api/sessions/{id}/conversation/blobs
 POST /api/sessions/{id}/conversation/cancel

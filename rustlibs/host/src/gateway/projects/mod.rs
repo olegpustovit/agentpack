@@ -4,6 +4,7 @@ use std::path::Path;
 
 mod apps;
 mod apps_config;
+pub(super) mod artifacts;
 mod checkout;
 pub(super) use apps::{apps, environment, logs};
 mod command;
@@ -19,10 +20,11 @@ pub(super) use packages::{mcp_command, packages};
 pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
-mod library;
+pub(crate) mod library;
 pub(super) use library::{
-    agentpack, agentpacks, delete_library_item, drafts, library_packages, rename_agentpack,
-    restore, restore_preview, save_agentpack,
+    agentpack, agentpacks, catalog, conflict, delete_library_item, draft_state, drafts, latest,
+    library_packages, rename_agentpack, resolve_conflict, restore, restore_preview, review_draft,
+    save_agentpack, save_package,
 };
 mod omp;
 pub(super) use files::tracked_files;
@@ -70,6 +72,12 @@ fn scalar(db: &mut Handle, sql: &[u8], params: &[&[u8]]) -> Result<Option<String
     })
     .map_err(|_| UNAVAILABLE)?;
     Ok(result)
+}
+
+fn trace_parent(g: &Gateway) -> String {
+    let event = g.logs.hook.current.borrow();
+    let event = event.lock().unwrap();
+    format!("00-{}-{}-01", event.trace_id, event.span_id)
 }
 
 fn record_failure(g: &Gateway, message: &'static str) {

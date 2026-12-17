@@ -1,13 +1,14 @@
 use super::*;
 use crate::gateway::projects::snapshot::Snapshot;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Diff {
     pub add: Vec<String>,
     pub update: Vec<String>,
     pub remove: Vec<String>,
     mode: String,
-    preview_digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) preview_digest: String,
 }
 
 pub(in crate::gateway) fn restore_preview(
@@ -28,7 +29,12 @@ pub(in crate::gateway) fn restore_preview(
     super::super::json(preview(g.db, &id, &revision, &definition)?)
 }
 
-fn preview(db: &mut Handle, id: &str, revision: &str, definition: &Path) -> Result<Diff, Failure> {
+pub(super) fn preview(
+    db: &mut Handle,
+    id: &str,
+    revision: &str,
+    definition: &Path,
+) -> Result<Diff, Failure> {
     if !valid_id(id) || !valid_digest(revision) {
         return Err(MISSING);
     }

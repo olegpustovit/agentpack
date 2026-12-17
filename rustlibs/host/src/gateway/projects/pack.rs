@@ -144,7 +144,7 @@ pub(crate) fn print_status(
     Ok(())
 }
 
-fn checkouts(
+pub(super) fn checkouts(
     db: &mut Handle,
     workspace: &Path,
     node: &str,
