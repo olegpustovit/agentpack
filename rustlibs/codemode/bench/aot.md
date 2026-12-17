@@ -597,9 +597,8 @@ samples also showed a libc byte-fill instruction. This points to first-touch
 page cost as the main target for investigation. The profiles cover the whole
 test process and cannot assign all faults to the first allocation.
 
-This checkpoint tries a 4 GiB virtual reservation in the shared Wasmtime
-configuration. The 64 MiB per-Store limiter and guest bytes stay fixed. Only
-the experimental AOT inputs were produced. Native linkage, the independent
-cap and host-wait fixture checks, and the final paired benchmark are pending
-after a machine restart and the requested stop. Treat the configuration as an
-unqualified experiment.
+The checkpoint changed the virtual reservation from 64 MiB to 4 GiB in the
+shared Wasmtime configuration. The 64 MiB per-Store limiter and guest bytes
+stay fixed. See the [Apple silicon follow-up](../../../docs/research/code-mode-runtime.md)
+for the linked native library, independent cap and host-wait fixtures, and
+the paired comparison against both wazero images.

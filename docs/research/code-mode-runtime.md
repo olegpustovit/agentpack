@@ -52,3 +52,77 @@ make crsqlite
 GOMAXPROCS=2 go test ./internal/gateway/mcp -run '^$' \
   -bench '^BenchmarkCodeCell$' -benchtime=250ms -count=6
 ```
+
+## Apple silicon native cell qualification, December 17, 2026
+
+Apple M1, macOS 27.0.1 arm64, Go 1.27.3 with cgo disabled and GOMAXPROCS=2,
+Rust 1.99.1, Wasmtime 48.0.11. The tagged MCP test binary runs the same
+broker and prelude with shipping QuickJS on wazero, QuickJS-NG on wazero,
+and that same NG image compiled ahead of time in the native dylib. The shared
+producer and runtime configuration reserves 4 GiB of virtual address space
+per memory. The QuickJS and guest linear-memory limits are both 64 MiB.
+
+[Build and run the paired comparison](../../rustlibs/codemode/bench/README.md#native-apple-silicon-comparison)
+with the qualification sources at `ccb25786`. The local dylib SHA-256 was
+`cc11c23fc274020acb4508d113a39fe758d2052cf485318e4b7a1be37409fff8`.
+
+Each entry gives the median of five alternating rounds in each of two runs
+(first / repeat). Other builds shared this machine. The first run overlapped
+compilation of the Rust tests. Cold starts use a fresh process with an empty
+cache and include lazy library loading or Wasm compilation. Warm starts
+prime the engine, then create, run and close fresh cells for 500 ms per
+sample. Growth, the two full memory workloads and the individual allocations
+use 30 iterations per sample. The isolated first allocation times the eval
+in a fresh VM. The second keeps the first array alive and times just the
+failing eval. The direct host refusal repeats a one-page request on a full
+memory for 350 ms per sample.
+
+| Workload | Shipping wazero | NG on wazero | NG on Wasmtime |
+|---|---:|---:|---:|
+| Cold return 42, ms | 420.940 / 438.423 | 270.606 / 267.498 | 23.545 / 12.788 |
+| Warm return 42, ms | 6.095 / 5.490 | 5.065 / 5.123 | 1.157 / 1.155 |
+| Catalog and two echoes, ms | 5.118 / 7.212 | 7.540 / 5.169 | 1.672 / 1.365 |
+| Grow to 64 MiB, µs | 3009.03 / 5189.73 | 2609.19 / 3340.21 | 23.33 / 22.03 |
+| Touch 62 MiB, ms | 25.549 / 32.883 | 22.878 / 22.938 | 11.146 / 12.124 |
+| Full over-cap cell, ms | 7.431 / 8.582 | 9.484 / 8.236 | 4.536 / 4.426 |
+| First 33 MiB, ms | 2.489 / 2.833 | 3.161 / 2.832 | 2.933 / 3.147 |
+| Refuse second 33 MiB, µs | 148.61 / 153.00 | 238.48 / 154.12 | 89.69 / 96.19 |
+| Direct host page refusal, ns | 3.50 / 2.96 | 2.81 / 2.77 | 478.50 / 483.20 |
+
+**Keep wazero selected.** Wasmtime started cells faster, completed the full
+out-of-memory workload sooner and refused the second array faster in both
+runs. Its first allocation took 11–18% longer than shipping wazero. The
+same-image comparison changed direction on the repeat. A direct page
+refusal still crosses purego and looks up the memory export even after the
+Rust fast path avoids allocating an error. This host probe is separate from
+JavaScript allocation failure. The candidate misses the combined gate.
+
+The existing 64 MiB reservation already covered every permitted page.
+Wasmtime reserves address space when opening a memory and makes pages
+accessible as it grows. A larger reservation can change compiled bounds
+checks, but the first typed array still writes fresh pages. In this pinned
+version, the pooling option for keeping linear memory resident applies only
+on Linux. Comparing these results to the earlier Linux run cannot isolate
+the effect of changing the reservation.
+
+All eleven Go qualification cases and six Rust cases passed. The independent
+Rust store test grew memory with no module maximum to 1,024 pages and
+refused page 1,025. The gateway touched a 62 MiB array, rejected two live
+33 MiB arrays, and recovered in a fresh cell. Cancellation interrupted
+running code, pending tools and a WASI clock wait (644 µs in the final
+fixture run). A separate cell completed its own wait.
+
+The counting allocator measured zero Rust bytes on warm guest calls,
+memory operations including direct refusal, cancellation and close. Opening
+QuickJS and evaluating a scalar inside the cell also allocated zero Rust
+bytes. The sole exception is opening a fresh guest through the ABI, 31
+allocations and a tested ceiling of 35,564 bytes. The counter excludes Go
+allocations and guest pages.
+
+The arm64 dylib and test executables used local ad-hoc signatures. Release
+qualification needs both native Mac architectures, a matching Developer ID
+Application team, secure timestamps, Hardened Runtime and empty entitlements.
+Run the fixtures on the signed bytes, regenerate notices and pins, and verify
+library validation with the signed product host. The standalone Wasmtime
+workspace also exceeds the product dependency allowlist. The production
+library advertises zero capabilities and the Go gateway uses wazero.
