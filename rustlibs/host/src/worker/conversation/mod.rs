@@ -119,11 +119,13 @@ pub(super) fn run(
         if !resume {
             owner.register(db)?;
         }
+        let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
+        // The gateway serves agent-env and may itself be waiting for prompt.lock.
+        let env = prepare_agent(&mut launch, &endpoint, home, &fixture)?;
         let handoff =
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
         let mut log = Log::open(db, &endpoint.id, field(&launch.session, "harness"))?;
-        let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
         let mut replay = Vec::new();
         if matches!(fixture.as_str(), "1" | "2") {
             for line in fs::read_to_string(
@@ -189,13 +191,13 @@ pub(super) fn run(
         };
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
-        chat.connect()?;
+        chat.start(env)?;
         if interrupted && resume && chat.log.queue.is_empty() {
             chat.log.append("turn_end", json!({"stopReason":"error"}))?;
             chat.continue_interrupted()?;
         }
         endpoint.publish()?;
-        drop(handoff);
+        handoff.unlock()?;
         ready(&endpoint.id, announced)?;
         chat.drain()?;
         chat.serve()?;
@@ -290,6 +292,19 @@ fn native_owner(db: &mut Handle, info: &Value, native: &str, remember: bool) -> 
     }
     Ok(())
 }
+fn prepare_agent(
+    launch: &mut Launch,
+    endpoint: &Endpoint,
+    home: &Path,
+    fixture: &str,
+) -> Result<Option<BTreeMap<String, String>>> {
+    if matches!(fixture, "1" | "2") {
+        return Ok(None);
+    }
+    let owner = super::terminal::Worker::new(launch, endpoint, home)?;
+    Ok(Some(owner.env()?))
+}
+
 struct Chat<'a> {
     log: Log<'a>,
     launch: &'a mut Launch,
@@ -331,10 +346,12 @@ impl Chat<'_> {
         for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
         }
+        let env = prepare_agent(self.launch, self.endpoint, self.home, &self.fixture)?;
+        self.start(env)
+    }
+    fn start(&mut self, env: Option<BTreeMap<String, String>>) -> Result<()> {
         let mut caps = Value::Null;
-        if !matches!(self.fixture.as_str(), "1" | "2") {
-            // The account-bound agent-env endpoint needs the registered row. Refresh on each reload.
-            let env = super::terminal::Worker::new(self.launch, self.endpoint, self.home)?.env()?;
+        if let Some(env) = env {
             let native = if self.session.is_empty() {
                 &self.launch.fork_session_id
             } else {
