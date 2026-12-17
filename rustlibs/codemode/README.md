@@ -27,9 +27,12 @@ features and the [target notice collector](bench/notices.py) reads the runtime g
 On December 17, 2026 the shared Apple M1 with Rust 1.99.1 and four build jobs
 took 95.14 s for a clean debug runtime and 124.98 s for clean release, with
 registry sources cached and the AOT input already built. The one-time producer
-release build took 135 s. A cached runtime check took 0.36 s.
+release build took 135 s. Cached runtime checks took 0.36 s and 0.60 s.
 `bench/compile-budget.py` enforces 115 s debug and 150 s release wall-clock
 ceilings on the idle reference machine. Both limits may only decrease.
+Two subsequent runs on the busy shared machine failed the debug gate at
+206.76 s and 135.70 s. Each stopped before release compilation. The clean
+measurements above preceded the macOS in-place mapping change.
 
 From `rustlibs/codemode/runtime` on the reference machine, run
 
@@ -42,7 +45,8 @@ cargo fetch --locked
 python3 -B ../bench/compile-budget.py
 ~~~
 
-For the edit loop, keep the same producer output and run `cargo check -p ap_codemode_runtime`.
+For the edit loop, keep the same producer output, run `cargo check -p ap_codemode_runtime`,
+then `cargo t -p ap_codemode_runtime fresh_guest_and_memory_cap`.
 Run the guest tests with `cargo test --locked --release --lib`. Run
 `cargo test --locked --release --lib -- --ignored --exact tests::allocations::warm_allocations --test-threads=1 --show-output`
 alone for the process-wide allocator. The sole allocation exception is
