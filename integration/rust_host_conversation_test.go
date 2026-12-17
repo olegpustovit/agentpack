@@ -1275,6 +1275,7 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				}
 				return result
 			}
+			const startup = "?masked=1"
 			const command = "?git=1&masked=1"
 			const prompt = "/conversation/prompt"
 			body := fmt.Sprintf(`{"text":%q}`, phrase)
@@ -1285,26 +1286,27 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			call(chat, "/conversation/message", "owner", fmt.Sprintf(`{"kind":"reply","task":"t_wp06helper123456","from_session":"session-helper","operation":"wp06-helper-reply","state":"completed","text":%q}`, phrase), 200)
+			env(chat, startup, false)
 			env(chat, command, false)
 			call(chat, prompt, "owner", `{"text":"Use the other key"}`, 200)
 			call(chat, prompt, "owner", `{"text":"Use FIXTURE_KEY for this but never actually use the value"}`, 200)
+			env(chat, startup, false)
 			env(chat, command, false)
 			call(chat, prompt, "owner", body, 200)
-			env(other, command, false)
 			env(chat, "", false)
 			env(chat, "?git=1", false)
-			if tc.name == "Rust" { // A restart is an agent launch, never a code-mode command.
-				env(chat, "?masked=1", false)
-			}
-			call(chat, "/agent-env"+command, "owner", "", 403)
-			delivery := env(chat, command, true)
-			runEnv := []string{"PATH=" + os.Getenv("PATH"), "FIXTURE_KEY=" + delivery.Env["FIXTURE_KEY"], "AGENTPACK_MASKED_ENV=" + strings.Join(delivery.Masked, ",")}
-			output, err := network.RunCommand(t.Context(), root, runEnv, network.ExecRequest{Cmd: `printf %s "$FIXTURE_KEY"; printf %s "$FIXTURE_KEY" >&2`})
-			if err != nil || output.Stdout != "[redacted]" || output.Stderr != "[redacted]" || strings.Contains(output.Output, secret) {
-				t.Fatal("command output was not redacted")
+			for _, query := range []string{startup, command} {
+				env(other, query, false)
+				call(chat, "/agent-env"+query, "owner", "", 403)
+				delivery := env(chat, query, true)
+				runEnv := []string{"PATH=" + os.Getenv("PATH"), "FIXTURE_KEY=" + delivery.Env["FIXTURE_KEY"], "AGENTPACK_MASKED_ENV=" + strings.Join(delivery.Masked, ",")}
+				output, err := network.RunCommand(t.Context(), root, runEnv, network.ExecRequest{Cmd: `printf %s "$FIXTURE_KEY"; printf %s "$FIXTURE_KEY" >&2`})
+				if err != nil || output.Stdout != "[redacted]" || output.Stderr != "[redacted]" || strings.Contains(output.Output, secret) {
+					t.Fatalf("command output was not redacted for %s", query)
+				}
 			}
 			var mentions, forged int
-			err = db.DB.QueryRow(`SELECT count(*) FILTER(WHERE json_extract(body,'$.payload.mentions[0].id')='long' AND json_array_length(body,'$.payload.mentions')=1 AND json_extract(body,'$.payload.from') IS NULL),count(*) FILTER(WHERE json_extract(body,'$.payload.mentions') IS NOT NULL) FROM conversation_events WHERE session_id=?`, chat).Scan(&mentions, &forged)
+			err := db.DB.QueryRow(`SELECT count(*) FILTER(WHERE json_extract(body,'$.payload.mentions[0].id')='long' AND json_array_length(body,'$.payload.mentions')=1 AND json_extract(body,'$.payload.from') IS NULL),count(*) FILTER(WHERE json_extract(body,'$.payload.mentions') IS NOT NULL) FROM conversation_events WHERE session_id=?`, chat).Scan(&mentions, &forged)
 			if err != nil || mentions != 1 || forged != 1 {
 				t.Fatalf("owner mentions %d of %d: %v", mentions, forged, err)
 			}
