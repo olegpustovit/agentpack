@@ -43,6 +43,28 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("could not load Cursor dylib at %s", path)
 	}
 	t.Cleanup(unload)
+	t.Run("staged_bundle", func(t *testing.T) {
+		t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
+		root := t.TempDir()
+		pack := filepath.Join(root, "agentpack-bundle")
+		if err := writeManifests(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeReadme(pack); err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for _, path := range []string{filepath.Join(root, ".cursor-plugin", "marketplace.json"), filepath.Join(pack, ".cursor-plugin", "plugin.json"), filepath.Join(pack, "README.md")} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, string(data))
+		}
+		if got := call(opStageBundle, "agentpack-bundle"); !slices.Equal(got, want) {
+			t.Fatalf("native bundle = %q, want %q", got, want)
+		}
+	})
 	for _, op := range []struct {
 		id   uint32
 		want []string

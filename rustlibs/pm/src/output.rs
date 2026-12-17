@@ -1,9 +1,13 @@
 use crate::Digest;
-use ap_abi::ApBuf;
+use ap_abi::{output::Output, ApBuf};
 use std::{
     cell::UnsafeCell,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+thread_local! {
+    pub(crate) static VARIABLE: Output = const { Output::new() };
+}
 
 const SLOT_BYTES: usize = 1 + size_of::<Digest>();
 

@@ -16,6 +16,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -56,16 +57,45 @@ func (err *DriftError) Summary() string {
 	return fmt.Sprintf("staged tree does not match the last sync: %d file(s) differ", len(err.Changes))
 }
 
+func (pipeline Pipeline) nativeStagedManifest(ctx base.StageContext) ([]byte, bool) {
+	targets := make(map[string]string)
+	for _, candidate := range pipeline.harnesses() {
+		if root, err := candidate.Root(ctx); err == nil {
+			targets[string(candidate.Target)] = root
+		}
+	}
+	names := make([]string, 0, len(targets))
+	for name := range targets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var roots []byte
+	for _, name := range names {
+		root := targets[name]
+		if strings.IndexByte(root, 0) >= 0 {
+			return nil, false
+		}
+		roots = append(roots, name...)
+		roots = append(roots, 0)
+		roots = append(roots, root...)
+		roots = append(roots, 0)
+	}
+	return native.StagedManifest(paths.ProjectDotAgentsDir(pipeline.ProjectRoot), roots)
+}
+
 func (pipeline Pipeline) recordStaged(ctx base.StageContext) error {
-	manifest, err := pipeline.snapshotStaged(ctx, true)
-	if err != nil {
-		return err
+	data, handled := pipeline.nativeStagedManifest(ctx)
+	if !handled {
+		manifest, err := pipeline.snapshotStaged(ctx, true)
+		if err != nil {
+			return err
+		}
+		data, err = json.Marshal(manifest)
+		if err != nil {
+			return err
+		}
 	}
 	path, err := paths.StagedManifestPath(pipeline.ProjectRoot, pipeline.Mode.Name())
-	if err != nil {
-		return err
-	}
-	data, err := json.Marshal(manifest)
 	if err != nil {
 		return err
 	}
