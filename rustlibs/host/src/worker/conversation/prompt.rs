@@ -154,6 +154,17 @@ impl Chat<'_> {
         if self.fixture == "1" {
             return Err(REJECTED);
         }
+        if self.idle()
+            && self
+                .endpoint
+                .dir
+                .join("restart_pending")
+                .try_exists()
+                .map_err(|_| FAILED)?
+        {
+            self.connect()
+                .map_err(|_| (409, "could not restart session"))?;
+        }
         self.due = None;
         self.retries = 0;
         if item["from"].is_null() && !field(&item["text"], "text").starts_with("/goal") {
@@ -381,6 +392,11 @@ impl Chat<'_> {
         }
         Ok(json!({"accepted":true}))
     }
+    pub(super) fn goal_wants_turn(&self) -> bool {
+        self.log.goal["state"] == "active"
+            && self.log.goal["engine"] == "gateway"
+            && !self.cancelled
+    }
     pub(super) fn drain(&mut self) -> Result<()> {
         if self.current.is_some()
             || self.steer.is_some()
@@ -397,10 +413,7 @@ impl Chat<'_> {
                 self.due = None;
                 self.deliver(json!({"text":{"text":"The connection to your model service dropped and your last turn failed. Continue where you left off."}}))?;
             }
-        } else if self.log.goal["state"] == "active"
-            && self.log.goal["engine"] == "gateway"
-            && !self.cancelled
-        {
+        } else if self.goal_wants_turn() {
             let mut text = format!(
                 "Continue working toward this goal.\n\nGoal: {}",
                 field(&self.log.goal, "objective")

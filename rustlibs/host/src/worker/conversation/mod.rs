@@ -176,6 +176,7 @@ pub(super) fn run(
             due: None,
             restored: false,
             restarts: VecDeque::new(),
+            deferred: None,
             pause: None,
             goal_held: false,
             cleared_goal: None,
@@ -308,6 +309,7 @@ struct Chat<'a> {
     due: Option<Instant>,
     restored: bool,
     restarts: VecDeque<String>,
+    deferred: Option<String>,
     pause: Option<(u64, Request, Instant)>,
     goal_held: bool,
     cleared_goal: Option<String>,
@@ -355,6 +357,7 @@ impl Chat<'_> {
             }
         }
         execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(state,'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
+        self.deferred = None;
         if let Err(e) = fs::remove_file(self.endpoint.dir.join("restart_pending")) {
             if e.kind() != io::ErrorKind::NotFound {
                 return Err(e.into());
@@ -379,6 +382,27 @@ impl Chat<'_> {
                 }
             });
         }
+        Ok(())
+    }
+    fn idle(&self) -> bool {
+        self.current.is_none()
+            && self.log.fold.state.status() == "idle"
+            && self.log.queue.is_empty()
+            && self.log.fold.state.waiting.is_empty()
+            && !self.goal_wants_turn()
+    }
+    fn restart(&mut self, key: &str) -> Result<()> {
+        if self.current.is_some() {
+            self.cancel()?;
+            self.current = None;
+            self.log
+                .append("turn_end", json!({"stopReason":"cancelled"}))?;
+        }
+        self.connect()?;
+        if self.restarts.len() == 64 {
+            self.restarts.pop_front();
+        }
+        self.restarts.push_back(key.to_owned());
         Ok(())
     }
     fn continue_interrupted(&mut self) -> Result<()> {
@@ -451,6 +475,12 @@ impl Chat<'_> {
             {
                 if let Some(reason) = self.log.fold.settle.due(Instant::now()) {
                     self.log.append("turn_end", json!({"stopReason":reason}))?;
+                }
+            }
+            if self.deferred.is_some() && self.idle() {
+                let key = self.deferred.take().unwrap();
+                if self.restart(&key).is_err() {
+                    failure("worker.restart_when_idle", 500, "");
                 }
             }
             self.drain()?;

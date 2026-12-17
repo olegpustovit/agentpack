@@ -53,6 +53,9 @@ func conversationCall(t *testing.T, rec network.WorkerRecord, method, path strin
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+rec.Secret)
+	if path == "/restart?when=idle" {
+		req.Header.Set("Idempotency-Key", "wp06-deferred-restart")
+	}
 	if path == "/restart" {
 		req.Header.Set("Idempotency-Key", "wp06-renew-agent-operation")
 	}
@@ -788,6 +791,17 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 		wait("turn_end")
 		if wait("notice")["title"] != "The agent stopped unexpectedly" {
 			t.Fatal("missing lost-session restart")
+		}
+		wait("agent_configuration")
+		send("POST", "prompt", `{"text":"hold this prompt"}`, 200)
+		wait("prompt")
+		status, body := conversationCall(t, rec, "POST", "/restart?when=idle", nil)
+		if status != 200 || !bytes.Contains(body, []byte(`"deferred":true`)) {
+			t.Fatalf("restart cut off an active turn: %d", status)
+		}
+		send("POST", "cancel", "", 200)
+		if wait("turn_end")["stopReason"] != "cancelled" {
+			t.Fatal("turn lost before deferred restart")
 		}
 		wait("agent_configuration")
 		return
