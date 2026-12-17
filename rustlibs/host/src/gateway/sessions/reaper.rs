@@ -1,0 +1,328 @@
+// gateway.reaper: settle workers that died while this gateway runs, finish chats closed on another
+// machine, and end starts the previous gateway left behind.
+use super::*;
+use std::time::Duration;
+
+pub(in crate::gateway) enum Probe {
+    Alive,
+    Slow,
+    Dead,
+}
+
+const INTERVAL: Duration = Duration::from_secs(15);
+const INTERRUPTED_START_GRACE: i64 = 2 * 60 * 1_000_000_000;
+const DEAD_AGENT_QUIET: i64 = 15 * 1_000_000_000;
+
+pub(in crate::gateway) fn spawn(
+    home: std::path::PathBuf,
+    sessions: Sessions,
+    logs: Arc<obs::runtime::Runtime>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("reaper".into())
+        .spawn(move || {
+            let Ok(mut db) = connection() else {
+                return fail(&logs, "gateway.reaper", "open state");
+            };
+            // As Go's startup: settle what died while no gateway ran, then end leftover starts.
+            reap(&mut db, &home, &sessions, &logs);
+            if let Err(e) = end_leftover_starts(&mut db, &home, &logs) {
+                fail(&logs, "end_leftover_starts", &e);
+            }
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(INTERVAL);
+                reap(&mut db, &home, &sessions, &logs);
+            }
+        });
+    if spawned.is_err() {
+        eprintln!("ap-host: could not start the session reaper");
+    }
+}
+
+fn fail(logs: &obs::runtime::Runtime, name: &str, message: &str) {
+    let mut event = obs::Event::new(&logs.node, "gateway", "background", name, "");
+    event.fail(message);
+    logs.record(event);
+}
+
+fn rows(db: &mut Handle, filter: &str, params: &[&[u8]]) -> Result<Vec<(SessionRow, i64)>, String> {
+    let sql = format!(
+        "SELECT {} FROM sessions WHERE {filter}",
+        saved_sessions::COLUMNS
+    );
+    let mut out = Vec::new();
+    saved_sessions::query_rows(db, &sql, params, "", |row, last_used| {
+        out.push((row, last_used))
+    })
+    .map_err(|(_, m)| m.to_owned())?;
+    Ok(out)
+}
+
+fn worker_path(home: &Path, id: &str) -> std::path::PathBuf {
+    home.join("network")
+        .join("sessions")
+        .join(id)
+        .join("worker.json")
+}
+
+// endLeftoverStarts: a chat still starting when the previous gateway stopped, with no worker.
+fn end_leftover_starts(
+    db: &mut Handle,
+    home: &Path,
+    logs: &obs::runtime::Runtime,
+) -> Result<(), String> {
+    for (row, _) in rows(db, "conversation_state='starting' AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &[])? {
+        if worker_path(home, &row.id).exists() {
+            continue;
+        }
+        let cause = format!("the gateway restarted before {} was ready", row.harness);
+        fail_interrupted_start(db, logs, &row, &cause)?;
+    }
+    Ok(())
+}
+
+// reapStoppedChats
+fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runtime::Runtime>) {
+    // shortcut: workers that outlived their agent (retireDeadAgents), project app workers (WP12) and
+    // code-mode MCP clients (WP08) are not reaped by the Rust gateway yet.
+    let mut failures = Vec::new();
+    reap_endpoints(db, home, &mut failures);
+    let now = now_nanos();
+    let filter = "archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)
+ AND ((ended_at>0 AND transport='acp' AND (conversation_state<>'idle' OR subagents<>'' OR waiting<>'' OR json_extract(state,'$.running') OR ended_at>?2))
+ OR (ended_at=0 AND closed_at>0)
+ OR (ended_at=0 AND last_used<?1 AND (transport<>'acp' OR conversation_state='starting')))";
+    // shortcut: a cut-off chat's automatic resume needs the Rust start path; such a chat resumes on its next message.
+    let window = 10 * 60 * 1_000_000_000;
+    let found = match rows(
+        db,
+        filter,
+        &[
+            &integer(now - INTERRUPTED_START_GRACE),
+            &integer(now - window),
+        ],
+    ) {
+        Ok(found) => found,
+        Err(e) => return fail(logs, "reap_stopped_chats", &e),
+    };
+    for (row, last_used) in found {
+        if row.ended_at.is_none() {
+            if row.closed_at.is_some() {
+                // A chat closed on another machine stops here, its owner.
+                let stamp = integer_query(
+                    db,
+                    b"SELECT closed_at FROM sessions WHERE id=?",
+                    &[&text_param(&row.id)],
+                )
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                sessions.finish_closed_in(home, logs, &row.id, stamp, true);
+            }
+            if row.transport != "acp" {
+                if let Err(e) = reap_unpublished(db, home, &row.id, last_used, now) {
+                    failures.push(e);
+                }
+                continue;
+            }
+            if !sessions.starting(&row.id) && !worker_path(home, &row.id).exists() {
+                if let Err(e) = fail_interrupted_start(db, logs, &row, "Startup was interrupted before the agent connected. Send a message to try again.") {
+                    failures.push(e);
+                }
+            }
+            continue;
+        }
+        let settled = row.conversation_state == "idle"
+            && row.subagents.is_empty()
+            && row.waiting.is_empty()
+            && !row.state.running;
+        if settled {
+            continue;
+        }
+        // No notice: a dead worker is not the person's concern, and their next message resumes the chat.
+        let result = record_stop(db, &row.id, None).and_then(|()| {
+            let mut state = serde_json::to_value(&row.state).map_err(|e| e.to_string())?;
+            state["running"] = false.into();
+            state["restarting"] = false.into();
+            execute(db, DB_EXEC, &[b"UPDATE sessions SET state=?,conversation_state='idle',subagents='',waiting='' WHERE id=? AND ended_at>0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(&state.to_string()), &text_param(&row.id)])
+        });
+        if let Err(e) = result {
+            failures.push(e);
+        }
+    }
+    if !failures.is_empty() {
+        fail(logs, "reap_stopped_chats", &failures.join("; "));
+    }
+}
+
+// reapWorkerEndpoints: a worker endpoint whose worker refuses or answers wrongly is settled.
+fn reap_endpoints(db: &mut Handle, home: &Path, failures: &mut Vec<String>) {
+    let root = home.join("network").join("sessions");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) || !id.starts_with("session-") {
+            continue;
+        }
+        let path = worker_path(home, &id);
+        let Ok(before) = path.symlink_metadata() else {
+            continue;
+        };
+        let Ok(record) = WorkerRecord::load(home, &id) else {
+            continue;
+        };
+        let fresh = before
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age.as_nanos() < INTERRUPTED_START_GRACE as u128);
+        match record.probe() {
+            Probe::Alive | Probe::Slow => continue,
+            Probe::Dead if fresh => continue,
+            Probe::Dead => {}
+        }
+        // Only an endpoint unchanged since it was read is settled.
+        let same = path.symlink_metadata().is_ok_and(|now| {
+            now.len() == before.len() && now.modified().ok() == before.modified().ok()
+        });
+        if !same {
+            continue;
+        }
+        let ended = execute(db, DB_EXEC, &[b"UPDATE sessions SET ended_at=? WHERE id=? AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &integer(now_nanos()), &text_param(&id)]);
+        match ended.and_then(|()| {
+            std::fs::remove_file(&path).or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e.to_string())
+                }
+            })
+        }) {
+            Ok(()) => {}
+            Err(e) => failures.push(format!("worker endpoint recovery left {id} in place: {e}")),
+        }
+    }
+}
+
+fn reap_unpublished(
+    db: &mut Handle,
+    home: &Path,
+    id: &str,
+    last_used: i64,
+    now: i64,
+) -> Result<(), String> {
+    match worker_path(home, id).symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => return Ok(()),
+    }
+    // A newer launch can register the row between the query and the endpoint check.
+    execute(
+        db,
+        DB_EXEC,
+        &[
+            b"UPDATE sessions SET ended_at=? WHERE id=? AND ended_at=0 AND archived_at=0
+ AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND transport<>'acp' AND last_used=?",
+            &integer(now),
+            &text_param(id),
+            &integer(last_used),
+        ],
+    )
+}
+
+// failInterruptedStart and failStart: a notice in the chat, then the row ends.
+fn fail_interrupted_start(
+    db: &mut Handle,
+    logs: &obs::runtime::Runtime,
+    row: &SessionRow,
+    cause: &str,
+) -> Result<(), String> {
+    let (cause, code) = if row.directory.is_empty() {
+        (
+            "Workspace preparation was interrupted before the agent connected.",
+            "start_preparation_failed",
+        )
+    } else {
+        (cause, "start_failed")
+    };
+    let mut event = obs::Event::new(&logs.node, "gateway", "background", "interrupted_start", "");
+    event.session_id.clone_from(&row.id);
+    event.fail(cause);
+    // The notice names the trace, so the person can hand it to ap logs trace.
+    let notice = serde_json::json!({
+        "title": format!("Could not start {}", row.harness),
+        "description": obs::redact_text(cause),
+        "code": code,
+        "trace_id": event.trace_id,
+    });
+    logs.record(event);
+    record_stop(db, &row.id, Some(notice))?;
+    execute(db, DB_EXEC, &[b"UPDATE sessions SET hidden=0 WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(&row.id)])?;
+    let mut state = saved_sessions::Terminal::default();
+    state.exit_code = 1;
+    end_session(db, &row.id, &state)
+}
+
+// session.EndSession: the row ends with no turn, request or subagent left, and a chat that ended
+// before its first message (and did not fail to start) leaves the list.
+pub(in crate::gateway) fn end_session(
+    db: &mut Handle,
+    id: &str,
+    state: &saved_sessions::Terminal,
+) -> Result<(), String> {
+    let mut body = serde_json::to_value(state).map_err(|e| e.to_string())?;
+    body["running"] = false.into();
+    body["restarting"] = false.into();
+    let local = "node_id=(SELECT node_id FROM local_node WHERE id=1)";
+    execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
+    let result = execute(db, DB_EXEC, &[format!("UPDATE sessions SET ended_at=?,state=?,conversation_state=CASE WHEN transport='acp' THEN 'idle' ELSE conversation_state END,subagents='',waiting='' WHERE id=? AND {local} AND ended_at=0").as_bytes(), &integer(now_nanos()), &text_param(&body.to_string()), &text_param(id)])
+        .and_then(|()| execute(db, DB_EXEC, &[format!("UPDATE sessions SET hidden=1 WHERE id=? AND transport='acp' AND hidden=0 AND {local}
+ AND NOT EXISTS (SELECT 1 FROM conversation_events WHERE session_id=sessions.id AND (kind IN ('prompt','user_message_chunk') OR kind='notice' AND json_extract(body,'$.payload.severity')='error'))").as_bytes(), &text_param(id)]));
+    match result {
+        Ok(()) => execute(db, DB_EXEC, &[b"COMMIT"]),
+        Err(e) => {
+            let _ = execute(db, DB_EXEC, &[b"ROLLBACK"]);
+            Err(e)
+        }
+    }
+}
+
+// network.RecordConversationStop: an optional notice, then agent_exit.
+pub(in crate::gateway) fn record_stop(
+    db: &mut Handle,
+    id: &str,
+    notice: Option<Value>,
+) -> Result<(), String> {
+    let now = now_nanos();
+    let millis = now / 1_000_000;
+    let mut entries = Vec::new();
+    if let Some(mut notice) = notice {
+        notice["sessionUpdate"] = "notice".into();
+        if notice.get("severity").is_none() {
+            notice["severity"] = "error".into();
+        }
+        entries.push(("notice", notice.to_string()));
+    }
+    entries.push(("agent_exit", "{}".to_owned()));
+    execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
+    let result = entries.into_iter().try_for_each(|(kind, payload)| {
+        let mut seq = None;
+        bound_rows(db, DB_PREPARE, b"UPDATE sessions SET last_seq=last_seq+1,last_event_at=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq", &[&integer(now), &text_param(id)], 1, |cells| {
+            seq = Some(take_integer(cells)?);
+            Ok(())
+        })?;
+        let seq = seq.ok_or("session not found")?;
+        let body = agents::compact_json(&format!("{{\"seq\":{seq},\"ts\":{millis},\"kind\":\"{kind}\",\"payload\":{payload}}}")).ok_or("invalid notice")?;
+        execute(db, DB_EXEC, &[b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", &text_param(id), &integer(seq), &text_param(&body)])
+    });
+    match result {
+        Ok(()) => execute(db, DB_EXEC, &[b"COMMIT"]),
+        Err(e) => {
+            let _ = execute(db, DB_EXEC, &[b"ROLLBACK"]);
+            Err(e)
+        }
+    }
+}

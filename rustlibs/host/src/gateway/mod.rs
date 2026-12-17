@@ -162,6 +162,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     gateway.launches.attach_events(gateway.events.clone());
     if let Some(lc) = lifecycle.as_ref() {
+        sessions::reaper::spawn(home.clone(), gateway.sessions.clone(), gateway.logs.hook.logs(), lc.stop_signal());
         let stop = lc.stop_signal();
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),

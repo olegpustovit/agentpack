@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 148 | 30 | 31 | 0 |
 | routes | 238 | 131 | 19 | 88 | 0 |
 | side-routes | 47 | 24 | 7 | 16 | 0 |
-| tasks | 63 | 27 | 14 | 22 | 0 |
+| tasks | 63 | 27 | 15 | 21 | 0 |
 | tools | 53 | 0 | 0 | 53 | 0 |
 | harness | 83 | 14 | 16 | 53 | 0 |
 | packages | 45 | 6 | 26 | 9 | 4 |
@@ -818,7 +818,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.project_origins` | missing | — | — | WP12 |
 | `gateway.project_packs` | missing | — | — | WP12 |
 | `gateway.push` | missing | — | — | WP14 |
-| `gateway.reaper` | missing | — | — | WP07 |
+| `gateway.reaper` | partial | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity` | WP07 |
 | `gateway.reload_sessions` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_sessions_for_credential` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.reload_signed_out_chats` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_signed_out_chats` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.replication_effects` | partial | `rustlibs/host/src/gateway/replication/mod.rs#fn background` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | WP10 |

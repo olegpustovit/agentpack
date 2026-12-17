@@ -11,6 +11,7 @@ pub(super) mod agents;
 pub(super) mod folders;
 pub(super) mod follow;
 pub(super) mod paths;
+pub(super) mod reaper;
 pub(super) mod recent;
 
 const READ_ONLY: Failure = (403, "read-only actor cannot modify this session");
@@ -144,25 +145,39 @@ fn set_closed(g: &mut Gateway, id: &str, closed: bool) -> Result<Reply, Failure>
 
 // The worker's owner stops a closed chat in the background (gateway.close_stop).
 pub(super) fn finish_closed(g: &mut Gateway, id: &str, stamp: i64, remove_worktree: bool) {
-    let Some(guard) = g.sessions.begin_close(id) else {
-        return;
-    };
-    let home = g.archive.home.to_owned();
     let logs = g.logs.hook.logs();
-    let id = id.to_owned();
-    let spawned = std::thread::Builder::new()
-        .name("close-stop".into())
-        .spawn(move || {
-            let _guard = guard;
-            let mut event = obs::Event::new(&logs.node, "gateway", "background", "close_stop", "");
-            event.session_id = id.clone();
-            if let Err(message) = close_stop(&home, &id, stamp, remove_worktree) {
-                event.fail(&message);
-            }
-            logs.record(event);
-        });
-    if spawned.is_err() {
-        g.logs.hook.fail_msg("start close_stop");
+    g.sessions
+        .finish_closed_in(g.archive.home, &logs, id, stamp, remove_worktree);
+}
+
+impl Sessions {
+    pub(super) fn finish_closed_in(
+        &self,
+        home: &Path,
+        logs: &Arc<obs::runtime::Runtime>,
+        id: &str,
+        stamp: i64,
+        remove_worktree: bool,
+    ) {
+        let Some(guard) = self.begin_close(id) else {
+            return;
+        };
+        let (home, logs, id) = (home.to_owned(), Arc::clone(logs), id.to_owned());
+        let spawned = std::thread::Builder::new()
+            .name("close-stop".into())
+            .spawn(move || {
+                let _guard = guard;
+                let mut event =
+                    obs::Event::new(&logs.node, "gateway", "background", "close_stop", "");
+                event.session_id = id.clone();
+                if let Err(message) = close_stop(&home, &id, stamp, remove_worktree) {
+                    event.fail(&message);
+                }
+                logs.record(event);
+            });
+        if spawned.is_err() {
+            eprintln!("ap-host: could not start close_stop");
+        }
     }
 }
 
@@ -344,9 +359,11 @@ pub(super) fn stop_worker(home: &Path, id: &str, key: Option<&str>) -> Result<()
 }
 
 // In-memory session bookkeeping shared by the lifecycle routes and background loops.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Sessions {
     closing: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    // Chats this gateway is launching; their rows may have no worker yet.
+    starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub(super) auto_resume:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
 }
@@ -369,6 +386,10 @@ impl Sessions {
             .unwrap()
             .insert(id.to_owned())
             .then(|| Closing(Arc::clone(&self.closing), id.to_owned()))
+    }
+
+    pub(super) fn starting(&self, id: &str) -> bool {
+        self.starting.lock().unwrap().contains(id)
     }
 
     pub(super) fn drop_auto_resume(&self, id: &str) {
@@ -413,6 +434,28 @@ impl WorkerRecord {
             ));
         }
         Ok(())
+    }
+
+    // A refusal or a wrong answer settles a worker as dead; a slow answer is a busy worker.
+    pub(super) fn probe(&self) -> reaper::Probe {
+        match self.request("GET", "/state", None, Duration::from_secs(2)) {
+            Ok(mut response) if response.status() == 200 => {
+                let body = response
+                    .body_mut()
+                    .with_config()
+                    .limit(4096)
+                    .read_to_vec()
+                    .unwrap_or_default();
+                if serde_json::from_slice::<saved_sessions::Terminal>(&body).is_ok() {
+                    reaper::Probe::Alive
+                } else {
+                    reaper::Probe::Dead
+                }
+            }
+            Ok(_) => reaper::Probe::Dead,
+            Err(e) if e.contains("imeout") || e.contains("timed out") => reaper::Probe::Slow,
+            Err(_) => reaper::Probe::Dead,
+        }
     }
 
     // network.SessionState
