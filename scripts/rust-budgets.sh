@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../rustlibs"
 export LC_ALL=C
 clean_limit=10
+# Regex compilation is included in the Secrets dependency exception ceiling.
+secrets_clean_limit=10
 warm_limit=1
 packages=(ap_pm ap_db ap_secrets ap_codemode)
 for dir in harness_*/; do
@@ -31,8 +33,10 @@ done
 if [[ ${1:-} == --deps-only ]]; then
     exit 0
 fi
-if [[ $# != 0 ]]; then
-    echo 'Usage: scripts/rust-budgets.sh [--deps-only]' >&2
+if [[ ${1:-} == ap_secrets && $# == 1 ]]; then
+    packages=(ap_secrets)
+elif [[ $# != 0 ]]; then
+    echo 'Usage: scripts/rust-budgets.sh [--deps-only | ap_secrets]' >&2
     exit 2
 fi
 
@@ -64,9 +68,13 @@ for package in "${packages[@]}"; do
     clean_median=$(median "${clean[@]}")
     warm_median=$(median "${warm[@]}")
     printf '%-25s %9.3f %9.3f\n' "$package" "$clean_median" "$warm_median"
-    if ! awk -v clean="$clean_median" -v warm="$warm_median" -v c="$clean_limit" -v w="$warm_limit" \
+    limit=$clean_limit
+    if [[ "$package" == ap_secrets ]]; then
+        limit=$secrets_clean_limit
+    fi
+    if ! awk -v clean="$clean_median" -v warm="$warm_median" -v c="$limit" -v w="$warm_limit" \
         'BEGIN { exit !(clean < c && warm < w) }'; then
-        echo "$package exceeded its build budget (clean < ${clean_limit}s, warm < ${warm_limit}s)" >&2
+        echo "$package exceeded its build budget (clean < ${limit}s, warm < ${warm_limit}s)" >&2
         failed=1
     fi
 done
