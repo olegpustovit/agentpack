@@ -1,6 +1,6 @@
 use super::{apps, checkout, *};
 use serde::Deserialize;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 const FAILED: &str = "Couldn't remove or forget the checkout.";
 const MOVE_REF: &str = "refs/agentpack/moves/";
@@ -67,6 +67,12 @@ pub(in crate::gateway) fn remove_checkouts(
         }
         results.push(result);
     }
+    if results
+        .iter()
+        .any(|result| result.removed || result.forgotten)
+    {
+        g.events.emit(events::Message::topic("projects"));
+    }
     super::json(serde_json::json!({"results": results}))
 }
 
@@ -79,6 +85,8 @@ fn remove_one(
     if !directory.is_absolute() || directory.to_string_lossy().contains('\0') {
         return Err("folder path must be absolute");
     }
+    let cleaned = sessions::paths::clean(&directory.to_string_lossy());
+    let directory = Path::new(&cleaned);
     let root = checkout::canonical(directory).map_err(|_| FAILED)?;
     if !root.is_dir() {
         return Err(FAILED);
@@ -172,7 +180,7 @@ fn remove_one(
             .iter()
             .filter(|s| s.ended_at == 0 && s.transport == "acp")
         {
-            stop_agent(g.archive.home, &session.id)?;
+            sessions::stop_worker(g.archive.home, &session.id, None).map_err(|_| FAILED)?;
         }
     }
     apps::stop_in(g, &root).map_err(|_| FAILED)?;
@@ -194,20 +202,21 @@ fn managed_slug(
     directory: &Path,
     canonical: &Path,
 ) -> Result<Option<String>, &'static str> {
-    const SETTING: &[u8] = b"SELECT value FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND key=?";
-    let roots =
-        scalar(g.db, SETTING, &[&text_param("workspace_folder_roots")]).map_err(|_| FAILED)?;
-    let mut roots: Vec<PathBuf> = roots
+    let mut roots = worktrees::trusted_workspaces(g.db, g.archive.home);
+    // Go persists the history of workspace folders under this key.
+    let previous = scalar(g.db, b"SELECT value FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND key='workspace_folder_roots'", &[]).map_err(|_| FAILED)?;
+    if let Some(previous) = previous
         .as_deref()
-        .and_then(|value| serde_json::from_str(value).ok())
-        .unwrap_or_default();
-    if let Some(root) =
-        scalar(g.db, SETTING, &[&text_param("workspace_folder")]).map_err(|_| FAILED)?
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
     {
-        roots.push(root.into());
+        roots.extend(previous);
     }
-    roots.push(g.archive.home.to_owned());
-    for root in roots.into_iter().filter(|path| path.is_absolute()) {
+    roots.push(g.archive.home.to_string_lossy().into_owned());
+    for root in roots
+        .iter()
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+    {
         let root = root.join("worktrees");
         let relative = directory
             .strip_prefix(&root)
@@ -235,37 +244,6 @@ fn managed_slug(
         }
     }
     Ok(None)
-}
-
-fn stop_agent(home: &Path, id: &str) -> Result<(), &'static str> {
-    if !id.starts_with("session-")
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(FAILED);
-    }
-    let endpoint = match worker_conversation::WorkerRecord::load(home, id) {
-        Ok(record) => record,
-        Err(_)
-            if home
-                .join("network")
-                .join("sessions")
-                .join(id)
-                .join("worker.json")
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            return Ok(());
-        }
-        Err(_) => return Err(FAILED),
-    };
-    let response = lifecycle::local_client(Duration::from_secs(5))
-        .post(format!("http://{}/stop", endpoint.address))
-        .header("Authorization", format!("Bearer {}", endpoint.secret))
-        .send_empty()
-        .map_err(|_| FAILED)?;
-    response.status().is_success().then_some(()).ok_or(FAILED)
 }
 
 fn dirty(root: &Path) -> Result<bool, &'static str> {

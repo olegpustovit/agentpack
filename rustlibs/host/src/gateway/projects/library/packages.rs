@@ -1,0 +1,108 @@
+use super::*;
+
+fn empty(value: &str) -> bool {
+    value.is_empty()
+}
+fn zero(value: &u8) -> bool {
+    *value == 0
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct PackageRecord {
+    id: String,
+    #[serde(skip_serializing_if = "zero")]
+    schema: u8,
+    module: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
+    commit: String,
+    #[serde(skip_serializing_if = "empty")]
+    content_hash: String,
+    kind: String,
+    url: String,
+    owner: String,
+    repo: String,
+    #[serde(skip_serializing_if = "empty")]
+    path: String,
+    cache_key: String,
+    #[serde(skip_serializing_if = "empty")]
+    name: String,
+    #[serde(skip_serializing_if = "empty")]
+    source_node: String,
+    #[serde(skip_serializing_if = "empty")]
+    project: String,
+}
+
+impl PackageRecord {
+    fn decode(id: String, data: &str) -> Result<Self, Failure> {
+        const INVALID: Failure = (400, "invalid registry package object");
+        delete::verify(&id, data)?;
+        let mut package: Self = serde_json::from_str(data).map_err(|_| INVALID)?;
+        if !matches!(package.schema, 0 | 1)
+            || package.module.is_empty()
+            || package.commit.is_empty()
+            || !matches!(package.kind.as_str(), "skill" | "plugin")
+            || !path_component(&package.cache_key)
+            || (!package.content_hash.is_empty()
+                && !["sha256-tree-v1:", "sha256-tree-v2:"].iter().any(|prefix| {
+                    package
+                        .content_hash
+                        .strip_prefix(prefix)
+                        .is_some_and(valid_digest)
+                }))
+        {
+            return Err(INVALID);
+        }
+        if [
+            &package.module,
+            &package.commit,
+            &package.url,
+            &package.owner,
+            &package.repo,
+            &package.path,
+            &package.cache_key,
+            &package.name,
+            &package.source_node,
+            &package.project,
+        ]
+        .iter()
+        .any(|value| {
+            value.as_str() != "<local>" && crate::state::obs::redact_text(value) != value.as_str()
+        }) {
+            return Err((400, "registry package contains credential-shaped metadata"));
+        }
+        if !package.id.is_empty() || json_string(&package)? != data {
+            return Err((400, "registry package is not canonical"));
+        }
+        package.id = id;
+        Ok(package)
+    }
+}
+
+pub(in crate::gateway) fn library_packages(
+    g: &mut Gateway,
+    _: &mut Request,
+    _: &Call,
+) -> Result<Reply, Failure> {
+    // Saved packages appear here only when an ordinary Library revision references their pins.
+    let mut rows = Vec::new();
+    let sql = b"SELECT digest,body FROM registry_objects WHERE json_type(body,'$.module') IS NOT NULL AND json_extract(body,'$.module') NOT GLOB 'library/*'
+        UNION
+        SELECT p.digest,p.body FROM registry_objects r,json_each(r.body,'$.package_ids') package
+        JOIN registry_objects p ON p.digest=package.value
+        WHERE json_type(r.body,'$.manifest') IS NOT NULL AND json_type(r.body,'$.saved_package') IS NULL
+        AND NOT EXISTS(SELECT 1 FROM registry_tombstones t WHERE json_extract(t.body,'$.agentpack_id')=json_extract(r.body,'$.agentpack_id'))
+        ORDER BY digest";
+    bound_rows(g.db, DB_PREPARE, sql, &[], 2, |row| {
+        rows.push((db_string(row)?, db_string(row)?));
+        Ok(())
+    })
+    .map_err(|_| UNAVAILABLE)?;
+    let mut packages = rows
+        .into_iter()
+        .map(|(id, body)| PackageRecord::decode(id, &body))
+        .collect::<Result<Vec<_>, _>>()?;
+    packages.sort_by(|a, b| (&a.module, &a.commit).cmp(&(&b.module, &b.commit)));
+    super::super::json(packages)
+}

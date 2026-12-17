@@ -42,6 +42,7 @@ GET /api/git-identities/scan/key
 GET /api/git-identity
 GET /api/identity
 GET /api/library/drafts
+GET /api/library/packages
 GET /api/library/replication/peers
 GET /api/library/replication/vault-readiness
 GET /api/local/app-runs/{run}/env

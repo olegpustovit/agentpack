@@ -367,104 +367,129 @@ direct = true
 
 func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome, rustURL, rustHome string) {
 	t.Helper()
-	const route = "/api/projects/checkouts"
-	responses := func(t *testing.T, home, base string) []any {
+	type checkout struct {
+		home, base, main, linked, managed string
+	}
+	git := func(t *testing.T, main string, args ...string) string {
 		t.Helper()
-		main := t.TempDir()
-		git := func(args ...string) string {
-			t.Helper()
-			cmd := exec.CommandContext(t.Context(), "git", args...)
-			cmd.Dir = main
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %v %s", args, err, out)
-			}
-			return string(out)
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = main
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
 		}
-		git("init", "-q")
-		// Git commit-tree runs in the already-started gateway, so set repo identity as well.
-		git("config", "user.name", "Fixture")
-		git("config", "user.email", "fixture@example.test")
-		git("commit", "--allow-empty", "-qm", "fixture")
-		linked := filepath.Join(t.TempDir(), "feature")
-		managed := filepath.Join(home, "worktrees", "fixture", "keep")
-		for _, pair := range [][2]string{{"feature", linked}, {"ap/keep", managed}} {
-			git("worktree", "add", "-qb", pair[0], pair[1])
+		return string(out)
+	}
+	checkouts := []checkout{{home: goHome, base: goURL}, {home: rustHome, base: rustURL}}
+	for i := range checkouts {
+		c := &checkouts[i]
+		c.main = t.TempDir()
+		git(t, c.main, "init", "-q")
+		git(t, c.main, "config", "user.name", "Fixture")
+		git(t, c.main, "config", "user.email", "fixture@example.test")
+		git(t, c.main, "commit", "--allow-empty", "-qm", "fixture")
+		c.linked = filepath.Join(t.TempDir(), "feature")
+		c.managed = filepath.Join(c.home, "worktrees", "fixture", "keep")
+		for _, pair := range [][2]string{{"feature", c.linked}, {"ap/keep", c.managed}} {
+			git(t, c.main, "worktree", "add", "-qb", pair[0], pair[1])
 			if err := os.WriteFile(filepath.Join(pair[1], "change.txt"), []byte(pair[0]), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		call := func(force bool, directories ...string) []any {
-			t.Helper()
-			body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
+	}
+	call := func(t *testing.T, base string, force bool, directories ...string) []map[string]any {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"force": force, "directories": directories})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := projectParityRequest(t, client, base, "DELETE", "/api/projects/checkouts", string(body), "owner", "")
+		if response.code != 200 {
+			t.Fatalf("checkout removal: %+v", response)
+		}
+		results := response.body.(map[string]any)["results"].([]any)
+		if len(results) != len(directories) {
+			t.Fatalf("checkout removal result count: %+v", results)
+		}
+		out := make([]map[string]any, len(results))
+		for i, result := range results {
+			row := result.(map[string]any)
+			if row["directory"] != directories[i] {
+				t.Fatalf("checkout response order: %+v", results)
+			}
+			delete(row, "directory")
+			out[i] = row
+		}
+		return out
+	}
+	t.Run("requires confirmation", func(t *testing.T) {
+		var both [][]map[string]any
+		for _, c := range checkouts {
+			refused := call(t, c.base, false, "relative", c.linked)
+			if refused[0]["error"] != "folder path must be absolute" || refused[1]["error"] != "dirty" {
+				t.Fatalf("invalid or dirty checkout was accepted: %+v", refused)
+			}
+			store, err := state.Open(c.home)
 			if err != nil {
 				t.Fatal(err)
 			}
-			response := projectParityRequest(t, client, base, "DELETE", route, string(body), "owner", "")
-			if response.code != 200 {
-				t.Fatalf("checkout removal: %+v", response)
+			t.Cleanup(func() { _ = store.Close() })
+			folder, err := network.FolderIdentity(c.linked)
+			if err != nil {
+				t.Fatal(err)
 			}
-			results := response.body.(map[string]any)["results"].([]any)
-			for i, result := range results {
-				row := result.(map[string]any)
-				if row["directory"] != directories[i] {
-					t.Fatalf("checkout response order: %+v", results)
+			if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
+				ID: "session-open-checkout", Directory: c.linked, FolderID: folder,
+				Harness: "codex", Mode: "default", NodeID: "projects-node", Transport: "acp", EndedAt: time.Unix(1, 0),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			open := call(t, c.base, false, c.linked)
+			if open[0]["error"] != "open_chat" {
+				t.Fatalf("open chat was not protected: %+v", open)
+			}
+			both = append(both, append(refused, open...))
+		}
+		if !reflect.DeepEqual(both[0], both[1]) {
+			t.Fatalf("Go and Rust checkout refusals differ: %+v", both)
+		}
+	})
+	t.Run("removes parks and forgets", func(t *testing.T) {
+		var both [][]map[string]any
+		for _, c := range checkouts {
+			removed := call(t, c.base, true, c.linked, c.managed, c.main)
+			for _, path := range []string{c.linked, c.managed} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("checkout still exists: %s (%v)", path, err)
 				}
-				delete(row, "directory")
 			}
-			return results
-		}
-		refused := call(false, "relative", linked)
-		if refused[0].(map[string]any)["error"] != "folder path must be absolute" || refused[1].(map[string]any)["error"] != "dirty" {
-			t.Fatalf("invalid or dirty checkout was accepted: %+v", refused)
-		}
-		store, err := state.Open(home)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
-		folder, err := network.FolderIdentity(linked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{
-			ID: "session-open-checkout", Directory: linked, FolderID: folder,
-			Harness: "codex", Mode: "default", NodeID: "projects-node", Transport: "acp", EndedAt: time.Unix(1, 0),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		open := call(false, linked)
-		if open[0].(map[string]any)["error"] != "open_chat" {
-			t.Fatalf("open chat was not protected: %+v", open)
-		}
-		removed := call(true, linked, managed, main)
-		for _, path := range []string{linked, managed} {
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("checkout still exists: %s (%v)", path, err)
+			if got := git(t, c.main, "show", "refs/agentpack/park/keep:change.txt"); got != "ap/keep" {
+				t.Fatalf("parked bytes = %q", got)
 			}
+			git(t, c.main, "rev-parse", "--verify", "refs/heads/feature")
+			git(t, c.main, "rev-parse", "--verify", "refs/heads/ap/keep")
+			if removed[2]["forgotten"] != true {
+				t.Fatalf("main checkout was not forgotten: %+v", removed)
+			}
+			store, err := state.Open(c.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			real, err := filepath.EvalSymlinks(c.main)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forgotten, err := network.ForgottenCheckouts(t.Context(), store.Reader)
+			if err != nil || !forgotten[real] {
+				t.Fatalf("missing checkout tombstone: %+v, %v", forgotten, err)
+			}
+			both = append(both, removed)
 		}
-		if got := git("show", "refs/agentpack/park/keep:change.txt"); got != "ap/keep" {
-			t.Fatalf("parked bytes = %q", got)
+		if !reflect.DeepEqual(both[0], both[1]) {
+			t.Fatalf("Go and Rust checkout removals differ: %+v", both)
 		}
-		git("rev-parse", "--verify", "refs/heads/feature")
-		git("rev-parse", "--verify", "refs/heads/ap/keep")
-		if removed[2].(map[string]any)["forgotten"] != true {
-			t.Fatalf("main checkout was not forgotten: %+v", removed)
-		}
-
-		real, err := filepath.EvalSymlinks(main)
-		if err != nil {
-			t.Fatal(err)
-		}
-		forgotten, err := network.ForgottenCheckouts(t.Context(), store.Reader)
-		if err != nil || !forgotten[real] {
-			t.Fatalf("missing checkout tombstone: %+v, %v", forgotten, err)
-		}
-		return append(append(refused, open...), removed...)
-	}
-	if want, got := responses(t, goHome, goURL), responses(t, rustHome, rustURL); !reflect.DeepEqual(want, got) {
-		t.Fatalf("checkout results differ\nGo: %+v\nRust: %+v", want, got)
-	}
+	})
 }
 
 func testSealedAppEnvironment(t *testing.T, client *http.Client, project string, goURL, goHome, rustURL, rustHome string) {
@@ -648,6 +673,12 @@ func TestRustLibraryGoParity(t *testing.T) {
 	}
 	var revision string
 	for _, store := range []*registry.Store{library, rustLibrary} {
+		if err := store.ImportPackages([]registry.Package{
+			{Module: "github.com/fixture/z", Commit: "123", Kind: "skill", CacheKey: "fixture-z", Name: "Z"},
+			{Module: "github.com/fixture/a", Commit: "234", Kind: "plugin", CacheKey: "fixture-a", Name: "A & B"},
+		}); err != nil {
+			t.Fatal(err)
+		}
 		_, rev, err := store.Capture(capture)
 		if err != nil {
 			t.Fatal(err)
@@ -696,6 +727,17 @@ func TestRustLibraryGoParity(t *testing.T) {
 	if goDraft, rustDraft := conformance(goURL), conformance(rustURL); !reflect.DeepEqual(goDraft, rustDraft) {
 		t.Fatalf("Go draft %+v, Rust draft %+v", goDraft, rustDraft)
 	}
+	t.Run("package list", func(t *testing.T) {
+		const path = "/api/library/packages"
+		want := projectParityRequest(t, client, goURL, "GET", path, "", "member", "")
+		got := projectParityRequest(t, client, rustURL, "GET", path, "", "member", "")
+		if want.code != 200 || got.code != 200 || !reflect.DeepEqual(got.body, want.body) || got.etag != want.etag {
+			t.Fatalf("Go Library packages %+v, Rust %+v", want, got)
+		}
+		if packages := got.body.([]any); len(packages) != 2 || packages[0].(map[string]any)["module"] != "github.com/fixture/a" {
+			t.Fatalf("invalid Library package order: %+v", packages)
+		}
+	})
 	t.Run("revision deletion", func(t *testing.T) {
 		path := "/api/library/agentpacks/" + packID
 		var bodies []any

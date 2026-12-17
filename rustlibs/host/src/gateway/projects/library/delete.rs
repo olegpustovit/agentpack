@@ -26,7 +26,7 @@ fn digest(body: &str) -> String {
         .collect()
 }
 
-fn verify(id: &str, body: &str) -> Result<(), Failure> {
+pub(super) fn verify(id: &str, body: &str) -> Result<(), Failure> {
     if digest(body) != id {
         return Err((400, "registry object digest mismatch"));
     }
@@ -121,7 +121,7 @@ fn delete(db: &mut Handle, id: &str, saved: bool) -> Result<Tombstone, Failure> 
         revisions,
         created_at: std::time::SystemTime::now().into(),
     };
-    let body = serde_json::to_string(&tombstone).map_err(|_| UNAVAILABLE)?;
+    let body = json_string(&tombstone)?;
     tombstone.id = digest(&body);
     exec(
         db,

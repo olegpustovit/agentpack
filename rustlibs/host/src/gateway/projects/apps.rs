@@ -430,7 +430,7 @@ pub(super) fn stop_in(g: &mut Gateway, directory: &Path) -> Result<(), Failure> 
     .map_err(|_| UNAVAILABLE)?;
     for run in list
         .iter()
-        .filter(|run| run.directory.starts_with(directory))
+        .filter(|run| run.directory == directory)
     {
         worker::stop(g, run)?;
     }
