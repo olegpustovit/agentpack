@@ -203,7 +203,7 @@ func readLibraryParityLock(t *testing.T, home string) map[string]any {
 }
 
 // Both production clients fetch their normal release URL through this local TLS proxy.
-func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, string, *x509.CertPool, string) {
+func rustProxyCertificate(t *testing.T) (tls.Certificate, *x509.CertPool, string) {
 	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -235,6 +235,12 @@ func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, string,
 	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return certificate, roots, caFile
+}
+
+func rustReleaseProxy(t *testing.T, assets map[string][]byte) (*url.URL, string, *x509.CertPool, string) {
+	t.Helper()
+	certificate, roots, caFile := rustProxyCertificate(t)
 	direct := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
 			t.Error("redirected asset received proxy or account credentials")
