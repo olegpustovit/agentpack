@@ -17,10 +17,31 @@ const DENIED: Failure = (
 );
 const GIT: Failure = (502, "could not prepare the git checkout");
 const LIMIT: u64 = 4 << 30;
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Moves {
     pending: Arc<Mutex<HashMap<String, Arc<Pending>>>>,
     incoming: Arc<Mutex<HashSet<String>>>,
+}
+impl Moves {
+    pub(super) fn expire(&self, db: &mut Handle, logs: &Runtime) {
+        let expired: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap()
+            .extract_if(|_, state| state.expires <= Instant::now())
+            .collect();
+        for (id, state) in expired {
+            let result = transaction(db, true, |db| {
+                if integer_query(db,b"SELECT last_seq FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node)",&[&text_param(&id)]).map_err(|_|UNAVAILABLE)?==Some(state.seq){notice(db,&id,"move_failed","Move timed out")?;}
+                Ok(())
+            });
+            failure(
+                logs,
+                "gateway.move_out",
+                result.err().map_or("move timed out", |(_, reason)| reason),
+            );
+        }
+    }
 }
 struct Pending {
     peer: String,
@@ -106,7 +127,15 @@ fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, Failur
 fn notice(db: &mut Handle, id: &str, code: &str, title: &str) -> Result<i64, Failure> {
     let now = state::now_ms().map_err(|_| UNAVAILABLE)?;
     let id = text_param(id);
-    let mut seq=integer_query(db,b"SELECT last_seq FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node) AND ended_at>0 AND archived_at=0 AND closed_at=0",&[&id]).map_err(|_|UNAVAILABLE)?.ok_or(CHANGED)?;
+    let mut seq = integer_query(
+        db,
+        b"SELECT last_seq FROM sessions WHERE id=? AND node_id=(SELECT node_id
+        FROM local_node) AND ended_at>0 AND archived_at=0
+        AND closed_at=0",
+        &[&id],
+    )
+    .map_err(|_| UNAVAILABLE)?
+    .ok_or(CHANGED)?;
     let payload = json!({"sessionUpdate":"notice","code":code,"title":title,"severity":if code=="move_failed"{"error"}else{"info"}});
     for (kind, payload) in [("notice", payload), ("agent_exit", json!({}))] {
         seq = seq.checked_add(1).ok_or(CHANGED)?;
@@ -133,7 +162,7 @@ fn notice(db: &mut Handle, id: &str, code: &str, title: &str) -> Result<i64, Fai
     Ok(seq)
 }
 fn target(db: &mut Handle, node: &str) -> Result<SocketAddr, Failure> {
-    if !mesh::enrolled(db, node)? {
+    if node == mesh::node_id(db)? || !mesh::enrolled(db, node)? {
         return Err(OFFLINE);
     }
     mesh::resolve(db)(node).ok_or(OFFLINE)
@@ -157,7 +186,15 @@ fn post(db: &mut Handle, to: &str, user: &str, path: &str, body: Value) -> Resul
 }
 fn stop(db: &mut Handle, id: &str, home: &Path) -> Result<(), Failure> {
     let live = |db: &mut Handle| {
-        strings(db,"SELECT id FROM sessions WHERE node_id=(SELECT node_id FROM local_node) AND ended_at=0 AND (id=?1 OR parent_id=?1 OR parent_id IN (SELECT id FROM sessions WHERE parent_id=?1))",&[&text_param(id)],1).map_err(|_|UNAVAILABLE)
+        strings(
+            db,
+            "SELECT id FROM sessions WHERE node_id=(SELECT node_id
+            FROM local_node) AND ended_at=0 AND (id=?1 OR parent_id=?1 OR parent_id IN (SELECT
+            id FROM sessions WHERE parent_id=?1))",
+            &[&text_param(id)],
+            1,
+        )
+        .map_err(|_| UNAVAILABLE)
     };
     let workers = live(db)?;
     if workers.is_empty() {
@@ -308,8 +345,7 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
         }
         let input: Input = read(&mut request)?;
         target(g.db, &input.to)?;
-        let mut pending = g.replication.moves.pending.lock().unwrap();
-        pending.retain(|_, p| p.expires > Instant::now());
+        let pending = g.replication.moves.pending.lock().unwrap();
         if pending.contains_key(&id) {
             return Err(BUSY);
         }
@@ -390,7 +426,17 @@ pub(in crate::gateway) fn finish(
     let (id, state) = pending(g, call, true)?;
     let param = text_param(&id);
     transaction(g.db, true, |db| {
-        if integer_query(db,b"SELECT last_seq FROM sessions WHERE id=? AND archived_at=0 AND ended_at>0 AND node_id=(SELECT node_id FROM local_node)",&[&param]).map_err(|_|UNAVAILABLE)?!=Some(state.seq){return Err(CHANGED)}
+        if integer_query(
+            db,
+            b"SELECT last_seq FROM sessions WHERE id=? AND archived_at=0
+            AND ended_at>0 AND node_id=(SELECT node_id FROM local_node)",
+            &[&param],
+        )
+        .map_err(|_| UNAVAILABLE)?
+            != Some(state.seq)
+        {
+            return Err(CHANGED);
+        }
         if let Some(ready) = ready {
             if ready.folder_id.is_empty()
                 || ready.branch.is_empty()
@@ -401,7 +447,19 @@ pub(in crate::gateway) fn finish(
                 return Err(INVALID);
             }
             notice(db, &id, "moved", &format!("Moved to {}", state.peer))?;
-            exec(db,&[b"UPDATE sessions SET node_id=?,directory=?,worktree_of=?,definition_root=?,folder_id=?,agent_session_id='',agent_capabilities='' WHERE id=? AND node_id=(SELECT node_id FROM local_node)",&text_param(&state.peer),&text_param(&ready.directory),&text_param(&ready.worktree_of),&text_param(&ready.definition_root),&text_param(&ready.folder_id),&param])?;
+            exec(
+                db,
+                &[
+                    b"UPDATE sessions SET node_id=?,directory=?,worktree_of=?,definition_root=?,folder_id=?,agent_session_id='',agent_capabilities=''
+                        WHERE id=? AND node_id=(SELECT node_id FROM local_node)",
+                    &text_param(&state.peer),
+                    &text_param(&ready.directory),
+                    &text_param(&ready.worktree_of),
+                    &text_param(&ready.definition_root),
+                    &text_param(&ready.folder_id),
+                    &param,
+                ],
+            )?;
         } else {
             notice(db, &id, "move_failed", "Move failed")?;
         }
@@ -644,7 +702,14 @@ fn checkout(db: &mut Handle, node: &str, email: &str, offer: &Offer) -> Result<R
         }
         Ok(response.into_body().into_reader().take(LIMIT + 1))
     };
-    let settings=strings(db,"SELECT value FROM node_settings WHERE node_id=(SELECT node_id FROM local_node) AND key='workspace_folder'",&[],1).map_err(|_|UNAVAILABLE)?;
+    let settings = strings(
+        db,
+        "SELECT value FROM node_settings WHERE node_id=(SELECT node_id
+        FROM local_node) AND key='workspace_folder'",
+        &[],
+        1,
+    )
+    .map_err(|_| UNAVAILABLE)?;
     let workspace = match settings.first() {
         Some(row) if !row[0].is_empty() => PathBuf::from(&row[0]),
         _ => lifecycle::home().map_err(|_| UNAVAILABLE)?,

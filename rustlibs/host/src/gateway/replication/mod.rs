@@ -174,7 +174,7 @@ pub(super) struct Replication {
     streams: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-mod archive;
+pub(super) mod archive;
 pub(super) mod cache;
 pub(crate) mod main;
 pub(super) mod moves;
@@ -182,7 +182,7 @@ pub(super) mod moves;
 use crate::state::obs::{self, runtime::Runtime};
 pub(super) use log::restore;
 use std::{
-    sync::{mpsc, Mutex},
+    sync::{atomic::Ordering, mpsc, Mutex},
     time::{Duration, Instant},
 };
 type Contacts = Arc<Mutex<HashMap<String, Value>>>;
@@ -205,19 +205,41 @@ pub(super) fn start(
         return Ok(replication);
     }
     let name = hostname::get().map_err(|e| e.to_string())?;
-    execute(db,DB_EXEC,&[b"INSERT INTO mesh_nodes(node_id,name,site_id,schema_version,app_version,updated_at) SELECT node_id,?,(SELECT site FROM sync_meta),?,?,? FROM local_node WHERE id=1 ON CONFLICT(node_id) DO UPDATE SET name=excluded.name,site_id=excluded.site_id,schema_version=excluded.schema_version,app_version=excluded.app_version,updated_at=excluded.updated_at WHERE name IS NOT excluded.name OR site_id IS NOT excluded.site_id OR schema_version IS NOT excluded.schema_version OR app_version IS NOT excluded.app_version",&text_param(&name.to_string_lossy()),&integer(SCHEMA),&text_param(crate::VERSION),&integer(state::now_ms()?)])?;
+    execute(
+        db,
+        DB_EXEC,
+        &[
+            b"INSERT INTO mesh_nodes(node_id,name,site_id,schema_version,app_version,updated_at)
+                SELECT node_id,?,(SELECT site FROM sync_meta),?,?,?
+                FROM local_node WHERE id=1 ON CONFLICT(node_id) DO UPDATE
+                SET name=excluded.name,site_id=excluded.site_id,schema_version=excluded.schema_version,app_version=excluded.app_version,updated_at=excluded.updated_at
+                WHERE name IS NOT excluded.name OR site_id IS NOT excluded.site_id OR schema_version
+                IS NOT excluded.schema_version OR app_version IS NOT excluded.app_version",
+            &text_param(&name.to_string_lossy()),
+            &integer(SCHEMA),
+            &text_param(crate::VERSION),
+            &integer(state::now_ms()?),
+        ],
+    )?;
     let (wake, rx) = mpsc::sync_channel(64);
     replication.wake = Some(wake);
     let contacts = replication.contacts.clone();
+    let moves = replication.moves.clone();
     let home = home.to_owned();
     let logs = logs.hook.logs.clone();
     std::thread::Builder::new()
         .name("gateway.state_sync".into())
-        .spawn(move || background(&home, rx, contacts, logs))
+        .spawn(move || background(&home, rx, contacts, moves, logs))
         .map_err(|e| e.to_string())?;
     Ok(replication)
 }
-fn background(home: &Path, rx: mpsc::Receiver<String>, contacts: Contacts, logs: Arc<Runtime>) {
+fn background(
+    home: &Path,
+    rx: mpsc::Receiver<String>,
+    contacts: Contacts,
+    moves: moves::Moves,
+    logs: Arc<Runtime>,
+) {
     let Ok(mut db) = connection() else {
         failure(&logs, "gateway.state_sync", "open replication database");
         return;
@@ -229,109 +251,162 @@ fn background(home: &Path, rx: mpsc::Receiver<String>, contacts: Contacts, logs:
             "restore legacy history",
         )
     }
-    let mut next = Instant::now();
-    let mut cache_at = next;
-    let mut archive_at = next;
+    let mut cache_at = Instant::now();
+    let mut archive_at = cache_at;
+    let mut workers = HashMap::<String, (mpsc::SyncSender<()>, std::thread::JoinHandle<()>)>::new();
+    let effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut requested = None;
     loop {
+        moves.expire(&mut db, &logs);
+        let peers = strings(
+            &mut db,
+            "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1",
+            &[],
+            1,
+        );
+        if let Ok(peers) = peers {
+            workers.retain(|node, (_, thread)| {
+                !thread.is_finished() && peers.iter().any(|row| &row[0] == node)
+            });
+            for mut row in peers {
+                let id = row.remove(0);
+                if let Some((worker, _)) = workers.get(&id) {
+                    if requested.as_ref() == Some(&id) {
+                        let _ = worker.try_send(());
+                    }
+                    continue;
+                }
+                let (wake, pulls) = mpsc::sync_channel(1);
+                let node = id.clone();
+                let contacts = contacts.clone();
+                let effects = effects.clone();
+                let diagnostics = logs.clone();
+                match std::thread::Builder::new()
+                    .name("gateway.state_peer".into())
+                    .spawn(move || state_peer(&node, pulls, contacts, effects, diagnostics))
+                {
+                    Ok(thread) => {
+                        workers.insert(id, (wake, thread));
+                    }
+                    Err(_) => failure(&logs, "gateway.state_sync", "start state peer"),
+                }
+            }
+        } else {
+            failure(&logs, "gateway.state_sync", "list peers")
+        }
         if cache_at <= Instant::now() {
-            cache_at = Instant::now() + Duration::from_secs(600);
+            cache_at = Instant::now() + Duration::from_secs(300);
             if cache::advertise(&mut db, home).is_err() {
                 failure(&logs, "gateway.content_locations", "verify cache locations")
             }
         }
-        if archive_at <= Instant::now() {
+        if effects.swap(false, Ordering::AcqRel) || archive_at <= Instant::now() {
             archive_at = Instant::now() + Duration::from_secs(3600);
             if archive::run(&mut db, home).is_err() {
                 failure(&logs, "gateway.archive", "archive pass failed")
             }
         }
-        let peers = if let Some(id) = requested.take() {
-            vec![vec![id]]
-        } else {
-            next = Instant::now() + Duration::from_secs(5);
-            strings(
-                &mut db,
-                "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1",
-                &[],
-                1,
-            )
-            .unwrap_or_else(|_| {
-                failure(&logs, "gateway.state_sync", "list peers");
-                Vec::new()
-            })
-        };
-        if !peers.is_empty() {
-            let target = mesh::resolve(&mut db);
-            for row in peers {
-                let peer = &row[0];
-                if mesh::enrolled(&mut db, peer) != Ok(true) {
-                    continue;
-                }
-                let result = target(peer)
-                    .ok_or_else(|| "peer is offline".to_string())
-                    .and_then(|addr| {
-                        let client = lifecycle::local_client(Duration::from_secs(15));
-                        log::pull(&mut db, |path| {
-                            let mut response = client
-                                .get(format!("http://{addr}{path}"))
-                                .call()
-                                .map_err(|_| "peer is unreachable")?;
-                            match response.status().as_u16() {
-                                200 => response
-                                    .body_mut()
-                                    .with_config()
-                                    .limit(4 << 20)
-                                    .read_to_vec()
-                                    .map_err(|_| "invalid state page".into()),
-                                403 => Err("peer needs trust".into()),
-                                404 | 409 => Err("peer needs update".into()),
-                                _ => Err("peer refused state pull".into()),
-                            }
-                        })
-                    });
-                let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-                    .to_rfc3339();
-                let mut contacts = contacts.lock().unwrap();
-                let prior = contacts.get(peer);
-                let contact = match result {
-                    Ok((version, tables, rejected)) => {
-                        if rejected > 0 {
-                            failure(&logs, "state.sync", "replicated change quarantined")
-                        }
-                        if tables.contains("archive_edits")
-                            || tables.contains("mesh_settings")
-                            || tables.contains("archive_event_clocks")
-                        {
-                            archive_at = Instant::now();
-                        }
-                        json!({"reachable":true,"at":now,"last_sync":now,"schema_version":SCHEMA,"version":version})
-                    }
-                    Err(e) => {
-                        if !prior.is_some_and(|p| p["error"] == e) {
-                            failure(&logs, "gateway.state_peer", &e)
-                        }
-                        let mut contact = json!({"reachable":!matches!(e.as_str(),"peer is offline"|"peer is unreachable"),"at":now,"error":e,"needs_update":e=="peer needs update","needs_trust":e=="peer needs trust"});
-                        if let Some(last) = prior.and_then(|p| p.get("last_sync")) {
-                            contact["last_sync"] = last.clone()
-                        }
-                        contact
-                    }
-                };
-                contacts.insert(peer.clone(), contact);
-            }
-        }
-        match rx.recv_timeout(
-            next.min(archive_at)
-                .saturating_duration_since(Instant::now()),
-        ) {
-            Ok(peer) => requested = Some(peer),
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(id) => requested = Some(id),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Timeout) => requested = None,
         }
     }
 }
+// Give each peer its own connection and deadline so one offline node cannot stall relays.
+fn state_peer(
+    peer: &str,
+    rx: mpsc::Receiver<()>,
+    contacts: Contacts,
+    effects: Arc<std::sync::atomic::AtomicBool>,
+    logs: Arc<Runtime>,
+) {
+    let mut db = loop {
+        match connection() {
+            Ok(db) => break db,
+            Err(_) => failure(&logs, "gateway.state_peer", "open peer database"),
+        };
+        if matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ) {
+            return;
+        }
+    };
+    let mut delay = Duration::from_secs(1);
+    let client = lifecycle::local_client(Duration::from_secs(15));
+    loop {
+        if mesh::enrolled(&mut db, peer) != Ok(true) {
+            return;
+        }
+        let result = mesh::resolve(&mut db)(peer)
+            .ok_or_else(|| "peer is offline".to_string())
+            .and_then(|addr| {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                log::pull(&mut db, peer, |path| {
+                    if Instant::now() > deadline {
+                        return Err("peer pull timed out".into());
+                    }
+                    let mut response = client
+                        .get(format!("http://{addr}{path}"))
+                        .call()
+                        .map_err(|_| "peer is unreachable")?;
+                    match response.status().as_u16() {
+                        200 => response
+                            .body_mut()
+                            .with_config()
+                            .limit(4 << 20)
+                            .read_to_vec()
+                            .map_err(|_| "invalid state page".into()),
+                        403 => Err("peer needs trust".into()),
+                        404 | 409 => Err("peer needs update".into()),
+                        _ => Err("peer refused state pull".into()),
+                    }
+                })
+            });
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+        let mut view = contacts.lock().unwrap();
+        let prior = view.get(peer);
+        let wait = if result.is_err() {
+            let wait = delay;
+            delay = (delay * 2).min(Duration::from_secs(30));
+            wait
+        } else {
+            delay = Duration::from_secs(1);
+            Duration::from_secs(5)
+        };
+        let contact = match result {
+            Ok((version, tables, rejected)) => {
+                if rejected > 0 {
+                    failure(&logs, "state.sync", "replicated change quarantined")
+                }
+                if !tables.is_empty() {
+                    effects.store(true, Ordering::Release);
+                }
+                json!({"reachable":true,"at":now,"last_sync":now,"schema_version":SCHEMA,"version":version})
+            }
+            Err(e) => {
+                if !prior.is_some_and(|p| p["error"] == e) {
+                    failure(&logs, "gateway.state_peer", &e)
+                }
+                let mut contact = json!({"reachable":!matches!(e.as_str(),"peer is offline"|"peer is unreachable"),"at":now,"error":e,"needs_update":e=="peer needs update","needs_trust":e=="peer needs trust"});
+                if let Some(last) = prior.and_then(|p| p.get("last_sync")) {
+                    contact["last_sync"] = last.clone()
+                }
+                contact
+            }
+        };
+        view.insert(peer.to_owned(), contact);
+        drop(view);
 
+        if matches!(
+            rx.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ) {
+            break;
+        }
+    }
+}
 fn peer<'a>(db: &mut Handle, call: &'a Call) -> Result<&'a str, Failure> {
     let denied = (403, "replication requires enrollment on both machines");
     let identity = call.peer.as_ref().ok_or(denied)?;
@@ -416,8 +491,20 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
         {
             return Err((503, "vault authority unavailable"));
         }
-        exec(db,&[b"INSERT INTO registry_peers(node_id,mesh,removed) VALUES (?,?,?) ON CONFLICT(node_id) DO UPDATE SET mesh=excluded.mesh,removed=excluded.removed",&text_param(&id),&integer((!remove).into()),&integer(remove.into())])
+        exec(
+            db,
+            &[
+                b"INSERT INTO registry_peers(node_id,mesh,removed)
+                    VALUES (?,?,?) ON CONFLICT(node_id) DO UPDATE SET mesh=excluded.mesh,removed=excluded.removed",
+                &text_param(&id),
+                &integer((!remove).into()),
+                &integer(remove.into()),
+            ],
+        )
     })?;
+    if let Some(wake) = &g.replication.wake {
+        let _ = wake.try_send(id.clone());
+    }
     if remove {
         g.replication.contacts.lock().unwrap().remove(&id);
         Ok(json_response(json!({"removed":true}).to_string()))
@@ -440,44 +527,51 @@ pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
             failure(&logs, "gateway.state_peer", "open event stream");
             return;
         };
-        let mut version = 0;
-        let mut last = Instant::now();
-        let mut data = Cursor::new(b": connected\n\n".to_vec());
-        struct Stream<F>(F);
-        impl<F: FnMut(&mut [u8]) -> std::io::Result<usize>> Read for Stream<F> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                (self.0)(buf)
-            }
+        use std::io::Write;
+        let reply = add(
+            Response::from_data(Vec::new()).with_chunked_threshold(0),
+            "Content-Type",
+            "text/event-stream",
+        );
+        let version = request.http_version().clone();
+        let (mut trace, raw) = request.into_upgrade();
+        let mut out = raw.into_writer();
+        // Flush each SSE frame immediately, as in the worker conversation stream.
+        if trace
+            .prepare(secure_headers(reply, true))
+            .raw_print(&mut out, version, &[], true, None)
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            return;
         }
-        let reader = Stream(move |buf: &mut [u8]| loop {
-            let n = data.read(buf)?;
-            if n > 0 {
-                return Ok(n);
+        let mut version = None;
+        let mut sent = Instant::now();
+        while mesh::enrolled(&mut db, &id) == Ok(true) {
+            let Ok(next) = scalar(&mut db, "PRAGMA data_version", &[]) else {
+                failure(&logs, "gateway.state_peer", "read state version");
+                return;
+            };
+            let frame = if version != Some(next) {
+                version = Some(next);
+                "event: state\ndata: {\"topic\":\"state\"}\n\n"
+            } else if sent.elapsed() >= Duration::from_secs(15) {
+                ": ping\n\n"
+            } else {
+                ""
+            };
+            if !frame.is_empty() {
+                if write!(out, "{:x}\r\n{frame}\r\n", frame.len())
+                    .and_then(|_| out.flush())
+                    .is_err()
+                {
+                    return;
+                }
+                trace.response_bytes += frame.len() as u64;
+                sent = Instant::now();
             }
             std::thread::sleep(Duration::from_secs(1));
-            if mesh::enrolled(&mut db, &id) != Ok(true) {
-                return Ok(0);
-            }
-            let next =
-                scalar(&mut db, "PRAGMA data_version", &[]).map_err(std::io::Error::other)?;
-            if next != version {
-                version = next;
-                data = Cursor::new(b"event: state\ndata: {\"topic\":\"state\"}\n\n".to_vec());
-            } else if last.elapsed() >= Duration::from_secs(15) {
-                data = Cursor::new(b": ping\n\n".to_vec());
-                last = Instant::now();
-            }
-        });
-        let response = Response::new(
-            StatusCode(200),
-            vec![
-                Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
-                Header::from_bytes("Cache-Control", "no-store").unwrap(),
-            ],
-            reader,
-            None,
-            None,
-        );
-        let _ = request.respond(response);
+        }
+        let _ = out.write_all(b"0\r\n\r\n");
     });
 }

@@ -253,6 +253,11 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
             }
         }
     }
+    match replication::archive::route(g, call, &request) {
+        Ok(Some(target)) => return replication::archive::forward(g, request, call, target),
+        Err(e) => return call.finish(request, Err(e)),
+        Ok(None) => (),
+    }
     let result = conversation::read(g.db, call, id, &call.query, &request, &g.archive);
     // Go serves stored pages during session routing, before conditional encoding.
     http::respond(
