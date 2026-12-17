@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod contract;
+
 #[derive(Serialize)]
 struct Target<'a> {
     adapter: &'a str,
@@ -226,22 +228,14 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             "load contract: open {contract}: no such file or directory"
         )));
     }
-    if let Some(text) = &contract_text {
-        let value = serde_json::from_str::<Value>(text).map_err(|error| {
-            invalid(format!("load contract: parse {}: {error}", path.display()))
-        })?;
-        let schema = value["schema_version"].as_i64().unwrap_or_default();
-        if schema != 1 {
-            let context = if contract.is_empty() {
-                "identify source: load contract for source identity"
-            } else {
-                "load contract"
-            };
-            return Err(invalid(format!(
-                "{context}: unsupported contract schema_version {schema} (want 1)"
-            )));
-        }
-    }
+    let contract = contract_text.as_deref().map(contract::Contract::parse).transpose().map_err(|error| {
+        let context = if contract.is_empty() {
+            "identify source: load contract for source identity"
+        } else {
+            "load contract"
+        };
+        invalid(format!("{context}: {error}"))
+    })?;
     let mut findings = Vec::new();
     let workspace = &roots.workspace;
     let (materialize, action) = if root == workspace {
@@ -424,18 +418,20 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
                     "unknown",
                 )),
                 #[cfg(unix)]
-                Some(recorded) if record_target == "claude" => {
+                Some(recorded) if !matches!(record_target, "" | "opencode") => {
                     if let Ok(stage) = &stage {
-                        match crate::pm::frozen::provenance::fingerprints_for(
-                            &home, &state, root, workspace, &stage.generation, mode, "claude", &[],
-                        ) {
+                        let identity = crate::launch::config_inputs(workspace, record_target)
+                            .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
+                                &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
+                            ).map_err(str::to_owned));
+                        match identity {
                             Ok((_, current)) if current != recorded => findings.push(staging(
                                 "STAGING_INPUTS_STALE",
                                 "violation",
                                 "staged configuration was built from different definition, mode, workspace, or inherited inputs",
                                 "generated",
                             )),
-                            Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", error, "unknown")),
+                            Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "unknown")),
                             _ => {}
                         }
                     }
@@ -510,6 +506,9 @@ strict={}
         if let Some(path) = target.and_then(|target| target.overlay) {
             report["planned_writes"] = json!([workspace.join(path)]);
         }
+    }
+    if let Some(contract) = contract {
+        contract.apply(&mut report);
     }
     Ok(report)
 }

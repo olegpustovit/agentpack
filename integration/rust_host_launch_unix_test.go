@@ -28,6 +28,9 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("agy_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true)
 	})
+	t.Run("omp_direct_mcp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", true)
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
@@ -213,6 +216,9 @@ disabled = false
 	}
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
+	}
+	if mode != "default" && !external {
+		assertRustPreflightMaterialization(t, binary, project, mode, "claude")
 	}
 	manifestPath := paths.ManifestPath(project)
 	data, err := os.ReadFile(manifestPath)

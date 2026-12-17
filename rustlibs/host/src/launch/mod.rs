@@ -201,15 +201,21 @@ fn worker_stamp(
     mode: &str,
     target: &str,
 ) -> Result<String, String> {
-    let inherited = match target {
-        "codex" => codex::config_inputs(&user_home()?.join(".codex")).to_vec(),
-        "cursor" => cursor::config_inputs(&user_home()?),
-        "grok" => grok::config_inputs(&user_home()?),
-        "omp" => omp::config_inputs(workspace)?,
-        "opencode" => opencode::config_inputs(workspace)?,
-        _ => Vec::new(),
-    };
+    let inherited = config_inputs(workspace, target)?;
     crate::pm::frozen::launch_stamp(definition, workspace, mode, target, &inherited)
+}
+
+#[cfg(unix)]
+pub(crate) fn config_inputs(workspace: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
+    match target {
+        "agy" => Ok(agy::config_inputs(&user_home()?).to_vec()),
+        "codex" => Ok(codex::config_inputs(&user_home()?.join(".codex")).to_vec()),
+        "cursor" => Ok(cursor::config_inputs(&user_home()?)),
+        "grok" => Ok(grok::config_inputs(&user_home()?)),
+        "omp" => omp::config_inputs(workspace),
+        "opencode" => opencode::config_inputs(workspace),
+        _ => Ok(Vec::new()),
+    }
 }
 
 pub(crate) fn selected_environment(

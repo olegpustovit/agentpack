@@ -168,11 +168,9 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
                 let hook =
                     url::Url::from_file_path(prepared.plugin_dir.join("agentpack-hooks/index.js"))
                         .unwrap();
-                assert!(
-                    hooks
-                        .iter()
-                        .any(|value| value.as_str() == Some(hook.as_str()))
-                );
+                assert!(hooks
+                    .iter()
+                    .any(|value| value.as_str() == Some(hook.as_str())));
                 assert_eq!(prepared.harness_home.as_ref(), Some(&prepared.plugin_dir));
             }
             _ => assert!(prepared.environment.is_empty()),
@@ -183,6 +181,7 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
             fs::remove_dir_all(directory).unwrap();
         }
     }
+    verify_mode_publication(project, &app);
     fs::write(
         project.join("agentpack.toml"),
         "name = 'fixture'\n[modes.review]\nbase = 'all'\n[mcp.servers.fixture]\ncommand = 'tool'\n",
@@ -204,6 +203,188 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
         fs::read(&mcp).unwrap(),
         fs::read(project.join(".agents/plugins/agentpack-bundle/mcp_config.json")).unwrap()
     );
+}
+
+fn verify_mode_publication(project: &Path, app: &Path) {
+    use crate::libraries::{self, Handle};
+    use crate::pm::frozen::{
+        prepare_publication, DefinitionBytes, PreparedPublication, PublicationFile,
+    };
+    use std::cell::{Cell, RefCell};
+
+    let checkout = project.join("publication");
+    fs::create_dir(&checkout).unwrap();
+    let manifest = checkout.join("agentpack.toml");
+    let lock = checkout.join("pack.lock");
+    let old = b"name = 'old'\n[modes.review]\nbase = 'all'\n";
+    let proposed = b"name = 'new'\n[modes.review]\nbase = 'none'\n";
+    let lock_bytes = fs::read(project.join("pack.lock")).unwrap();
+    fs::write(&manifest, old).unwrap();
+    fs::write(&lock, b"lockfile_version = 2\n").unwrap();
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o640)).unwrap();
+    let modes = ["review".to_owned(), "default".to_owned()];
+    let prepare = |pm: &mut Handle, input: &[u8]| -> PreparedPublication {
+        prepare_publication(
+            pm,
+            &checkout,
+            &checkout,
+            DefinitionBytes {
+                manifest: input,
+                lock: &lock_bytes,
+            },
+            &modes,
+        )
+        .unwrap()
+    };
+    let mut pm = libraries::load_pinned("pm").unwrap().allocate().unwrap();
+    let staged = prepare(&mut pm, proposed);
+    let staged_roots: Vec<_> = staged
+        .modes()
+        .iter()
+        .map(|mode| mode.root.clone())
+        .collect();
+    let codex_dir = staged.modes()[0]
+        .roots()
+        .iter()
+        .find(|(target, _)| *target == "codex")
+        .unwrap()
+        .1
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    for mode in staged.modes() {
+        assert_eq!(mode.roots().len(), 7);
+        assert_eq!(
+            mode.digest,
+            format!("sha256:{}", hex(&Sha256::digest(&mode.inventory)))
+        );
+        assert_eq!(
+            mode.inventory
+                .windows(8)
+                .any(|window| window == b"SKILL.md"),
+            mode.mode == "default"
+        );
+        let lease = fs::File::open(mode.root.with_extension("lease")).unwrap();
+        assert!(matches!(
+            lease.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+    }
+    let hash = hex(&Sha256::digest(
+        checkout
+            .canonicalize()
+            .unwrap()
+            .as_os_str()
+            .as_encoded_bytes(),
+    )[..8]);
+    let state = app.join("projects").join(hash);
+    let checkout_file = checkout.join("converted");
+    let locks_are_held = |files: &[PublicationFile]| {
+        let mode_locks = modes.iter().map(|mode| {
+            state.join(format!(
+                "staging-{}.lock",
+                crate::cli::definition::mode_component(mode)
+            ))
+        });
+        let pointer_locks = files
+            .iter()
+            .filter(|file| file.path.extension().is_some_and(|ext| ext == "current"))
+            .map(|file| file.path.with_extension("current.lock"));
+        for path in std::iter::once(state.join("mutation.lock"))
+            .chain(mode_locks)
+            .chain(pointer_locks)
+        {
+            let lock = fs::File::open(path).unwrap();
+            assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        }
+    };
+    let saved = RefCell::new(Vec::new());
+    staged
+        .commit(
+            |files| {
+                locks_are_held(files);
+                assert_eq!(files.len(), 8);
+                for file in files.iter().skip(2) {
+                    assert!(!file.path.exists());
+                }
+                assert_eq!(fs::read(&manifest).unwrap(), old);
+                fs::write(&checkout_file, b"converted").unwrap();
+                *saved.borrow_mut() = files
+                    .iter()
+                    .map(|file| (file.path.clone(), file.after.clone()))
+                    .collect();
+                Ok(())
+            },
+            |_| panic!("a successful publication must not roll back"),
+        )
+        .unwrap();
+    assert_eq!(fs::read(&manifest).unwrap(), proposed);
+    assert_eq!(fs::read(&lock).unwrap(), lock_bytes);
+    assert_eq!(
+        fs::metadata(&manifest).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    for (path, data) in saved.borrow().iter() {
+        assert_eq!(&fs::read(path).unwrap(), data);
+    }
+
+    let staged = prepare(&mut pm, old);
+    let rejected_roots: Vec<_> = staged
+        .modes()
+        .iter()
+        .map(|mode| mode.root.clone())
+        .collect();
+    let conflict = RefCell::new(None);
+    let rolled_back = Cell::new(false);
+    let error = staged
+        .commit(
+            |files| {
+                locks_are_held(files);
+                let file = files.last().unwrap();
+                fs::write(&file.path, b"interfering writer").unwrap();
+                *conflict.borrow_mut() = Some(file.path.clone());
+                fs::write(&checkout_file, b"second conversion").unwrap();
+                Ok(())
+            },
+            |restored| {
+                assert!(restored);
+                let path = conflict.borrow_mut().take().unwrap();
+                let pointer_guard = fs::File::open(path.with_extension("current.lock")).unwrap();
+                let definition_guard = fs::File::open(state.join("mutation.lock")).unwrap();
+                assert!(matches!(
+                    pointer_guard.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                assert!(matches!(
+                    definition_guard.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                for (saved_path, data) in saved.borrow().iter() {
+                    if saved_path == &path {
+                        fs::write(saved_path, data).unwrap();
+                    } else {
+                        assert_eq!(&fs::read(saved_path).unwrap(), data);
+                    }
+                }
+                fs::write(&checkout_file, b"converted").unwrap();
+                rolled_back.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("changed before publication"), "{error}");
+    assert!(rolled_back.get());
+    assert_eq!(fs::read(checkout_file).unwrap(), b"converted");
+    for root in staged_roots {
+        assert!(root.is_dir());
+    }
+    for root in rejected_roots {
+        assert!(!root.exists());
+        assert!(!root.with_extension("lease").exists());
+    }
+    fs::remove_dir_all(codex_dir).unwrap();
 }
 
 fn verify_credential_lifecycle(

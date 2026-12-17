@@ -73,10 +73,7 @@ pub(super) fn prepare(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .ok_or("cannot find the user home")?;
-    let inherited = [
-        home.join(".gemini/settings.json"),
-        home.join(".gemini/GEMINI.md"),
-    ];
+    let inherited = config_inputs(&home);
     let overlay = workspace.join(WORKSPACE_BUNDLE);
     crate::pm::frozen::prepare_agy(
         definition,
@@ -94,6 +91,10 @@ pub(super) fn prepare(
         },
         Overlay::commit,
     )
+}
+
+pub(super) fn config_inputs(home: &Path) -> [PathBuf; 2] {
+    [home.join(".gemini/settings.json"), home.join(".gemini/GEMINI.md")]
 }
 
 fn stage_mcp(library: &mut Handle, bundle: &Path, mcp: &serde_json::Value) -> Result<(), String> {

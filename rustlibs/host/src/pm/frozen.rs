@@ -10,6 +10,8 @@ pub(crate) use unix::lease_published;
 pub(crate) use unix::lock_publication_reader;
 #[cfg(unix)]
 pub(crate) use unix::provenance;
+#[cfg(unix)]
+pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication};
 
 use std::{path::Path, process::ExitCode};
 
@@ -133,7 +135,7 @@ pub(crate) fn prepare_omp(
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_omp(project, workspace, mode, strict_external, inherited, render).map_err(launch_error)
 }
@@ -188,16 +190,15 @@ pub(crate) fn prepare_grok<T>(
 }
 
 #[cfg(unix)]
-pub(crate) fn prepare_cursor<T>(
+pub(crate) fn prepare_cursor(
     project: &Path,
     workspace: &Path,
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render, finish).map_err(launch_error)
+    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }
 
 #[cfg(unix)]

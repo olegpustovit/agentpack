@@ -15,9 +15,13 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/environment"
+	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	packsync "github.com/olegpustovit/agentpack/internal/sync"
+	"golang.org/x/sys/unix"
 )
 
 func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey string, withMCP bool) {
@@ -220,6 +224,9 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	if want, got := inventory(goBundle), inventory(rustBundle); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
 	}
+	if mode != "default" && target != "opencode" {
+		assertRustPreflightMaterialization(t, binary, project, mode, target)
+	}
 	if withMCP {
 		read := func(path string) []byte {
 			t.Helper()
@@ -229,14 +236,20 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			}
 			return data
 		}
-		if got, want := read(filepath.Join(overlayRoot, "mcp_config.json")), read(filepath.Join(goBundle, "mcp_config.json")); !bytes.Equal(got, want) {
-			t.Fatal("Antigravity workspace MCP config differs from Go")
+		config, nativeRoot := ".mcp.json", rustBundle
+		generation := filepath.Dir
+		if target == "agy" {
+			config, nativeRoot = "mcp_config.json", overlayRoot
+			generation = func(bundle string) string { return filepath.Dir(filepath.Dir(bundle)) }
+		}
+		if got, want := read(filepath.Join(nativeRoot, config)), read(filepath.Join(goBundle, config)); !bytes.Equal(got, want) {
+			t.Fatalf("%s native MCP config differs from Go\nRust: %s\nGo: %s", target, got, want)
 		}
 		codeServers := func(bundle string) []byte {
-			return read(filepath.Join(filepath.Dir(filepath.Dir(bundle)), "plugins", "agentpack-bundle", "mcp-code-servers.json"))
+			return read(filepath.Join(generation(bundle), "plugins", "agentpack-bundle", "mcp-code-servers.json"))
 		}
 		if got, want := codeServers(rustBundle), codeServers(goBundle); !bytes.Equal(got, want) {
-			t.Fatal("Antigravity code-mode MCP config differs from Go")
+			t.Fatalf("%s code-mode MCP config differs from Go", target)
 		}
 	}
 	if target == "omp" {
@@ -255,6 +268,32 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		}
 		if link, err := os.Readlink(filepath.Join(project, ".cursor", "agents")); err != nil || link != filepath.Join(rustBundle, "agents") {
 			t.Fatalf("Cursor workspace agents link %q: %v", link, err)
+		}
+		if mode != "default" {
+			manifest := paths.ManifestPath(project)
+			original, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			invalid := filepath.Join(project, ".cursor", "settings.json")
+			if err := unix.Mkfifo(invalid, 0600); err != nil {
+				t.Fatal(err)
+			}
+			write(manifest, string(original)+"\n", 0644)
+			command := exec.CommandContext(t.Context(), binary, args...)
+			if output, err := command.CombinedOutput(); err == nil || !bytes.Contains(output, []byte("cannot fingerprint workspace configuration")) {
+				t.Fatalf("expected the new Cursor generation to fail: %q, %v", output, err)
+			}
+			if err := os.Remove(invalid); err != nil {
+				t.Fatal(err)
+			}
+			write(manifest, string(original), 0644)
+			if link, err := os.Readlink(filepath.Join(project, ".cursor", "agents")); err != nil || link != filepath.Join(rustBundle, "agents") {
+				t.Fatalf("failed publication changed the Cursor workspace link: %q, %v", link, err)
+			}
+			if warm := run(true); warm != rustBundle {
+				t.Fatalf("failed Cursor launch replaced the active generation: %q", warm)
+			}
 		}
 		if link, err := os.Readlink(filepath.Join(fake, "skills")); err != nil || link != filepath.Join(rustBundle, "skills") {
 			t.Fatalf("Cursor fake home skills link %q: %v", link, err)
@@ -297,4 +336,44 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
 		t.Fatalf("workspace overlay must be a private, discoverable directory: %v, %v", info, err)
 	}
+}
+
+func assertRustPreflightMaterialization(t *testing.T, binary, project, mode, target string) {
+	t.Helper()
+	selected := harness.Target(target)
+	instructions := filepath.Join(project, "AGENTS.md")
+	check := func(stale bool) {
+		t.Helper()
+		goReport, err := packsync.NewService().Preflight(project, packsync.PreflightOptions{WorkspaceRoot: project, Target: &selected, Mode: mode})
+		if err != nil {
+			t.Fatalf("Go preflight after Rust launch: %v", err)
+		}
+		var rustReport environment.Report
+		command := exec.CommandContext(t.Context(), binary, "--workspace", project, "--mode", mode, "preflight", "--target", target, "--json")
+		data, status := command.Output()
+		if err := json.Unmarshal(data, &rustReport); err != nil {
+			t.Fatalf("Rust preflight after Rust launch: %v (%v): %q", err, status, data)
+		}
+		for name, report := range map[string]environment.Report{"Go": goReport, "Rust": rustReport} {
+			var codes []string
+			for _, finding := range report.Findings {
+				if strings.HasPrefix(finding.Code, "STAGING_") {
+					codes = append(codes, finding.Code)
+				}
+			}
+			if stale && !reflect.DeepEqual(codes, []string{"STAGING_INPUTS_STALE"}) || !stale && len(codes) != 0 {
+				t.Errorf("%s %s preflight stale=%t: %v", name, target, stale, codes)
+			}
+		}
+	}
+	check(false)
+	if err := os.WriteFile(instructions, []byte("updated project instructions\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Remove(instructions); err != nil {
+			t.Error(err)
+		}
+	}()
+	check(true)
 }
