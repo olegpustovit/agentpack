@@ -1,8 +1,11 @@
 mod agents;
+mod prompt;
+mod turns;
 mod wakes;
 mod write;
 
 pub(super) use agents::{detail as agent_detail, list as agents};
+pub(super) use turns::spawn as spawn_turns;
 pub(super) use wakes::{detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs, spawn_scheduler as spawn_wakes, Signal as WakeSignal};
 
 use super::*;
@@ -54,7 +57,9 @@ pub(super) fn thread_detail(
     match request.method() {
         Method::Patch => respond(write::save(g.db, request, call, Some(&id)).map(Some)),
         Method::Delete => {
-            respond(write::stop(g.db, request, call, g.archive.home, &id, true).map(|()| None))
+            let reply = respond(write::stop(g.db, request, call, g.archive.home, &id, true).map(|()| None));
+            g.turns.notify();
+            reply
         }
         _ => read(g.db, call, |db, account| {
             let mut thread = thread(db, account, &text_param(&id))?;
@@ -71,7 +76,9 @@ pub(super) fn thread_items(
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
     if *request.method() == Method::Post {
-        return respond(write::post(g.db, request, call, &id).map(Some));
+        let reply = respond(write::post(g.db, request, call, &id).map(Some));
+        g.turns.notify();
+        return reply;
     }
     read(g.db, call, |db, account| {
         items(db, account, &text_param(&id), &call.query)
@@ -79,15 +86,19 @@ pub(super) fn thread_items(
 }
 
 pub(super) fn answer(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    respond(write::answer(g.db, request, call, &call.param("id")?, &call.param("seq")?).map(Some))
+    let reply = respond(write::answer(g.db, request, call, &call.param("id")?, &call.param("seq")?).map(Some));
+    g.turns.notify();
+    reply
 }
 
 pub(super) fn resume(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    respond(write::resume(g.db, request, call, &call.param("id")?).map(Some))
+    let reply = respond(write::resume(g.db, request, call, &call.param("id")?).map(Some));
+    g.turns.notify();
+    reply
 }
 
 pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    respond(
+    let reply = respond(
         write::stop(
             g.db,
             request,
@@ -97,7 +108,9 @@ pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
             false,
         )
         .map(|()| None),
-    )
+    );
+    g.turns.notify();
+    reply
 }
 
 pub(super) fn turn_receipt(

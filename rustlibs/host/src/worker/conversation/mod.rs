@@ -186,6 +186,7 @@ pub(super) fn run(
             goal_idle: 0,
             goal_blocked: 0,
             used_tools: false,
+            crew_from: 0,
         };
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
@@ -320,6 +321,8 @@ struct Chat<'a> {
     goal_idle: u32,
     goal_blocked: u32,
     used_tools: bool,
+    // The log position before the current Crew attempt's prompt (Go's crewFrom).
+    crew_from: i64,
 }
 impl Chat<'_> {
     fn connect(&mut self) -> Result<()> {

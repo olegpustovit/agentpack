@@ -334,8 +334,8 @@ pub(in super::super) fn run(
 }
 
 /// Wakes the scheduler early after a wake edit or manual run, as Go's notify does.
-#[derive(Default)]
-pub(in crate::gateway) struct Signal(Option<std::sync::mpsc::SyncSender<()>>);
+#[derive(Clone, Default)]
+pub(in crate::gateway) struct Signal(pub(super) Option<std::sync::mpsc::SyncSender<()>>);
 
 impl Signal {
     pub(in crate::gateway) fn notify(&self) {

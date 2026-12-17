@@ -9,6 +9,23 @@ mod state;
 use super::*;
 use crate::state::obs;
 pub(super) use local::{Peer, Status};
+
+/// This machine's name and short Tailscale DNS name (Go's selfIdentity): the host name while
+/// Tailscale is down.
+pub(super) fn self_names() -> (String, String) {
+    match local::snapshot() {
+        Ok(status) => {
+            let dns = status.me.dns_name.split('.').next().unwrap_or_default().to_owned();
+            let name = status.me.host_name;
+            (if name.is_empty() { local_hostname() } else { name }, dns)
+        }
+        Err(_) => (local_hostname(), String::new()),
+    }
+}
+
+fn local_hostname() -> String {
+    hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default()
+}
 pub(super) use machine::machine;
 pub(super) use nodes::{nodes, topology};
 pub(super) use proxy::{forward, route, target};

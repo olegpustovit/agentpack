@@ -14,8 +14,6 @@ use http::{Call, Caller, Request};
 mod claude_launch;
 mod conversation;
 mod crew_threads;
-// The dispatcher must supply a live attempt before the Crew MCP route can use this guard.
-#[cfg(all(test, target_os = "linux"))]
 mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
@@ -162,6 +160,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
+        turns: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -182,7 +181,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
         );
-        gateway.wakes = crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs(), gateway.replication.caught_up());
+        gateway.wakes = crew_threads::spawn_wakes(home.clone(), Arc::clone(&stop), gateway.logs.hook.logs(), gateway.replication.caught_up());
+        gateway.turns = crew_threads::spawn_turns(home.clone(), stop, gateway.logs.hook.logs(), gateway.sessions.clone(), gateway.replication.caught_up());
     }
     let stopping = || {
         lifecycle
@@ -229,6 +229,8 @@ struct Gateway<'a> {
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,
+    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
+    turns: crew_threads::WakeSignal,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }

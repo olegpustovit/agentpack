@@ -8,12 +8,15 @@ mod dispatch;
 mod outcome;
 mod wake;
 
+pub(in crate::gateway) use dispatch::Dispatch;
+
+#[cfg(all(test, target_os = "linux"))]
 const INVALID_TOKEN: Failure = (401, "invalid_token");
-const NO_ATTEMPT: Failure = (404, "no active Crew turn");
+pub(in crate::gateway) const NO_ATTEMPT: Failure = (404, "no active Crew turn");
 
 // Captured by the dispatcher when the attempt is admitted. Never populated from
 // tool arguments or from whichever attempt happens to be running at call time.
-struct Attempt<'a> {
+pub(in crate::gateway) struct Attempt<'a> {
     session: &'a str,
     account: &'a str,
     thread: &'a str,
@@ -23,7 +26,54 @@ struct Attempt<'a> {
     revoked: AtomicBool,
 }
 
-impl Attempt<'_> {
+impl<'a> Attempt<'a> {
+    pub(in crate::gateway) fn new(
+        session: &'a str,
+        account: &'a str,
+        thread: &'a str,
+        agent: &'a str,
+        turn: &'a str,
+        attempt: i64,
+    ) -> Self {
+        Self { session, account, thread, agent, turn, attempt, revoked: AtomicBool::new(false) }
+    }
+
+    /// Ends a turn without a reply (Go's FinishCrewTurn for a failed or interrupted attempt). A
+    /// running turn no live dispatcher owns keeps its attempt; a queued one the dispatcher could
+    /// not admit counts this attempt, as Go's claim did before the chat started. The receipt is
+    /// recorded only when the turn has none.
+    pub(in crate::gateway) fn abandon(
+        &self,
+        db: &mut Handle,
+        status: &str,
+        receipt: Option<&str>,
+    ) -> Result<(), Failure> {
+        transaction(db, true, |db| {
+            let at = integer(now_ms()?);
+            exec(db, &[br#"
+                UPDATE crew_turns SET execution=json_set(
+                    CASE WHEN ?5 IS NULL OR json_type(execution,'$.receipt')='object' THEN execution
+                        ELSE json_set(execution,'$.receipt',json(?5)) END,
+                    '$.status',?1,'$.ended_at',?2,'$.rev',json_extract(execution,'$.rev')+1,'$.attempt',?3,
+                    '$.started_at',CASE WHEN json_extract(execution,'$.status')='queued' THEN ?2 ELSE json_extract(execution,'$.started_at') END,
+                    '$.session_id',CASE WHEN ?4='' THEN json_extract(execution,'$.session_id') ELSE ?4 END)
+                WHERE account=?6 AND id=?7 AND thread_id=?8 AND agent_id=?9 AND (
+                    json_extract(execution,'$.status')='queued' AND json_extract(execution,'$.attempt')=?3-1
+                    OR json_extract(execution,'$.status')='running' AND json_extract(execution,'$.attempt')=?3)
+                "#, &text_param(status), &at, &integer(self.attempt), &text_param(self.session),
+                &receipt.map_or(vec![5], text_param), &text_param(self.account), &text_param(self.turn),
+                &text_param(self.thread), &text_param(self.agent)])?;
+            if integer_query(db, b"SELECT changes()", &[]).map_err(|_| UNAVAILABLE)? != Some(1) {
+                return Err(NO_ATTEMPT);
+            }
+            match wake::Run::from_turn(self.turn)? {
+                Some(run) => run.finish(db, self, status, false),
+                None => Ok(()),
+            }
+        })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
     fn read<T>(
         &self,
         db: &mut Handle,
@@ -77,6 +127,7 @@ impl Attempt<'_> {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
 fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<(&'a str, &'a str), Failure> {
     if request.method() != &Method::Post
         || request.url() != "/mcp"
@@ -114,5 +165,5 @@ fn authenticate<'a>(home: &Path, request: &'a Request) -> Result<(&'a str, &'a s
     Ok((session, token))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

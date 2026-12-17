@@ -415,7 +415,6 @@ pub(super) fn crew_attempt_id(turn: &str, attempt: i64) -> String {
 }
 
 impl WorkerRecord {
-    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn submit_crew_prompt(&self, operation: &str, body: &[u8]) -> Result<(), Failure> {
         let response = self.send(Action::Prompt, Some(operation), body)?;
         if response.status_code() != StatusCode(200) {
@@ -457,6 +456,12 @@ impl WorkerRecord {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         bool::from(expected.as_bytes().ct_eq(tag.as_bytes()))
+    }
+
+    // POST /conversation/config with a ConfigSelection; false when the agent refused it.
+    pub(super) fn configure(&self, selection: &[u8]) -> Result<bool, Failure> {
+        let response = self.send(Action::Control("/config"), None, selection)?;
+        Ok(response.status_code() == StatusCode(200))
     }
 
     pub(super) fn cancel_crew_prompt(&self, operation: &str) -> Result<(), Failure> {

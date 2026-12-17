@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Mutex;
 use worker_conversation::{crew_attempt_id, WorkerRecord};
 
-pub(super) struct Dispatch<'a> {
+pub(in crate::gateway) struct Dispatch<'a> {
     attempt: Attempt<'a>,
     worker: WorkerRecord,
     operation: String,
@@ -11,7 +11,7 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
-    pub(super) fn admit(
+    pub(in crate::gateway) fn admit(
         db: &mut Handle,
         home: &Path,
         attempt: Attempt<'a>,
@@ -82,7 +82,7 @@ impl<'a> Dispatch<'a> {
         })
     }
 
-    pub(super) fn submit(&self, prompt: &str) -> Result<(), Failure> {
+    pub(in crate::gateway) fn submit(&self, prompt: &str) -> Result<(), Failure> {
         if self.attempt.revoked.load(Ordering::Acquire)
             || self.submitted.swap(true, Ordering::AcqRel)
         {
@@ -100,6 +100,7 @@ impl<'a> Dispatch<'a> {
         Ok(())
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn read<T>(
         &self,
         db: &mut Handle,
@@ -124,7 +125,7 @@ impl<'a> Dispatch<'a> {
         self.attempt.read(db, session, read)
     }
 
-    pub(super) fn finish(&self, db: &mut Handle) -> Result<bool, Failure> {
+    pub(in crate::gateway) fn finish(&self, db: &mut Handle) -> Result<bool, Failure> {
         let stopped = self.stopped.lock().map_err(|_| UNAVAILABLE)?;
         if *stopped || !self.submitted.load(Ordering::Acquire) {
             return Err(NO_ATTEMPT);
@@ -140,7 +141,7 @@ impl<'a> Dispatch<'a> {
         })
     }
 
-    pub(super) fn stop(&self) -> Result<(), Failure> {
+    pub(in crate::gateway) fn stop(&self) -> Result<(), Failure> {
         {
             let mut stopped = self.stopped.lock().map_err(|_| UNAVAILABLE)?;
             *stopped = true;
@@ -149,7 +150,7 @@ impl<'a> Dispatch<'a> {
         self.worker.cancel_crew_prompt(&self.operation)
     }
 
-    pub(super) fn interrupt(&self, db: &mut Handle) -> Result<(), Failure> {
+    pub(in crate::gateway) fn interrupt(&self, db: &mut Handle) -> Result<(), Failure> {
         transaction(db, false, |db| self.attempt.trigger(db, false))?;
         // The worker must acknowledge draining before the slot can be released.
         self.stop()?;

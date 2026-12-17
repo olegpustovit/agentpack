@@ -1,0 +1,424 @@
+// The Crew turn dispatcher (Go's crew.Service.Run and execute) and the chat runtime that runs one
+// turn in an owner-bound code-mode chat (Go's ChatRuntime.RunCrewTurn).
+use super::*;
+use crate::gateway::crew_tool_auth::{Attempt, Dispatch, NO_ATTEMPT};
+use worker_conversation::WorkerRecord;
+use crate::state::obs::runtime::Runtime;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use wakes::Signal;
+
+const CONCURRENT: usize = 4;
+const TICK: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(250);
+// sessionStartTimeout: a cold chat launch may download its adapter before the handshake.
+const STARTUP: Duration = Duration::from_secs(7 * 60);
+const TASK: &str = "gateway.crew";
+
+struct Pending {
+    account: String,
+    id: String,
+    thread: String,
+    agent: String,
+    trigger: i64,
+    status: String,
+    attempt: i64,
+    session: String,
+    steer: Value,
+}
+
+fn scan_pending(row: &mut &[u8]) -> Result<Pending, String> {
+    Ok(Pending {
+        account: db_string(row)?,
+        id: db_string(row)?,
+        thread: db_string(row)?,
+        agent: db_string(row)?,
+        trigger: take_integer(row)?,
+        status: db_string(row)?,
+        attempt: take_integer(row)?,
+        session: db_string(row)?,
+        steer: serde_json::from_str(&db_string(row)?).map_err(|_| "invalid Crew steer")?,
+    })
+}
+
+// CrewPendingTurns: queued and running turns on threads this gateway owns, running first.
+const PENDING: &str = "SELECT account,id,thread_id,agent_id,trigger_seq,json_extract(execution,'$.status'),
+    coalesce(json_extract(execution,'$.attempt'),0),coalesce(json_extract(execution,'$.session_id'),''),
+    coalesce(json_extract(execution,'$.steer'),'null')
+    FROM crew_turns WHERE json_extract(execution,'$.status') IN ('queued','running')
+    AND account<>'' AND account IN (SELECT incarnation FROM users WHERE disabled=0)
+    AND thread_id IN (SELECT id FROM crew_threads WHERE node_id=(SELECT node_id FROM local_node WHERE id=1))
+    ORDER BY CASE json_extract(execution,'$.status') WHEN 'running' THEN 0 ELSE 1 END, chain_depth>1 DESC, trigger_seq,id";
+
+// One turn per thread runs at a time; the slot stays taken until its runner drains.
+struct Slot {
+    account: String,
+    turn: String,
+    cancel: Arc<AtomicBool>,
+}
+
+type Slots = Arc<Mutex<HashMap<String, Slot>>>;
+
+/// Runs queued turns of threads this gateway owns until the gateway stops (gateway.crew).
+pub(in crate::gateway) fn spawn(
+    home: PathBuf,
+    stop: Arc<AtomicBool>,
+    logs: Arc<Runtime>,
+    sessions: sessions::Sessions,
+    mut caught_up: impl FnMut(&mut Handle) -> bool + Send + 'static,
+) -> Signal {
+    let (sender, signals) = std::sync::mpsc::sync_channel(1);
+    let signal = Signal(Some(sender));
+    let wake = signal.clone();
+    let spawn_logs = Arc::clone(&logs);
+    let run = move || {
+        let slots = Slots::default();
+        let mut db = None;
+        while !stop.load(Ordering::Relaxed) {
+            if db.is_none() {
+                db = crate::libraries::load_pinned("db")
+                    .and_then(|library| crate::state::bootstrap::open(&home, &library))
+                    .ok();
+            }
+            match db.as_mut() {
+                Some(db) => {
+                    let ready = caught_up(db);
+                    let turns = Turns { home: &home, logs: &logs, sessions: &sessions, slots: &slots, wake: &wake };
+                    if turns.tick(db, ready).is_err() {
+                        replication::failure(&logs, TASK, "read_queue");
+                    }
+                }
+                None => replication::failure(&logs, TASK, "open state"),
+            }
+            match signals.recv_timeout(TICK) {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(TICK),
+            }
+        }
+        // Like Go's Run, stop waits for turns to drain; each sees the stop as a cancel.
+        for slot in slots.lock().unwrap().values() {
+            slot.cancel.store(true, Ordering::Release);
+        }
+        while !slots.lock().unwrap().is_empty() {
+            std::thread::sleep(POLL);
+        }
+    };
+    if std::thread::Builder::new().name(TASK.into()).spawn(run).is_err() {
+        replication::failure(&spawn_logs, TASK, "start turn dispatcher");
+        return Signal::default();
+    }
+    signal
+}
+
+struct Turns<'a> {
+    home: &'a Path,
+    logs: &'a Arc<Runtime>,
+    sessions: &'a sessions::Sessions,
+    slots: &'a Slots,
+    wake: &'a Signal,
+}
+
+impl Turns<'_> {
+    fn tick(&self, db: &mut Handle, ready: bool) -> Result<(), Failure> {
+        let mut active = self.slots.lock().unwrap();
+        for slot in active.values() {
+            // ValidateCrewTurn: a stopped thread, removed member or finished row cancels the attempt.
+            if transaction(db, false, |db| live(db, slot)) == Ok(false) {
+                slot.cancel.store(true, Ordering::Release);
+            }
+        }
+        if !ready {
+            return Ok(());
+        }
+        // shortcut: Builds are not reconciled until the Rust Build start (WP13 step 5) lands.
+        let pending = transaction(db, false, |db| rows(db, PENDING, &[], 9, scan_pending))?;
+        for p in pending {
+            if active.contains_key(&p.thread) {
+                continue;
+            }
+            if p.status == "running" {
+                // A previous dispatcher may have sent a prompt. Replaying could duplicate its effects.
+                let attempt = Attempt::new(&p.session, &p.account, &p.thread, &p.agent, &p.id, p.attempt);
+                match attempt.abandon(db, "interrupted", None) {
+                    Ok(()) | Err(NO_ATTEMPT | write::CONFLICT) => {}
+                    Err(_) => replication::failure(self.logs, "crew.interrupt_orphan", "crew operation failed"),
+                }
+                continue;
+            }
+            if active.len() >= CONCURRENT {
+                break;
+            }
+            match transaction(db, true, |db| route(db, &p)) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    replication::failure(self.logs, "crew.claim_turn", "crew operation failed");
+                    return Ok(());
+                }
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let slot = Slot { account: p.account.clone(), turn: p.id.clone(), cancel: Arc::clone(&cancel) };
+            let thread = p.thread.clone();
+            let (home, logs, sessions, slots, wake) =
+                (self.home.to_owned(), Arc::clone(self.logs), self.sessions.clone(), Arc::clone(self.slots), self.wake.clone());
+            let runner = move || {
+                if execute(&home, &logs, &sessions, &p, &cancel).is_err() {
+                    replication::failure(&logs, "crew.turn", "commit crew outcome");
+                }
+                slots.lock().unwrap().remove(&p.thread);
+                wake.notify();
+            };
+            active.insert(thread.clone(), slot);
+            if std::thread::Builder::new().name("crew.turn".into()).spawn(runner).is_err() {
+                active.remove(&thread);
+                replication::failure(self.logs, "crew.turn", "start crew turn");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn live(db: &mut Handle, slot: &Slot) -> Result<bool, Failure> {
+    Ok(integer_query(db, b"SELECT EXISTS(SELECT 1 FROM crew_turns t
+        JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
+        JOIN crew_members m ON m.thread_id=t.thread_id AND m.account=t.account AND m.agent_id=t.agent_id
+        WHERE t.account=? AND t.id=? AND json_extract(t.execution,'$.status') IN ('queued','running')
+        AND h.node_id=(SELECT node_id FROM local_node WHERE id=1) AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0
+        AND json_type(m.spec,'$.active')='true')", &[&text_param(&slot.account), &text_param(&slot.turn)])
+        .map_err(|_| crew_failure())? == Some(1))
+}
+
+// ClaimCrewTurn's routing: a thread with a running turn is busy, and a turn whose thread was
+// archived or whose agent left is canceled (CancelCrewQueued). Admission claims the attempt.
+fn route(db: &mut Handle, p: &Pending) -> Result<bool, Failure> {
+    let (account, thread) = (text_param(&p.account), text_param(&p.thread));
+    if integer_query(db, b"SELECT EXISTS(SELECT 1 FROM crew_turns WHERE account=? AND thread_id=?
+        AND json_extract(execution,'$.status')='running')", &[&account, &thread]).map_err(|_| crew_failure())? == Some(1) {
+        return Ok(false);
+    }
+    write::mutate(db, &[b"UPDATE crew_turns SET execution=json_set(execution,'$.status','canceled','$.ended_at',?,
+        '$.rev',json_extract(execution,'$.rev')+1) WHERE account=?2 AND id=? AND json_extract(execution,'$.status')='queued'
+        AND (NOT EXISTS (SELECT 1 FROM crew_threads h WHERE h.account=?2 AND h.id=crew_turns.thread_id
+            AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0)
+        OR NOT EXISTS (SELECT 1 FROM crew_members m WHERE m.account=?2 AND m.thread_id=crew_turns.thread_id
+            AND m.agent_id=crew_turns.agent_id AND json_type(m.spec,'$.active')='true'))",
+        &integer(now_ms().map_err(|_| crew_failure())?), &account, &text_param(&p.id)])?;
+    Ok(integer_query(db, b"SELECT changes()", &[]).map_err(|_| crew_failure())? == Some(0))
+}
+
+// Why a turn ends before its prompt is admitted. Only a canceled one leaves no failure record.
+enum Stop {
+    Canceled,
+    Failed(&'static str),
+}
+
+impl From<Failure> for Stop {
+    fn from(failure: Failure) -> Self {
+        Stop::Failed(failure.1)
+    }
+}
+
+fn execute(home: &Path, logs: &Arc<Runtime>, sessions: &sessions::Sessions, p: &Pending, cancel: &AtomicBool) -> Result<(), Failure> {
+    let mut db = sessions::connection().map_err(|_| crew_failure())?;
+    let account = text_param(&p.account);
+    let (agent, thread_row) = transaction(&mut db, false, |db| {
+        Ok((agents::agent(db, &account, &p.agent)?, thread(db, &account, &text_param(&p.thread))?))
+    })?;
+    let (harness, model, reason) = pick(&agent, &thread_row);
+    let mut session = String::new();
+    let stop = match harness.as_deref() {
+        Err(message) => Stop::Failed(message),
+        Ok(harness) => match prepare(&mut db, home, logs, sessions, p, &agent, &thread_row, (harness, &model, reason), cancel, &mut session) {
+            Err(stop) => stop,
+            Ok((prompt, receipt)) => {
+                let attempt = Attempt::new(&session, &p.account, &p.thread, &p.agent, &p.id, p.attempt + 1);
+                // shortcut: images attached to the trigger are not copied into the chat yet (copyCrewImages).
+                let admitted = Dispatch::admit(&mut db, home, attempt, &receipt)
+                    .and_then(|dispatch| dispatch.submit(&(where_prompt() + &prompt)).map(|()| dispatch));
+                match admitted {
+                    Ok(dispatch) => return drain(&mut db, &dispatch, cancel),
+                    Err(failure) => Stop::from(failure),
+                }
+            }
+        },
+    };
+    let status = match stop {
+        Stop::Failed(reason) => {
+            replication::failure(logs, "crew.turn", reason);
+            if cancel.load(Ordering::Acquire) { "interrupted" } else { "failed" }
+        }
+        Stop::Canceled => "interrupted",
+    };
+    let bare = harness.as_ref().ok().map(|harness| {
+        serde_json::to_string(&prompt::Receipt::bare(&p.id, &p.agent, harness, &model, reason)).unwrap_or_default()
+    });
+    let attempt = Attempt::new(&session, &p.account, &p.thread, &p.agent, &p.id, p.attempt + 1);
+    match attempt.abandon(&mut db, status, bare.as_deref()) {
+        Ok(()) | Err(NO_ATTEMPT) => Ok(()),
+        Err(failure) => Err(failure),
+    }
+}
+
+// The prompt runs until it finishes or Crew cancels it.
+fn drain(db: &mut Handle, dispatch: &Dispatch<'_>, cancel: &AtomicBool) -> Result<(), Failure> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            if dispatch.interrupt(db).is_err() {
+                let _ = dispatch.stop();
+            }
+            return Ok(());
+        }
+        match dispatch.finish(db) {
+            Ok(true) | Err(NO_ATTEMPT) => return Ok(()),
+            Ok(false) => std::thread::sleep(POLL),
+            Err(_) => return dispatch.interrupt(db),
+        }
+    }
+}
+
+// Start the chat, then admit context after startup: the prompt and its receipt.
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    db: &mut Handle,
+    home: &Path,
+    logs: &Arc<Runtime>,
+    sessions: &sessions::Sessions,
+    p: &Pending,
+    agent: &agents::Agent,
+    thread_row: &Thread,
+    (harness, model, reason): (&str, &str, &str),
+    cancel: &AtomicBool,
+    session: &mut String,
+) -> Result<(String, serde_json::Map<String, Value>), Stop> {
+    *session = chat(db, home, logs, sessions, p, &agent.name, harness)?;
+    let worker = wait_ready(db, home, session, cancel)?;
+    let model = configure_model(db, &worker, session, model)?;
+    let account = text_param(&p.account);
+    let (prompt, mut receipt) = transaction(db, false, |db| {
+        let turn = prompt::Turn { account: &account, id: &p.id, thread: &p.thread, trigger: p.trigger, steer: &p.steer };
+        prompt::build(db, &turn, agent, thread_row)
+    })?;
+    (receipt.harness, receipt.model, receipt.harness_reason) = (harness.into(), model, reason.into());
+    match serde_json::to_value(&receipt) {
+        Ok(Value::Object(map)) => Ok((prompt, map)),
+        _ => Err(Stop::Failed("encode crew receipt")),
+    }
+}
+
+// PickCrewHarness: the thread's override, then the agent's setting.
+// shortcut: automatic choice by sign-in and limits headroom stays in Go until WP14's limits readers land.
+fn pick(agent: &agents::Agent, thread: &Thread) -> (Result<String, &'static str>, String, &'static str) {
+    let (harness, model, reason) = if !thread.harness.is_empty() {
+        (&thread.harness, &thread.model, "Thread override")
+    } else if !thread.model.is_empty() {
+        (&agent.harness, &thread.model, "Thread override")
+    } else {
+        (&agent.harness, &agent.model, "Agent setting")
+    };
+    let target = match harness.as_str() {
+        "" => Err("no signed-in crew harness has enough capacity on this machine"),
+        "agent" | "cursor-agent" => Ok("cursor".to_owned()),
+        "claude" | "codex" | "opencode" | "cursor" | "grok" | "omp" | "agy" => Ok(harness.clone()),
+        _ => Err("unknown crew harness"),
+    };
+    (target, model.clone(), reason)
+}
+
+// crewChat: the agent's turn chat for this thread, started, resumed or reused.
+fn chat(db: &mut Handle, home: &Path, logs: &Arc<Runtime>, sessions: &sessions::Sessions, p: &Pending, name: &str, harness: &str) -> Result<String, Stop> {
+    let account = text_param(&p.account);
+    let email = rows(db, "SELECT email FROM users WHERE incarnation=? AND disabled=0 AND role='owner'", &[&account], 1, db_string)?
+        .pop()
+        .ok_or(Stop::Failed("resolve crew owner"))?;
+    let directory = workspace(home, &p.agent)?;
+    let directory = directory.to_string_lossy();
+    // session.CrewLink as Go marshals it.
+    let quote = |text: &str| saved_sessions::escape_json(&serde_json::to_string(text).unwrap_or_default());
+    let link = format!(r#"{{"turn_chat":true,"thread_id":{},"agent_id":{}}}"#, quote(&p.thread), quote(&p.agent));
+    // Resume only a chat that started; a failed start leaves a row without a native session.
+    let found = rows(db, "SELECT id,ended_at,closed_at,tools FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1)
+        AND directory=? AND harness=? AND crew_link=? AND archived_at=0 AND agent_session_id!=''
+        AND (crew_link='' AND account_private=0 OR CASE WHEN json_valid(started_by) THEN coalesce(json_extract(started_by,'$.incarnation')=nullif(?,''),0) ELSE 0 END)
+        ORDER BY started_at DESC LIMIT 1", &[&text_param(&directory), &text_param(harness), &text_param(&link), &account], 4,
+        |row| Ok((db_string(row)?, take_integer(row)?, take_integer(row)?, take_integer(row)?)))?.pop();
+    let launch = match found {
+        None => {
+            let (id, launch) = sessions::start::crew_chat(db, home, (&p.account, &email), &directory, harness, name, &link)?;
+            launch.spawn_with(Arc::clone(logs), sessions.clone());
+            return Ok(id);
+        }
+        Some((id, ended, _, _)) if ended != 0 => {
+            let (_, launch) = sessions::resume::claim_in(db, home, sessions, &id, "", "", false)?;
+            (id, launch)
+        }
+        Some((_, _, closed, _)) if closed != 0 => return Err(Stop::Failed("crew chat is closing")),
+        Some((_, _, _, 0)) => return Err(Stop::Failed("enable Agentpack tools in the crew chat to run another turn")),
+        Some((id, ..)) => (id, None),
+    };
+    if let Some(launch) = launch.1 {
+        launch.spawn_with(Arc::clone(logs), sessions.clone());
+    }
+    Ok(launch.0)
+}
+
+// Startup has its own budget; a chat that ends before it accepts the prompt fails the turn.
+fn wait_ready(db: &mut Handle, home: &Path, id: &str, cancel: &AtomicBool) -> Result<WorkerRecord, Stop> {
+    let deadline = Instant::now() + STARTUP;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Stop::Canceled);
+        }
+        let (state, ended) = rows(db, "SELECT conversation_state,ended_at FROM sessions WHERE id=?", &[&text_param(id)], 2,
+            |row| Ok((db_string(row)?, take_integer(row)?)))?.pop().ok_or(Stop::Failed("crew chat disappeared"))?;
+        if ended != 0 {
+            return Err(Stop::Failed("crew chat ended before accepting a prompt"));
+        }
+        if state != "starting" {
+            return WorkerRecord::load(home, id).map_err(|_| Stop::Failed("locate crew chat worker"));
+        }
+        if Instant::now() >= deadline {
+            return Err(Stop::Failed("crew chat did not start"));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+// configureCrewModel: keep the chat's current model, or switch to the one the agent asks for.
+fn configure_model(db: &mut Handle, worker: &WorkerRecord, id: &str, want: &str) -> Result<String, Stop> {
+    let raw = rows(db, "SELECT json_extract(body,'$.payload') FROM conversation_events WHERE session_id=? AND kind='agent_configuration'
+        ORDER BY seq DESC LIMIT 1", &[&text_param(id)], 1, db_string)?.pop().unwrap_or_default();
+    let config: Value = if raw.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&raw).map_err(|_| Stop::Failed("decode crew chat configuration"))?
+    };
+    let options = config["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let Some(option) = options.iter().find(|o| o["category"] == "model" || o["id"] == "model") else {
+        return if want.is_empty() { Ok(String::new()) } else { Err(Stop::Failed("crew chat did not advertise a model option")) };
+    };
+    let current = option["currentValue"].as_str().unwrap_or_default();
+    if want.is_empty() || current == want {
+        return Ok(current.to_owned());
+    }
+    let choice = serde_json::json!({"key": option["id"].as_str().unwrap_or_default(), "value": want});
+    if !worker.configure(choice.to_string().as_bytes())? {
+        return Err(Stop::Failed("crew chat rejected model selection"));
+    }
+    Ok(want.to_owned())
+}
+
+// crewWhere tells a crew agent which machine its tools act on, so it does the work instead of handing it back.
+fn where_prompt() -> String {
+    let (name, dns) = mesh::self_names();
+    let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
+    let mut place = quote(&name);
+    if !dns.is_empty() && dns != name {
+        place += &format!(" (Tailscale name {})", quote(&dns));
+    }
+    format!("You run in an Agentpack code-mode chat on the machine {place}. In execute, tools.sh runs shell commands on this machine as the owner, \
+        Agentpack tools take node to act on another mesh machine. Coordinate project work through the Build workflow below. \
+        Use your tools for other work and ask the owner when you need their decision.\n\n")
+}

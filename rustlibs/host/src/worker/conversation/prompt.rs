@@ -261,16 +261,18 @@ impl Chat<'_> {
     }
     fn deliver(&mut self, mut item: Value) -> Result<()> {
         let key = field(&item, "queueId").to_owned();
+        self.crew_from = self.log.seq;
         let blocks = match self.blocks(&mut item) {
             Ok(blocks) => blocks,
             Err(_) if !key.is_empty() => {
                 failure("acp.deliver", 400, "");
                 self.log
                     .append("dequeued_prompt", json!({"queueId":key,"reason":"removed"}))?;
-                return self.log.append(
+                self.log.append(
                     "notice",
                     json!({"severity":"error","title":"A queued attachment is unavailable"}),
-                );
+                )?;
+                return self.crew_end(&key, true);
             }
             Err(e) => return Err(e),
         };
@@ -294,8 +296,19 @@ impl Chat<'_> {
             }
             self.log
                 .append("turn_end", json!({"stopReason":"end_turn"}))?;
+            self.crew_end(&key, false)?;
         } else {
             return Err("agent unavailable".into());
+        }
+        Ok(())
+    }
+    // Only the turn runner knows when this exact Crew attempt drained; the gateway reads its outcome from here.
+    fn crew_end(&mut self, key: &str, failed: bool) -> Result<()> {
+        if key.starts_with("crew-") {
+            self.log.append(
+                "crew_attempt_end",
+                json!({"queueId":key,"after":self.crew_from,"failed":failed}),
+            )?;
         }
         Ok(())
     }
@@ -426,7 +439,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         Ok(())
     }
     pub(super) fn finish(&mut self, f: &Value) -> Result<()> {
-        self.current = None;
+        let key = self.current.take().map(|(_, key)| key).unwrap_or_default();
         let replacing = self.restored;
         self.restored = false;
         let mut end = f["result"].clone();
@@ -460,6 +473,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         }
         let stop = field(&end, "stopReason").to_owned();
         self.log.append("turn_end", end)?;
+        self.crew_end(&key, !error.is_null())?;
         self.pending.retain(|key, _| {
             self.log
                 .fold
