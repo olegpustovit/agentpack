@@ -223,21 +223,12 @@ func (worker *workerRuntime) run(ctx, startCtx context.Context, started *obs.Eve
 		if err != nil {
 			return 1, err
 		}
-		var crewProof func(string) string
-		if link := launch.Session.CrewLink; link != nil && link.TurnChat {
-			secret := record.Secret
-			crewProof = func(token string) string {
-				current := prepared
-				if handler := readyHTTP.Load(); handler != nil {
-					current = handler.conversationSession()
-				}
-				if current == nil {
-					return ""
-				}
-				return current.crewDeliveryProof(secret, token)
+		launch.tools = workerChatTools(worker.home, record, func() *ConversationSession {
+			if handler := readyHTTP.Load(); handler != nil {
+				return handler.conversationSession()
 			}
-		}
-		launch.tools = NewChatTools(worker.home, record.ID, crewProof)
+			return prepared
+		})
 		launch.secretsHome = worker.home
 		if launch.tools.Close != nil {
 			defer launch.tools.Close()
@@ -652,6 +643,30 @@ func wireWorkerConversation(ctx context.Context, store *state.Store, record Work
 	current.applyWantedConfig(ctx, wanted)
 	current.logConfiguration()
 	return nil
+}
+
+func workerChatTools(home string, record WorkerRecord, current func() *ConversationSession) chatTools {
+	if link := record.Session.CrewLink; link == nil || !link.TurnChat {
+		return NewChatTools(home, record.ID, nil)
+	}
+	secret := record.Secret
+	tools := newChatTools(home, record.ID, func(token string) string {
+		if cs := current(); cs != nil {
+			return cs.crewDeliveryProof(secret, token)
+		}
+		return ""
+	}, func(token, capability string) string {
+		if cs := current(); cs != nil {
+			return cs.crewOriginProof(secret, token, capability)
+		}
+		return ""
+	})
+	if token := tools.token; token != "" {
+		tools.crewCapability = func(attempt string) string {
+			return crewOriginCapability(secret, token, attempt)
+		}
+	}
+	return tools
 }
 
 // prepareACPWorker restores the chat's log and, under the prompt hand-off lock, publishes the

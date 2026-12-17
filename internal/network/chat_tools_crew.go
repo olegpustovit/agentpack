@@ -25,13 +25,6 @@ func authorizeCrewMCP(w http.ResponseWriter, r *http.Request, token string, atte
 		w.Header().Set("Allow", http.MethodPost)
 		return "", http.StatusMethodNotAllowed, nil
 	}
-	for _, options := range r.Header.Values("Connection") {
-		for option := range strings.SplitSeq(options, ",") {
-			if strings.EqualFold(strings.TrimSpace(option), "Authorization") {
-				return "", http.StatusForbidden, nil
-			}
-		}
-	}
 	if len(r.Header.Values("Content-Encoding")) != 0 {
 		return "", http.StatusUnsupportedMediaType, nil
 	}
