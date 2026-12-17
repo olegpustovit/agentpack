@@ -24,6 +24,27 @@ import (
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
+func isolatedConversationHome(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Workers and gateways discover native credentials independently of AGENTPACK_HOME.
+	for _, key := range []string{"HOME", "USERPROFILE", "AGENTPACK_HOME", "AGENTPACK_COMPUTER_HOME", "AGENTPACK_STAGING_ROOT", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "CURSOR_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_HOME", "AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME", "GH_CONFIG_DIR"} {
+		dir := filepath.Join(root, key)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(key, dir)
+		resolved, err := filepath.EvalSymlinks(os.Getenv(key))
+		if err != nil || filepath.Dir(resolved) != root {
+			t.Fatalf("unsafe test home for %s", key)
+		}
+	}
+	return root
+}
+
 func conversationCall(t *testing.T, rec network.WorkerRecord, method, path string, body []byte) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+rec.Address+path, bytes.NewReader(body))
@@ -60,7 +81,7 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	if lib == "" {
 		t.Skip("set AGENTPACK_RUST_DB")
 	}
-	root := t.TempDir()
+	root := isolatedConversationHome(t)
 	binary := installBrowserParity(t, root, host, lib)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
@@ -148,7 +169,7 @@ func TestRustGatewayClaudeLaunchHarnessesGoParity(t *testing.T) {
 	if lib == "" || runtime.GOOS == "windows" {
 		t.Skip("requires POSIX fake adapter and AGENTPACK_RUST_DB")
 	}
-	root := t.TempDir()
+	root := isolatedConversationHome(t)
 	binary := installBrowserParity(t, root, host, lib)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
@@ -199,7 +220,7 @@ done
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GROK_HOME", root)
+
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
 	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CLAUDE_CODE_PATH"} {
 		t.Setenv(key, fake)
@@ -330,10 +351,10 @@ func TestRustGatewayConversationGoParity(t *testing.T) {
 	if lib == "" || runtime.GOOS == "windows" {
 		t.Skip("requires managed Unix gateway fixture and AGENTPACK_RUST_DB")
 	}
-	root := t.TempDir()
+	root := isolatedConversationHome(t)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+
 	fixture, err := filepath.Abs("../testdata/acp/full.jsonl")
 	if err != nil {
 		t.Fatal(err)
