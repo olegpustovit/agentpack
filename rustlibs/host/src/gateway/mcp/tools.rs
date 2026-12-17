@@ -72,6 +72,7 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
         }
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
+        "get_attention" => attention(ctx),
         "send_message" => tasks::send_message(ctx, &input),
         "reply" => tasks::reply(ctx, &input),
         "tasks" => {
@@ -564,6 +565,89 @@ fn answer_once(
         out["option_id"] = value.into();
     }
     Ok(out)
+}
+
+// get_attention: the sessions that need you, with the requests the first reachable ones wait on.
+fn attention(ctx: &Ctx) -> Result<Value, String> {
+    let all = get(ctx, "/api/sessions")?;
+    let mut sessions: Vec<Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(session_view)
+        .filter(|view| view["state"] == "needs_you")
+        .collect();
+    // Detail for the first few reachable ones keeps the call quick; the rest are listed with their state.
+    for view in sessions.iter_mut().take(10) {
+        if view["reachable"] == true {
+            let waiting = waiting(ctx, view["id"].as_str().unwrap_or_default());
+            if !waiting.is_empty() {
+                view["waiting"] = waiting.into();
+            }
+        }
+    }
+    let line = |session: &Value| {
+        let mut who = crate::gateway::worker::conversation::display_name(
+            session["agent"].as_str().unwrap_or_default(),
+        )
+        .to_owned();
+        let directory = session["directory"].as_str().unwrap_or_default();
+        if !directory.is_empty() {
+            let folder = std::path::Path::new(directory)
+                .file_name()
+                .map_or(directory.to_owned(), |f| f.to_string_lossy().into_owned());
+            who += &format!(" in {folder}");
+        }
+        match session["waiting"].as_array().and_then(|w| w.first()) {
+            None => format!("{who} is waiting for you."),
+            Some(request) if request["kind"] == "question" => format!(
+                "{who} asks: {}",
+                tasks::clip(request["text"].as_str().unwrap_or_default(), 120)
+            ),
+            Some(request) => format!(
+                "{who} asks permission: {}.",
+                tasks::clip(request["text"].as_str().unwrap_or_default(), 120)
+            ),
+        }
+    };
+    let summary = match sessions.len() {
+        0 => "Nothing needs you.".to_owned(),
+        1 => format!("One session needs you. {}", line(&sessions[0])),
+        count => {
+            let mut lines = vec![format!("{count} sessions need you.")];
+            lines.extend(sessions.iter().take(3).map(line));
+            if count > 3 {
+                lines.push(format!("And {} more.", count - 3));
+            }
+            lines.join(" ")
+        }
+    };
+    Ok(json!({"summary": summary, "sessions": sessions}))
+}
+
+// waiting lists the permission requests and questions a chat waits on.
+fn waiting(ctx: &Ctx, id: &str) -> Vec<Value> {
+    let Ok((entries, _)) = conversation(ctx, "", id, 0) else {
+        return Vec::new(); // the session item still says it needs you
+    };
+    let mut thread = crate::gateway::worker::conversation::reduce::Thread::default();
+    for entry in &entries {
+        thread.apply(entry);
+    }
+    thread
+        .state
+        .items
+        .iter()
+        .filter_map(|request| {
+            let kind = match request["kind"].as_str()? {
+                "permission" => "permission_request",
+                "elicitation" => "elicitation",
+                _ => return None,
+            };
+            transcript::item(&json!({"kind": kind, "payload": request["data"]}))
+                .map(|item| item.json())
+        })
+        .collect()
 }
 
 const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";

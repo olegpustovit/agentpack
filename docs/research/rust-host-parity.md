@@ -60,7 +60,7 @@ row; WP15 decides which of them ship.
 | routes | 238 | 157 | 28 | 53 | 0 |
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 36 | 10 | 17 | 0 |
-| tools | 53 | 22 | 1 | 30 | 0 |
+| tools | 53 | 23 | 1 | 29 | 0 |
 | harness | 83 | 21 | 29 | 33 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
@@ -860,7 +860,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `execute` | missing | — | — | WP08 |
 | `forget` | missing | — | — | WP13 |
 | `fork_session` | missing | — | — | WP08 |
-| `get_attention` | missing | — | — | WP08 |
+| `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_limits` | missing | — | — | WP08 |
 | `get_trace` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_trace" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |

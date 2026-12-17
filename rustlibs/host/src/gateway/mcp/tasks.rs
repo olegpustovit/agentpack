@@ -587,7 +587,7 @@ pub(super) fn cancel(ctx: &Ctx, task: &str) -> Result<Value, String> {
     Ok(json!({"cancelled": true, "state": "canceled"}))
 }
 
-fn clip(text: &str, limit: usize) -> String {
+pub(super) fn clip(text: &str, limit: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() > limit {
         return text.chars().take(limit - 1).collect::<String>() + "…";

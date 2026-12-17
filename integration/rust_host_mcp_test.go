@@ -102,7 +102,7 @@ func TestRustMCPGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=? WHERE id='session-chat'", len(events)); err != nil {
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=?,conversation_state='needs_you' WHERE id='session-chat'", len(events)); err != nil {
 			t.Fatal(err)
 		}
 		_ = store.Close()
@@ -425,14 +425,18 @@ func TestRustMCPGoParity(t *testing.T) {
 		{"answer_question unknown", `{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"answer_question","arguments":{"session_id":"session-chat","question_id":"q","answer":"yes"}}}`},
 		{"cancel neither", `{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"cancel","arguments":{}}}`},
 		{"cancel without worker", `{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"cancel","arguments":{"session_id":"session-chat","subagent":"s"}}}`},
+		{"get_attention", `{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"get_attention","arguments":{}}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"method":"ping"}`},
 		{"client response", `{"jsonrpc":"2.0","id":18,"result":{}}`},
 	} {
 		got := rpcEach("oauth "+call.label, oauthToken, call.body)
 		message, _ := got.Body.(map[string]any)
 		result, _ := message["result"].(map[string]any)
-		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options", "read_conversation seeded", "read_conversation after a cursor"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
+		if (strings.HasSuffix(call.label, "seeded") || slices.Contains([]string{"list_sessions", "list_secrets", "list_nodes", "list_recent_folders", "list_chat_options", "read_conversation seeded", "read_conversation after a cursor", "get_attention"}, call.label)) && (result == nil || result["isError"] == true || result["structuredContent"] == nil) {
 			t.Errorf("%s did not succeed: %+v", call.label, got.Body)
+		}
+		if text, _ := json.Marshal(got.Body); call.label == "get_attention" && !bytes.Contains(text, []byte("Claude Code in fixture asks permission: Write.")) {
+			t.Errorf("get_attention missed the pending request: %s", text)
 		}
 	}
 	// Batches: accepted before 2025-06-18 (the default without a version header), checked whole first.
