@@ -185,12 +185,6 @@ func (g *aotGuest) Write(offset uint32, data []byte) bool {
 	return g.library.memory(g.cell, g.scope, 4, offset, unsafe.SliceData(data), uint32(len(data))) == 0
 }
 
-func (g *aotGuest) ReadByte(offset uint32) (byte, bool) {
-	var data [1]byte
-	ok := g.readInto(offset, data[:])
-	return data[0], ok
-}
-
 func (g *aotGuest) ReadUint32Le(offset uint32) (uint32, bool) {
 	var data [4]byte
 	ok := g.readInto(offset, data[:])
@@ -201,10 +195,6 @@ func (g *aotGuest) ReadUint64Le(offset uint32) (uint64, bool) {
 	var data [8]byte
 	ok := g.readInto(offset, data[:])
 	return binary.LittleEndian.Uint64(data[:]), ok
-}
-
-func (g *aotGuest) WriteByte(offset uint32, value byte) bool {
-	return g.Write(offset, []byte{value})
 }
 
 func (g *aotGuest) WriteUint32Le(offset, value uint32) bool {

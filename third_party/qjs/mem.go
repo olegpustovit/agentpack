@@ -12,10 +12,8 @@ type Memory interface {
 	Grow(uint32) (uint32, bool)
 	Read(uint32, uint32) ([]byte, bool)
 	Write(uint32, []byte) bool
-	ReadByte(uint32) (byte, bool)
 	ReadUint32Le(uint32) (uint32, bool)
 	ReadUint64Le(uint32) (uint64, bool)
-	WriteByte(uint32, byte) bool
 	WriteUint32Le(uint32, uint32) bool
 	WriteUint64Le(uint32, uint64) bool
 }
@@ -120,17 +118,11 @@ func (m *Mem) MustWrite(addr uint32, b []byte) {
 
 // ReadUint8 reads a single byte from WebAssembly memory at the specified address.
 func (m *Mem) ReadUint8(ptr uint32) (uint8, error) {
-	err := m.validatePointer(ptr)
+	data, err := m.Read(ptr, 1)
 	if err != nil {
 		return 0, err
 	}
-
-	v, ok := m.mem.ReadByte(ptr)
-	if !ok {
-		return 0, ErrIndexOutOfRange
-	}
-
-	return v, nil
+	return data[0], nil
 }
 
 // ReadUint32 reads a 32-bit unsigned integer from WebAssembly memory at the specified address.
@@ -175,16 +167,7 @@ func (m *Mem) ReadFloat64(ptr uint32) (float64, error) {
 
 // WriteUint8 writes a single byte to WebAssembly memory at the specified address.
 func (m *Mem) WriteUint8(ptr uint32, v uint8) error {
-	err := m.validatePointer(ptr)
-	if err != nil {
-		return err
-	}
-
-	if ok := m.mem.WriteByte(ptr, v); !ok {
-		return ErrIndexOutOfRange
-	}
-
-	return nil
+	return m.Write(ptr, []byte{v})
 }
 
 // WriteUint32 writes a 32-bit unsigned integer to WebAssembly memory at the specified address.
