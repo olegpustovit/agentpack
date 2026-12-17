@@ -262,8 +262,11 @@ fn warm_calls_do_not_allocate() {
             len: bytes.len(),
         }
     }
-    let handle = std::ptr::dangling_mut();
-    let mut out = input(b"");
+    let mut abi = ap_abi::info();
+    assert_eq!(unsafe { libap_harness_claude_abi(&mut abi) }, ERR_OK);
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(unsafe { libap_harness_claude_open(&mut handle) }, ERR_OK);
+    let mut covered = 0;
     for (op, args) in [
         (1, &[][..]),
         (2, &[input(b"console")]),
@@ -276,16 +279,26 @@ fn warm_calls_do_not_allocate() {
         (OP_ACP_BOOTSTRAP, &[input(b"true")]),
         (OP_ACP_BOOTSTRAP, &[input(b"false")]),
     ] {
-        let mut call = || unsafe {
-            libap_harness_claude_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+        let call = || {
+            let mut out = input(b"");
+            let status = unsafe {
+                libap_harness_claude_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
+            };
+            if status == ERR_OK {
+                unsafe { libap_harness_claude_free(out) };
+            }
+            status
         };
-        assert_eq!(call(), ERR_OK);
-        let before = ap_mem::alloc_bytes();
+        assert_eq!(call(), ERR_OK, "warm-up op {op}");
+        let before = (libap_harness_claude_alloc_count(), ap_mem::alloc_bytes());
         let status = std::hint::black_box(call());
-        let allocated = ap_mem::alloc_bytes() - before;
-        assert_eq!(status, ERR_OK);
-        assert_eq!(allocated, 0);
+        let after = (libap_harness_claude_alloc_count(), ap_mem::alloc_bytes());
+        assert_eq!(status, ERR_OK, "op {op}");
+        assert_eq!(after, before, "op {op} allocated");
+        covered |= 1 << (op - 1);
     }
+    assert_eq!(abi.caps & !covered, 0, "missing fixtures for capability bits");
+    let mut out = input(b"");
     for (op, args, expected) in [
         (
             4,
@@ -316,4 +329,5 @@ fn warm_calls_do_not_allocate() {
             out = input(b"");
         }
     }
+    libap_harness_claude_close(handle);
 }

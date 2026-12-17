@@ -47,8 +47,8 @@ const PROJECTION_COMPAT: i32 = 3;
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 thread_local! {
-    // Free returns a wiped buffer to the calling thread for the next operation.
-    static SCRATCH: RefCell<Option<Box<[u8]>>> = const { RefCell::new(None) };
+    // GitHub redaction needs two intermediates and one returned buffer at once.
+    static SCRATCH: RefCell<[Option<Box<[u8]>>; 3]> = const { RefCell::new([None, None, None]) };
 }
 
 /// # Safety
@@ -187,7 +187,7 @@ pub unsafe extern "C" fn libap_secrets_call(
         if payload.len() > MAX_PROJECTED_RECORD + NONCE_LEN + TAG_LEN {
             return PROJECTION_COMPAT;
         }
-        let Some(mut body) = open(key, payload, aad) else {
+        let Some(body) = open(key, payload, aad) else {
             return ERR_FAILED;
         };
         let expected = i64::from_le_bytes(generation);
@@ -196,7 +196,7 @@ pub unsafe extern "C" fn libap_secrets_call(
         } else {
             oauth_delivery::project(&body, expected)
         };
-        wipe(&mut body);
+        recycle(body);
         return match projected {
             Ok(output) => write_output(out, output),
             Err(status) => status,
@@ -322,7 +322,15 @@ fn buffer(len: usize) -> Option<Box<[u8]>> {
     if len == 0 {
         return Some(Box::default());
     }
-    if let Some(buf) = SCRATCH.with(|slot| slot.borrow_mut().take_if(|buf| buf.len() == len)) {
+    if let Some(buf) = SCRATCH.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        let index = slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|buf| buf.len() == len))?;
+        let buffer = slots[index].take();
+        slots[index..].rotate_left(1);
+        buffer
+    }) {
         return Some(buf);
     }
     let mut vec = Vec::new();
@@ -348,9 +356,23 @@ pub unsafe extern "C" fn libap_secrets_free(buf: ApBuf) {
     if buf.ptr.is_null() || buf.len == 0 {
         return;
     }
-    let mut output = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) };
+    recycle(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) });
+}
+
+fn recycle(mut output: Box<[u8]>) {
+    if output.is_empty() {
+        return;
+    }
     wipe(&mut output);
-    SCRATCH.with(|slot| *slot.borrow_mut() = Some(output));
+    let _ = SCRATCH.try_with(|slots| {
+        let mut slots = slots.borrow_mut();
+        if let Some(empty) = slots.iter_mut().find(|slot| slot.is_none()) {
+            *empty = Some(output);
+        } else {
+            slots.rotate_left(1);
+            slots[2] = Some(output);
+        }
+    });
 }
 
 fn wipe(bytes: &mut [u8]) {
@@ -361,7 +383,7 @@ fn wipe(bytes: &mut [u8]) {
 
 #[no_mangle]
 pub extern "C" fn libap_secrets_close(_h: *mut c_void) {
-    SCRATCH.with(|slot| *slot.borrow_mut() = None);
+    SCRATCH.with(|slots| *slots.borrow_mut() = [None, None, None]);
 }
 
 #[no_mangle]

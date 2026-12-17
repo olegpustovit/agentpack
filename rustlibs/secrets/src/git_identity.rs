@@ -4,24 +4,28 @@ use super::{json_cell::JsonString, PROJECTION_COMPAT};
 use ap_abi::ERR_FAILED;
 
 pub(crate) fn project(body: &[u8], expected: i64) -> Result<Box<[u8]>, i32> {
-    let (generation, fields, aliases) = parse(body).ok_or(PROJECTION_COMPAT)?;
+    let (generation, fields, aliases, alias_len) = parse(body).ok_or(PROJECTION_COMPAT)?;
     if generation != expected {
         return Err(ERR_FAILED);
     }
-    let len = fields.iter().chain(&aliases).map(|s| 4 + s.len).sum();
+    let len = fields.iter().map(|s| 4 + s.len).sum::<usize>() + alias_len;
     let mut output = super::buffer(len).ok_or(ERR_FAILED)?;
     let mut next = output.as_mut();
-    for value in fields.iter().chain(&aliases) {
-        let (prefix, rest) = next.split_at_mut(4);
+    let mut write = |value: JsonString<'_>| {
+        let (prefix, rest) = std::mem::take(&mut next).split_at_mut(4);
         prefix.copy_from_slice(&(value.len as u32).to_le_bytes());
         let (decoded, rest) = rest.split_at_mut(value.len);
         value.write(decoded);
         next = rest;
+    };
+    fields.into_iter().for_each(&mut write);
+    if let Some(aliases) = aliases {
+        strings(aliases, write).expect("validated alias array");
     }
     Ok(output)
 }
 
-fn parse(body: &[u8]) -> Option<(i64, [JsonString<'_>; 4], Vec<JsonString<'_>>)> {
+fn parse(body: &[u8]) -> Option<(i64, [JsonString<'_>; 4], Option<&[u8]>, usize)> {
     std::str::from_utf8(body).ok()?;
     let mut next = body.strip_prefix(b"{")?;
     // Wire order is ssh_private, ssh_public, gh_token, gh_login. Delivery
@@ -48,14 +52,15 @@ fn parse(body: &[u8]) -> Option<(i64, [JsonString<'_>; 4], Vec<JsonString<'_>>)>
     if let Some(value) = next.strip_prefix(b"\"gh_scopes\":") {
         next = strings(value, |_| {})?;
     }
-    let mut aliases = Vec::new();
-    if let Some(value) = next.strip_prefix(b"\"gh_ssh_aliases\":") {
+    let mut alias_len = 0;
+    let aliases = next.strip_prefix(b"\"gh_ssh_aliases\":");
+    if let Some(value) = aliases {
         // The canonical writer omits empty arrays. Preserve that distinction
         // for cells which deliberately encode an empty, non-nil alias list.
         if value.starts_with(b"[]") {
             return None;
         }
-        next = strings(value, |alias| aliases.push(alias))?;
+        next = strings(value, |alias| alias_len += 4 + alias.len)?;
     }
     if let Some(value) = next.strip_prefix(b"\"key_on_github\":") {
         next = value
@@ -71,6 +76,7 @@ fn parse(body: &[u8]) -> Option<(i64, [JsonString<'_>; 4], Vec<JsonString<'_>>)>
         std::str::from_utf8(generation).ok()?.parse().ok()?,
         fields,
         aliases,
+        alias_len,
     ))
 }
 
