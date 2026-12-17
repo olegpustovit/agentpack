@@ -229,6 +229,7 @@ pub(crate) fn resolve(db: &mut Handle) -> impl Fn(&str) -> Option<SocketAddr> {
     move |id| status.as_ref()?.target(config.as_ref()?, id)
 }
 
+#[derive(Clone)]
 pub(super) struct Identity {
     pub node: String,
     pub email: String,
@@ -237,6 +238,9 @@ pub(super) struct Identity {
     pub agent: String,
 }
 impl Identity {
+    pub fn still_allowed(&self, db: &mut Handle) -> bool {
+        resolve(db)(&self.node).is_some()
+    }
     pub fn account(&self, db: &mut Handle) -> Result<lifecycle::LocalAccount, Failure> {
         let refused = (403, "forwarded account refused");
         if !enrolled(db, &self.node)? {
@@ -245,7 +249,16 @@ impl Identity {
         let owner = if self.email.is_empty() {
             false
         } else {
-            integer_query(db,b"SELECT role='owner' FROM users WHERE email=? AND disabled=0 AND (?2='' OR incarnation=?2)",&[&text_param(&self.email),&text_param(&self.incarnation)]).map_err(|_|UNAVAILABLE)?.ok_or(refused)?==1
+            let sql = b"SELECT role='owner' FROM users WHERE email=? AND disabled=0
+                AND (?2='' OR incarnation=?2)";
+            integer_query(
+                db,
+                sql,
+                &[&text_param(&self.email), &text_param(&self.incarnation)],
+            )
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(refused)?
+                == 1
         };
         Ok(lifecycle::LocalAccount {
             owner,

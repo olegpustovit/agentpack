@@ -90,14 +90,12 @@ pub(super) fn pair(db: &mut Handle, sharing: &Sharing, hits: &Hits) -> Result<()
     }
     Ok(())
 }
-fn main_node(db: &mut Handle) -> Result<String, Failure> {
-    scalar(
-        db,
-        b"SELECT value FROM mesh_settings WHERE key='main_node'",
-        &[],
-    )
-}
-fn known(db: &mut Handle, status: Option<&Status>, mut hits: Hits) -> Result<Reply, Failure> {
+fn known(
+    db: &mut Handle,
+    status: Option<&Status>,
+    mut hits: Hits,
+    discovery_failed: bool,
+) -> Result<Reply, Failure> {
     let sql=b"SELECT node_id,name,app_version,schema_version FROM mesh_nodes WHERE node_id<>(SELECT node_id FROM local_node WHERE id=1)";
     bound_rows(db, DB_PREPARE, sql, &[], 4, |r| {
         let id = db_string(r)?;
@@ -142,7 +140,10 @@ fn known(db: &mut Handle, status: Option<&Status>, mut hits: Hits) -> Result<Rep
         },
     )
     .map_err(|_| UNAVAILABLE)?;
-    let main = main_node(db)?;
+    if hits.is_empty() && discovery_failed {
+        return Err(UNAVAILABLE);
+    }
+    let main = obs::runtime::main_node(db).map_err(|_| UNAVAILABLE)?;
     let mut nodes = hits.into_values().collect::<Vec<_>>();
     for node in &mut nodes {
         node.main = node.id == main;
@@ -161,7 +162,7 @@ fn known(db: &mut Handle, status: Option<&Status>, mut hits: Hits) -> Result<Rep
     ))
 }
 fn map(db: &mut Handle, status: &Status, sharing: &Sharing, hits: &Hits) -> Result<Reply, Failure> {
-    let main = main_node(db)?;
+    let main = obs::runtime::main_node(db).map_err(|_| UNAVAILABLE)?;
     let mut peers = status.peers().collect::<Vec<_>>();
     peers.sort_by(|a, b| (&a.host_name, &a.id).cmp(&(&b.host_name, &b.id)));
     let describe = |p: &Peer| json!({"main":p.id==main,"id":p.id,"name":p.host_name,"os":p.os,"relay":p.relay});
@@ -209,7 +210,7 @@ fn map(db: &mut Handle, status: &Status, sharing: &Sharing, hits: &Hits) -> Resu
 
 pub(in crate::gateway) fn nodes(g: &mut Gateway, request: Request, call: &Call) {
     if call.arg("discover") != Some("1") {
-        let result = known(g.db, g.mesh.snapshot().ok(), Hits::new());
+        let result = known(g.db, g.mesh.snapshot().ok(), Hits::new(), false);
         return call.finish(request, result);
     }
     discover(g, request, call, false)
@@ -224,7 +225,7 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
             Err(e) => return call.finish(request, Err(e)),
         };
     if !topology && !sharing.enabled {
-        return call.finish(request, known(g.db, None, Hits::new()));
+        return call.finish(request, known(g.db, None, Hits::new(), false));
     }
     let sender = g.mesh.sender.clone();
     std::thread::spawn(move || {
@@ -241,11 +242,7 @@ fn discover(g: &mut Gateway, request: Request, call: &Call, topology: bool) {
                     .and_then(|s| map(g.db, &s, &sharing, &hits))
             } else {
                 pair(g.db, &sharing, &hits)
-                    .and_then(|_| known(g.db, status.as_ref().ok(), hits))
-                    .and_then(|reply| match status {
-                        Err(_) if reply.data_length() == Some(3) => Err(UNAVAILABLE),
-                        _ => Ok(reply),
-                    })
+                    .and_then(|_| known(g.db, status.as_ref().ok(), hits, status.is_err()))
             };
             let response = result
                 .map(|reply| http::conditional(&request, reply))

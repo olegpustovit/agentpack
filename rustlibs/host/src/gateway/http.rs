@@ -292,7 +292,7 @@ pub(super) fn conditional(request: &Request, reply: Reply) -> Reply {
 }
 
 // Decode literal segments too, preserving escaped slashes as part of one parameter.
-fn route_path(target: &str) -> Result<Cow<'_, str>, Failure> {
+pub(super) fn route_path(target: &str) -> Result<Cow<'_, str>, Failure> {
     let path = target.split('?').next().unwrap_or_default();
     if !path.contains('%') {
         return Ok(Cow::Borrowed(path));
@@ -396,7 +396,7 @@ impl Gateway<'_> {
         }
     }
 
-    fn authorize<'a>(
+    pub(super) fn authorize<'a>(
         &mut self,
         route: &'static Route,
         params: matchit::Params<'a, 'a>,

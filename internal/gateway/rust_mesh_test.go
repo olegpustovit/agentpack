@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -64,6 +65,24 @@ func TestRustMeshGoParity(t *testing.T) {
 		id := "session-" + name
 		check(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{ID: id, Transport: "acp", StartedBy: &owner}))
 		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/attach" && r.URL.Query().Get("since") == "7" && r.Header.Get("Authorization") == "Bearer "+strings.Repeat("a", 64) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				conn.SetReadDeadline(time.Now().Add(time.Second))
+				kind, data, err := conn.ReadMessage()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if err := conn.WriteMessage(kind, append([]byte(name+":"), data...)); err != nil {
+					t.Error(err)
+				}
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			if r.URL.Path != "/conversation/cancel" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) || string(body) != "{}" {
 				t.Error("worker got unexpected request")
@@ -75,12 +94,21 @@ func TestRustMeshGoParity(t *testing.T) {
 		check(os.MkdirAll(dir, 0700))
 		check(network.PublishWorkerEndpoint(dir, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: strings.Repeat("a", 64)}))
 	}
+	check(session.UpsertSession(t.Context(), rustNode.store.DB, session.SessionInfo{ID: "saved", Transport: "acp", StartedBy: &owner}))
+	_, err := rustNode.store.DB.Exec("UPDATE sessions SET node_id='go-node',last_seq=1 WHERE id='saved'")
+	check(err)
+	_, err = rustNode.store.DB.Exec(`INSERT INTO conversation_events(session_id,seq,body) VALUES('saved',1,'{"seq":1,"kind":"prompt"}')`)
+	check(err)
 	peer := httptest.NewUnstartedServer(nil)
 	handler := goNode.tailnet.PeerHandler(goNode.store, goNode, &mesh.Peer{ID: "go-node", HostName: "go", UserID: 7}, peer.Listener.Addr().String())
 	probe := make(chan struct{}, 1)
 	peer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.URL.Query().Has("node") || r.Header.Get("Origin") != "" {
 			t.Error("credentials or routing headers reached peer")
+		}
+		if r.URL.Path == "/api/sessions/saved/conversation" {
+			http.Error(w, "offline", 503)
+			return
 		}
 		handler.ServeHTTP(w, r)
 		if r.URL.Path == "/peer" {
@@ -161,6 +189,8 @@ func TestRustMeshGoParity(t *testing.T) {
 		t.Fatal("no initial discovery")
 	}
 	fromRust("GET", "/api/nodes?discover=1", 200, "go-node")
+	fromRust("GET", "/api/sessions?node=go-node", 200, `"id":"saved"`)
+	fromRust("GET", "/api/sessions/saved/conversation?stream=1", 200, "id: 1\ndata:")
 	fromRust("GET", "/api/topology", 200, "not-allowed")
 	fromRust("GET", "/api/agents/defaults?node=go-node", 200, "agentpack_tools")
 	fromRust("POST", "/api/sessions/session-go/conversation/cancel?node=go-node", 200, `"worker":"go"`)
@@ -186,6 +216,29 @@ func TestRustMeshGoParity(t *testing.T) {
 	fromGo("GET", "/api/agents/defaults", 200, "agentpack_tools")
 	fromGo("POST", "/api/sessions/session-rust/conversation/cancel", 200, `"worker":"rust"`)
 	fromGo("GET", "/api/old-peer-unknown", 404, "not found")
+	goProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mesh.ProxyTo(w, r.WithContext(session.WithActor(r.Context(), owner)), goNode, "rust-node", target)
+	}))
+	t.Cleanup(goProxy.Close)
+	for node, origin := range map[string]string{"go": base, "rust": goProxy.URL} {
+		uri := "ws" + strings.TrimPrefix(origin, "http") + "/api/sessions/session-" + node + "/terminal?since=7&node=" + node + "-node"
+		headers := http.Header{"Origin": {origin}, "Cookie": {"agentpack_session=viewer"}}
+		conn, resp, err := websocket.DefaultDialer.DialContext(t.Context(), uri, headers)
+		if err != nil {
+			if resp != nil {
+				data, _ := io.ReadAll(resp.Body)
+				t.Log(resp.StatusCode, string(data))
+			}
+			t.Fatalf("terminal on %s: %v", node, err)
+		}
+		check(conn.SetReadDeadline(time.Now().Add(time.Second)))
+		check(conn.WriteMessage(websocket.BinaryMessage, []byte("test")))
+		kind, data, err := conn.ReadMessage()
+		conn.Close()
+		if err != nil || kind != websocket.BinaryMessage || string(data) != node+":test" {
+			t.Fatalf("terminal on %s: %d %q %v", node, kind, data, err)
+		}
+	}
 	owner.Incarnation = "obsolete"
 	fromGo("POST", "/api/sessions/session-rust/conversation/cancel", 403, "forwarded account refused")
 	var enrolled bool

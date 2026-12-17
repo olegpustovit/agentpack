@@ -31,7 +31,7 @@ mod logs;
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
 mod output;
-mod socket;
+pub(super) mod socket;
 mod terminal;
 use output::{Output, CHUNK};
 

@@ -2,12 +2,44 @@ use super::*;
 use std::ffi::OsString;
 use std::io::{self, Write};
 
+const SHARING_HELP: &str = "Manage personal Tailscale access
+
+USAGE
+  ap gateway sharing [command] [--flags]
+
+COMMANDS
+  allow ID_OR_TAG    Tailnet sharing allow ID_OR_TAG
+  off                Tailnet sharing off
+  on                 Tailnet sharing on
+  revoke ID_OR_TAG   Tailnet sharing revoke ID_OR_TAG
+  status             Tailnet sharing status
+
+FLAGS
+  --debug            Print launch diagnostics
+  --definition-root  External directory holding agentpack.toml and pack.lock
+  --env              External environment name or path (fails if missing; no fallthrough)
+  -h --help          Help for sharing
+  --mode             Project-Local mode to stage
+  --no-progress      Disable progress output
+  --project-root     Legacy single root (definition+workspace when no split flags)
+  --proxy            Route Claude through the agentpack proxy
+  -q --quiet         Suppress status output
+  --strict-external  Refuse workspace overlay writes (Cursor/Agy)
+  -v --version       Print the agentpack version
+  --workspace        Checkout / agent cwd for .agents and overlays
+  --yolo             Enable unattended harness execution
+";
+
 pub(crate) fn command(action: &std::ffi::OsStr, arguments: &[OsString]) -> Result<(), String> {
     let args: Vec<_> = arguments
         .iter()
         .map(|s| s.to_str().unwrap_or_default())
         .collect();
     let join = action == "join";
+    if !join && matches!(args.as_slice(), [] | ["-h" | "--help"]) {
+        print!("{SHARING_HELP}");
+        return Ok(());
+    }
     if join {
         let [peer] = args.as_slice() else {
             return Err("expected gateway join NODE".into());
@@ -21,7 +53,7 @@ pub(crate) fn command(action: &std::ffi::OsStr, arguments: &[OsString]) -> Resul
         io::stdin()
             .read_line(&mut answer)
             .map_err(|e| e.to_string())?;
-        if answer.trim() != "trust" {
+        if !answer.ends_with('\n') || answer.trim() != "trust" {
             return Err("mesh join cancelled".into());
         }
     }

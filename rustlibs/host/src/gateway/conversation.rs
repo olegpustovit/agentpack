@@ -72,7 +72,7 @@ pub(super) fn read(
         if info.transport != "acp" {
             return Err(UNAVAILABLE);
         }
-        if stream {
+        if stream && info.node_id == mesh::node_id(db)? {
             return Err((501, "conversation streaming unavailable"));
         }
         let metadata = conversation_metadata(db, &id)?;

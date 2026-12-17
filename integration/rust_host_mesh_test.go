@@ -57,10 +57,15 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 		t.Helper()
 		a, x := run(false, input, args...)
 		b, y := run(true, input, args...)
+		if len(args) == 1 && args[0] == "sharing" {
+			// Fang pads the help text to the terminal width.
+			x, y = strings.Join(strings.Fields(x), " "), strings.Join(strings.Fields(y), " ")
+		}
 		if a != code || a != b || x != y {
 			t.Fatalf("%v Go %d %q Rust %d %q", args, a, x, b, y)
 		}
 	}
+	compare(0, "", "sharing")
 	compare(0, "", "sharing", "status")
 	compare(0, "", "sharing", "off")
 	compare(0, "", "sharing", "allow", "tag:build")

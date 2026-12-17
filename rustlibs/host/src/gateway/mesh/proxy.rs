@@ -113,6 +113,18 @@ fn target(g: &mut Gateway, id: &str) -> Result<SocketAddr, Failure> {
 }
 
 pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &Call, id: &str) {
+    let saved = call.route.pattern == "GET /api/sessions/{id}/conversation"
+        && enrolled(g.db, id) == Ok(true);
+    let terminal = call.route.pattern == "GET /api/sessions/{id}/terminal";
+    if terminal
+        && call.caller == Caller::Browser
+        && unique_header(&request, "Origin")
+            .ok()
+            .flatten()
+            .is_none_or(str::is_empty)
+    {
+        return call.finish(request, Err((403, "origin required")));
+    }
     let mut prepare = || -> Result<_, Failure> {
         let actor = account(g.db, call)?;
         let slot = g.mesh.slot()?;
@@ -191,19 +203,43 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             .map_err(|_| (400, "bad request"))?
             .into_parts()
             .0;
-        Ok((slot, parts))
+        Ok((slot, address, parts))
     };
-    let (slot, parts) = match prepare() {
+    let (slot, address, parts) = match prepare() {
         Ok(v) => v,
         Err(e) => {
-            if call.route.pattern == "GET /api/sessions/{id}/conversation"
-                && enrolled(g.db, id) == Ok(true)
-            {
+            if saved {
                 return conversation_page(g, request, call);
             }
             return call.finish(request, Err(e));
         }
     };
+    if terminal {
+        use tungstenite::client::IntoClientRequest;
+        let uri = format!("ws://{address}{}", parts.uri.path_and_query().unwrap());
+        let Ok(mut handshake) = uri.into_client_request() else {
+            return call.finish(request, Err((400, "bad request")));
+        };
+        for (name, value) in &parts.headers {
+            if name.as_str().starts_with("x-agentpack-") || name == "traceparent" {
+                handshake.headers_mut().insert(name.clone(), value.clone());
+            }
+        }
+        let hash = call.hash;
+        let sender = g.mesh.sender.clone();
+        std::thread::spawn(move || {
+            let _slot = slot;
+            let Ok(socket) = worker::socket::dial(address, handshake) else {
+                return http::respond(request, error(502, "session unavailable"));
+            };
+            if worker::socket::relay(request, socket, hash, None).is_err() {
+                sender.failure("gateway.peer_listener", "relay terminal socket");
+            }
+        });
+        return;
+    }
+    let sender = g.mesh.sender.clone();
+    let caller = call.caller;
     let read = request.method() == &Method::Get;
     let seconds = match call.route.timeout {
         Timeout::Probe => 60,
@@ -235,6 +271,22 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
                 ureq::SendBody::from_reader(request.as_reader()),
             ))
         };
+        if saved
+            && result
+                .as_ref()
+                .map_or(true, |r| r.status().is_server_error())
+        {
+            // Recheck the viewer after the network wait before serving replicated history.
+            sender.post(Box::new(move |g, router| {
+                let path = http::route_path(request.url()).unwrap().into_owned();
+                let (route, params) = router.lookup("GET", &path).unwrap();
+                match g.authorize(route, params, &request, &path, caller, None) {
+                    Ok(call) => conversation_page(g, request, &call),
+                    Err((status, msg)) => http::respond(request, error(status, msg)),
+                }
+            }));
+            return;
+        }
         let response = match result {
             Ok(v) => v,
             Err(ureq::Error::Io(e))
@@ -296,14 +348,17 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             headers.push(Header::from_bytes("Cache-Control", "no-store").unwrap())
         }
         let size = body.content_length().and_then(|n| usize::try_from(n).ok());
-        if let Err(e) = request.respond(Response::new(
-            StatusCode(parts.status.as_u16()),
-            headers,
-            body.into_reader(),
-            size,
-            None,
-        )) {
-            eprintln!("ap-host: peer proxy response: {e}")
+        if request
+            .respond(Response::new(
+                StatusCode(parts.status.as_u16()),
+                headers,
+                body.into_reader(),
+                size,
+                None,
+            ))
+            .is_err()
+        {
+            sender.failure("gateway.peer_listener", "send peer proxy response")
         }
     });
 }

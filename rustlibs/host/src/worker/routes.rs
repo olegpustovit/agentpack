@@ -165,7 +165,12 @@ fn forward(req: &mut Request, worker: WorkerRecord) -> Result<Reply, Failure> {
     ))
 }
 pub(in crate::gateway) fn terminal_socket(g: &mut Gateway, request: Request, call: &Call) {
-    if call.caller == Caller::Browser && unique_header(&request, "Origin").ok().flatten().is_none_or(str::is_empty) {
+    if call.caller == Caller::Browser
+        && unique_header(&request, "Origin")
+            .ok()
+            .flatten()
+            .is_none_or(str::is_empty)
+    {
         return call.finish(request, Err((403, "origin required")));
     }
     let worker = match record(g, call) {
@@ -174,10 +179,11 @@ pub(in crate::gateway) fn terminal_socket(g: &mut Gateway, request: Request, cal
     };
     let since = call.arg("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let hash = call.hash;
+    let peer = call.peer.clone();
     std::thread::spawn(move || {
         let Ok(connection) = socket::connect(&worker, since) else {
             return http::respond(request, error(502, "session unavailable"));
         };
-        let _ = socket::relay(request, connection, hash);
+        let _ = socket::relay(request, connection, hash, peer);
     });
 }
