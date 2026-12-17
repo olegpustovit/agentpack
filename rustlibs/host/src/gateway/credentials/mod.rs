@@ -3,6 +3,8 @@
 
 pub(crate) mod agent_login;
 pub(crate) mod agent_sync;
+pub(crate) mod git_cli;
+pub(crate) mod git_identities;
 pub(crate) mod harnesses;
 pub(crate) mod secrets;
 pub(crate) mod vault_fence;
@@ -18,6 +20,7 @@ const BODY_LIMIT: u64 = 1 << 20;
 pub(crate) struct Credentials {
     secrets_lib: Option<crate::libraries::VerifiedLibrary>,
     pub(crate) agents: agent_login::AgentAccountsState,
+    pub(crate) github_logins: git_identities::GitHubLogins,
 }
 
 impl Credentials {
