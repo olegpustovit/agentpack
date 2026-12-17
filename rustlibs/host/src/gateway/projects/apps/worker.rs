@@ -75,7 +75,7 @@ fn set_phase(db: &mut Handle, run: &str, phase: &str, code: &str) -> Result<(), 
     exec(db, &[b"UPDATE app_instances SET state=?2,error_code=?3,exit_code=NULL,updated_at=?4,ended_at=CASE WHEN ?2 IN ('failed','stopped') THEN ?4 ELSE 0 END WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND run_id=?1 AND state IN ('preparing','starting','running','stopping')", &text_param(run), &text_param(phase), &text_param(code), &integer(now_ms()?)])
 }
 
-fn stop(g: &mut Gateway, instance: &Instance) -> Result<(), Failure> {
+pub(super) fn stop(g: &mut Gateway, instance: &Instance) -> Result<(), Failure> {
     if !instance.active() {
         return Ok(());
     }

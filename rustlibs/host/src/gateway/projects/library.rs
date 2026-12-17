@@ -4,6 +4,9 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+mod delete;
+pub(in crate::gateway) use delete::delete_library_item;
+
 const MISSING: Failure = (404, "library item not found");
 const INVALID_DRAFT: Failure = (400, "invalid registry draft");
 

@@ -417,3 +417,22 @@ fn handle(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
     })?;
     super::json(json!({"name":name,"saved":spec.is_some()}))
 }
+
+pub(super) fn stop_in(g: &mut Gateway, directory: &Path) -> Result<(), Failure> {
+    let sql = format!(
+        "{INSTANCE} WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND state IN ('preparing','starting','running','stopping')"
+    );
+    let mut list = Vec::<Instance>::new();
+    bound_rows(g.db, DB_PREPARE, sql.as_bytes(), &[], 1, |row| {
+        list.push(serde_json::from_str(&db_string(row)?).map_err(|_| "invalid app instance")?);
+        Ok(())
+    })
+    .map_err(|_| UNAVAILABLE)?;
+    for run in list
+        .iter()
+        .filter(|run| run.directory.starts_with(directory))
+    {
+        worker::stop(g, run)?;
+    }
+    Ok(())
+}

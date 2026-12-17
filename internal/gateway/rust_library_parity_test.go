@@ -4,6 +4,8 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,18 +32,19 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"HOME", "USERPROFILE", "AGENTPACK_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "OPENCODE_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
-		dir := os.Getenv(key)
-		if dir == "" && key != "HOME" && key != "AGENTPACK_HOME" {
-			continue // TestMain clears overrides that fall back to the isolated home.
+	isolated := t.TempDir()
+	for _, key := range []string{
+		"HOME", "USERPROFILE", "AGENTPACK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+		"APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
+		"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "OMP_HOME",
+	} {
+		dir := filepath.Join(isolated, key)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
 		}
-		if !filepath.IsAbs(dir) {
-			t.Fatalf("test requires isolated %s", key)
-		}
-		resolved, err := filepath.EvalSymlinks(dir)
-		if os.IsNotExist(err) {
-			resolved = filepath.Clean(dir)
-		} else if err != nil {
+		t.Setenv(key, dir)
+		resolved, err := filepath.EvalSymlinks(os.Getenv(key))
+		if err != nil {
 			t.Fatal(err)
 		}
 		if relative, err := filepath.Rel(strings.ToLower(realHome), strings.ToLower(resolved)); err == nil && filepath.IsLocal(relative) {
@@ -126,4 +129,39 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if digest, err := cache.TreeDigest(received); err != nil || digest != pkg.ContentHash {
 		t.Fatalf("Go received a different saved tree digest: %s (%v)", digest, err)
 	}
+	resp.Body.Close()
+	for range 2 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/api/library/packages/"+pkg.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		req.Header.Set("Origin", base)
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ Removed bool }
+		err = json.NewDecoder(response.Body).Decode(&result)
+		response.Body.Close()
+		if err != nil || response.StatusCode != 200 || !result.Removed {
+			t.Fatalf("Rust saved package deletion: %d, %+v, %v", response.StatusCode, result, err)
+		}
+	}
+	if _, _, err := pullState(ctx, goNode.store, client, peer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := store.AgentpackDeleted(pkg.ID); err != nil || !deleted {
+		t.Fatalf("Go did not validate the replicated Rust tombstone: %v, %v", deleted, err)
+	}
+	if err := store.DeleteSavedPackage(pkg.ID); err != nil {
+		t.Fatalf("Go disagrees with Rust on idempotent deletion: %v", err)
+	}
+	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, true); !errors.Is(err, registry.ErrSavedRemoved) {
+		t.Fatalf("Go still offers the removed package: %v", err)
+	}
+	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, false); err != nil {
+		t.Fatalf("removal lost the pinned revision: %v", err)
+	}
+
 }

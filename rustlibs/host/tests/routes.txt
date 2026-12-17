@@ -7,12 +7,15 @@ DELETE /api/git-identities/{id}
 DELETE /api/git-identities/{id}/github
 DELETE /api/git-identity-bindings
 DELETE /api/git-identity-bindings/target
+DELETE /api/library/agentpacks/{id}
 DELETE /api/library/drafts/{id}
+DELETE /api/library/packages/{id}
 DELETE /api/library/replication/peers/{peer}
 DELETE /api/local/sessions/{id}/presence
 DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
 DELETE /api/omp/settings/{key}
+DELETE /api/projects/checkouts
 DELETE /api/sessions/{id}/conversation/goal
 DELETE /api/sessions/{id}/conversation/queue/{queueId}
 GET /api/agents
