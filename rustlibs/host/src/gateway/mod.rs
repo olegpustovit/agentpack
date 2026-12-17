@@ -22,6 +22,8 @@ pub(crate) mod service;
 pub(crate) mod service;
 mod service_process;
 mod worker_conversation;
+#[path = "../worker/mod.rs"]
+pub(crate) mod worker;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -447,7 +449,7 @@ fn cookie(request: &Request) -> Option<&str> {
     None
 }
 
-fn unique_header<'a>(request: &'a Request, name: &'static str) -> Result<Option<&'a str>, ()> {
+fn unique_header<'a>(request: &'a tiny_http::Request, name: &'static str) -> Result<Option<&'a str>, ()> {
     let mut matching = request
         .headers()
         .iter()

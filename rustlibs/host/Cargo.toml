@@ -31,15 +31,20 @@ matchit = "0.8"
 flate2 = "1"
 rpassword = "=7.5.5"
 zeroize = "1.9"
+tungstenite = "0.28"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["term", "signal", "fs", "poll"] }
+
 [target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"
 base64 = "0.23.1"
-windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ring = "0.17"

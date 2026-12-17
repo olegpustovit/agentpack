@@ -16,6 +16,7 @@ fn main() -> ExitCode {
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [command, rest @ ..] if command == "session-worker" || command == "session-signal" => return gateway::worker::run(command, rest),
         [command] if command == "--version" || command == "-v" || command == "-V" => {
             println!("agentpack {VERSION}");
             Ok(())
