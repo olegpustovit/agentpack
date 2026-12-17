@@ -14,3 +14,6 @@ ap_abi = { path = "../ap_abi" }
 
 [build-dependencies]
 cc = "1.2.60"
+
+[dev-dependencies]
+ap_mem = { path = "../ap_mem" }

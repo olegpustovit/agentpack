@@ -67,7 +67,7 @@ type dbLibrary struct {
 	typedFieldWrite, typedFieldConflict, typedSessionOwner                  bool
 	typedCrewThreadOwner, legacyIncarnation, archiveReads                   bool
 	crewMemoryDecision, batchTransaction                                    bool
-	emptyOriginPage                                                         bool
+	emptyOriginPage, borrowedResults                                        bool
 	open                                                                    func(*uintptr) int32
 	call                                                                    func(uintptr, uint32, *dbBuffer, uintptr, *dbBuffer, uintptr) int32
 	free                                                                    func(dbBuffer)
@@ -171,6 +171,11 @@ func bindDBLibrary(path string) *dbLibrary {
 	lib.crewMemoryDecision = info.minor >= 16 && info.caps&(1<<26) != 0
 	lib.batchTransaction = lib.pageTransaction && info.minor >= 17 && info.caps&(1<<27) != 0
 	lib.emptyOriginPage = info.minor >= 18 && info.caps&(1<<28) != 0
+	lib.borrowedResults = info.minor >= 19 && info.caps&(1<<29) != 0
+	if lib.borrowedResults && !bind(prefix+"call_borrowed", &lib.call) {
+		unload()
+		return nil
+	}
 	if info.caps&32 != 0 && !bind(prefix+"field_conflict", &lib.fieldConflict) {
 		unload()
 		return nil
@@ -729,9 +734,11 @@ func (c *dbConn) call(ctx context.Context, op uint32, input [][]byte, data bool)
 	}
 	status := c.lib.call(c.handle, op, &buffers[0], uintptr(len(buffers)), &output[0], uintptr(n))
 	runtime.KeepAlive(buffers)
-	for _, buf := range output[:n] {
-		if buf.ptr != nil {
-			defer c.lib.free(buf)
+	if !c.lib.borrowedResults {
+		for _, buf := range output[:n] {
+			if buf.ptr != nil {
+				defer c.lib.free(buf)
+			}
 		}
 	}
 	if status != 0 {

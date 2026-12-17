@@ -92,7 +92,16 @@ unsafe fn execute(db: *mut Db, phase: SchemaPhase, scripts: &[ApBuf]) -> Result<
             .ok_or_else(|| b"invalid schema script name".to_vec())?;
         if let SchemaPhase::Numbered(current) = phase {
             let version = u64::from(current) + offset as u64 + 1;
-            if !name.starts_with(&format!("migrations/{version:04}_")) || !name.ends_with(".sql") {
+            let number = name
+                .strip_prefix("migrations/")
+                .and_then(|path| path.split_once('_'));
+            if !name.ends_with(".sql")
+                || !number.is_some_and(|(digits, _)| {
+                    digits.len() == 4.max(version.ilog10() as usize + 1)
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                        && digits.parse() == Ok(version)
+                })
+            {
                 return Err(format!("state migrations must be contiguous: {name}").into_bytes());
             }
         }

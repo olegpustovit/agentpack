@@ -36,6 +36,8 @@
 //! Capability bit 26 adds Crew memory conflict arbitration (op 56).
 //! Capability bit 27 adds replication batch transaction control (op 57).
 //! Capability bit 28 adds the empty origin page probe (op 58).
+//! Capability bit 29 adds ap_db_call_borrowed, with results valid until the next
+//! call on the same handle. Copy what you need and do not call ap_db_free.
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
@@ -154,7 +156,9 @@ struct Handle {
     token: [u8; 32],
     canceled: AtomicBool,
     field_reset_sql: Vec<u8>,
-    statements: Vec<Option<Statement>>,
+    result: Vec<u8>,
+    statements: Vec<Option<(Statement, bool)>>,
+    field_schemas: replication::FieldSchemas,
     page: replication::PageTransaction,
 }
 
@@ -198,8 +202,8 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     *out = ap_abi::info();
-    (*out).abi_minor = 18;
-    (*out).caps = 0x1fffffff;
+    (*out).abi_minor = 19;
+    (*out).caps = 0x3fffffff;
     ERR_OK
 }
 
@@ -213,7 +217,9 @@ pub unsafe extern "C" fn ap_db_open(out: *mut *mut c_void) -> i32 {
         token: [0; 32],
         canceled: AtomicBool::new(false),
         field_reset_sql: Vec::new(),
+        result: Vec::new(),
         statements: Vec::new(),
+        field_schemas: replication::FieldSchemas::default(),
         page: replication::PageTransaction::Idle,
     }))
     .cast();
@@ -229,6 +235,31 @@ pub unsafe extern "C" fn ap_db_call(
     output: *mut ApBuf,
     nout: usize,
 ) -> i32 {
+    call(h, op, input, nin, output, nout, false)
+}
+
+/// The buffers are owned by the handle until the next call or close.
+#[no_mangle]
+pub unsafe extern "C" fn ap_db_call_borrowed(
+    h: *mut c_void,
+    op: u32,
+    input: *const ApBuf,
+    nin: usize,
+    output: *mut ApBuf,
+    nout: usize,
+) -> i32 {
+    call(h, op, input, nin, output, nout, true)
+}
+
+unsafe fn call(
+    h: *mut c_void,
+    op: u32,
+    input: *const ApBuf,
+    nin: usize,
+    output: *mut ApBuf,
+    nout: usize,
+    borrowed: bool,
+) -> i32 {
     let typed_sql = replication::statement(op);
     if !(1..=9).contains(&op) && !matches!(op, 32..=51 | 57) && typed_sql.is_none() {
         return ERR_UNSUPPORTED;
@@ -239,7 +270,12 @@ pub unsafe extern "C" fn ap_db_call(
     let handle = h.cast::<Handle>();
     let db = (*handle).db;
     let input = slice::from_raw_parts(input, nin);
-    let mut result = Vec::new();
+    let mut result = std::mem::take(&mut (*handle).result);
+    result.clear();
+    // Raw SQL can replace a schema and restore its version within a transaction.
+    if matches!(op, 2 | 3 | 32..=35 | 37..=39) {
+        (*handle).field_schemas.invalidate();
+    }
     if !db.is_null() {
         ap_sqlite_interruptible_busy(db);
     }
@@ -299,6 +335,9 @@ pub unsafe extern "C" fn ap_db_call(
             replication::finish_page(db, &mut (*handle).page, &input[1..])
         }
         (45, Some(action)) if !db.is_null() && nin == 1 && nout == 1 => {
+            if action == b"ROLLBACK" {
+                (*handle).field_schemas.invalidate();
+            }
             (*handle).page.control(db, action)
         }
         (46, Some([])) if !db.is_null() && nout == 1 => {
@@ -324,7 +363,8 @@ pub unsafe extern "C" fn ap_db_call(
             db,
             mode,
             &input[1..],
-            &mut (*handle).page,
+            &(*handle).page,
+            &mut (*handle).field_schemas,
             &mut (*handle).field_reset_sql,
             &mut result,
         ),
@@ -338,37 +378,55 @@ pub unsafe extern "C" fn ap_db_call(
             replication::resolve_crew_thread_owner(db, &input[1..], &mut result)
         }
         (57, Some(action)) if !db.is_null() && nout == 1 => {
+            if action == b"ROLLBACK" {
+                (*handle).field_schemas.invalidate();
+            }
             (*handle).page.control_batch(db, action, &input[1..])
         }
         (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
             if op >= 19 && op != 58 && sqlite3_get_autocommit(db) != 0 {
                 Err(b"typed apply requires a transaction".to_vec())
             } else {
-                statement_op(handle, 4, typed_sql.unwrap().as_bytes(), &[], &mut result)
+                statement_op(handle, op, typed_sql.unwrap().as_bytes(), &[], &mut result)
             }
         }
         _ => Err(b"invalid database call".to_vec()),
     };
-    let ok = status.is_ok();
-    if nout != 0 {
-        if nout == 2 {
-            *output = owned_buf(if ok { result } else { Vec::new() });
+    let mut status_code = ERR_OK;
+    if let Err(message) = status {
+        status_code = ERR_FAILED;
+        if !db.is_null() && sqlite3_get_autocommit(db) != 0 {
+            (*handle).field_schemas.invalidate();
         }
-        let error = status.err().map(|message| {
-            if op < 3 || db.is_null() {
-                return message;
+        result.clear();
+        if nout != 0 {
+            if op >= 3 && !db.is_null() {
+                result.extend(sqlite3_extended_errcode(db).to_le_bytes());
             }
-            let mut coded = sqlite3_extended_errcode(db).to_le_bytes().to_vec();
-            coded.extend(message);
-            coded
-        });
-        *output.add(nout - 1) = owned_buf(error.unwrap_or_default());
+            result.extend(message);
+        }
     }
-    if ok {
-        ERR_OK
-    } else {
-        ERR_FAILED
+    if nout != 0 {
+        let empty = ApBuf {
+            ptr: null_mut(),
+            len: 0,
+        };
+        *output = ApBuf { ..empty };
+        *output.add(nout - 1) = empty;
+        let slot = if status_code != ERR_OK { nout - 1 } else { 0 };
+        if !result.is_empty() && (status_code != ERR_OK || nout == 2) {
+            *output.add(slot) = if borrowed {
+                ApBuf {
+                    ptr: result.as_mut_ptr(),
+                    len: result.len(),
+                }
+            } else {
+                owned_buf(result.to_vec())
+            };
+        }
     }
+    (*handle).result = result;
+    status_code
 }
 
 unsafe fn archive_journal(
@@ -487,11 +545,15 @@ unsafe fn statement_op(
 ) -> Result<(), Vec<u8>> {
     let db = (*handle).db;
     if op == 9 {
-        *out = vec![sqlite3_get_autocommit(db) as u8];
+        out.push(sqlite3_get_autocommit(db) as u8);
         return Ok(());
     }
     let statements = &mut (*handle).statements;
-    if op == 4 {
+    if op == 4 || op >= 10 {
+        let generic = op == 4;
+        if generic {
+            (*handle).field_schemas.invalidate();
+        }
         if payload.contains(&0) {
             return Err(b"NUL in SQL".to_vec());
         }
@@ -530,10 +592,11 @@ unsafe fn statement_op(
             let name = sqlite3_column_name(stmt, col);
             field(out, CStr::from_ptr(name).to_bytes());
         }
+        let prepared = Some((statement, generic));
         if slot == statements.len() {
-            statements.push(Some(statement));
+            statements.push(prepared);
         } else {
-            statements[slot] = Some(statement);
+            statements[slot] = prepared;
         }
         return Ok(());
     }
@@ -545,7 +608,11 @@ unsafe fn statement_op(
         .get_mut(slot)
         .filter(|s| s.is_some())
         .ok_or_else(|| b"unknown statement ID".to_vec())?;
-    let stmt = statement.as_ref().unwrap().0;
+    let (stmt, generic) = statement.as_ref().unwrap();
+    let stmt = stmt.0;
+    if *generic && (op == 6 || (op == 5 && payload.get(4) == Some(&1))) {
+        (*handle).field_schemas.invalidate();
+    }
     match op {
         5 => {
             if args.len() != sqlite3_bind_parameter_count(stmt) as usize {

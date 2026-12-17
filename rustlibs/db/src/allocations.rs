@@ -1,44 +1,25 @@
 use super::tests::input;
 use super::*;
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::mem::MaybeUninit;
 use std::sync::{Mutex, OnceLock};
 
 pub(super) static SQLITE_TEST: Mutex<()> = Mutex::new(());
 
-struct Count;
-
 #[global_allocator]
-static ALLOC: Count = Count;
+static ALLOC: ap_mem::Count = ap_mem::Count;
 
 thread_local! {
-    static COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static SQLITE_COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
-unsafe impl GlobalAlloc for Count {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = System.alloc(layout);
-        if !ptr.is_null() {
-            let _ = COUNTS.try_with(|counts| {
-                let (calls, bytes) = counts.get();
-                counts.set((calls + 1, bytes + layout.size() as u64));
-            });
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout);
-    }
-}
-
 pub(super) fn measure_rust(work: impl FnOnce()) -> (u64, u64) {
-    let (before_calls, before_bytes) = COUNTS.get();
+    let (before_calls, before_bytes) = (ap_mem::alloc_count(), ap_mem::alloc_bytes());
     work();
-    let (after_calls, after_bytes) = COUNTS.get();
-    (after_calls - before_calls, after_bytes - before_bytes)
+    (
+        ap_mem::alloc_count() - before_calls,
+        ap_mem::alloc_bytes() - before_bytes,
+    )
 }
 
 extern "C" {
@@ -118,7 +99,7 @@ fn sqlite_memory(reset: bool) -> (i64, i64) {
 
 unsafe fn call(handle: *mut c_void, op: u32, args: &[ApBuf], verify: impl FnOnce(&[u8])) {
     let mut output = [input(&[]), input(&[])];
-    let status = ap_db_call(
+    let status = ap_db_call_borrowed(
         handle,
         op,
         args.as_ptr(),
@@ -133,9 +114,6 @@ unsafe fn call(handle: *mut c_void, op: u32, args: &[ApBuf], verify: impl FnOnce
         String::from_utf8_lossy(buf_bytes(&output[1]).unwrap())
     );
     verify(buf_bytes(&output[0]).unwrap());
-    for result in output {
-        ap_db_free(result);
-    }
 }
 
 fn sample(label: &str, work: impl FnOnce()) -> (u64, u64) {
@@ -152,6 +130,21 @@ fn sample(label: &str, work: impl FnOnce()) -> (u64, u64) {
         after - before
     );
     (calls, bytes)
+}
+
+#[test]
+fn connection_creation_allocation_budget() {
+    let _sqlite = SQLITE_TEST.lock().unwrap();
+    unsafe { install_sqlite_counter() };
+    let open = || unsafe {
+        let mut handle = null_mut();
+        assert_eq!(ap_db_open(&mut handle), ERR_OK);
+        call_void(handle, 1, &[input(b":memory:")]);
+        ap_db_close(handle);
+    };
+    open();
+    // Opening a new handle allocates its state and a NUL-terminated SQLite path.
+    assert_eq!(sample("open and close a connection", open), (2, 185));
 }
 
 #[test]
@@ -210,7 +203,7 @@ fn warm_statement_and_replication_allocations() {
         generic();
         assert_eq!(
             sample("generic prepare/finalize with reused slot", generic),
-            (1, 17)
+            (0, 0)
         );
         let id = stmt(4, &[input(b"SELECT 1 AS n")]);
         let generic_row = || {
@@ -224,7 +217,7 @@ fn warm_statement_and_replication_allocations() {
         generic_row();
         assert_eq!(
             sample("cached SELECT bind/row/done/reset", generic_row),
-            (1, 14)
+            (0, 0)
         );
         let cached_bind_reset = || {
             call(handle, 5, &[input(&id)], |out| assert!(out.is_empty()));
@@ -249,7 +242,7 @@ fn warm_statement_and_replication_allocations() {
         page();
         assert_eq!(
             sample("typed origin batch read (17) with one row", page),
-            (8, 762)
+            (0, 0)
         );
         let apply = || {
             let id = stmt(25, &empty);
@@ -261,7 +254,7 @@ fn warm_statement_and_replication_allocations() {
             finalize(&id);
         };
         apply();
-        assert_eq!(sample("typed apply HLC merge (25)", apply), (2, 28));
+        assert_eq!(sample("typed apply HLC merge (25)", apply), (0, 0));
         let id = stmt(21, &empty);
         let id_with_exec = [id[0], id[1], id[2], id[3], 1];
         let mut body = [b'x'; 4097];
@@ -290,7 +283,7 @@ fn warm_statement_and_replication_allocations() {
         append();
         assert_eq!(
             sample("cached typed apply log append (21), 4 KiB body", append),
-            (1, 16)
+            (0, 0)
         );
         finalize(&id);
         let exec = || {
@@ -302,7 +295,7 @@ fn warm_statement_and_replication_allocations() {
             )
         };
         exec();
-        assert_eq!(sample("generic exec with result", exec), (1, 16));
+        assert_eq!(sample("generic exec with result", exec), (0, 0));
         sql(b"CREATE TABLE registry_example(id TEXT PRIMARY KEY, body TEXT, label TEXT);");
         let table = b"\x03registry_example";
         let pk = b"\x04[\"id\"]";
@@ -374,14 +367,13 @@ fn warm_statement_and_replication_allocations() {
 
 unsafe fn call_void(handle: *mut c_void, op: u32, args: &[ApBuf]) {
     let mut error = input(&[]);
-    let status = ap_db_call(handle, op, args.as_ptr(), args.len(), &mut error, 1);
+    let status = ap_db_call_borrowed(handle, op, args.as_ptr(), args.len(), &mut error, 1);
     assert_eq!(
         status,
         ERR_OK,
         "{}",
         String::from_utf8_lossy(buf_bytes(&error).unwrap())
     );
-    ap_db_free(error);
 }
 
 #[test]
@@ -393,7 +385,12 @@ fn warm_apply_operations() {
         assert_eq!(ap_db_open(&mut handle), ERR_OK);
         let sql = |sql: &[u8]| call_void(handle, 2, &[input(sql)]);
         call_void(handle, 1, &[input(b":memory:")]);
-        call_void(handle, 39, &[input(b"")]);
+        let bootstrap = || call_void(handle, 39, &[input(b"")]);
+        bootstrap();
+        assert_eq!(
+            sample("bootstrap on current schema (39)", bootstrap),
+            (0, 0)
+        );
         let void = |op, args: &[ApBuf]| call_void(handle, op, args);
         let begin = || void(45, &[input(b"BEGIN")]);
         let rollback = || void(45, &[input(b"ROLLBACK")]);
@@ -414,7 +411,49 @@ fn warm_apply_operations() {
             assert_eq!(sample(name, work), expected, "{name}");
         };
         warm("empty page begin/finalize/commit (45/44/45)", (0, 0), &page);
+        let query = || {
+            call(handle, 2, &[input(b"SELECT 1 AS n")], |out| {
+                assert_eq!(
+                    out,
+                    b"\x01\0\0\0\x01\0\0\0n\x01\x08\0\0\0\x01\0\0\0\0\0\0\0"
+                );
+            });
+            call(handle, 9, &[input(b"")], |out| assert_eq!(out, &[1]));
+        };
+        warm("generic query and autocommit (2/9)", (0, 0), &query);
+        let schema_scripts = || {
+            sql(b"BEGIN IMMEDIATE");
+            let version = 68u32.to_le_bytes();
+            let statement = input(b"CREATE TABLE IF NOT EXISTS warm_schema (n)");
+            void(
+                32,
+                &[
+                    input(&version),
+                    input(b"migrations/0069_test.sql"),
+                    statement,
+                ],
+            );
+            void(33, &[input(b""), input(b"warm_schema"), input(b"SELECT 1")]);
+            void(34, &[input(b""), input(b"warm policy"), input(b"SELECT 1")]);
+            sql(b"ROLLBACK");
+        };
+        warm(
+            "numbered, capture, and policy scripts (32/33/34)",
+            (0, 0),
+            &schema_scripts,
+        );
         begin();
+        for op in (10..=31).chain([41, 52, 53, 54, 55, 56, 58]) {
+            let prepare = || {
+                let mut id = [0; 4];
+                call(handle, op, &[input(b"")], |out| {
+                    id.copy_from_slice(&out[..4])
+                });
+                void(8, &[input(&id)]);
+            };
+            prepare();
+            assert_eq!(measure_rust(prepare), (0, 0), "typed prepare {op}");
+        }
         let batch = || {
             void(57, &[input(b"BEGIN")]);
             void(57, &[input(b"RELEASE"), input(&two)]);
@@ -427,26 +466,20 @@ fn warm_apply_operations() {
         let table = b"\x03mesh_settings";
         let field = b"\x03value";
         let node = b"\x03node";
-        let put = || {
-            call(
-                handle,
-                48,
-                &[
-                    input(b"put"),
-                    input(table),
-                    input(key),
-                    input(field),
-                    input(&two),
-                    input(node),
-                    input(&remote),
-                    input(&ten),
-                    input(&zero),
-                    input(b"\x03setting"),
-                    input(b"\x03new"),
-                ],
-                |out| assert!(out.is_empty()),
-            )
-        };
+        let put_args = [
+            input(b"put"),
+            input(table),
+            input(key),
+            input(field),
+            input(&two),
+            input(node),
+            input(&remote),
+            input(&ten),
+            input(&zero),
+            input(b"\x03setting"),
+            input(b"\x03new"),
+        ];
+        let put = || call(handle, 48, &put_args, |out| assert!(out.is_empty()));
         warm("typed field put with warm schema (48)", (0, 0), &put);
         let delete = || {
             call(
@@ -492,7 +525,7 @@ fn warm_apply_operations() {
                 |out| assert_eq!(out, &[2]),
             )
         };
-        warm("stored field conflict (49)", (1, 1), &field_conflict);
+        warm("stored field conflict (49)", (0, 0), &field_conflict);
         let session = || {
             call(
                 handle,
@@ -508,7 +541,7 @@ fn warm_apply_operations() {
                 |out| assert_eq!(out, &[1]),
             )
         };
-        warm("stored session proof (50)", (1, 1), &session);
+        warm("stored session proof (50)", (0, 0), &session);
         let crew = || {
             call(
                 handle,
@@ -525,7 +558,7 @@ fn warm_apply_operations() {
                 |out| assert_eq!(out, &[1]),
             )
         };
-        warm("stored Crew owner proof (51)", (1, 1), &crew);
+        warm("stored Crew owner proof (51)", (0, 0), &crew);
         let event = || {
             call(
                 handle,
@@ -544,7 +577,7 @@ fn warm_apply_operations() {
                 |out| assert_eq!(out, &[1]),
             )
         };
-        warm("typed event upsert (40)", (1, 1), &event);
+        warm("typed event upsert (40)", (0, 0), &event);
         let persist = || {
             void(
                 43,
@@ -597,6 +630,48 @@ fn warm_apply_operations() {
         warm("replay relay reconciliation (42)", (0, 0), &reconcile);
         let collect = || void(46, &[input(b""), input(&null), input(&remote), input(&one)]);
         warm("tombstone collection (46)", (0, 0), &collect);
+        let archive_insert = || {
+            call(
+                handle,
+                35,
+                &[
+                    input(replication::statement(19).unwrap().as_bytes()),
+                    input(b"INSERT OR IGNORE INTO warm_archive VALUES (?,?,?)"),
+                    input(b"\x03archive"),
+                    input(b"\x03{}"),
+                    input(b"\x03body"),
+                ],
+                |out| assert_eq!(out.len(), 16),
+            )
+        };
+        sql(b"CREATE TEMP TABLE warm_archive(key TEXT PRIMARY KEY, extra TEXT, body TEXT)");
+        warm("legacy archive insert (35)", (0, 0), &archive_insert);
+        let legacy_event = || {
+            call(
+                handle,
+                37,
+                &[
+                    input(b"SELECT ?1+?2+?3+?4+?5 > 0"),
+                    input(b"UPDATE warm_archive SET extra=? WHERE key=?"),
+                    input(b"SELECT ?1,?2,?3,?4,?5,?6"),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                    input(b"\x03changed"),
+                    input(b"\x03archive"),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                    input(&one),
+                ],
+                |out| assert_eq!(out, &[1]),
+            )
+        };
+        warm("legacy event apply (37)", (0, 0), &legacy_event);
         let journal = || {
             call(
                 handle,
@@ -610,8 +685,51 @@ fn warm_apply_operations() {
                 |out| assert_eq!(out.len(), 16),
             )
         };
-        warm("archive journal duplicate check (47)", (1, 16), &journal);
+        warm("archive journal duplicate check (47)", (0, 0), &journal);
+        let commit = || {
+            void(44, &complete);
+            void(45, &[input(b"COMMIT")]);
+        };
+        commit();
+        warm(
+            "typed field put in a new page (45/48/44/45)",
+            (0, 0),
+            &|| {
+                begin();
+                put();
+                commit();
+            },
+        );
+        // Change SQLite's schema without invalidating the handle through a raw ABI call.
+        run(
+            (*handle.cast::<Handle>()).db,
+            b"DROP TRIGGER sync_capture_mesh_settings_insert",
+            &[],
+            None,
+        )
+        .unwrap();
+        begin();
+        let mut output = [input(&[]), input(&[])];
+        assert_eq!(
+            ap_db_call_borrowed(
+                handle,
+                48,
+                put_args.as_ptr(),
+                put_args.len(),
+                output.as_mut_ptr(),
+                2
+            ),
+            ERR_FAILED
+        );
+        assert_eq!(
+            &buf_bytes(&output[1]).unwrap()[4..],
+            b"unknown replicated table or missing primary key"
+        );
         rollback();
+        warm("page begin and rollback (45)", (0, 0), &|| {
+            begin();
+            rollback();
+        });
         let probe = || {
             let mut id = [0; 4];
             call(handle, 58, &[input(b"")], |out| {
@@ -630,7 +748,7 @@ fn warm_apply_operations() {
         };
         warm(
             "empty origin probe prepare/bind/step/finalize (58)",
-            (2, 155),
+            (0, 0),
             &probe,
         );
         ap_db_close(handle);
