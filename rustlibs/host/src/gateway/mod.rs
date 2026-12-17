@@ -1,4 +1,5 @@
 mod browser_auth;
+pub(crate) mod credentials;
 mod diagnostics;
 mod http;
 mod routes;
@@ -137,6 +138,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             library: &library,
         },
         login_limits: browser_auth::LoginLimits::default(),
+        credentials: credentials::Credentials::default(),
         worker_slots: worker_conversation::DispatchSlots::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
@@ -170,6 +172,7 @@ struct Gateway<'a> {
     lifecycle: Option<&'a lifecycle::Lifecycle>,
     archive: conversation::ArchiveSource<'a>,
     login_limits: browser_auth::LoginLimits,
+    credentials: credentials::Credentials,
     worker_slots: worker_conversation::DispatchSlots,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
