@@ -3,7 +3,9 @@
 /mcp
 /oauth/
 DELETE /api/agents/{harness}/login/{id}
+DELETE /api/crew/agents/{id}
 DELETE /api/crew/threads/{id}
+DELETE /api/crew/wakes/{id}
 DELETE /api/git-identities/github/login/{step}
 DELETE /api/git-identities/{id}
 DELETE /api/git-identities/{id}/github
@@ -30,10 +32,14 @@ GET /api/agents/shared
 GET /api/agents/{harness}/login/{id}
 GET /api/cache/{cache_key}
 GET /api/config
+GET /api/crew/agents
 GET /api/crew/threads
 GET /api/crew/threads/{id}
+GET /api/crew/threads/{id}/blobs/{sha}
 GET /api/crew/threads/{id}/items
 GET /api/crew/threads/{id}/turns/{turn}/receipt
+GET /api/crew/wakes
+GET /api/crew/wakes/{id}/runs
 GET /api/debug/pprof/{name...}
 GET /api/debug/timings
 GET /api/events
@@ -75,6 +81,7 @@ GET /api/sessions/{id}/blobs/{sha}
 GET /api/sessions/{id}/blobs/{sha}/held
 GET /api/sessions/{id}/conversation
 GET /api/sessions/{id}/conversation/file
+GET /api/sessions/{id}/git
 GET /api/sessions/{id}/git-identity
 GET /api/sessions/{id}/output
 GET /api/sessions/{id}/shells
@@ -85,11 +92,14 @@ GET /api/sync/events
 GET /api/sync/log
 GET /api/topology
 GET /api/ui-usage
+GET /api/worktrees
 GET /api/worktrees/settings
 GET /healthz
 GET /mcp-oauth/callback
 GET /oauth/authorize
+PATCH /api/crew/agents/{id}
 PATCH /api/crew/threads/{id}
+PATCH /api/crew/wakes/{id}
 PATCH /api/git-identities/{id}
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
@@ -98,9 +108,15 @@ POST /api/agents/{harness}/login
 POST /api/agents/{harness}/login/{id}
 POST /api/agents/{harness}/logout
 POST /api/claim
+POST /api/crew/agents
 POST /api/crew/threads
+POST /api/crew/threads/{id}/blobs
+POST /api/crew/threads/{id}/continue
 POST /api/crew/threads/{id}/items
+POST /api/crew/threads/{id}/items/{seq}/answer
 POST /api/crew/threads/{id}/stop
+POST /api/crew/wakes
+POST /api/crew/wakes/{id}/run
 POST /api/debug/timings
 POST /api/folders
 POST /api/git-identities
@@ -148,6 +164,9 @@ POST /api/sessions/{id}/conversation/queue/{queueId}/steer
 POST /api/sessions/{id}/conversation/revert
 POST /api/sessions/{id}/conversation/show
 POST /api/sessions/{id}/detach-shell
+POST /api/sessions/{id}/git/commit
+POST /api/sessions/{id}/git/merge
+POST /api/sessions/{id}/git/pr
 POST /api/sessions/{id}/input
 POST /api/sessions/{id}/move
 POST /api/sessions/{id}/restart
@@ -157,6 +176,8 @@ POST /api/settings/sharing
 POST /api/sync/main/release
 POST /api/sync/vault/mcp-proof
 POST /api/telemetry
+POST /api/worktrees/push
+POST /api/worktrees/remove
 POST /oauth/authorize
 POST /oauth/register
 POST /oauth/revoke

@@ -186,7 +186,7 @@ use std::{
     time::{Duration, Instant},
 };
 type Contacts = Arc<Mutex<HashMap<String, Value>>>;
-fn failure(logs: &Runtime, name: &str, message: &str) {
+pub(super) fn failure(logs: &Runtime, name: &str, message: &str) {
     let mut event = obs::Event::new(&logs.node, "gateway", "background", name, "");
     event.fail(message);
     logs.record(event)

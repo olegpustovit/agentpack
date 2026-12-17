@@ -313,9 +313,8 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	compare(request{method: "GET", path: archived, cookie: owner}, 200)
 
 	compare(request{method: "GET", path: "/api/sessions/remote/conversation?node=some-peer", cookie: owner}, 404)
-	if got := call(rustURL, request{method: "GET", path: conversation + "?stream=1", cookie: owner}).status; got != 501 {
-		t.Fatalf("unsupported stream returned %d", got)
-	}
+	// A chat without a worker streams its stored log the same way from both gateways.
+	compare(request{method: "GET", path: conversation + "?stream=1", cookie: owner}, 200)
 
 	compare(request{method: "GET", cookie: owner, host: "rebind.example"}, 403)
 	compare(request{method: "GET", cookie: owner, origin: "https://other.example"}, 403)

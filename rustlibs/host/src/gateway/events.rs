@@ -43,6 +43,16 @@ impl Message {
     }
 }
 
+// What a stream writes: a hub event, or a frame of the conversation it follows.
+pub(super) enum Frame {
+    Event(Message),
+    Conversation {
+        event: &'static str,
+        seq: i64,
+        body: String,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Kind {
     Listen,
@@ -59,7 +69,7 @@ struct Watch {
 
 #[derive(Default)]
 struct Inner {
-    subs: HashMap<u64, (Kind, SyncSender<Message>)>,
+    subs: HashMap<u64, (Kind, SyncSender<Frame>, Arc<AtomicBool>)>,
     next: u64,
     watchers: Watch,
     browsers: Watch,
@@ -76,7 +86,25 @@ pub(super) struct Hub {
 pub(super) struct Subscription {
     hub: Hub,
     id: u64,
-    pub messages: Receiver<Message>,
+    pub messages: Receiver<Frame>,
+    send: SyncSender<Frame>,
+    // Set when the hub drops a subscriber that fell behind; a follower may still hold a sender.
+    closed: Arc<AtomicBool>,
+}
+
+impl Subscription {
+    // A follower writes conversation frames into the same stream; it waits while the stream is slow.
+    pub(super) fn sender(&self) -> SyncSender<Frame> {
+        self.send.clone()
+    }
+
+    // The next hub event; conversation frames never reach a listen-only subscription.
+    pub(super) fn recv_event(&self, timeout: Duration) -> Result<Message, RecvTimeoutError> {
+        match self.messages.recv_timeout(timeout)? {
+            Frame::Event(message) => Ok(message),
+            Frame::Conversation { .. } => Err(RecvTimeoutError::Timeout),
+        }
+    }
 }
 
 impl Drop for Subscription {
@@ -105,7 +133,10 @@ impl Hub {
         let mut inner = self.inner.lock().unwrap();
         let id = inner.next;
         inner.next += 1;
-        inner.subs.insert(id, (kind, send));
+        let closed = Arc::new(AtomicBool::new(false));
+        inner
+            .subs
+            .insert(id, (kind, send.clone(), Arc::clone(&closed)));
         if kind >= Kind::Peer {
             if let Some(stop) = add_watcher(&mut inner.watchers) {
                 self.start_pollers(&stop);
@@ -119,14 +150,17 @@ impl Hub {
             hub: self.clone(),
             id,
             messages,
+            send,
+            closed,
         }
     }
 
     fn drop_subscriber(&self, id: u64) {
         let mut inner = self.inner.lock().unwrap();
-        let Some((kind, _)) = inner.subs.remove(&id) else {
+        let Some((kind, _, closed)) = inner.subs.remove(&id) else {
             return;
         };
+        closed.store(true, Ordering::Release);
         if kind == Kind::Browser {
             self.drop_watcher(&mut inner, |i| &mut i.browsers);
         }
@@ -163,7 +197,7 @@ impl Hub {
         let full: Vec<u64> = inner
             .subs
             .iter()
-            .filter(|(_, (_, send))| send.try_send(message.clone()).is_err())
+            .filter(|(_, (_, send, _))| send.try_send(Frame::Event(message.clone())).is_err())
             .map(|(id, _)| *id)
             .collect();
         drop(inner);
@@ -251,7 +285,11 @@ fn add_watcher(watch: &mut Watch) -> Option<Arc<AtomicBool>> {
 // GET /api/events serves the hub as a server-sent event stream.
 pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
     #[cfg(target_os = "linux")]
-    if g.lifecycle.is_some() && call.arg("session").is_some() {
+    if g.lifecycle.is_some()
+        && call
+            .arg("session")
+            .is_some_and(|id| g.launches.stream(g.db, id, &request))
+    {
         return g.launches.browser_events(g.db, request, g.archive.home);
     }
     let kind = if call.peer.is_some() {
@@ -268,6 +306,7 @@ pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
         return call.finish(request, Err((503, "too many streams")));
     };
     let subscription = g.events.subscribe(kind);
+    sessions::follow::start(g, call, &request, &subscription);
     let logs = g.logs.hook.logs();
     let spawned = std::thread::Builder::new()
         .name("events-stream".into())
@@ -312,7 +351,20 @@ impl Access {
     }
 }
 
+// The followed chat's ID, which prefixes each conversation event ID as in Go.
+fn follow_id(query: &str) -> String {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "session")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default()
+}
+
 fn stream(request: Request, subscription: &Subscription, mut allowed: impl FnMut() -> bool) {
+    let request_query = request
+        .url()
+        .split_once('?')
+        .map_or("", |(_, q)| q)
+        .to_owned();
     let reply = add(
         add(
             Response::from_data(Vec::new()).with_chunked_threshold(0),
@@ -336,9 +388,27 @@ fn stream(request: Request, subscription: &Subscription, mut allowed: impl FnMut
     let mut ping = Instant::now() + PING;
     let mut auth = Instant::now() + AUTH_CHECK;
     loop {
+        if subscription.closed.load(Ordering::Acquire) {
+            break;
+        }
         let wait = ping.min(auth).saturating_duration_since(Instant::now());
         let frame = match subscription.messages.recv_timeout(wait) {
-            Ok(message) => {
+            // A follower's liveness probe.
+            Ok(Frame::Conversation { seq: -1, .. }) => continue,
+            Ok(Frame::Conversation { event, seq, body }) => {
+                let id = if seq > 0 {
+                    format!("id: {}:{seq}\n", follow_id(&request_query))
+                } else {
+                    String::new()
+                };
+                let body = if body.is_empty() {
+                    "{}".to_owned()
+                } else {
+                    body
+                };
+                format!("{id}event: {event}\ndata: {body}\n\n")
+            }
+            Ok(Frame::Event(message)) => {
                 if message.auth_changed() && !allowed() {
                     break;
                 }

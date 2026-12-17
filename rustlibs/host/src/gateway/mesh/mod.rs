@@ -11,7 +11,7 @@ use crate::state::obs;
 pub(super) use local::{Peer, Status};
 pub(super) use machine::machine;
 pub(super) use nodes::{nodes, topology};
-pub(super) use proxy::{forward, route};
+pub(super) use proxy::{forward, route, target};
 pub(super) use public::{set_public, Public};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
