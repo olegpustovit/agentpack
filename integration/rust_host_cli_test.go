@@ -262,6 +262,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatalf("probe executed native CLI without staging: %v", err)
 		}
 	})
+	t.Run("marketplace_add_all", func(t *testing.T) {
+		assertHomes(t)
+		testRustMarketplaceAddAll(t, root, func(t *testing.T, args []string) (int, string, string) {
+			result := run(t, rust, args)
+			return result.code, result.stdout, result.stderr
+		})
+	})
 	t.Run("definition_bytes", func(t *testing.T) {
 		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.EscapedPath() != "/@agentpack%2Ffixture/latest" {
