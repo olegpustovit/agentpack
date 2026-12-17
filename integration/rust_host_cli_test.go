@@ -172,6 +172,96 @@ func TestRustCLIGoParity(t *testing.T) {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
 		}
 	})
+	t.Run("preflight_inputs", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "preflight-home")
+		definition := filepath.Join(root, "preflight")
+		if err := os.Mkdir(definition, 0700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := filepath.Join(definition, "agentpack.toml")
+		const definitionText = "name = \"fixture\"\n"
+		if err := os.WriteFile(manifest, []byte(definitionText), 0600); err != nil {
+			t.Fatal(err)
+		}
+		roots := []string{"--definition-root", definition, "--workspace", definition}
+		for _, command := range [][]string{
+			{"preflight", "--policy", "bogus", "--json"},
+			{"preflight", "--target", "bogus", "--json"},
+			{"preflight", "extra", "--json"},
+			{"preflight", "--json"},
+			{"probe"},
+			{"probe", "--target", "cursor"},
+			{"probe", "--agent", "claude", "extra"},
+			{"probe", "--policy", "bogus", "--agent", "claude"},
+			{"probe", "--agent", "claude", "--json"},
+		} {
+			args := append(slices.Clone(roots), command...)
+			got, want := run(t, rust, args), run(t, goHost, args)
+			if want.stdout != "" {
+				decode := func(payload string) any {
+					var value any
+					if err := json.Unmarshal([]byte(payload), &value); err != nil {
+						t.Fatalf("%q: %v", payload, err)
+					}
+					return value
+				}
+				if !reflect.DeepEqual(decode(got.stdout), decode(want.stdout)) {
+					t.Errorf("%q: Rust report %s; Go report %s", args, got.stdout, want.stdout)
+				}
+				got.stdout, want.stdout = "", ""
+			}
+			compare(t, args, got, want)
+		}
+		if data, err := os.ReadFile(manifest); err != nil || string(data) != definitionText {
+			t.Fatalf("preflight changed manifest: %q, %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(definition, "pack.lock")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("preflight created lock: %v", err)
+		}
+		if result := run(t, goHost, append(slices.Clone(roots), "lock")); result.code != 0 {
+			t.Fatalf("fixture lock: %+v", result)
+		}
+		fake := filepath.Join(definition, "fake-claude")
+		marker := filepath.Join(definition, ".probe-executed")
+		script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", marker)
+		if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CLAUDE_CODE_PATH", fake)
+		args := append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
+		got, want := run(t, rust, args), run(t, goHost, args)
+		stageFindings := func(stdout string) []json.RawMessage {
+			var report struct {
+				Findings []json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatalf("decode probe refusal: %v", err)
+			}
+			var stage []json.RawMessage
+			for _, item := range report.Findings {
+				var fields map[string]any
+				if err := json.Unmarshal(item, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if code, ok := fields["code"].(string); ok && strings.HasPrefix(code, "STAGING_") {
+					stable, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stage = append(stage, stable)
+				}
+			}
+			return stage
+		}
+		if left, right := stageFindings(got.stdout), stageFindings(want.stdout); len(right) != 2 || !reflect.DeepEqual(left, right) {
+			t.Errorf("staging findings differ: Rust %s; Go %s", left, right)
+		}
+		got.stdout, want.stdout = "", ""
+		compare(t, args, got, want)
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("probe executed native CLI without staging: %v", err)
+		}
+	})
 	t.Run("definition_bytes", func(t *testing.T) {
 		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.EscapedPath() != "/@agentpack%2Ffixture/latest" {

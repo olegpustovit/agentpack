@@ -632,8 +632,27 @@ pub(super) fn prepare(
 }
 
 pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
-    if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
+    let Some(actual) = cache_mismatch(pm, home, pkg)? else {
         return Ok(());
+    };
+    let path = home.join("cache").join(&pkg.cache_key);
+    eprintln!(
+        "content hash mismatch: {}\n  expected  {}\n  actual    {}\n  cache     {}\n  commit    {}\n  repair    agentpack sync --repair   (re-fetches the commit and verifies it again)",
+        pkg.module,
+        pkg.content_hash,
+        actual,
+        path.display(),
+        pkg.commit
+    );
+    Err(format!(
+        "content hash mismatch for {}: nothing was staged from the cache entry",
+        pkg.module
+    ))
+}
+
+pub(super) fn cache_mismatch(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<Option<String>, String> {
+    if pkg.cache_key.is_empty() || pkg.content_hash.is_empty() {
+        return Ok(None);
     }
     if !valid_cache_key(&pkg.cache_key) {
         return Err(format!("invalid cache key for {}", pkg.module));
@@ -650,7 +669,7 @@ pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), 
     let (status, _) =
         pm.invoke::<0>(OP_PM_CACHE_VERIFY, &[bytes, pkg.content_hash.as_bytes()], 0)?;
     if status == ERR_OK {
-        return Ok(());
+        return Ok(None);
     }
     let (status, [actual]) = pm.invoke(OP_PM_DIGEST, &[bytes], 79)?;
     if status != ERR_OK {
@@ -660,19 +679,7 @@ pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), 
             path.display()
         ));
     }
-    let actual = String::from_utf8_lossy(&actual);
-    eprintln!(
-        "content hash mismatch: {}\n  expected  {}\n  actual    {}\n  cache     {}\n  commit    {}\n  repair    agentpack sync --repair   (re-fetches the commit and verifies it again)",
-        pkg.module,
-        pkg.content_hash,
-        actual,
-        path.display(),
-        pkg.commit
-    );
-    Err(format!(
-        "content hash mismatch for {}: nothing was staged from the cache entry",
-        pkg.module
-    ))
+    Ok(Some(String::from_utf8_lossy(&actual).into_owned()))
 }
 
 pub(super) fn sync(
@@ -723,7 +730,7 @@ pub(super) fn sync(
     Err("full multi-harness staging is unavailable in this Rust host".into())
 }
 
-fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
+pub(super) fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
     if lock.packages.is_empty() {
         return Ok(0);
     }
@@ -771,22 +778,33 @@ fn shadowed(pm: &mut Handle, lock: &Lock) -> Result<usize, String> {
 }
 
 fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Result<(), String> {
+    let changes = staged_drift(pm, home, root, root, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
+    Err(format!(
+        "staged tree does not match the last sync: {} file(s) differ",
+        changes.len()
+    ))
+}
+
+pub(super) fn mode_component(mode: &str) -> String {
+    if mode == "default" {
+        return mode.into();
+    }
+    let name = super::environment::slug(mode);
+    format!("{}-{}", if name.is_empty() { "mode" } else { &name }, &hex(&Sha256::digest(mode))[..8])
+}
+
+pub(super) fn staged_drift(pm: &mut Handle, home: &Path, root: &Path, workspace: &Path, mode: &str, selected_target: &str) -> Result<Option<Vec<String>>, String> {
     let state = super::state_dir(home, root);
     let hash = state.file_name().unwrap().to_string_lossy();
     let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
         || env::temp_dir().join(format!("agentpack-{hash}")),
         |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
     );
-    let component = if mode == "default" {
-        mode.into()
-    } else {
-        let name = super::environment::slug(mode);
-        format!(
-            "{}-{}",
-            if name.is_empty() { "mode" } else { &name },
-            &hex(&Sha256::digest(mode))[..8]
-        )
-    };
+    let component = mode_component(mode);
     let modes = stage.join("modes");
     let (generation, record) = match read(&modes.join(format!("{component}.current")))? {
         Some(selected) => {
@@ -809,7 +827,10 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
             state.join(format!("staged-{component}.json")),
         ),
     };
-    let expected: Value = read(&record)?.and_then(|text| serde_json::from_str(&text).ok()).ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let Some(staged) = read(&record)? else {
+        return Ok(None);
+    };
+    let expected: Value = serde_json::from_str(&staged).map_err(|error| format!("read staged manifest {}: {error}", record.display()))?;
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -822,7 +843,7 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
         ("omp", "omp"),
         ("opencode", "opencode"),
     ] {
-        if expected.get(target).is_none() {
+        if (!selected_target.is_empty() && target != selected_target) || expected.get(target).is_none() {
             continue;
         }
         let mut path = generation.join(dir);
@@ -863,7 +884,7 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
         roots.push(0);
         paths.push((target, path));
     }
-    let agents = root.join(".agents");
+    let agents = workspace.join(".agents");
     let (status, [actual]) = pm.invoke(
         ap_abi::OP_PM_STAGED_MANIFEST,
         &[agents.as_os_str().as_encoded_bytes(), &roots],
@@ -894,13 +915,6 @@ fn verify_staging(pm: &mut Handle, home: &Path, root: &Path, mode: &str) -> Resu
             }
         }
     }
-    if !changes.is_empty() {
-        changes.sort_unstable();
-        eprintln!("staged tree does not match the last sync\n  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)", changes.join("\n  "));
-        return Err(format!(
-            "staged tree does not match the last sync: {} file(s) differ",
-            changes.len()
-        ));
-    }
-    Ok(())
+    changes.sort_unstable();
+    Ok(Some(changes))
 }
