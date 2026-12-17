@@ -11,28 +11,29 @@ mod sha256;
 mod staging;
 mod tree;
 
-pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
+pub use lock::{LockPin, LockPinError, ProjectHash, check_lock_pin, project_hash};
 #[cfg(any(unix, windows))]
 pub use marketplace::materialize_linked_marketplace;
-pub use marketplace::{materialize_marketplace, MarketplaceError};
+pub use marketplace::{MarketplaceError, materialize_marketplace};
 pub use prepare::{
-    prepare_tree, prepare_tree_with_project, PrepareTreeError, PreparedKind, PreparedTree,
-    ProjectMetadata,
+    PrepareTreeError, PreparedKind, PreparedTree, ProjectMetadata, prepare_tree,
+    prepare_tree_with_project,
 };
-pub use project_lock::{decode_project_lock, ProjectLockDecodeError};
-pub use project_manifest::{decode_project_manifest, ProjectManifestDecodeError};
-pub use tree::{tree_files_digest, Digest, TreeFile};
+pub use project_lock::{ProjectLockDecodeError, decode_project_lock};
+pub use project_manifest::{ProjectManifestDecodeError, decode_project_manifest};
+pub use tree::{Digest, TreeFile, tree_files_digest};
 
 use ap_abi::{
     AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED, OP_PM_ARCHIVE_ENTRY, OP_PM_ARCHIVE_HEADER,
     OP_PM_ARCHIVE_LINK, OP_PM_ARCHIVE_PACKAGE_ROOT, OP_PM_CACHE_VERIFY, OP_PM_DECODE_PROJECT_LOCK,
     OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_CHECK, OP_PM_LOCK_PINS,
     OP_PM_MANIFEST_STUBS, OP_PM_MATERIALIZE_LINKED_MARKETPLACE, OP_PM_MATERIALIZE_MARKETPLACE,
-    OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE,
-    OP_PM_PROJECT_MANIFEST_STUBS, OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE,
-    OP_PM_STAGE_CLASSIFY, OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
+    OP_PM_MATERIALIZE_WINDOWS_LINKS, OP_PM_NORMALIZE_TREE, OP_PM_PEER_ARCHIVE_ENTRY,
+    OP_PM_PREPARE_PROJECT_TREE, OP_PM_PREPARE_TREE, OP_PM_PROJECT_MANIFEST_STUBS,
+    OP_PM_RESOLVE_CANDIDATE, OP_PM_RESOLVE_EDGE, OP_PM_RESOLVE_WAVE, OP_PM_STAGE_CLASSIFY,
+    OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY, OP_PM_STAGE_SNAPSHOT,
 };
-pub use staging::{overlay_decisions, OverlayPackage, OverlayPackageKind};
+pub use staging::{OverlayPackage, OverlayPackageKind, overlay_decisions};
 use std::{ffi::c_void, path::Path, ptr, slice};
 
 #[global_allocator]
@@ -40,11 +41,11 @@ static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
 // operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_DECODE_PROJECT_MANIFEST - OP_PM_CACHE_VERIFY) as u16;
+const PM_ABI_MINOR: u16 = (OP_PM_PEER_ARCHIVE_ENTRY - OP_PM_CACHE_VERIFY) as u16;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const ARCHIVE_HEADER_BYTES: usize = 9;
-const PM_CAPS: u64 = (((1 << OP_PM_DECODE_PROJECT_MANIFEST) - 1)
+const PM_CAPS: u64 = (((1 << OP_PM_PEER_ARCHIVE_ENTRY) - 1)
     & !(if cfg!(windows) {
         0
     } else {
@@ -131,9 +132,12 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_MATERIALIZE_LINKED_MARKETPLACE if cfg!(unix) => (3, 1),
         OP_PM_MATERIALIZE_WINDOWS_LINKS if cfg!(windows) => (3, 1),
         OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
+        OP_PM_NORMALIZE_TREE if nin == 1 => (1, 1),
+        OP_PM_NORMALIZE_TREE if nin == 4 => (4, 1),
         OP_PM_DECODE_PROJECT_MANIFEST
         | OP_PM_RESOLVE_EDGE
         | OP_PM_ARCHIVE_ENTRY
+        | OP_PM_PEER_ARCHIVE_ENTRY
         | OP_PM_STAGE_CLASSIFY
         | OP_PM_STAGE_OVERLAY
         | OP_PM_PREPARE_TREE
@@ -232,7 +236,7 @@ pub unsafe extern "C" fn ap_pm_call(
     if op == OP_PM_RESOLVE_CANDIDATE {
         return match resolve::candidate(first) {
             Ok(Some(index)) => {
-                unsafe { write_output(out, Box::new(index.to_le_bytes())) };
+                unsafe { write_fixed_output(out, index.to_le_bytes()) };
                 ERR_OK
             }
             Ok(None) => ERR_UNSUPPORTED,
@@ -247,7 +251,7 @@ pub unsafe extern "C" fn ap_pm_call(
             return ERR_FAILED;
         };
         let decision = resolve::edge(flags, exact, current);
-        unsafe { write_output(out, Box::new([decision])) };
+        unsafe { write_fixed_output(out, [decision]) };
         return ERR_OK;
     }
     if op == OP_PM_ARCHIVE_PACKAGE_ROOT {
@@ -257,18 +261,22 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(index) = archive::package_root(first, entries) else {
             return ERR_FAILED;
         };
-        unsafe { write_output(out, Box::new((index as u64).to_le_bytes())) };
+        unsafe { write_fixed_output(out, (index as u64).to_le_bytes()) };
         return ERR_OK;
     }
-    if op == OP_PM_ARCHIVE_ENTRY {
+    if matches!(op, OP_PM_ARCHIVE_ENTRY | OP_PM_PEER_ARCHIVE_ENTRY) {
         let Some(target) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
         let Some((&flags, parent)) = first.split_first() else {
             return ERR_FAILED;
         };
-        let decision = archive::entry(flags, parent, target);
-        unsafe { write_output(out, Box::new([decision])) };
+        let decision = if op == OP_PM_PEER_ARCHIVE_ENTRY {
+            archive::peer_entry(flags, parent, target)
+        } else {
+            archive::entry(flags, parent, target)
+        };
+        unsafe { write_fixed_output(out, [decision]) };
         return ERR_OK;
     }
     if op == OP_PM_ARCHIVE_HEADER {
@@ -362,14 +370,15 @@ pub unsafe extern "C" fn ap_pm_call(
             }
         };
     }
-    if matches!(op, OP_PM_PREPARE_TREE | OP_PM_PREPARE_PROJECT_TREE) {
-        let Some(expected) = (unsafe { bytes(&input[1]) }) else {
-            return ERR_FAILED;
-        };
-        let mut project = None;
-        if nin == 5 {
+    if matches!(
+        op,
+        OP_PM_NORMALIZE_TREE | OP_PM_PREPARE_TREE | OP_PM_PREPARE_PROJECT_TREE
+    ) {
+        let normalize_only = op == OP_PM_NORMALIZE_TREE;
+        let offset = if normalize_only { 1 } else { 2 };
+        let project = if nin == offset + 3 {
             let mut fields = [""; 3];
-            for (field, buffer) in fields.iter_mut().zip(&input[2..]) {
+            for (field, buffer) in fields.iter_mut().zip(&input[offset..]) {
                 let Some(raw) = (unsafe { bytes(buffer) }) else {
                     return ERR_FAILED;
                 };
@@ -379,12 +388,29 @@ pub unsafe extern "C" fn ap_pm_call(
                 *field = value;
             }
             let [name, version, description] = fields;
-            project = Some(ProjectMetadata {
+            Some(ProjectMetadata {
                 name,
                 version,
                 description,
-            });
+            })
+        } else {
+            None
+        };
+        if normalize_only {
+            return match prepare::normalize_tree(path, project) {
+                Ok(_) | Err(PrepareTreeError::InvalidLayout) => ERR_OK,
+                Err(PrepareTreeError::NeedsProjectManifest) => ERR_NEEDS_PROJECT_MANIFEST,
+                Err(PrepareTreeError::Unsupported) => ERR_UNSUPPORTED,
+                Err(PrepareTreeError::Io(error)) => {
+                    unsafe { write_output(out, error.to_string().into_bytes().into_boxed_slice()) };
+                    ERR_FAILED
+                }
+                Err(PrepareTreeError::Mismatch(_)) => ERR_FAILED,
+            };
         }
+        let Some(expected) = (unsafe { bytes(&input[1]) }) else {
+            return ERR_FAILED;
+        };
         let prepared = if op == OP_PM_PREPARE_TREE {
             prepare_tree(path, expected)
         } else {

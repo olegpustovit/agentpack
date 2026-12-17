@@ -28,6 +28,8 @@ pub const OP_PM_MATERIALIZE_LINKED_MARKETPLACE: u32 = 21;
 pub const OP_PM_MATERIALIZE_WINDOWS_LINKS: u32 = 22;
 pub const OP_PM_DECODE_PROJECT_LOCK: u32 = 23;
 pub const OP_PM_DECODE_PROJECT_MANIFEST: u32 = 24;
+pub const OP_PM_NORMALIZE_TREE: u32 = 25;
+pub const OP_PM_PEER_ARCHIVE_ENTRY: u32 = 26;
 
 #[repr(C)]
 pub struct ApBuf {

@@ -18,6 +18,12 @@ func PrepareCacheTree(string, string, func() (string, string, string, error)) (P
 	return PreparedCacheTree{}, false, nil
 }
 
+func NormalizeCacheTree(string, func() (string, string, string, error)) (bool, error) {
+	return false, nil
+}
+
+func PeerArchiveEntry(byte, string, string) (PeerArchiveAction, bool) { return 0, false }
+
 func MaterializeMarketplace(string, string, []string) (bool, error) { return false, nil }
 
 func DecodeProjectLock([]byte, any) bool { return false }

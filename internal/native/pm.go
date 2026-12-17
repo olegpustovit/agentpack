@@ -45,6 +45,8 @@ const (
 	pmOpMaterializeWindowsLinks      = 22
 	pmOpDecodeProjectLock            = 23
 	pmOpDecodeProjectManifest        = 24
+	pmOpNormalizeTree                = 25
+	pmOpPeerArchiveEntry             = 26
 	pmOK                             = 0
 	pmUnsupported                    = 1
 	pmMismatch                       = 3
@@ -92,6 +94,41 @@ func TreeDigest(root string) (string, error) {
 		return "", nil
 	}
 	return pm.digest(root)
+}
+
+// NormalizeCacheTree applies the vendor layout without hashing unrelated files.
+func NormalizeCacheTree(root string, loadProject func() (string, string, string, error)) (bool, error) {
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpNormalizeTree-1)) == 0 {
+		return false, nil
+	}
+	var output apBuf
+	path := []byte(root)
+	status, err := pm.invoke(pmOpNormalizeTree, &output, path)
+	if status == pmNeedsProjectManifest && err == nil && output.ptr == nil && output.len == 0 {
+		name, version, description, loadErr := loadProject()
+		if loadErr != nil {
+			return true, loadErr
+		}
+		status, err = pm.invoke(pmOpNormalizeTree, &output, path, []byte(name), []byte(version), []byte(description))
+	}
+	if output.ptr != nil {
+		defer pm.free(output)
+	}
+	if err != nil {
+		return true, err
+	}
+	switch status {
+	case pmOK:
+		return true, nil
+	case pmUnsupported:
+		return false, nil
+	default:
+		if output.ptr != nil && output.len != 0 {
+			return true, fmt.Errorf("normalize package tree with libap_pm: %s", unsafe.Slice(output.ptr, output.len))
+		}
+		return true, fmt.Errorf("normalize package tree %s with libap_pm: status %d", root, status)
+	}
 }
 
 // PrepareCacheTree normalizes and hashes an exclusively owned temporary directory.
@@ -345,6 +382,20 @@ func ArchiveEntry(flags byte, parent, target string) (ArchiveAction, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// PeerArchiveEntry validates a decoded peer tar header. Windows keeps its
+// platform-specific path and volume checks in the Go extractor.
+func PeerArchiveEntry(kind byte, name, target string) (PeerArchiveAction, bool) {
+	if runtime.GOOS == "windows" {
+		return 0, false
+	}
+	pm := enabledPM()
+	if pm == nil || pm.info.caps&(1<<(pmOpPeerArchiveEntry-1)) == 0 {
+		return 0, false
+	}
+	action, ok := pm.decision(pmOpPeerArchiveEntry, append([]byte{kind}, name...), []byte(target))
+	return PeerArchiveAction(action), ok && action <= byte(PeerArchiveUnsupported)
 }
 
 // ArchiveHeader selects and classifies a tar member. An empty path with ok

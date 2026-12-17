@@ -44,6 +44,17 @@ const (
 // ArchiveAction describes the write for a selected archive entry.
 type ArchiveAction byte
 
+type PeerArchiveAction byte
+
+const (
+	PeerArchiveInvalidPath PeerArchiveAction = iota
+	PeerArchiveDirectory
+	PeerArchiveFile
+	PeerArchiveSymlink
+	PeerArchiveInvalidLink
+	PeerArchiveUnsupported
+)
+
 const (
 	ArchiveSkip ArchiveAction = iota
 	ArchiveDirectory
