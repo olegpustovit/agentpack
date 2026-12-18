@@ -318,7 +318,7 @@ make rust-release VERSION=0.0.0-dev.candidate RUST_RELEASE_ARGS='--target darwin
 python3 scripts/qualify-rust-host.py --candidate /tmp/rust-candidate --version 0.0.0-dev.candidate
 ```
 
-Repeat on the native runners and use `scripts/rust-release.py assemble --version VERSION OUTPUT`
+Repeat on the native runners and use `python3 scripts/rust-release.py assemble --version VERSION OUTPUT`
 with all five archives in one directory. For a signed macOS candidate, pass `--sign-macos` to the
 builder and `--signed` to the qualifier, using the release signing identity and team configuration.
 
@@ -361,6 +361,8 @@ schema change. Preserve those cases in Rust before removing the Go parity harnes
 5. Remove the Go setup, GoReleaser, Go release smokes and associated build assets after the
    five-target Rust workflow passes end to end with the Go toolchain absent. Verify the macOS and
    Linux shell installer and Windows PowerShell installer with the final version-pinned archives.
+   Keep both version-pinned install commands in the release header and attach both installers and
+   `checksums.txt` to the same release.
 
 ## Commands
 

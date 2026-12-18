@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -21,6 +22,9 @@ class RustReleaseTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        env = patch.dict(os.environ, qualifier['isolated_env'](self.root / 'env'), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
         self.ui = self.root / 'ui-input'
         self.libraries = self.root / 'libraries'
         self.host = self.root / 'ap-host'

@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import shutil
 import subprocess
@@ -46,7 +45,6 @@ def write_release_assets(output, version, targets):
     archives = [qualifier['archive_path'](output, target, version) for target in targets]
     if any(not archive.is_file() for archive in archives):
         raise ValueError('release archives are incomplete')
-    output.mkdir(parents=True, exist_ok=True)
     for suffix in ('sh', 'ps1'):
         name = f'agentpack-installer.{suffix}'
         (output / name).write_bytes((SCRIPTS / name).read_bytes().replace(b'@AGENTPACK_VERSION@', version.encode('ascii')))
@@ -73,7 +71,7 @@ def main():
     if args.command == 'fetch-libraries':
         fetch_libraries(os.environ['RUST_LIBRARY_TAGS'], args.output)
         return
-    if not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?', args.version):
+    if not qualifier['valid_release_version'](args.version):
         parser.error('version must be a release version without the v prefix')
     if args.command == 'assemble':
         write_release_assets(args.output, args.version, TARGETS)

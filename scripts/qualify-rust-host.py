@@ -53,6 +53,10 @@ def binary_name(target):
     return 'ap.exe' if target.startswith('windows/') else 'ap'
 
 
+def valid_release_version(version):
+    return re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?', version) is not None
+
+
 def archive_path(output, target, version):
     suffix = '.zip' if target.startswith('windows/') else '.tar.gz'
     return output / f"agentpack_{version}_{target.replace('/', '_')}{suffix}"
@@ -115,9 +119,9 @@ def package_candidate(host, ui, libraries, pins, target, version, dist, signed=F
         subprocess.run(['bash', SCRIPTS / 'sign-macos-library.sh', binary], check=True)
     for name in ('LICENSE', 'README.md'):
         shutil.copyfile(ROOT / name, stage / name)
-    notices = stage / 'licenses/codemode-notices.zip'
-    notices.parent.mkdir()
-    shutil.copyfile(libraries / 'codemode' / f"codemode-notices-{target.replace('/', '_')}.zip", notices)
+    notices = libraries / 'codemode' / f"codemode-notices-{target.replace('/', '_')}.zip"
+    with zipfile.ZipFile(notices) as package:
+        package.extractall(stage / 'licenses/codemode')
     for name, pin in pins.items():
         source = release['asset'](libraries / name, target, name)
         destination = installed_library(stage, target, pin)
@@ -153,12 +157,11 @@ def validate_tree(root, target, inputs=None, signed=False):
         if path.is_symlink() or not path.is_file() or release['digest'](path) != pin['sha256'][target]:
             raise ValueError(f'packaged library hash mismatch: {pin["name"]}')
     bundle = release['verify_ui'](root)
-    notices = root / 'licenses/codemode-notices.zip'
-    with zipfile.ZipFile(notices) as package:
-        if 'THIRD_PARTY_NOTICES.txt' not in package.namelist():
-            raise ValueError('missing Code Mode third-party notices')
-    allowed = {binary, root / 'release-manifest.json', root / 'ui.current', root / 'LICENSE', root / 'README.md', notices,
-               *libraries, *(path for path in bundle.rglob('*') if path.is_file())}
+    notices = root / 'licenses/codemode'
+    if not (notices / 'THIRD_PARTY_NOTICES.txt').is_file():
+        raise ValueError('missing Code Mode third-party notices')
+    allowed = {binary, root / 'release-manifest.json', root / 'ui.current', root / 'LICENSE', root / 'README.md',
+               *libraries, *(path for directory in (bundle, notices) for path in directory.rglob('*') if path.is_file())}
     actual = {path for path in root.rglob('*') if not path.is_dir()}
     if actual != allowed:
         raise ValueError('unexpected or missing files in Rust release layout')
@@ -359,8 +362,8 @@ if __name__ == '__main__':
     parser.add_argument('--require-bootstrap', action='store_true', help='require fresh managed gateway startup with DB op 39')
     args = parser.parse_args()
     if args.candidate is not None:
-        if not args.version or any((args.payload, args.db, args.output, args.require_bootstrap)):
-            parser.error('--candidate requires --version')
+        if not args.version or not valid_release_version(args.version) or any((args.payload, args.db, args.output, args.require_bootstrap)):
+            parser.error('--candidate requires only a release --version without the v prefix')
         qualify_candidate(args.candidate.resolve(), args.version, args.signed)
     else:
         if not all((args.payload, args.db, args.output)) or args.signed or args.version:
