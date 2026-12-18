@@ -98,6 +98,7 @@ pub(in crate::pm::frozen) fn synchronize(
                 root,
                 agentpack: &builder.home,
             },
+            workspace,
             manifest_bytes.as_deref(),
             lock_bytes.as_deref().unwrap(),
         )?;
@@ -131,10 +132,11 @@ pub(in crate::pm::frozen) fn synchronize(
 pub(super) fn stage_mode(
     pm: &mut Handle,
     stage: &ModeStage<'_>,
+    authored_workspace: &Path,
     manifest: Option<&[u8]>,
     lock: &[u8],
 ) -> Result<StagedHarnesses, Error> {
-    let authored = super::authored::Skills::read(pm, stage.workspace)?;
+    let authored = super::authored::Skills::read(pm, authored_workspace)?;
     let scratch =
         tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
     let overlay = scratch.path().join("skills-overlay");
@@ -169,19 +171,24 @@ pub(super) fn stage_mode(
             let (_, claude) = harnesses.roots.iter()
                 .find(|(target, _)| *target == "claude")
                 .unwrap();
-            authored.write(claude)?;
+            authored.write(claude, authored_workspace != stage.workspace)?;
         }
     }
+    let project_agents = if stage.definition == stage.workspace {
+        authored_workspace
+    } else {
+        stage.definition
+    }.join(".agents");
     write_inventory(
         pm,
-        stage.definition,
+        &project_agents,
         stage.root,
         harnesses
             .roots
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
-    super::authored::validate(authored.as_ref(), pm, stage.workspace)?;
+    super::authored::validate(authored.as_ref(), pm, authored_workspace)?;
     Ok(harnesses)
 }
 

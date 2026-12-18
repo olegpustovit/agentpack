@@ -1,15 +1,20 @@
-use super::{digest, directory_flags, io_error, list_files, open_package_file, rejected, Error};
+use super::{
+    digest, directory_flags, input_flags, io_error, list_files, open_package_file, rejected, Error,
+};
 use crate::libraries::Handle;
 use rustix::fs::{openat, Mode, CWD};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io,
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt},
         io::OwnedFd,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+
+const SKILLS: &str = ".agents/skills";
 
 pub(super) struct Skills {
     root: PathBuf,
@@ -26,7 +31,7 @@ pub(super) fn validate(
     super::check_dot_agents(workspace)?;
     match skills {
         Some(skills) => skills.validate(pm),
-        None if super::exists(&workspace.join(".agents/skills"))? => {
+        None if super::exists(&workspace.join(SKILLS))? => {
             Err(rejected("authored skills appeared during staging"))
         }
         None => Ok(()),
@@ -35,7 +40,7 @@ pub(super) fn validate(
 
 impl Skills {
     pub(super) fn read(pm: &mut Handle, workspace: &Path) -> Result<Option<Self>, Error> {
-        let root = workspace.join(".agents/skills");
+        let root = workspace.join(SKILLS);
         let directory = match openat(CWD, &root, directory_flags(), Mode::empty()) {
             Ok(directory) => directory,
             Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -65,7 +70,7 @@ impl Skills {
         Ok(())
     }
 
-    pub(super) fn write(&self, bundle: &Path) -> Result<(), Error> {
+    pub(super) fn write(&self, bundle: &Path, require_links: bool) -> Result<(), Error> {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
         }
@@ -85,27 +90,189 @@ impl Skills {
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
             let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
             let file = scratch.path().join("skill");
-            if fs::hard_link(&source, &file).is_ok() {
-                let linked = file
-                    .symlink_metadata()
-                    .map_err(|error| io_error(&file, error))?;
-                if (linked.dev(), linked.ino()) != (info.dev(), info.ino()) {
-                    return Err(rejected(format!(
-                        "authored skill changed while linking {}",
-                        source.display()
-                    )));
+            match fs::hard_link(&source, &file) {
+                Ok(()) => {
+                    let linked = file
+                        .symlink_metadata()
+                        .map_err(|error| io_error(&file, error))?;
+                    if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino())
+                    {
+                        return Err(rejected(format!(
+                            "authored skill changed while linking {}",
+                            source.display()
+                        )));
+                    }
                 }
-            } else {
-                let mut writer = OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(info.mode() & 0o777)
-                    .open(&file)
-                    .map_err(|error| io_error(&file, error))?;
-                io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
+                Err(error) if require_links => return Err(io_error(&source, error)),
+                Err(_) => {
+                    let mut writer = OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .mode(info.mode() & 0o777)
+                        .open(&file)
+                        .map_err(|error| io_error(&file, error))?;
+                    io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
+                }
             }
             fs::rename(&file, &output).map_err(|error| io_error(&output, error))?;
         }
         Ok(())
     }
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Identity {
+    digest: Option<String>,
+    files: BTreeMap<PathBuf, (u64, u64)>,
+}
+
+impl Identity {
+    fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
+        super::check_dot_agents(workspace)?;
+        let Some(skills) = Skills::read(pm, workspace)? else {
+            return Ok(Self::default());
+        };
+        let mut files = BTreeMap::new();
+        for relative in &skills.files {
+            let source = skills.root.join(relative);
+            files.insert(
+                relative.clone(),
+                regular_inode(&skills.open(relative)?, &source)?,
+            );
+        }
+        skills.validate(pm)?;
+        Ok(Self {
+            digest: (!files.is_empty()).then_some(skills.stamp),
+            files,
+        })
+    }
+}
+
+pub(super) struct FutureSkills {
+    snapshot: tempfile::TempDir,
+    before: Identity,
+    after: Identity,
+}
+
+impl FutureSkills {
+    pub(super) fn prepare(
+        pm: &mut Handle,
+        workspace: &Path,
+        staging: &Path,
+        edits: &BTreeMap<PathBuf, Option<PathBuf>>,
+    ) -> Result<Option<Self>, Error> {
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        let before = Identity::read(pm, workspace)?;
+        let snapshot = tempfile::Builder::new()
+            .prefix(".authored-")
+            .tempdir_in(staging)
+            .map_err(|error| io_error(staging, error))?;
+        let from = workspace.join(SKILLS);
+        let to = snapshot.path().join(SKILLS);
+        let mut sources = before
+            .files
+            .iter()
+            .map(|(relative, inode)| (relative.clone(), (from.join(relative), *inode)))
+            .collect::<BTreeMap<_, _>>();
+        for (path, source) in edits {
+            let relative = authored_edit(path)?;
+            if let Some(source) = source {
+                if !source.is_absolute() {
+                    return Err(rejected("authored skill candidate path must be absolute"));
+                }
+                let file = openat(CWD, source, input_flags(), Mode::empty())
+                    .map(File::from)
+                    .map_err(|error| io_error(source, error.into()))?;
+                let inode = regular_inode(&file, source)?;
+                sources.insert(relative.to_owned(), (source.clone(), inode));
+            } else if sources.remove(relative).is_none() {
+                return Err(rejected(format!(
+                    "authored skill to remove does not exist: {}",
+                    path.display()
+                )));
+            }
+        }
+        for (relative, (source, inode)) in sources {
+            let target = to.join(relative);
+            let parent = target.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            fs::hard_link(&source, &target).map_err(|error| io_error(&source, error))?;
+            let linked = target
+                .symlink_metadata()
+                .map_err(|error| io_error(&target, error))?;
+            if !linked.is_file() || (linked.dev(), linked.ino()) != inode {
+                return Err(rejected(format!(
+                    "authored skill changed while linking {}",
+                    source.display()
+                )));
+            }
+        }
+        let after = Identity::read(pm, snapshot.path())?;
+        let future = Self {
+            snapshot,
+            before,
+            after,
+        };
+        future.verify_before(pm, workspace)?;
+        Ok(Some(future))
+    }
+
+    pub(super) fn workspace(&self) -> &Path {
+        self.snapshot.path()
+    }
+
+    pub(super) fn verify_before(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
+        if Identity::read(pm, workspace)? != self.before {
+            return Err(rejected("authored skills changed before checkout apply"));
+        }
+        if Identity::read(pm, self.workspace())? != self.after {
+            return Err(rejected(
+                "authored skill candidate changed before checkout apply",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_after(self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
+        if Identity::read(pm, workspace)? != self.after {
+            return Err(rejected(
+                "applied authored skills differ from the staged bytes or inodes",
+            ));
+        }
+        let parent = self.workspace().parent().unwrap().to_owned();
+        self.snapshot
+            .close()
+            .map_err(|error| io_error(&parent, error))?;
+        super::publication::sync_directory(&parent)
+    }
+}
+
+fn authored_edit(path: &Path) -> Result<&Path, Error> {
+    let relative = path.strip_prefix(SKILLS).ok();
+    let normal = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
+        && path.to_str().is_some();
+    relative
+        .filter(|relative| normal && relative.components().count() >= 2)
+        .ok_or_else(|| {
+            rejected(format!(
+                "invalid authored skill edit path: {}",
+                path.display()
+            ))
+        })
+}
+
+fn regular_inode(file: &File, path: &Path) -> Result<(u64, u64), Error> {
+    let info = file.metadata().map_err(|error| io_error(path, error))?;
+    if !info.is_file() {
+        return Err(rejected(format!(
+            "nonregular authored skill file {}",
+            path.display()
+        )));
+    }
+    Ok((info.dev(), info.ino()))
 }
