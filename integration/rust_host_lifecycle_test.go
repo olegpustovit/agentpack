@@ -39,6 +39,9 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 			if info.Transport == "shell" {
 				launch.Program, launch.Arguments = os.Getenv("SHELL"), []string{"-l"}
 				launch.Rows, launch.Columns = 24, 80
+			} else if info.Harness == "opencode" && (info.Transport == "terminal" || info.Transport == "") {
+				launch.Program = os.Getenv("OPENCODE_PATH")
+				launch.Rows, launch.Columns = 24, 80
 			}
 			go func() {
 				_, err := network.RunWorker(context.Background(), home, "fixture", launch, func(id string) error { ready <- id; return nil })

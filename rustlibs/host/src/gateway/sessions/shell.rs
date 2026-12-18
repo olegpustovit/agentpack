@@ -5,28 +5,15 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
         Ok(plan) => plan,
         Err(failure) => return call.finish(request, Err(failure)),
     };
-    let home = g.archive.home.to_owned();
-    let trace = Arc::clone(&g.logs.hook.current.borrow());
-    // Starting the shell opens state and publishes a worker endpoint before replying.
-    let spawned = std::thread::Builder::new()
-        .name("start-shell".into())
-        .spawn(move || {
-            let reply = match launch(&home, info, folder_id) {
-                Ok(info) => {
-                    trace.lock().unwrap().session_id =
-                        info["id"].as_str().unwrap_or_default().into();
-                    json_response(saved_sessions::escape_json(&info.to_string()) + "\n")
-                }
-                Err(failure) => {
-                    trace.lock().unwrap().fail(&failure);
-                    error(500, "gateway operation failed")
-                }
-            };
-            http::respond(request, reply);
-        });
-    if spawned.is_err() {
-        g.logs.hook.fail_msg("could not start shell worker");
-    }
+    let slot = match interactive_start_slot(g) {
+        Ok(slot) => slot,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    respond_after_launch(g, request, slot, move |home| {
+        let info = launch(home, info, folder_id).map_err(|_| UNAVAILABLE)?;
+        let id = info["id"].as_str().unwrap_or_default().to_owned();
+        Ok((id, saved_sessions::render(&info)?))
+    });
 }
 
 fn prepare(g: &mut Gateway, call: &Call, input: Input) -> Result<(Value, String), Failure> {
