@@ -213,6 +213,8 @@ func TestRustMCPPeerOAuthGoParity(t *testing.T) {
 		mu.Unlock()
 	}, func(g *Gateway) {
 		seed(g)
+		_, err := g.store.DB.Exec("INSERT INTO registry_peers(node_id,mesh) VALUES ('go-node',1) ON CONFLICT(node_id) DO UPDATE SET mesh=1")
+		must(err)
 		owner := session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
 		directory := t.TempDir()
 		for _, id := range []string{delegated, takeover} {

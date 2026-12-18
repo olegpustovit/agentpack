@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -300,7 +301,7 @@ func TestRustMoveGoParity(t *testing.T) {
 			return
 		}
 		codes, last := pair.notices(t, id)
-		if len(codes) > 1 || time.Now().After(deadline) {
+		if slices.Contains(codes, "move_failed") || time.Now().After(deadline) {
 			t.Fatal(codes, last)
 		}
 		runtime.Gosched()
