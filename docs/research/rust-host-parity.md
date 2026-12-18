@@ -247,18 +247,19 @@ a fresh checkout. The pack-move fixture compares app-only ejection and staged pa
 status fixture checks a checkout edited after folding against the Library head.
 
 `TestRustProjectsGoParity` covers account-bound MCP login settings, stale plugin selections and
-publication of supported package stages before an idle restart. Direct and plugin bindings use
-the same private files as Go. The scoped-plugin fixture compares the bridge command written by
-full-mode staging. The staged command references the account credential ID and leaves secret
-delivery to the bridge.
+publication of supported package stages before an idle restart. The scoped-plugin fixture runs
+both bridges using the staged arguments and verifies that a sealed header reaches a loopback MCP
+server. The staged configuration contains the credential ID and no header value.
 
 `TestRustLibraryGoParity` compares exact version lookup and catalog entries through a loopback
 upstream, draft review of changed pins and unavailable package bytes, and artifact previews for
-multiple modes. The Go peer test compares the revision digest for equivalent and independently edited heads and
-checks that the merged revision materializes in a linked folded pack. Artifact extract and put-back
-apply to tracked skill trees whose projection can be verified in every mode. A process-kill test
-covers recovery of the selected Git index entries, definition files and mode pointers. Other artifact
-shapes and moves with unverified projections remain partial. The Go
+multiple modes. `TestRustLibrarySavedPackageGoParity` compares the revision digest for equivalent and
+independently edited heads and checks that Rust publishes a linked pack's stage before asking an
+active worker to restart when idle. Artifact extract and put-back apply to tracked skill trees whose
+projection can be verified in every mode, including projects with unrelated verified packages.
+The round-trip fixture checks that a competing skill provider blocks extraction. A process-kill
+test covers recovery of the selected Git index entries, definition files and mode pointers. Other
+artifact shapes and moves with unverified projections remain partial. The Go
 `/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
 registry tables through the required state database.
 
@@ -860,7 +861,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.package_reload` | partial | `rustlibs/host/src/gateway/projects/package_edit.rs#fn reload` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `gateway.peer_listener` | done | `rustlibs/host/src/gateway/mesh/mod.rs#fn admit` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `gateway.project_origins` | partial | `rustlibs/host/src/gateway/projects/rows.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
-| `gateway.project_packs` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn apply` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `gateway.project_packs` | partial | `rustlibs/host/src/gateway/replication/mod.rs#fn reconcile_projects` | `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `gateway.push` | done | `rustlibs/host/src/gateway/push.rs#fn spawn` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/src/gateway/push.rs#push_watch_matches_go_transition_and_main_fixtures` | — |
 | `gateway.reaper` | partial | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity` | WP07 |
 | `gateway.reload_sessions` | done | `rustlibs/host/src/gateway/credentials/agent_sync.rs#reload_sessions_for_credential` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
