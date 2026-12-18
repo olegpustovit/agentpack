@@ -148,7 +148,8 @@ pub(super) fn stage_mode(
     lock: &[u8],
     ejected_files: &BTreeSet<PathBuf>,
 ) -> Result<StagedHarnesses, Error> {
-    let authored = super::authored::Skills::read(pm, authored_workspace)?;
+    let authored_root = authored_workspace.join(super::authored::SKILLS);
+    let authored = super::authored::Tree::read(pm, authored_root.clone())?;
     let codex = crate::launch::codex::LaunchHome::reserve(
         stage.definition, stage.mode, stage.state,
         &crate::launch::user_home()?.join(".codex"), stage.agentpack,
@@ -195,12 +196,13 @@ pub(super) fn stage_mode(
     })?;
     trees.write()?;
     drop(scratch);
+    let (_, claude) = harnesses.roots.iter()
+        .find(|(target, _)| *target == "claude")
+        .unwrap();
     if let Some(authored) = &authored {
-        let (_, claude) = harnesses.roots.iter()
-            .find(|(target, _)| *target == "claude")
-            .unwrap();
         authored.write(claude, selected, authored_workspace != stage.workspace, ejected_files)?;
     }
+    super::authored::write_named(pm, stage.workspace, claude, selected, "claude")?;
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
     } else {
@@ -215,7 +217,8 @@ pub(super) fn stage_mode(
             .iter()
             .map(|(target, path)| (*target, path.as_path())),
     )?;
-    super::authored::validate(authored.as_ref(), pm, authored_workspace)?;
+    super::check_dot_agents(authored_workspace)?;
+    super::authored::validate_input(authored.as_ref(), pm, &authored_root)?;
     Ok(harnesses)
 }
 

@@ -231,12 +231,17 @@ disabled = false
 		args = append(args, "--env", project, "--strict-external")
 	}
 	authoredSkill := filepath.Join(workspace, ".agents", "skills", "authored", "SKILL.md")
+	authoredCommand := filepath.Join(workspace, ".agents", "commands", "project-check.md")
 	backgroundOutput := filepath.Join(workspace, ".agents", ".agentpack-bundle-fixture", "output")
 	if authored {
 		if err := os.MkdirAll(filepath.Dir(authoredSkill), 0700); err != nil {
 			t.Fatal(err)
 		}
 		write(authoredSkill, "---\nname: authored\ndescription: Tests the authored workspace overlay\n---\nBody\n", 0644)
+		if err := os.MkdirAll(filepath.Dir(authoredCommand), 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(authoredCommand, "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 		if err := os.Mkdir(filepath.Dir(backgroundOutput), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -430,13 +435,19 @@ disabled = false
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
 	}
 	if authored {
-		original, err := os.Stat(authoredSkill)
-		if err != nil {
-			t.Fatal(err)
-		}
-		linked, err := os.Stat(filepath.Join(rustBundle, "skills", "authored", "SKILL.md"))
-		if err != nil || !os.SameFile(original, linked) {
-			t.Fatalf("expected the authored workspace skill to be hard-linked: %v", err)
+		for _, source := range []string{authoredSkill, authoredCommand} {
+			original, err := os.Stat(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			relative, err := filepath.Rel(filepath.Join(workspace, ".agents"), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			linked, err := os.Stat(filepath.Join(rustBundle, relative))
+			if err != nil || !os.SameFile(original, linked) {
+				t.Fatalf("expected the authored workspace file %s to be hard-linked: %v", relative, err)
+			}
 		}
 		if own := inventory(rustBundle)["claude"]["skills/authored/SKILL.md"]["project"] == true; own == external {
 			t.Fatalf("incorrect project ownership for authored skill, external=%t", external)

@@ -71,6 +71,8 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
 	write(project, ".agents/hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"AuthoredFixture","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/project.sh"]}]}]}}`, 0644)
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
+	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
+	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	write(os.Getenv("HOME"), ".codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"NativeFixture","hooks":[{"type":"command","command":"true"}]}]}}`, 0600)
 	fake := filepath.Join(project, "opencode-stub")
 	write(project, "opencode-stub", "#!/bin/sh\nexit 1\n", 0700)
@@ -168,7 +170,21 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 			if target == "opencode" {
 				agent = "agents/team/review.md"
 			}
-			for _, file := range []string{command, agent} {
+			files = []string{command, agent}
+			if target == "claude" {
+				files = append(files, "commands/project-check.md", "agents/team/project-review.md")
+				for _, file := range files[2:] {
+					source, sourceErr := os.Stat(filepath.Join(project, ".agents", file))
+					staged, stagedErr := os.Stat(filepath.Join(root, file))
+					if sourceErr != nil || stagedErr != nil || !os.SameFile(source, staged) {
+						t.Fatalf("%s authored overlay %s did not retain its inode: %v, %v", engine, file, sourceErr, stagedErr)
+					}
+				}
+			}
+			if target == "codex" {
+				files = append(files, "skills/project-check/SKILL.md", "skills/project-review/SKILL.md")
+			}
+			for _, file := range files {
 				data, err := os.ReadFile(filepath.Join(root, file))
 				if err != nil {
 					t.Fatalf("%s %s: %v", engine, target, err)

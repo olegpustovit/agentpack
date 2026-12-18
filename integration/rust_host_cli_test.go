@@ -1209,6 +1209,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		write(project, "agentpack.toml", "name = 'artifact-fixture'\n")
 		write(project, ".agents/skills/authored/SKILL.md", "---\nname: authored\ndescription: Authored skill\n---\nAuthored body\n")
+		write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n")
+		write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
 		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n")
 		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
@@ -1258,7 +1260,7 @@ func TestRustCLIGoParity(t *testing.T) {
 				got, rustReport := inspect(rust)
 				count := 4
 				if target == "claude" || target == "codex" {
-					count++
+					count += 3
 				}
 				if len(want) != count || !reflect.DeepEqual(got, want) {
 					t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)

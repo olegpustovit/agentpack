@@ -178,7 +178,9 @@ It also executes Claude’s always-on rule guidance hook and compares each harne
 agent files, including Codex custom-agent TOML and command-to-skill conversion. Preflight
 uses the staging projection for packaged commands and agents on all seven harnesses. The
 contract fixture compares those records, native Codex skill discovery, and Claude authored
-skill links with Go.
+skill links with Go. Authored commands and agents retain their inodes in Claude
+staging. Codex stages them as skills, and the launch and preflight fixtures check both
+projections against Go.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

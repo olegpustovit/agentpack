@@ -405,6 +405,13 @@ fn render_packages(
             Output::ModeOverlay(_, root, _) => guidance.write(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?,
             _ => (),
         }
+        match output {
+            Output::CodexLaunch(..) => authored::write_named(pm, workspace, &stage, effective, "codex")?,
+            Output::ModeOverlay(..) => authored::write_named(
+                pm, workspace, &stage.join(crate::launch::staging::MODE_ARTIFACTS).join("codex"), effective, "codex",
+            )?,
+            _ => (),
+        }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
             None
@@ -501,6 +508,25 @@ fn read_lock(pm: &mut Handle, input: Option<&[u8]>) -> Result<Lock, Error> {
         Some(input) => decode(pm, OP_PM_DECODE_PROJECT_LOCK, &[input], "pack.lock"),
         None => Ok(Lock::default()),
     }
+}
+
+fn read_artifact_file(file: &mut File, path: &Path) -> Result<Vec<u8>, Error> {
+    let meta = file.metadata().map_err(|error| io_error(path, error))?;
+    if !meta.is_file() || meta.len() > MAX_WIRE as u64 {
+        return Err(unsupported(
+            "artifact source must be a bounded regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_WIRE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(path, error))?;
+    if bytes.len() > MAX_WIRE {
+        return Err(unsupported(
+            "artifact source must be a bounded regular file",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn required_document(path: &Path) -> Result<Vec<u8>, Error> {
@@ -696,7 +722,9 @@ fn staging_profile<'a>(
         } else if let Some(path) = selection_name(selector, ".agents:") {
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
-                if !(Path::new(&path).starts_with("skills") || Path::new(&path).starts_with("hooks"))
+                if !Path::new(&path).components().next().is_some_and(|part| {
+                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents"))
+                })
                 || !project.join(".agents").join(&path)
                     .symlink_metadata().is_ok_and(|info| info.is_file())
             {
@@ -728,7 +756,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
                 continue;
             }
             if directory == &agents
-                && (name == "skills" || name == "hooks" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
+                && (matches!(name.to_str(), Some("skills" | "hooks" | "commands" | "agents")) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;

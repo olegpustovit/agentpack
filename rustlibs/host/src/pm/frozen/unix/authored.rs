@@ -14,33 +14,26 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const SKILLS: &str = ".agents/skills";
+pub(super) const SKILLS: &str = ".agents/skills";
+pub(super) const NAMED: [&str; 2] = [".agents/agents", ".agents/commands"];
 
-pub(super) struct Skills {
+pub(super) struct Tree {
     root: PathBuf,
     directory: OwnedFd,
     pub(super) files: Vec<PathBuf>,
     stamp: String,
 }
 
-pub(super) fn validate(
-    skills: Option<&Skills>,
-    pm: &mut Handle,
-    workspace: &Path,
-) -> Result<(), Error> {
-    super::check_dot_agents(workspace)?;
-    match skills {
-        Some(skills) => skills.validate(pm),
-        None if super::exists(&workspace.join(SKILLS))? => {
-            Err(rejected("authored skills appeared during staging"))
-        }
+pub(super) fn validate_input(tree: Option<&Tree>, pm: &mut Handle, root: &Path) -> Result<(), Error> {
+    match tree {
+        Some(tree) => tree.validate(pm),
+        None if super::exists(root)? => Err(rejected("authored resources appeared during staging")),
         None => Ok(()),
     }
 }
 
-impl Skills {
-    pub(super) fn read(pm: &mut Handle, workspace: &Path) -> Result<Option<Self>, Error> {
-        let root = workspace.join(SKILLS);
+impl Tree {
+    pub(super) fn read(pm: &mut Handle, root: PathBuf) -> Result<Option<Self>, Error> {
         let directory = match openat(CWD, &root, directory_flags(), Mode::empty()) {
             Ok(directory) => directory,
             Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -65,7 +58,7 @@ impl Skills {
 
     pub(super) fn validate(&self, pm: &mut Handle) -> Result<(), Error> {
         if digest(pm, self.root.as_os_str().as_encoded_bytes())? != self.stamp {
-            return Err(rejected("authored skills changed during staging"));
+            return Err(rejected("authored resources changed during staging"));
         }
         Ok(())
     }
@@ -80,8 +73,9 @@ impl Skills {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
         }
-        let staged = bundle.join("skills");
-        for relative in self.files.iter().filter(|path| selected.allows_authored_skill(path)) {
+        let category = Path::new(self.root.file_name().unwrap());
+        let staged = bundle.join(category);
+        for relative in self.files.iter().filter(|path| selected.allows_authored_path(&category.join(path))) {
             let source = self.root.join(relative);
             if ejected_files.contains(&source) {
                 continue;
@@ -129,6 +123,44 @@ impl Skills {
     }
 }
 
+pub(super) fn write_named(
+    pm: &mut Handle,
+    workspace: &Path,
+    root: &Path,
+    mode: super::ModeSelection<'_>,
+    target: &str,
+) -> Result<(), Error> {
+    if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
+        return Ok(());
+    }
+    for relative in NAMED {
+        let source_root = workspace.join(relative);
+        let tree = Tree::read(pm, source_root.clone())?;
+        if let Some(tree) = &tree {
+            if target == "claude" {
+                tree.write(root, mode, false, &BTreeSet::new())?;
+            } else {
+                let category = Path::new(source_root.file_name().unwrap());
+                for source in &tree.files {
+                    let path = category.join(source);
+                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
+                    if !mode.allows_authored_path(&path) || crate::launch::staging::rule::markdown_stem(name).is_none() {
+                        continue;
+                    }
+                    let contents = super::read_artifact_file(&mut tree.open(source)?, &source_root.join(source))?;
+                    let Some(plan) = super::plugin::named::plan(&path, &contents, ".agents", target, &mut BTreeSet::new(), &mut BTreeSet::new())? else { continue };
+                    let output = root.join(plan.path);
+                    let parent = output.parent().unwrap();
+                    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+                    super::write_rendered(&output, plan.rendered)?;
+                }
+            }
+        }
+        validate_input(tree.as_ref(), pm, &source_root)?;
+    }
+    Ok(())
+}
+
 #[derive(Default, PartialEq, Eq)]
 struct Identity {
     digest: String,
@@ -141,7 +173,7 @@ impl Identity {
         let authored = workspace.join(".agents");
         let digest = super::provenance::dot_agents(&authored).map_err(|error| io_error(&authored, error))?;
         let mut files = BTreeMap::new();
-        let Some(skills) = Skills::read(pm, workspace)? else {
+        let Some(skills) = Tree::read(pm, workspace.join(SKILLS))? else {
             return Ok(Self { digest, files });
         };
         for relative in &skills.files {
@@ -180,7 +212,7 @@ impl FutureSkills {
         let current = workspace.join(".agents");
         let future = snapshot.path().join(".agents");
         fs::create_dir(&future).map_err(|error| io_error(&future, error))?;
-        let entries = ["hooks", "mcp.json"].map(std::ffi::OsString::from);
+        let entries = ["hooks", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
         crate::launch::copy_seed_using(pm, &current, &future, &entries)?;
         let from = workspace.join(SKILLS);
         let to = snapshot.path().join(SKILLS);
