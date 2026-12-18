@@ -115,7 +115,7 @@ func TestPMCargoLibrary(t *testing.T) {
 	} else {
 		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmOpStageSeed-pmOpVerify || pm.info.caps != caps {
+	if pm.info.minor != pmStageMetadataABI || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
@@ -421,6 +421,20 @@ func checkStageSnapshot(t *testing.T) {
 	digest, files, ok := StageSnapshot(tree)
 	if !ok || digest != want || !slices.Equal(files, []string{"a-file", "a/nested"}) {
 		t.Fatalf("snapshot = %q, %q, %t; want digest %q and both paths", digest, files, ok, want)
+	}
+	if err := os.Symlink(filepath.Join(tree, "a", "nested"), filepath.Join(tree, "link")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Logf("Windows symlink fixture unavailable: %v", err)
+			return
+		}
+		t.Fatal(err)
+	}
+	want, _, err = paths.TreeMetadata(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest, files, ok := StageSnapshot(tree); !ok || digest != want || files != nil {
+		t.Fatalf("linked snapshot = %q, %q, %t; want digest %q and no regular listing", digest, files, ok, want)
 	}
 }
 

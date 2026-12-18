@@ -2,7 +2,7 @@ use crate::prepare::{copy_mode, copy_package_file, create_directory, is_link, sy
 #[cfg(windows)]
 use crate::windows_fs::{self, Directory, Metadata};
 #[cfg(not(windows))]
-use std::fs::{self, Metadata};
+use std::fs::Metadata;
 use std::{
     cell::RefCell,
     ffi::OsStr,
@@ -211,18 +211,25 @@ pub(crate) fn seed<'a>(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if is_link(&source_meta)
-        || !source_meta.is_dir()
-        || !symlink_metadata(destination).is_ok_and(|meta| !is_link(&meta) && meta.is_dir())
-    {
+    if !is_link(&source_meta) && !source_meta.is_dir() {
         return Err(Unsupported);
     }
+    let destination_exists = match symlink_metadata(destination) {
+        Ok(meta) if !is_link(&meta) && meta.is_dir() => true,
+        Ok(_) => return Err(Unsupported),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
     #[cfg(unix)]
     let (mut root_buffer, mut destination_buffer) = ([0; 4096], [0; 4096]);
     #[cfg(unix)]
     let root = crate::tree::unix::canonical(root, &mut root_buffer)?;
     #[cfg(unix)]
-    let destination = crate::tree::unix::canonical(destination, &mut destination_buffer)?;
+    let destination = if destination_exists {
+        crate::tree::unix::canonical(destination, &mut destination_buffer)?
+    } else {
+        destination
+    };
     SCRATCH.with_borrow_mut(|scratch| {
         let MarketplaceScratch {
             source,
@@ -236,8 +243,13 @@ pub(crate) fn seed<'a>(
         #[cfg(windows)]
         let (root, destination) = {
             windows_fs::canonical(root, canonical_root)?;
-            windows_fs::canonical(destination, canonical_destination)?;
-            (canonical_root.as_path(), canonical_destination.as_path())
+            let destination = if destination_exists {
+                windows_fs::canonical(destination, canonical_destination)?;
+                canonical_destination.as_path()
+            } else {
+                destination
+            };
+            (canonical_root.as_path(), destination)
         };
         if destination.starts_with(root) || root.starts_with(destination) {
             return Err(Unsupported);
@@ -255,12 +267,11 @@ pub(crate) fn seed<'a>(
             source.clear();
             source.push(root);
             push_component(source, name);
-            let meta = match symlink_metadata(&source) {
+            match symlink_metadata(&source) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
-                Ok(meta) if is_link(&meta) => return Err(Unsupported),
-                Ok(meta) => meta,
-            };
+                Ok(_) => {}
+            }
             target.clear();
             target.push(destination);
             push_component(target, name);
@@ -270,7 +281,7 @@ pub(crate) fn seed<'a>(
                 follow_links: false,
                 seed_permissions: true,
             }
-            .resolved(source, target, 0, LinkWalk::default(), meta)?;
+            .entry(source, target, 0, LinkWalk::default())?;
         }
         for entry in &plan.entries[..plan.used] {
             match symlink_metadata(&entry.destination) {
@@ -280,6 +291,15 @@ pub(crate) fn seed<'a>(
                 Ok(meta) if !is_link(&meta) && entry.file_mode.is_none() && meta.is_dir() => {}
                 Ok(_) => return Err(Unsupported),
             }
+        }
+        if !destination_exists && plan.used != 0 {
+            let mut create = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                create.mode(0o755);
+            }
+            create.recursive(true).create(destination)?;
         }
         plan.apply(true)
     })
@@ -307,6 +327,9 @@ impl Planner<'_> {
         }
         let meta = symlink_metadata(&source)?;
         if is_link(&meta) {
+            if self.seed_permissions {
+                return self.seed_link(source, destination, depth);
+            }
             if !self.follow_links {
                 return Err(Unsupported);
             }
@@ -327,6 +350,41 @@ impl Planner<'_> {
             return result;
         }
         self.resolved(source, destination, depth, walk, meta)
+    }
+
+    fn seed_link(
+        &mut self,
+        source: &Path,
+        destination: &mut PathBuf,
+        depth: usize,
+    ) -> Result<(), MarketplaceError> {
+        if self.plan.link_paths.len() <= depth {
+            self.plan.link_paths.resize_with(depth + 1, PathBuf::new);
+        }
+        let mut resolved = std::mem::take(&mut self.plan.link_paths[depth]);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let canonical = {
+            let mut buffer = [0; 4096];
+            crate::tree::unix::canonical(source, &mut buffer).map(|path| {
+                resolved.clear();
+                resolved.push(path);
+            })
+        };
+        #[cfg(windows)]
+        let canonical = windows_fs::canonical(source, &mut resolved);
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let canonical = source.canonicalize().map(|path| resolved = path);
+        let result = match canonical {
+            Ok(()) => symlink_metadata(&resolved)
+                .map_err(MarketplaceError::Io)
+                .and_then(|meta| {
+                    self.resolved(&mut resolved, destination, depth, LinkWalk::default(), meta)
+                }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        };
+        self.plan.link_paths[depth] = resolved;
+        result
     }
 
     fn resolved(
@@ -490,7 +548,7 @@ use crate::tree::unix::Directory;
     )
 )))]
 struct Directory {
-    entries: fs::ReadDir,
+    entries: std::fs::ReadDir,
     name: std::ffi::OsString,
 }
 
@@ -505,7 +563,7 @@ struct Directory {
 impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
-            entries: fs::read_dir(path)?,
+            entries: std::fs::read_dir(path)?,
             name: std::ffi::OsString::new(),
         })
     }

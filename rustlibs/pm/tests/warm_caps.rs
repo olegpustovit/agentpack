@@ -51,13 +51,19 @@ fn warm_advertised_operations_do_not_allocate() {
     staged_roots.extend_from_slice(root);
     staged_roots.push(0);
     fs::create_dir(fixture.0.join("source/skills")).unwrap();
-    fs::write(fixture.0.join("source/skills/staged.md"), b"content").unwrap();
+    fs::write(project.join("staged.md"), b"content").unwrap();
+    fs::hard_link(
+        project.join("staged.md"),
+        fixture.0.join("source/skills/staged.md"),
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         fs::create_dir(fixture.0.join("source/linked")).unwrap();
         std::os::unix::fs::symlink("../demo/SKILL.md", fixture.0.join("source/linked/alias"))
             .unwrap();
         std::os::unix::fs::symlink("../demo", fixture.0.join("source/linked/dir")).unwrap();
+        std::os::unix::fs::symlink("staged.md", fixture.0.join("source/skills/alias")).unwrap();
     }
     let candidate = [0; 33];
     let fixtures: &[(u32, &[&[u8]], usize)] = &[
@@ -75,6 +81,7 @@ fn warm_advertised_operations_do_not_allocate() {
             1,
         ),
         (OP_PM_STAGE_SNAPSHOT, &[skill], 1),
+        (OP_PM_STAGE_SNAPSHOT, &[root, b"metadata"], 1),
         (OP_PM_RESOLVE_CANDIDATE, &[&candidate], 1),
         (
             OP_PM_ARCHIVE_PACKAGE_ROOT,
@@ -154,7 +161,14 @@ fn warm_advertised_operations_do_not_allocate() {
             1,
         ),
         (OP_PM_STAGED_MANIFEST, &[project_path, &staged_roots], 1),
+        (
+            OP_PM_STAGED_MANIFEST,
+            &[project_path, &staged_roots, b"metadata"],
+            1,
+        ),
         (OP_PM_STAGE_SEED, &[root, destination, b"demo\0missing"], 1),
+        #[cfg(unix)]
+        (OP_PM_STAGE_SEED, &[root, destination, b"linked"], 1),
     ];
     // High Windows bits advertise platform variants of operations already covered by the table.
     // Bit 34 describes handle lifetime rather than a separate operation.

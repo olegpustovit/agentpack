@@ -115,9 +115,17 @@ struct Record {
 #[derive(Default)]
 struct SnapshotMetadata {
     mode: u32,
+    kind: &'static str,
     mtime: i64,
     ino: u64,
     ctime: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Digest,
+    StageFiles,
+    Snapshot,
 }
 
 impl TreeScratch {
@@ -163,6 +171,7 @@ impl TreeScratch {
             };
             record.snapshot = SnapshotMetadata {
                 mode: meta.mode(),
+                kind: unix_mode_type(meta),
                 mtime: nanos(meta.mtime(), meta.mtime_nsec()),
                 ctime: nanos(meta.ctime(), meta.ctime_nsec()),
                 ino: meta.ino(),
@@ -172,6 +181,7 @@ impl TreeScratch {
         {
             record.snapshot = SnapshotMetadata {
                 mode: meta.permissions() | if kind == b'x' { 0o111 } else { 0 },
+                kind: meta.mode_type(),
                 mtime: meta.mtime(),
                 ino: 0,
                 ctime: 0,
@@ -186,12 +196,12 @@ impl TreeScratch {
     }
 
     #[cfg(not(windows))]
-    fn list(&mut self, root: &Path, staging: bool) -> io::Result<()> {
+    fn list(&mut self, root: &Path, purpose: Listing) -> io::Result<()> {
         let metadata = fs::symlink_metadata(root)?;
         if !metadata.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        walk(root, staging, &mut |dir, entry, meta, kind| {
+        walk(root, purpose, &mut |dir, entry, meta, kind| {
             self.record(root, dir, Some(&entry.file_name()), kind, &meta);
             Ok(())
         })?;
@@ -200,9 +210,9 @@ impl TreeScratch {
     }
 
     #[cfg(windows)]
-    fn list(&mut self, root: &Path, staging: bool) -> io::Result<()> {
+    fn list(&mut self, root: &Path, purpose: Listing) -> io::Result<()> {
         let metadata = windows_fs::symlink_metadata(root)?;
-        if staging && metadata.is_reparse() {
+        if purpose == Listing::StageFiles && metadata.is_reparse() {
             return Err(io::ErrorKind::Unsupported.into());
         }
         if !metadata.is_dir() {
@@ -211,7 +221,7 @@ impl TreeScratch {
         let mut path = std::mem::take(&mut self.walk_path);
         path.clear();
         path.push(root);
-        let result = walk_windows(&mut path, staging, &mut |path, meta, kind| {
+        let result = walk_windows(&mut path, purpose, &mut |path, meta, kind| {
             self.record(root, path, None, kind, &meta);
         });
         self.walk_path = path;
@@ -227,16 +237,13 @@ impl TreeScratch {
             any(target_arch = "x86_64", target_arch = "aarch64")
         )
     ))]
-    fn list_fast(&mut self, root: &Path, staging: bool) -> io::Result<()> {
+    fn list_fast(&mut self, root: &Path, purpose: Listing) -> io::Result<()> {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut walker = std::mem::take(&mut self.walker);
         let outcome = walker.walk(root, |path, meta| {
-            let kind = metadata_kind(&meta)?;
-            if staging && kind == b'l' {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
+            let kind = metadata_kind(&meta, purpose)?;
             self.record(root, path, None, kind, &meta);
             Ok(())
         });
@@ -248,7 +255,7 @@ impl TreeScratch {
             }
             Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                 self.reset_listing();
-                self.list(root, staging)
+                self.list(root, purpose)
             }
             Err(err) => Err(err),
         }
@@ -262,7 +269,7 @@ impl TreeScratch {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )
         ))]
-        self.list_fast(root, true)?;
+        self.list_fast(root, Listing::StageFiles)?;
         #[cfg(not(any(
             target_os = "macos",
             all(
@@ -270,7 +277,7 @@ impl TreeScratch {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )
         )))]
-        self.list(root, true)?;
+        self.list(root, Listing::StageFiles)?;
         let mut files = crate::output::VARIABLE.with(ap_abi::output::Output::take);
         for record in &self.records[..self.active] {
             files.extend_from_slice(&self.paths[record.relative.clone()]);
@@ -287,7 +294,7 @@ impl TreeScratch {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )
         ))]
-        self.list_fast(root, false)?;
+        self.list_fast(root, Listing::Digest)?;
         #[cfg(not(any(
             target_os = "macos",
             all(
@@ -295,7 +302,7 @@ impl TreeScratch {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )
         )))]
-        self.list(root, false)?;
+        self.list(root, Listing::Digest)?;
         self.read.resize(32 * 1024, 0);
         let mut hash = Sha256::new();
         for record in &self.records[..self.active] {
@@ -397,24 +404,17 @@ impl TreeScratch {
 #[cfg(not(windows))]
 fn walk(
     dir: &Path,
-    staging: bool,
+    purpose: Listing,
     visit: &mut impl FnMut(&Path, fs::DirEntry, fs::Metadata, u8) -> io::Result<()>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
         if meta.is_dir() {
-            walk(&entry.path(), staging, visit)?;
+            walk(&entry.path(), purpose, visit)?;
             continue;
         }
-        if staging {
-            if !meta.is_file() {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
-            visit(dir, entry, meta, b'f')?;
-            continue;
-        }
-        let kind = metadata_kind(&meta)?;
+        let kind = metadata_kind(&meta, purpose)?;
         visit(dir, entry, meta, kind)?;
     }
     Ok(())
@@ -423,22 +423,24 @@ fn walk(
 #[cfg(windows)]
 fn walk_windows(
     path: &mut PathBuf,
-    staging: bool,
+    purpose: Listing,
     visit: &mut impl FnMut(&Path, Metadata, u8),
 ) -> io::Result<()> {
     let mut directory = windows_fs::Directory::open(path)?;
     while let Some((name, meta)) = directory.next_entry()? {
-        if staging && (meta.is_reparse() || name.to_str().is_none()) {
+        if purpose == Listing::StageFiles && (meta.is_reparse() || name.to_str().is_none()) {
             return Err(io::ErrorKind::Unsupported.into());
         }
         windows_fs::push_component(path, name);
         if meta.is_dir() {
-            walk_windows(path, staging, visit)?;
+            walk_windows(path, purpose, visit)?;
         } else {
-            let kind = if meta.is_symlink() {
+            let kind = if purpose == Listing::Snapshot && !meta.mode_type().is_empty() {
+                b'l'
+            } else if meta.is_symlink() {
                 b'l'
             } else {
-                file_kind(!staging && windows_fs::executable(path)?)
+                file_kind(purpose != Listing::StageFiles && windows_fs::executable(path)?)
             };
             visit(path, meta, kind);
         }
@@ -448,12 +450,19 @@ fn walk_windows(
 }
 
 #[cfg(not(windows))]
-fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
+fn metadata_kind(meta: &fs::Metadata, purpose: Listing) -> io::Result<u8> {
+    if purpose == Listing::StageFiles && !meta.is_file() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     if meta.file_type().is_symlink() {
         return Ok(b'l');
     }
     if !meta.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
+        return if purpose == Listing::Snapshot {
+            Ok(b'?')
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        };
     }
     #[cfg(unix)]
     let executable = {
@@ -463,6 +472,29 @@ fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
     #[cfg(not(unix))]
     let executable = false;
     Ok(file_kind(executable))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn unix_mode_type(meta: &fs::Metadata) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+    let kind = meta.file_type();
+    if kind.is_file() {
+        ""
+    } else if kind.is_symlink() {
+        "L"
+    } else if kind.is_dir() {
+        "d"
+    } else if kind.is_fifo() {
+        "p"
+    } else if kind.is_socket() {
+        "S"
+    } else if kind.is_block_device() {
+        "D"
+    } else if kind.is_char_device() {
+        "Dc"
+    } else {
+        "?"
+    }
 }
 
 pub(crate) fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
@@ -478,13 +510,23 @@ pub(crate) fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
 // Matches the package metadata fingerprint, including platform-specific modes.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl TreeScratch {
-    pub(crate) fn stage_snapshot(&mut self, root: &Path) -> io::Result<Vec<u8>> {
+    pub(crate) fn stage_snapshot(
+        &mut self,
+        root: &Path,
+        metadata_only_ok: bool,
+    ) -> io::Result<Vec<u8>> {
         use std::fmt::Write;
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        self.list_fast(root, true)?;
+        self.list_fast(root, Listing::Snapshot)?;
         #[cfg(windows)]
-        self.list(root, false)?;
+        self.list(root, Listing::Snapshot)?;
+        let regular = self.records[..self.active]
+            .iter()
+            .all(|record| record.snapshot.kind.is_empty());
+        if !regular && !metadata_only_ok {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         // WalkDir orders siblings by component, then visits each directory's subtree.
         self.records[..self.active].sort_unstable_by(|a, b| {
             self.paths[a.relative.clone()]
@@ -499,16 +541,12 @@ impl TreeScratch {
             fields.clear();
             let SnapshotMetadata {
                 mode,
+                kind,
                 mtime,
                 ino,
                 ctime,
             } = record.snapshot;
-            if record.kind == b'l' {
-                #[cfg(windows)]
-                return Err(io::ErrorKind::Unsupported.into());
-                #[cfg(not(windows))]
-                fields.push('L');
-            }
+            fields.push_str(kind);
             for (mask, letter) in [(0o4000, 'u'), (0o2000, 'g'), (0o1000, 't')] {
                 if mode & mask != 0 {
                     fields.push(letter);
@@ -530,10 +568,14 @@ impl TreeScratch {
         let mut output = crate::output::VARIABLE.with(ap_abi::output::Output::take);
         output.extend_from_slice(&hash.hex());
         output.push(0);
-        self.sort_records();
-        for record in &self.records[..self.active] {
-            output.extend_from_slice(&self.paths[record.relative.clone()]);
-            output.push(0);
+        // The metadata reads links without following them. The host still resolves
+        // declared component paths and contained links when it has no regular listing.
+        if regular {
+            self.sort_records();
+            for record in &self.records[..self.active] {
+                output.extend_from_slice(&self.paths[record.relative.clone()]);
+                output.push(0);
+            }
         }
         Ok(output)
     }

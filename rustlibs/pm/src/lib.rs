@@ -63,8 +63,9 @@ use std::{
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
 // The original three operations predate capability discovery. Each later
-// operation in the contiguous table adds one minor revision and one bit.
-const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SEED - OP_PM_CACHE_VERIFY) as u16;
+// operation in the contiguous table adds one revision. Revision 29 adds the
+// opt-in metadata forms of the snapshot and staged manifest calls.
+const PM_ABI_MINOR: u16 = (OP_PM_STAGE_SEED - OP_PM_CACHE_VERIFY) as u16 + 1;
 const PM_WINDOWS_EXECUTABLE_STREAM: u64 = 1 << 32;
 const PM_WINDOWS_STAGE_FILES: u64 = 1 << 33;
 const PM_CONCURRENT_HANDLE: u64 = 1 << 34;
@@ -185,7 +186,6 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_DIGEST
         | OP_PM_STAGE_FILES
         | OP_PM_RESOLVE_WAVE
-        | OP_PM_STAGE_SNAPSHOT
         | OP_PM_MANIFEST_STUBS
         | OP_PM_LOCK_PINS
         | OP_PM_DECODE_PROJECT_LOCK
@@ -201,7 +201,7 @@ pub unsafe extern "C" fn ap_pm_call(
                 )
             )) =>
         {
-            (2, 1)
+            (if nin == 3 { 3 } else { 2 }, 1)
         }
         OP_PM_STAGE_SEED
             if cfg!(any(
@@ -216,6 +216,7 @@ pub unsafe extern "C" fn ap_pm_call(
             (3, 1)
         }
         OP_PM_LOCK_CHECK => (1, 0),
+        OP_PM_STAGE_SNAPSHOT => (if nin == 2 { 2 } else { 1 }, 1),
         OP_PM_CACHE_VERIFY | OP_PM_ARCHIVE_LINK => (2, 0),
         OP_PM_ARCHIVE_HEADER | OP_PM_PROJECT_MANIFEST_STUBS | OP_PM_MATERIALIZE_MARKETPLACE => {
             (3, 1)
@@ -500,12 +501,17 @@ pub unsafe extern "C" fn ap_pm_call(
         let Some(roots) = (unsafe { bytes(&input[1]) }) else {
             return ERR_FAILED;
         };
+        let hash = match input.get(2).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 2 => true,
+            Some(b"metadata") => false,
+            _ => return ERR_FAILED,
+        };
         let scratch = unsafe { &(*h.cast::<Handle>()).scratch };
         let Ok(mut scratch) = scratch.lock() else {
             return ERR_FAILED;
         };
         let Scratch { staged, output, .. } = &mut *scratch;
-        let result = staged.write(path, roots, output);
+        let result = staged.write(path, roots, hash, output);
         if result.is_ok() {
             unsafe { write_variable_output(out, output.as_bytes()) };
         }
@@ -631,8 +637,15 @@ pub unsafe extern "C" fn ap_pm_call(
         return status;
     }
     if op == OP_PM_STAGE_SNAPSHOT {
+        let metadata_only_ok = match input.get(1).and_then(|arg| unsafe { bytes(arg) }) {
+            None if nin == 1 => false,
+            Some(b"metadata") => true,
+            _ => return ERR_FAILED,
+        };
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if let Ok(snapshot) = tree::with_scratch(|scratch| scratch.stage_snapshot(path)) {
+        if let Ok(snapshot) =
+            tree::with_scratch(|scratch| scratch.stage_snapshot(path, metadata_only_ok))
+        {
             unsafe { write_output(out, snapshot) };
             return ERR_OK;
         }

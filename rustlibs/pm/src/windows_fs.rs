@@ -288,6 +288,15 @@ impl Metadata {
             0o666
         }
     }
+    pub(crate) fn mode_type(self) -> &'static str {
+        match self.tag {
+            _ if !self.is_reparse() => "",
+            IO_REPARSE_TAG_SYMLINK => "L",
+            0x80000023 => "S", // IO_REPARSE_TAG_AF_UNIX
+            0x80000013 => "",  // IO_REPARSE_TAG_DEDUP
+            _ => "?",
+        }
+    }
 }
 
 pub(crate) fn symlink_metadata(path: &Path) -> io::Result<Metadata> {

@@ -169,33 +169,35 @@ func TestNativeStagedManifestHardLinksAndSymlinks(t *testing.T) {
 	pipeline := Pipeline{ProjectRoot: project, Mode: mode.ImplicitEffective(), Target: &target}
 	ctx := pipeline.context()
 	ctx.StagedRoots = map[base.Target]string{base.Codex: root}
-	got, handled := pipeline.nativeStagedManifest(ctx)
-	if !handled && os.Getenv("AGENTPACK_TEST_PM_STAGED_MANIFEST") != "native" {
-		t.Skip("requires PM ABI 1.27")
-	}
-	if !handled {
-		t.Fatal("native PM deferred links in supported staging paths")
-	}
-	wantManifest, err := pipeline.snapshotStaged(ctx, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := json.Marshal(wantManifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("staged manifests differ\nGo: %s\nnative: %s", want, got)
-	}
-	if !wantManifest[target]["rules/scope--check.mdc"].Project {
-		t.Fatal("fixture did not exercise an authored hard link")
+	for _, hash := range []bool{true, false} {
+		got, handled := pipeline.nativeStagedManifest(ctx, hash)
+		if !handled && os.Getenv("AGENTPACK_TEST_PM_STAGED_MANIFEST") != "native" {
+			t.Skip("requires current PM staged manifest support")
+		}
+		if !handled {
+			t.Fatalf("native PM deferred staged manifest, hash=%t", hash)
+		}
+		wantManifest, err := pipeline.snapshotStaged(ctx, hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(wantManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("staged manifests differ, hash=%t\nGo: %s\nnative: %s", hash, want, got)
+		}
+		if !wantManifest[target]["rules/scope--check.mdc"].Project || wantManifest[target]["skills/"+name].Kind != "x" {
+			t.Fatal("fixture did not exercise an authored hard link and an executable")
+		}
 	}
 }
 
 func checkStagedManifestParity(t *testing.T, pipeline Pipeline) {
 	t.Helper()
 	ctx := pipeline.context()
-	got, handled := pipeline.nativeStagedManifest(ctx)
+	got, handled := pipeline.nativeStagedManifest(ctx, true)
 	if !handled && os.Getenv("AGENTPACK_TEST_PM_STAGED_MANIFEST") == "native" {
 		t.Fatal("native PM deferred the staged manifest")
 	}

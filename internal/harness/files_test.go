@@ -88,6 +88,14 @@ func TestNativeCopySelectedEntriesParity(t *testing.T) {
 		}
 	}
 	entries := []string{"config.toml", "skills", "absent"}
+	if err := os.Symlink(filepath.Join(source, "config.toml"), filepath.Join(source, "linked.toml")); err == nil {
+		entries = append(entries, "linked.toml")
+		files["linked.toml"] = files["config.toml"]
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	} else {
+		t.Logf("Windows symlink fixture unavailable: %v", err)
+	}
 	handled, err := native.CopyStageSeed(source, generated, entries)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +118,11 @@ func TestNativeCopySelectedEntriesParity(t *testing.T) {
 		for _, destination := range []string{generated, fallback} {
 			path := filepath.Join(destination, name)
 			data, err := os.ReadFile(path)
-			if err != nil || string(data) != name {
+			expected := name
+			if name == "linked.toml" {
+				expected = "config.toml"
+			}
+			if err != nil || string(data) != expected {
 				t.Fatalf("seed %s: %q, %v", path, data, err)
 			}
 			info, err := os.Stat(path)

@@ -57,7 +57,7 @@ func (err *DriftError) Summary() string {
 	return fmt.Sprintf("staged tree does not match the last sync: %d file(s) differ", len(err.Changes))
 }
 
-func (pipeline Pipeline) nativeStagedManifest(ctx base.StageContext) ([]byte, bool) {
+func (pipeline Pipeline) nativeStagedManifest(ctx base.StageContext, hash bool) ([]byte, bool) {
 	targets := make(map[string]string)
 	for _, candidate := range pipeline.harnesses() {
 		if root, err := candidate.Root(ctx); err == nil {
@@ -80,11 +80,11 @@ func (pipeline Pipeline) nativeStagedManifest(ctx base.StageContext) ([]byte, bo
 		roots = append(roots, root...)
 		roots = append(roots, 0)
 	}
-	return native.StagedManifest(paths.ProjectDotAgentsDir(pipeline.ProjectRoot), roots)
+	return native.StagedManifest(paths.ProjectDotAgentsDir(pipeline.ProjectRoot), roots, hash)
 }
 
 func (pipeline Pipeline) recordStaged(ctx base.StageContext) error {
-	data, handled := pipeline.nativeStagedManifest(ctx)
+	data, handled := pipeline.nativeStagedManifest(ctx, true)
 	if !handled {
 		manifest, err := pipeline.snapshotStaged(ctx, true)
 		if err != nil {
@@ -131,9 +131,15 @@ func (pipeline Pipeline) StagedDrift(full bool) (changes []string, recorded bool
 		return nil, false, nil
 	}
 	ctx := pipeline.context()
-	actual, err := pipeline.snapshotStaged(ctx, full)
-	if err != nil {
-		return nil, true, err
+	var actual stagedManifest
+	var snapshotErr error
+	if data, handled := pipeline.nativeStagedManifest(ctx, full); handled {
+		snapshotErr = json.Unmarshal(data, &actual)
+	} else {
+		actual, snapshotErr = pipeline.snapshotStaged(ctx, full)
+	}
+	if snapshotErr != nil {
+		return nil, true, snapshotErr
 	}
 	for _, candidate := range pipeline.harnesses() {
 		if _, recorded := expected[candidate.Target]; !recorded {

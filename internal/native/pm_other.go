@@ -68,6 +68,6 @@ func GitHubPackageCacheKey(string, string, string, string) (string, bool) { retu
 
 func GitRemoteTags(string) ([]string, bool) { return nil, false }
 
-func StagedManifest(string, []byte) ([]byte, bool) { return nil, false }
+func StagedManifest(string, []byte, bool) ([]byte, bool) { return nil, false }
 
 func CopyStageSeed(string, string, []string) (bool, error) { return false, nil }

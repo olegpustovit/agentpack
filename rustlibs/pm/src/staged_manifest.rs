@@ -52,7 +52,7 @@ pub(crate) struct Manifest {
 
 struct Record {
     path: Range<usize>,
-    kind: char,
+    kind: &'static str,
     size: u64,
     mtime: i64,
     project: bool,
@@ -69,14 +69,21 @@ impl Manifest {
         &mut self,
         project: &Path,
         roots: &[u8],
+        hash: bool,
         out: &mut String,
     ) -> io::Result<()> {
-        let result = self.write_manifest(project, roots, out);
+        let result = self.write_manifest(project, roots, hash, out);
         self.read.fill(0);
         result
     }
 
-    fn write_manifest(&mut self, project: &Path, roots: &[u8], out: &mut String) -> io::Result<()> {
+    fn write_manifest(
+        &mut self,
+        project: &Path,
+        roots: &[u8],
+        hash: bool,
+        out: &mut String,
+    ) -> io::Result<()> {
         self.project_links(project)?;
         self.read.resize(32 * 1024, 0);
         out.push('{');
@@ -100,7 +107,7 @@ impl Manifest {
                 }
                 previous = target;
                 write!(out, "{}:", JsonString(target)).unwrap();
-                self.root(root, out)?;
+                self.root(root, hash, out)?;
             }
         }
         out.push('}');
@@ -112,7 +119,7 @@ impl Manifest {
         self.names.clear();
         if symlink_metadata(project).is_ok_and(|meta| meta.is_dir()) {
             self.walk.walk(project, |path, meta| {
-                if meta.is_file() {
+                if mode_type(&meta).is_empty() {
                     let Some((dev, ino)) = identity(path, &meta)? else {
                         return Ok(());
                     };
@@ -134,22 +141,22 @@ impl Manifest {
         Ok(())
     }
 
-    fn root(&mut self, root: &Path, out: &mut String) -> io::Result<()> {
+    fn root(&mut self, root: &Path, hash: bool, out: &mut String) -> io::Result<()> {
         self.paths.clear();
         self.files.clear();
         let mut record = |path: &Path, meta: Metadata| {
-            let kind = if meta.is_symlink() {
-                'l'
-            } else if meta.is_file() {
-                if executable(path, &meta)? {
-                    'x'
-                } else {
-                    'f'
-                }
-            } else {
-                return Err(io::ErrorKind::Unsupported.into());
+            let mode = mode_type(&meta);
+            let kind = match mode {
+                "L" => "l",
+                "" if executable(path, &meta)? => "x",
+                "" => "f",
+                "p" => "p---------",
+                "S" => "S---------",
+                "D" => "D---------",
+                "Dc" => "Dc---------",
+                _ => "?---------",
             };
-            let project = if meta.is_file() && !self.links.is_empty() {
+            let project = if mode.is_empty() && !self.links.is_empty() {
                 let name = utf8(
                     path.file_name()
                         .ok_or(io::ErrorKind::InvalidData)?
@@ -218,7 +225,7 @@ impl Manifest {
                 record.kind
             )
             .unwrap();
-            if record.kind == 'l' {
+            if record.kind == "l" {
                 #[cfg(unix)]
                 write!(
                     out,
@@ -232,9 +239,11 @@ impl Manifest {
                     write!(out, "{}", JsonString(target)).unwrap();
                     Ok::<_, io::Error>(())
                 })??;
-            } else {
+            } else if hash && matches!(record.kind, "f" | "x") {
                 let hex = file_hash(&self.probe, &mut self.read)?;
                 write!(out, "{}", JsonString(utf8(&hex)?)).unwrap();
+            } else {
+                out.push_str(r#""""#);
             }
             write!(out, r#","size":{},"mtime":{}"#, record.size, record.mtime).unwrap();
             if record.project {
@@ -245,6 +254,13 @@ impl Manifest {
         out.push('}');
         Ok(())
     }
+}
+
+fn mode_type(meta: &Metadata) -> &'static str {
+    #[cfg(unix)]
+    return crate::tree::unix_mode_type(meta);
+    #[cfg(windows)]
+    return meta.mode_type();
 }
 
 fn file_hash(path: &Path, buffer: &mut [u8]) -> io::Result<[u8; 64]> {

@@ -60,6 +60,7 @@ const (
 	pmWindowsExecutableStream        = 1 << 32
 	pmWindowsStageFiles              = 1 << 33
 	pmConcurrentHandle               = 1 << 34
+	pmStageMetadataABI               = 29
 )
 
 // These layouts match rustlibs/ap_abi.h.
@@ -457,16 +458,22 @@ func StageFiles(root string) ([]string, bool) {
 }
 
 // StageSnapshot returns the Go metadata fingerprint and regular-file listing
-// from one walk. An empty digest with attempted set tells the caller to use
-// the Go walk directly, since the older native listing also needs a regular tree.
+// from one walk. A nil listing leaves link discovery to the staging planner.
 func StageSnapshot(root string) (digest string, files []string, attempted bool) {
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpStageSnapshot-1)) == 0 {
 		return "", nil, false
 	}
-	records, ok := pm.list(pmOpStageSnapshot, []byte(root))
+	inputs := [][]byte{[]byte(root)}
+	if pm.info.minor >= pmStageMetadataABI {
+		inputs = append(inputs, []byte("metadata"))
+	}
+	records, ok := pm.list(pmOpStageSnapshot, inputs...)
 	if !ok || len(records) == 0 || len(records[0]) != 64 {
 		return "", nil, true
+	}
+	if len(records) == 1 {
+		return records[0], nil, true
 	}
 	for _, file := range records[1:] {
 		local := filepath.FromSlash(file)
@@ -479,9 +486,6 @@ func StageSnapshot(root string) (digest string, files []string, attempted bool) 
 
 // ClassifyStageFiles plans source handling before Go opens or renders the files.
 func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileClass, bool) {
-	if runtime.GOOS == "windows" {
-		return nil, false
-	}
 	pm := enabledPM()
 	if pm == nil {
 		return nil, false
@@ -489,7 +493,7 @@ func ClassifyStageFiles(paths iter.Seq[string], bareSkill string) ([]StageFileCl
 	var input strings.Builder
 	count := 0
 	for path := range paths {
-		if path == "" || strings.ContainsRune(path, 0) || filepath.Clean(path) != path {
+		if path == "" || strings.ContainsRune(path, 0) || filepath.ToSlash(filepath.Clean(filepath.FromSlash(path))) != path {
 			return nil, false
 		}
 		input.WriteString(path)
@@ -851,13 +855,17 @@ func GitRemoteTags(listing string) ([]string, bool) {
 }
 
 // StagedManifest renders a snapshot from sorted, NUL-separated target/root pairs.
-func StagedManifest(projectAgents string, roots []byte) ([]byte, bool) {
+func StagedManifest(projectAgents string, roots []byte, hash bool) ([]byte, bool) {
 	pm := enabledPM()
-	if pm == nil {
+	if pm == nil || !hash && pm.info.minor < pmStageMetadataABI {
 		return nil, false
 	}
+	inputs := [][]byte{[]byte(projectAgents), roots}
+	if !hash {
+		inputs = append(inputs, []byte("metadata"))
+	}
 	var output apBuf
-	status, err := pm.invoke(pmOpStagedManifest, &output, []byte(projectAgents), roots)
+	status, err := pm.invoke(pmOpStagedManifest, &output, inputs...)
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
@@ -869,6 +877,9 @@ func StagedManifest(projectAgents string, roots []byte) ([]byte, bool) {
 
 // CopyStageSeed copies selected ordinary configuration entries into staging.
 func CopyStageSeed(source, destination string, entries []string) (bool, error) {
+	if len(entries) == 0 {
+		return true, nil
+	}
 	pm := enabledPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpStageSeed-1)) == 0 {
 		return false, nil
