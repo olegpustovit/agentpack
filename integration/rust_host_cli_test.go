@@ -745,6 +745,57 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			check("OBSERVATION_UNAVAILABLE")
 		})
+		t.Run("native_probe", func(t *testing.T) {
+			fake := filepath.Join(t.TempDir(), "claude")
+			const script = "#!/bin/sh\n" +
+				"if [ \"$1\" = --version ]; then printf '%s\\n' '2.1.296 (Claude Code)'; exit; fi\n" +
+				"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 127 ;; esac\n" +
+				"[ -z \"$ANTHROPIC_API_KEY\" ] || exit 127\n" +
+				"case \"$*\" in\n" +
+				"  *'plugin list --json') printf '%s\\n' '[{\"id\":\"agentpack-bundle@fixture\",\"enabled\":true}]' ;;\n" +
+				"  *'plugin details agentpack-bundle@fixture') printf '%s\\n' 'Skills (1) fixture' ;;\n" +
+				"  '-p '*'--strict-mcp-config --settings '*disableAllHooks*) printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"skills\":[\"agentpack-bundle:fixture\"],\"apiKeySource\":\"none\"}'; exit 1 ;;\n" +
+				"  *) exit 127 ;;\nesac\n"
+			if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_PATH", fake)
+			t.Setenv("ANTHROPIC_API_KEY", "fixture-only")
+			var expected environment.Receipt
+			for _, host := range []string{goHost, rust} {
+				command := append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
+				result := run(t, host, command)
+				var receipt environment.Receipt
+				if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
+					t.Fatalf("%s native probe: %+v (%v)", filepath.Base(host), result, err)
+				}
+				if receipt.Effects.ModelCalls || len(receipt.DiagnosticRefs) != 4 {
+					t.Fatalf("%s observed without the expected isolation: %+v", filepath.Base(host), receipt)
+				}
+				stored, err := environment.LoadReceipt(definition, receipt.ReceiptID)
+				if err != nil || !reflect.DeepEqual(stored, receipt) {
+					t.Fatalf("%s stored receipt differs: %+v (%v)", filepath.Base(host), stored, err)
+				}
+				for _, consumer := range []string{goHost, rust} {
+					result := run(t, consumer, append(slices.Clone(args), "--receipt", receipt.ReceiptID))
+					if !strings.Contains(result.stdout, "NATIVE_OBSERVED") || strings.Contains(result.stdout, "RECEIPT_STALE") {
+						t.Fatalf("%s did not trust %s's fresh receipt: %+v", filepath.Base(consumer), filepath.Base(host), result)
+					}
+				}
+				receipt.DiagnosticRefs = nil
+				receipt.ReceiptID = ""
+				receipt.CreatedAt = time.Time{}
+				for i := range receipt.Properties {
+					receipt.Properties[i].EvidenceRef = ""
+					receipt.Properties[i].EvidenceDigest = ""
+				}
+				if host == goHost {
+					expected = receipt
+				} else if !reflect.DeepEqual(receipt, expected) {
+					t.Fatalf("Rust receipt %+v; Go receipt %+v", receipt, expected)
+				}
+			}
+		})
 		for _, stale := range []bool{false, true} {
 			if stale {
 				if err := os.WriteFile(filepath.Join(definition, "CLAUDE.md"), []byte("updated instructions\n"), 0600); err != nil {
@@ -782,13 +833,29 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 		write("agentpack.toml", "name = 'opencode-inputs'\n[dependencies]\n", 0644)
+		setParityAgentpackHome(t, root, "opencode-inputs-home")
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: Fixture\ndescription: Tests native catalog\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:opencode-probe")
+		if err != nil {
+			t.Fatal(err)
+		}
 		pack := lockfile.EmptyForProject(folder)
+		pack.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 		data, err := pack.SaveBytes(folder)
 		if err != nil {
 			t.Fatal(err)
 		}
 		write("pack.lock", string(data), 0644)
-		write("opencode", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; exit 0; fi\nexit 1\n", 0700)
+		const script = "#!/bin/sh\n" +
+			"if [ \"$1\" = --version ]; then echo 1.17.11; exit 0; fi\n" +
+			"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n" +
+			"[ \"$*\" = 'debug skill --pure' ] || exit 127\n" +
+			"[ -f \"$OPENCODE_CONFIG_DIR/skills/fixture/SKILL.md\" ] || exit 127\n" +
+			"printf '[{\"name\":\"fixture\",\"location\":\"%s/skills/fixture/SKILL.md\"}]\\n' \"$OPENCODE_CONFIG_DIR\"\n"
+		write("opencode", script, 0700)
 		write("opencode.jsonc", "{\n // native input substitutions\n \"mcp\": {}, \"instructions\": [\"{env:AGENTPACK_FIXTURE_INSTRUCTIONS}\", \"{file:./reference.md}\"],\n}\n", 0644)
 		write("reference.md", "first reference\n", 0644)
 		t.Setenv("OPENCODE_PATH", filepath.Join(folder, "opencode"))
@@ -800,7 +867,6 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("AGENTPACK_STAGING_ROOT", staging)
-		setParityAgentpackHome(t, root, "opencode-inputs-home")
 		args := []string{"--workspace", folder, "--no-progress"}
 		if result := run(t, goHost, append(slices.Clone(args), "opencode")); result.code != 1 {
 			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
@@ -825,11 +891,97 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 		check(false)
+		t.Run("native_probe", func(t *testing.T) {
+			for _, host := range []string{goHost, rust} {
+				command := append(slices.Clone(args), "probe", "--agent", "opencode", "--json")
+				result := run(t, host, command)
+				var receipt environment.Receipt
+				if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
+					t.Fatalf("%s OpenCode probe: %+v (%v)", filepath.Base(host), result, err)
+				}
+				if len(receipt.Properties) != 3 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
+					return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
+				}) {
+					t.Fatalf("%s selected the wrong OpenCode skill: %+v", filepath.Base(host), receipt.Properties)
+				}
+				if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
+					t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
+				}
+			}
+		})
 		write("reference.md", "second reference\n", 0644)
 		check(true)
 		write("reference.md", "first reference\n", 0644)
 		t.Setenv("AGENTPACK_FIXTURE_INSTRUCTIONS", "changed.md")
 		check(true)
+	})
+	t.Run("codex_native_probe", func(t *testing.T) {
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			t.Skip("requires Unix staging")
+		}
+		folder, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		setParityAgentpackHome(t, root, "codex-probe-home")
+		staging := filepath.Join(root, "codex-probe-staging")
+		if err := os.Mkdir(staging, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+		t.Setenv("AGENTPACK_SESSION_WORKER", "1")
+		homes, err := codex.ProjectHomes(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(homes) })
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("---\nname: Fixture\ndescription: Tests Codex prompt catalog\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:codex-probe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pack := lockfile.EmptyForProject(folder)
+		pack.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		if err := pack.Save(folder); err != nil {
+			t.Fatal(err)
+		}
+		const message = "[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<skills_instructions>\\\\n- \x60r0\x60 = \x60%s/skills\x60\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n</skills_instructions>\"}]}]"
+		const script = "#!/bin/sh\n" +
+			"if [ \"$1\" = --version ]; then echo 'codex-cli 0.159.2'; exit; fi\n" +
+			"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n" +
+			"case \"$*\" in *'debug prompt-input') ;; *) exit 127 ;; esac\n" +
+			"[ -f \"$CODEX_HOME/skills/fixture/SKILL.md\" ] || exit 127\n" +
+			"[ ! -e \"$CODEX_HOME/auth.json\" ] || exit 127\n" +
+			"printf '" + message + "\\n' \"$CODEX_HOME\"\n"
+		for name, data := range map[string]string{"agentpack.toml": "name = 'codex-probe'\n[dependencies]\n", "codex": script} {
+			if err := os.WriteFile(filepath.Join(folder, name), []byte(data), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("CODEX_PATH", filepath.Join(folder, "codex"))
+		args := []string{"--workspace", folder, "--no-progress"}
+		if result := run(t, goHost, append(slices.Clone(args), "codex")); result.code != 1 {
+			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
+		}
+		for _, host := range []string{goHost, rust} {
+			command := append(slices.Clone(args), "probe", "--agent", "codex", "--json")
+			result := run(t, host, command)
+			var receipt environment.Receipt
+			if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
+				t.Fatalf("%s Codex probe: %+v (%v)", filepath.Base(host), result, err)
+			}
+			if len(receipt.Properties) != 4 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
+				return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
+			}) {
+				t.Fatalf("%s selected the wrong Codex skill: %+v", filepath.Base(host), receipt.Properties)
+			}
+			if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
+				t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
+			}
+		}
 	})
 	t.Run("eject_remove", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "eject-home")

@@ -411,7 +411,7 @@ fn keep_attribution() -> bool {
 }
 
 #[cfg(unix)]
-fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
+pub(crate) fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
     let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
     copy_seed_using(&mut pm, source, destination, entries)
 }

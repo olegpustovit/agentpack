@@ -6,16 +6,17 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
-pub(crate) fn claude_artifacts(
+pub(crate) fn skill_artifacts(
     pm: &mut Handle,
     definition: &Path,
     workspace: &Path,
     mode: &str,
+    target: &str,
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
 ) -> Result<Option<Vec<Value>>, String> {
-    match plan(pm, definition, workspace, mode, manifest, lock, home) {
+    match plan(pm, definition, workspace, mode, target, manifest, lock, home) {
         Ok(plan) => Ok(Some(plan)),
         Err(Error::Unsupported(_)) => Ok(None),
         Err(error) => Err(super::super::launch_error(error)),
@@ -27,32 +28,35 @@ fn plan(
     definition: &Path,
     workspace: &Path,
     mode: &str,
+    target: &str,
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
 ) -> Result<Vec<Value>, Error> {
-    let user_home =
-        std::env::var_os("HOME").ok_or_else(|| super::rejected("cannot find the user home"))?;
-    for root in [
-        &workspace.join(".claude/skills"),
-        &Path::new(&user_home).join(".claude/skills"),
-    ] {
-        match fs::read_dir(root) {
-            Ok(entries) => {
-                if entries
-                    .into_iter()
-                    .next()
-                    .transpose()
-                    .map_err(|error| io_error(root, error))?
-                    .is_some()
-                {
-                    return Err(super::unsupported("ambient Claude skills"));
+    if target == "claude" {
+        let user_home =
+            std::env::var_os("HOME").ok_or_else(|| super::rejected("cannot find the user home"))?;
+        for root in [
+            &workspace.join(".claude/skills"),
+            &Path::new(&user_home).join(".claude/skills"),
+        ] {
+            match fs::read_dir(root) {
+                Ok(entries) => {
+                    if entries
+                        .into_iter()
+                        .next()
+                        .transpose()
+                        .map_err(|error| io_error(root, error))?
+                        .is_some()
+                    {
+                        return Err(super::unsupported("ambient Claude skills"));
+                    }
                 }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(io_error(root, error))
+                }
+                _ => {}
             }
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(io_error(root, error))
-            }
-            _ => {}
         }
     }
     let manifest = super::decode_manifest(pm, manifest, definition)?;

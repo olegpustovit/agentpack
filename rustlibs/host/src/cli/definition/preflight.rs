@@ -12,6 +12,8 @@ use std::{
 
 mod contract;
 mod freshness;
+#[cfg(unix)]
+mod probe;
 mod source;
 
 #[derive(Serialize)]
@@ -47,9 +49,12 @@ struct ErrorReport<'a> {
 
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
-    let report = inputs(inv, args, probe).and_then(|options| inspect(inv, roots, options));
+    let report = inputs(inv, args, probe).and_then(|options| {
+        inspect(inv, roots, options).map(|(report, complete)| (options, report, complete))
+    });
     let report = match report {
-        Ok(report) => return conclude(inv, &report, probe),
+        Ok((options, report, complete)) if probe => return run_probe(inv, roots, options, &report, complete),
+        Ok((_, report, _)) => return conclude(inv, &report),
         Err(failure) => failure,
     };
     if !probe && inv.flag("json") == "true" {
@@ -79,6 +84,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
     Err(report)
 }
 
+#[derive(Clone, Copy)]
 struct Options<'a> {
     policy: &'static str,
     target: &'a str,
@@ -138,7 +144,7 @@ fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options
     })
 }
 
-fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Value, Failure> {
+fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
     let operational = |error| Failure::command(5, error);
     let invalid = |error| Failure::command(2, error);
     let root = &roots.definition;
@@ -534,12 +540,17 @@ strict={}
         }
     }
     #[cfg(unix)]
-    if options.target == "claude"
+    let mut complete = false;
+    #[cfg(not(unix))]
+    let complete = false;
+    #[cfg(unix)]
+    if (options.target == "claude" || inv.command.path == "probe")
         && !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY")
     {
-        if let Some(artifacts) = crate::pm::frozen::claude_artifacts(
-            &mut pm, root, workspace, mode, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
+        if let Some(artifacts) = crate::pm::frozen::skill_artifacts(
+            &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
         ).map_err(operational)? {
+            complete = true;
             let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
             report["skills"] = count("skill").into();
             report["plugins"] = count("plugin").into();
@@ -565,7 +576,7 @@ strict={}
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
-    Ok(report)
+    Ok((report, complete))
 }
 
 fn remedy(item: &mut Value, message: &str) {
@@ -581,30 +592,33 @@ fn finding(code: &str, severity: &str, message: &str, evidence: &str) -> Value {
     item
 }
 
-fn conclude(inv: &Invocation, report: &Value, probe: bool) -> Result<(), Failure> {
+fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Value, complete: bool) -> Result<(), Failure> {
+    let findings = report["findings"].as_array().expect("preflight findings");
+    if let Some(blocker) = findings.iter().find(|item| {
+        item["severity"] == "error"
+            || item["severity"] == "violation" && item["code"] != "OBSERVATION_UNAVAILABLE"
+            || matches!(item["code"].as_str(), Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED"))
+    }) {
+        if inv.flag("json") == "true" {
+            write_report(report)?;
+        }
+        let code = blocker["code"].as_str().unwrap_or_default();
+        return Err(Failure::command(5, format!("probe cannot observe current staging: {code}; restore/sync and resolve preflight findings first")));
+    }
+    #[cfg(unix)]
+    if complete && matches!(options.target, "claude" | "codex" | "opencode") {
+        return probe::observe(inv, roots, options, report);
+    }
+    let _ = (roots, options, complete);
     if inv.flag("json") == "true" {
         write_report(report)?;
     }
-    if probe {
-        let findings = report["findings"].as_array().expect("preflight findings");
-        if let Some(blocker) = findings.iter().find(|item| {
-            item["severity"] == "error"
-                || matches!(
-                    item["code"].as_str(),
-                    Some(
-                        "STAGING_INPUTS_UNKNOWN" | "STAGING_INPUTS_STALE" | "STAGING_NOT_RECORDED"
-                    )
-                )
-        }) {
-            let code = blocker["code"].as_str().unwrap_or_default();
-            return Err(Failure::command(
-                5,
-                format!(
-                    "probe cannot observe current staging: {code}; restore/sync and resolve preflight findings first"
-                ),
-            ));
-        }
-        return Err(Failure::command(4, "probe observation unknown"));
+    Err(Failure::command(4, "probe observation unknown"))
+}
+
+fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
+    if inv.flag("json") == "true" {
+        write_report(report)?;
     }
     let field = |key: &str| report[key].as_str().unwrap_or_default();
     if inv.flag("json") != "true" && inv.global("quiet") != "true" {
