@@ -9,6 +9,11 @@ source_dir=$(cd "$(dirname "$0")" && pwd)
 agent_plist="$source_dir/space.microapps.agentpack.desktop.gateway.plist"
 build_dir=$(mktemp -d)
 trap 'rm -rf "$build_dir"' EXIT
+for name in HOME USERPROFILE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME \
+    XDG_RUNTIME_DIR CODEX_HOME CLAUDE_CONFIG_DIR GROK_HOME OPENCODE_DATA_DIR AGENTPACK_HOME; do
+    mkdir "$build_dir/$name"
+    export "$name=$build_dir/$name"
+done
 
 plutil -lint "$source_dir/Info.plist" "$agent_plist"
 [[ $(plutil -extract CFBundleExecutable raw "$source_dir/Info.plist") == Agentpack ]]

@@ -129,7 +129,7 @@ bundle and changes the same pointer. Restart the gateway after either command
 to select the active hash. The running process continues to serve the bundle
 it selected at startup.
 
-The macOS DMG seals the UI under `Agentpack.app/Contents/MacOS`. Use the
+The macOS DMG seals the UI under `Agentpack.app/Contents/Resources`. Use the
 signed app update path for that installation. In-place changes would invalidate
 the app's resource seal, so the standalone updater rejects destinations inside
 an app bundle.

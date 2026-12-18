@@ -7,10 +7,11 @@ Agentpack.app/Contents/
   Info.plist
   MacOS/Agentpack
   MacOS/ap
-  MacOS/agentpack-libs/<library>/<version>/<library>.dylib
-  MacOS/release-manifest.json
-  MacOS/ui.current
-  MacOS/ui/<hash>/
+  Frameworks/libap_<library>.dylib
+  Resources/agentpack-libs/<library>/<version>/
+  Resources/release-manifest.json
+  Resources/ui.current
+  Resources/ui/<hash>/
   Library/LaunchAgents/space.microapps.agentpack.desktop.gateway.plist
 ```
 

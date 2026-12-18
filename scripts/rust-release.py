@@ -64,7 +64,9 @@ def bundle_macos(dist, contents, version, signed):
         pins, ui = qualifier['validate_tree'](arm, 'darwin/arm64', signed=signed)
         qualifier['validate_tree'](intel, 'darwin/amd64', inputs=pins, signed=signed)
         release['verify_ui'](intel, ui.name)
-        install = contents / 'MacOS'
+        programs = contents / 'MacOS'
+        resources = contents / 'Resources'
+        frameworks = contents / 'Frameworks'
 
         def combine(source, destination):
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -75,26 +77,33 @@ def bundle_macos(dist, contents, version, signed):
                 subprocess.run(['bash', SCRIPTS / 'sign-macos-library.sh', destination], check=True)
                 qualifier['verify_macos_signature'](destination)
 
-        combine(Path('ap'), install / 'ap')
-        (install / 'ap').chmod(0o755)
+        combine(Path('ap'), programs / 'ap')
+        (programs / 'ap').chmod(0o755)
         for pin in pins.values():
             source = qualifier['installed_library'](Path(), 'darwin/arm64', pin)
-            destination = install / source
+            destination = frameworks / source.name
             combine(source, destination)
+            link = resources / source
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(os.path.relpath(destination, link.parent))
             for arch in roots:
                 pin['sha256'][f'darwin/{arch}'] = release['digest'](destination)
-        (install / 'release-manifest.json').write_text(
+        (resources / 'release-manifest.json').write_text(
             json.dumps({'abi_major': release['ABI_MAJOR'], 'libraries': list(pins.values())}, indent=2) + '\n',
             encoding='utf-8', newline='\n')
-        release['copy_pinned_ui'](arm, ui.name, install)
-        shutil.copytree(arm / 'licenses/codemode', contents / 'Resources/licenses/codemode')
+        release['copy_pinned_ui'](arm, ui.name, resources)
+        shutil.copytree(arm / 'licenses/codemode', resources / 'licenses/codemode')
+        # The host searches Contents after MacOS. Keep data and code in their signed bundle locations.
+        for name in ('agentpack-libs', 'release-manifest.json', 'ui.current', 'ui'):
+            (contents / name).symlink_to(Path('Resources') / name)
 
 
 def smoke_macos_bundle(contents, version):
     install = contents / 'MacOS'
     target = qualifier['native_target']()
-    bundle = release['verify_ui'](install)
-    pins = qualifier['read_pins'](install, LIBRARIES)
+    resources = contents / 'Resources'
+    bundle = release['verify_ui'](resources)
+    pins = qualifier['read_pins'](resources, LIBRARIES)
     with tempfile.TemporaryDirectory() as directory:
         env = qualifier['isolated_env'](Path(directory) / 'env')
         binary = install / 'ap'

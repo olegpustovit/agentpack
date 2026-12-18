@@ -124,7 +124,7 @@ framework=$app/Contents/Frameworks/Sparkle.framework
 for arch in x86_64 arm64; do
     xcrun lipo "$app/Contents/MacOS/Agentpack" -verify_arch "$arch"
     xcrun lipo "$app/Contents/MacOS/ap" -verify_arch "$arch"
-    for library in "$app/Contents/MacOS/agentpack-libs/"*/*/*.dylib; do
+    for library in "$app/Contents/Frameworks/"libap_*.dylib; do
         xcrun lipo "$library" -verify_arch "$arch"
     done
     xcrun lipo "$framework/Versions/B/Sparkle" -verify_arch "$arch"
@@ -133,7 +133,7 @@ for arch in x86_64 arm64; do
 done
 if [[ $mode != --unsigned ]]; then
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/MacOS/ap"
-    for library in "$app/Contents/MacOS/agentpack-libs/"*/*/*.dylib; do
+    for library in "$app/Contents/Frameworks/"libap_*.dylib; do
         codesign --verify --strict --all-architectures -R "$developer_id" "$library"
     done
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
