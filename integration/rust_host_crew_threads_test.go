@@ -174,8 +174,10 @@ func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) 
 	}
 	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
 	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
-	if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
-		t.Fatal(err)
+	if _, err := gateway.NodeRequest(t.Context(), goHome, "GET", "/healthz"); err != nil {
+		if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
+			t.Fatal(err)
+		}
 	}
 	goRecord, err := network.LoadNode(goHome)
 	if err != nil {

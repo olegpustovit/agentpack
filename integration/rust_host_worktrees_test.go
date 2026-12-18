@@ -156,17 +156,30 @@ func TestRustWorktreesGoParity(t *testing.T) {
 		return goBody
 	}
 	compare(t, "PUT", "/api/worktrees/settings", "{\"folder\":\""+workspace+"\"}", 200)
-	listed := compare(t, "GET", "/api/worktrees", "", 200)
-	for _, want := range []string{"\"orphaned\":true", "\"running\":1", "\"dirty\":1", "\"untracked\":1", "\"branch\":\"ap/busy\""} {
-		if !strings.Contains(listed, want) {
-			t.Fatalf("worktree list lacks %s: %s", want, listed)
-		}
-	}
-	if scoped := compare(t, "GET", "/api/worktrees?directory="+main, "", 200); !strings.Contains(scoped, "\"branch\":\"ap/busy\"") || strings.Contains(scoped, "\"orphaned\":true") {
-		t.Fatalf("scoped worktrees did not include the repository’s linked trees: %s", scoped)
-	}
-	compare(t, "GET", "/api/worktrees?directory=relative", "", 400)
-	compare(t, "GET", "/api/worktrees?directory="+root, "", 200)
+	t.Run("list", func(t *testing.T) {
+		t.Run("all", func(t *testing.T) {
+			t.Parallel()
+			listed := compare(t, "GET", "/api/worktrees", "", 200)
+			for _, want := range []string{"\"orphaned\":true", "\"running\":1", "\"dirty\":1", "\"untracked\":1", "\"branch\":\"ap/busy\""} {
+				if !strings.Contains(listed, want) {
+					t.Fatalf("worktree list lacks %s: %s", want, listed)
+				}
+			}
+		})
+		t.Run("project", func(t *testing.T) {
+			t.Parallel()
+			if scoped := compare(t, "GET", "/api/worktrees?directory="+main, "", 200); !strings.Contains(scoped, "\"branch\":\"ap/busy\"") || strings.Contains(scoped, "\"orphaned\":true") {
+				t.Fatalf("scoped worktrees did not include the repository’s linked trees: %s", scoped)
+			}
+
+		})
+		t.Run("empty", func(t *testing.T) {
+			t.Parallel()
+			compare(t, "GET", "/api/worktrees?directory="+root, "", 200)
+		})
+		compare(t, "GET", "/api/worktrees?directory=relative", "", 400)
+	})
+
 	compare(t, "POST", "/api/worktrees/remove", "{\"path\":\""+root+"\"}", 400)
 	compare(t, "POST", "/api/worktrees/remove", "{\"path\":\""+busy+"\"}", 409)
 	compare(t, "POST", "/api/worktrees/remove", "{\"path\":\""+dirty+"\"}", 409)
