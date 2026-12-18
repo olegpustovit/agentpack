@@ -2052,7 +2052,7 @@ command = "/fixture/bin/checks"
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
 					t.Fatal(err)
 				}
-				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition, ".agents/CLAUDE.md": "# Claude fixture\n", ".agents/AGENTS.md": "# Codex fixture\n", ".agents/rules/team/style.mdc": rule, ".agents/hooks/hooks.json": hook, ".agents/codex/config.toml": codexConfig, ".agents/claude/settings.json": claudeSettings} {
+				for path, data := range map[string]string{skill: skillText, command: commandText, agent: agentText, script: "#!/bin/sh\n", keep: "# Keep this skill\n", ".agents/mcp.json": `{"mcpServers":{"local-checks":{"command":"/fixture/bin/local-checks"}}}`, "unrelated": "original", "agentpack.toml": definition, ".agents/CLAUDE.md": "# Claude fixture\n", ".agents/AGENTS.md": "# Codex fixture\n", ".agents/rules/team/style.mdc": rule, ".agents/hooks/hooks.json": hook, ".agents/codex/config.toml": codexConfig, ".agents/claude/settings.json": claudeSettings, ".agents/claude/output-styles/concise.md": "# Concise fixture\n"} {
 					mode := os.FileMode(0600)
 					if path == script {
 						mode = 0755
@@ -2220,6 +2220,7 @@ command = "/fixture/bin/checks"
 							filepath.Join(generation, "plugins", "agentpack-bundle", "rules", "dot-agents--team--style.mdc"):                                          rule,
 							filepath.Join(generation, "plugins", "agentpack-bundle", "hooks", "_packages", "dot-agents-dot-agents", "package", "hooks", "hooks.json"): hook,
 							filepath.Join(generation, "plugins", "agentpack-bundle", "CLAUDE.md"):                                                                     "# Claude fixture\n",
+							filepath.Join(generation, "plugins", "agentpack-bundle", "output-styles", "concise.md"):                                                   "# Concise fixture\n",
 							filepath.Join(generation, "plugins", "agentpack-bundle", "settings.json"):                                                                 claudeSettings,
 							filepath.Join(strings.TrimSpace(string(codexHome)), "AGENTS.md"):                                                                          "# Codex fixture\n",
 						} {

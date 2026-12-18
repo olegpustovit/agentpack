@@ -221,7 +221,7 @@ impl Authored {
                     continue;
                 }
                 if !matches!(resource, "skills" | "agents" | "commands" | "rules" | "themes")
-                    && !(target == "claude" && relative == Path::new("settings.json"))
+                    && !(target == "claude" && (resource == "output-styles" || relative == Path::new("settings.json")))
                 {
                     return Err(super::unsupported(
                         "authored native configuration outside resource trees",

@@ -311,9 +311,10 @@ The artifact inventory verifies each installed pin before looking for duplicates
 projected by a plugin's declared paths. Both hosts report an incomplete inventory and refuse moves
 when a competing installed pin lacks a verified digest. The move fixture also verifies authored
 Claude and Codex instructions and rules survive publication. The move fixture also checks the
-authored hook tree and the selected native settings on both sides of the move, including managed
-MCP fields and the unchanged authored configuration. Moves remain partial for native resources
-outside the frozen publisher’s supported trees and settings files. Extract also refuses a source projection when a harness
+authored hook tree, Claude output styles, and selected native settings on both sides of the move,
+including managed MCP fields and the unchanged authored configuration. Moves remain partial for
+authored native resources that need a publisher projection, such as a Codex hook seed alongside
+managed project hooks. Extract also refuses a source projection when a harness
 reports that it would lose tool or model settings. The Rust gateway opens the Library registry
 through the required state database. The transitional Go gateway registers Library routes when it
 has a Library store.
