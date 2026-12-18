@@ -1,6 +1,13 @@
 use super::{recording, Observation, Replay};
 
 #[cfg(unix)]
+#[path = "worker_cancel.rs"]
+mod cancel;
+
+#[cfg(unix)]
+#[path = "worker_answer.rs"]
+mod answer;
+#[cfg(unix)]
 #[path = "worker_app.rs"]
 mod app;
 
