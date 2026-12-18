@@ -35,6 +35,7 @@ impl ModeStage<'_> {
         &self,
         pm: &mut Handle,
         overlay: &Path,
+        mcp: Option<&serde_json::Value>,
         mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<StagedHarnesses, String> {
         let home = env::var_os("HOME")
@@ -71,12 +72,15 @@ impl ModeStage<'_> {
             let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
             let inventory = match target {
                 "claude" => {
-                    let (_, companions) = super::claude::companions(&mut library)?;
+                    let (attribution, companions) = super::claude::companions(&mut library)?;
                     claude(&root, &companions)?;
+                    if let Some(mcp) = mcp {
+                        super::claude::stage_direct_mcp(&mut library, &root, attribution, mcp)?;
+                    }
                     root
                 }
                 "cursor" => {
-                    super::cursor::stage(&mut library, pm, &root, &home, &home.join(".cursor"), None)?;
+                    super::cursor::stage(&mut library, pm, &root, &home, &home.join(".cursor"), mcp)?;
                     root
                 }
                 "codex" => {
@@ -89,7 +93,7 @@ impl ModeStage<'_> {
                         &root,
                         &mut library,
                         pm,
-                        None,
+                        mcp,
                     )?;
                     let inventory = staged.root().to_owned();
                     codex = Some(staged);
@@ -108,7 +112,7 @@ impl ModeStage<'_> {
                         Err(_) => 0,
                     };
                     super::opencode::Profile::read(self.workspace, version)?
-                        .setup(&mut library, &root)?;
+                        .setup(&mut library, &root, mcp)?;
                     root
                 }
                 "grok" => {
@@ -118,15 +122,22 @@ impl ModeStage<'_> {
                         &home.join(".grok"),
                         self.state,
                         &component,
+                        mcp,
                     )?);
                     root
                 }
                 "agy" => {
                     super::agy::write_companions(&mut library, &root)?;
+                    if let Some(mcp) = mcp {
+                        super::agy::stage_mcp(&mut library, &root, mcp)?;
+                    }
                     root
                 }
                 "omp" => {
                     super::omp::write_companions(&mut library, &root)?;
+                    if let Some(mcp) = mcp {
+                        super::omp::write_mcp(&mut library, &root, mcp)?;
+                    }
                     root
                 }
                 _ => unreachable!("unknown staged harness"),

@@ -98,7 +98,7 @@ pub(super) fn companions(
     Ok((keep_attribution, companions))
 }
 
-fn stage_direct_mcp(
+pub(super) fn stage_direct_mcp(
     library: &mut crate::libraries::Handle,
     bundle: &Path,
     attribution: bool,

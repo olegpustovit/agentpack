@@ -10,6 +10,8 @@ use std::{
     process::{Command, ExitCode},
     time::Duration,
 };
+#[cfg(unix)]
+use std::collections::BTreeMap;
 
 const COMPLETE: &str = ".agentpack-tree-complete";
 const PREFIX: &str = "sha256-npm-tree-v1:";
@@ -54,16 +56,28 @@ pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<Loc
 pub(super) fn write_code_servers(
     bundle: &Path,
     target: &str,
-    servers: std::collections::BTreeMap<&String, LocalServer>,
+    servers: BTreeMap<&String, LocalServer>,
 ) -> Result<(), String> {
     if servers.is_empty() {
         return Ok(());
     }
-    let contents = serde_json::to_string(&std::collections::BTreeMap::from([(target, servers)]))
+    let path = bundle.join("mcp-code-servers.json");
+    let mut existing = match super::files::read_regular(&path)? {
+        Some(bytes) => {
+            serde_json::from_slice::<BTreeMap<String, BTreeMap<String, LocalServer>>>(&bytes)
+                .map_err(|_| "invalid staged code-mode MCP config")?
+        }
+        None => BTreeMap::new(),
+    };
+    existing.insert(
+        target.to_owned(),
+        servers.into_iter().map(|(name, server)| (name.clone(), server)).collect(),
+    );
+    let contents = serde_json::to_string(&existing)
         .map_err(|_| "encode code-mode MCP config")?;
     fs::create_dir_all(bundle).map_err(|error| format!("create MCP bundle: {error}"))?;
     super::files::write_private(
-        &bundle.join("mcp-code-servers.json"),
+        &path,
         crate::pm::go_json_escapes(&contents).as_bytes(),
     )
 }

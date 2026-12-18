@@ -131,11 +131,7 @@ pub(super) fn prepare(
             Ok(true)
         },
         |bundle, state, mcp| {
-            let staged = stage(library, bundle, &native, state, &component)?;
-            if let Some(mcp) = mcp {
-                write_mcp(library, &staged.root, bundle, mcp)?;
-            }
-            Ok(staged)
+            stage(library, bundle, &native, state, &component, mcp)
         },
         |mut staged| {
             staged.published = true;
@@ -155,6 +151,7 @@ pub(super) fn stage(
     native: &Path,
     state: &Path,
     component: &str,
+    mcp: Option<&serde_json::Value>,
 ) -> Result<Home, String> {
     super::write_companions(
         library,
@@ -164,6 +161,9 @@ pub(super) fn stage(
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
     setup(library, native, &staged.root, bundle)?;
+    if let Some(mcp) = mcp {
+        write_mcp(library, &staged.root, bundle, mcp)?;
+    }
     Ok(staged)
 }
 
