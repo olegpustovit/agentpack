@@ -215,6 +215,17 @@ func TestRustClaudeProxyGoParity(t *testing.T) {
 					t.Fatalf("proxy differs: Rust %v / %v / %v; Go %v / %v / %v", out, requests, used, expectedOutput, expectedRequests, expectedTransport)
 				}
 			}
+			if goParityFixtureDir(t) != "" {
+				files := make(map[string]string)
+				for _, name := range []string{"agentpack.toml", "pack.lock"} {
+					data, err := os.ReadFile(filepath.Join(project, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					files[name] = string(data)
+				}
+				recordGoParity(t, "proxy.json", map[string]any{"script": script, "files": files, "events": events, "output": expectedOutput, "requests": expectedRequests, "transport": expectedTransport})
+			}
 		})
 	}
 }

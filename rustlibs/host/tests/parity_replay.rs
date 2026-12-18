@@ -9,6 +9,9 @@ use std::io::Write;
 #[path = "parity_replay/bootstrap.rs"]
 mod bootstrap;
 #[cfg(unix)]
+#[path = "parity_replay/claude_proxy.rs"]
+mod claude_proxy;
+#[cfg(unix)]
 #[path = "parity_replay/crew.rs"]
 mod crew;
 #[path = "parity_replay/db.rs"]
