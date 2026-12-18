@@ -1520,6 +1520,10 @@ done
 			if err := os.Mkdir(workspace, 0700); err != nil {
 				t.Fatal(err)
 			}
+			const hookDirectory = "hook-cwd"
+			const hook = `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"IFS= read -r input; case \"$input\" in *WP08_AGENT_ONLY*) if [ ! -f .fixture-hook-root ]; then printf 'hook ran outside the command directory' >&2; exit 2; fi; : > .fixture-hook-ran;; esac"}]}]}}`
+			writeACPFile(t, filepath.Join(workspace, ".agents", "hooks", "hooks.json"), hook)
+			writeACPFile(t, filepath.Join(workspace, hookDirectory, ".fixture-hook-root"), "")
 			releaseStream := make(chan struct{})
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -1789,10 +1793,18 @@ done
 					return nil
 				}
 			}
-			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","timeout_ms":-1,"cell":"`+tag+`"}`, "allow")
+			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","cwd":"`+hookDirectory+`","timeout_ms":-1,"cell":"`+tag+`"}`, "allow")
 			var out network.ExecResult
 			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
 				t.Fatalf("exec result: %s", raw)
+			}
+			if _, err := os.Stat(filepath.Join(workspace, hookDirectory, ".fixture-hook-ran")); err != nil {
+				t.Fatalf("pre-tool hook did not run in the command directory: %v", err)
+			}
+			const deniedInput = `{"cmd":"printf %s $WP08_AGENT_ONLY"}`
+			deniedStatus, deniedBody := conversationCall(t, rec, "POST", "/exec", []byte(deniedInput))
+			if deniedStatus != 409 || strings.TrimSpace(string(deniedBody)) != "hook ran outside the command directory" {
+				t.Fatalf("pre-tool hook did not preserve the denial: %d %q", deniedStatus, deniedBody)
 			}
 			var complete network.ExecResult
 			bounded := send("/exec", `{"cmd":"printf -v chunk '%08192d' 0; for ((i=0;i<128;i++)); do printf '%s' \"$chunk\"; done; printf y","timeout_ms":-1}`, "allow")
@@ -1822,7 +1834,8 @@ done
 			}
 			if record {
 				recordGoParity(t, "worker.json", []any{map[string]any{
-					"adapter": adapter, "pings": pings, "commands": observations, "history": matches, "stream": recordedStream,
+					"adapter": adapter, "hook": json.RawMessage(hook), "hook_directory": hookDirectory, "pings": pings, "commands": observations, "history": matches, "stream": recordedStream,
+					"blocked": map[string]any{"input": deniedInput, "status": deniedStatus, "body": strings.TrimSpace(string(deniedBody))},
 					"blob":    map[string]any{"path": "/blobs/" + sha, "status": blobStatus, "bytes": blob},
 					"invalid": map[string]any{"input": invalid, "status": invalidStatus, "body": strings.TrimSpace(string(invalidBody))},
 				}})

@@ -19,7 +19,15 @@ pub(super) fn lock_metadata(input: Option<&[u8]>) -> Result<super::Lock, Error> 
     };
     let text = std::str::from_utf8(input).map_err(|_| rejected("pack.lock must be UTF-8"))?;
     let value = crate::cli::definition::document::decode_lock(text, Path::new("pack.lock"))?;
-    serde_json::from_value(value).map_err(|_| rejected("invalid pack.lock metadata"))
+    let mut lock: super::Lock =
+        serde_json::from_value(value).map_err(|_| rejected("invalid pack.lock metadata"))?;
+    for package in &mut lock.packages {
+        if crate::pm::valid_digest_with_prefix(&package.content_hash, "sha256-tree-v1:") {
+            package.content_hash.clear();
+            lock.legacy_content_hashes += 1;
+        }
+    }
+    Ok(lock)
 }
 
 pub(super) fn cache_stamp(cache: &Path, packages: &[Package]) -> Result<String, Error> {

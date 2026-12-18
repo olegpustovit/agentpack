@@ -130,7 +130,13 @@ Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fix
 
 The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
 with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
-outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
+outcomes and stale targeted and full-mode materialization. On Linux, default-mode preflight
+reads under the shared publication lock and leaves an interrupted publication for sync to recover.
+The sync dry run validates the
+effective mode, including workspace-authored selectors, before reporting counts. Its fixture
+checks that an invalid selector leaves staging untouched. Plain sync reports replaced
+staged files from the metadata check, and verify-only checks their content. The fixture edits a
+staged skill and verifies that the replacement generation contains the cache bytes. Preflight also covers OpenCode file and environment
 substitutions. Preflight checks Go-written receipt identities and retained native evidence before
 evaluating observed requirements against the receipt's scope and coverage. For the supported
 Claude layout, preflight plans generated package and authored skill records, native commands
@@ -148,12 +154,12 @@ preflight reports package source artifacts and the Claude and
 Codex authored projections. The contract fixture checks that a workspace skill can shadow
 a package source in that view. Preflight reports inherited configuration paths and unset secret
 names without exposing values. For supported projections, the fixture compares readiness and exit
-codes for local and CI policy, stale staging, and receipt-backed requirements. Strict launches
-accept fresh receipts and refuse changed evidence before spawning the harness. Preflight
-uses the staging renderers to report generated hook digests, MCP configuration and package asset
-digests for all seven Unix targets, and declared language-server projections for Claude, OMP,
-Grok, and OpenCode. The targetless comparison checks native overrides, missing fields, and
-credential redaction across those projections.
+codes for local and CI policy, stale staging, and receipt-backed requirements. A verified empty
+plan resolves generated absence and presence checks, while observed-only checks still require
+evidence. Strict launches accept fresh receipts and refuse changed evidence before spawning the
+harness. The shared staging planner reports generated hooks, native and packaged MCP, and declared
+language-server projections. A targetless fixture checks native precedence, package provenance,
+unsupported fields, and credential redaction across the seven Unix harnesses.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
@@ -176,6 +182,10 @@ environment restore use the same writers and publish a single code-mode configur
 entry per harness. The CLI parity fixture checks staged inventory and code-mode bytes after sync,
 verification and restore. The Codex launch fixture leases a Rust-published home from Go,
 keeps that home through a rebuild, then observes reclamation after releasing the lease.
+Full sync records its selected generation and gives reclamation a bounded window.
+A repeated sync reuses that generation after verifying its inputs, staged inventory,
+and pinned cache contents. The lease regression covers full-mode generations and preserves legacy
+Codex homes with their own runtime state.
 The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
 launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
 even when the launch can reuse a generation.
@@ -217,8 +227,12 @@ overlay when no MCP servers are present. The seeded Codex case compares hook rec
 rendered digest against a Go-published home, with native user hooks before authored
 `.agents/codex/hooks.json` and package hooks. Targeted reports compare native, emulated, degraded,
 and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
+The code-mode worker fixture and replay verify that pre-tool hooks use the requested
+command directory and return their denial before showing a permission prompt.
 The fixture also checks that truncated and structurally invalid package hook files produce
-diagnostics while valid package and authored hooks still render in order.
+diagnostics while valid package and authored hooks still render in order. Missing, absolute,
+and parent-traversing manifest hook paths are skipped with their provenance. Cursor-only
+events render on Cursor and appear as omissions on other targets.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
@@ -264,9 +278,10 @@ and inline settings from verified package snapshots. The mode fixture compares t
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture
 also checks that a project-native server takes precedence over a package declaration.
-Targeted Claude and OMP preflight report the language server file digest after substituting
-plugin paths. Their fixture checks that a malformed server is reported and the valid server
-still appears in the projected file.
+Targeted Claude, Grok and OMP preflight report the language server file digest after substituting
+plugin paths. The fixture checks that a malformed server is reported and the valid server
+still appears in the projected file. Grok’s configuration digest includes the features table
+and the projected MCP configuration.
 Full-mode staging keeps executable package scripts in the layouts that support them.
 Manifest-declared skill, command, agent, and rule paths and globs resolve within the
 package. The frozen plugin fixture compares the rendered trees and executable skill
@@ -300,6 +315,12 @@ redacted settings seed and a workspace server shadowed by a user definition.
 OpenCode preflight and staging both respect native server names after configuration
 substitution. The OpenCode 2 fixtures compare merged MCP scope digests and verify that
 a native definition removes the shadowed package server from the code-mode catalogue.
+Language-server preflight reuses the OpenCode launcher merge. The same fixtures check
+the classic staged config digest, unsupported restart settings, and OpenCode 2 native
+server precedence.
+Full-mode preflight prepares MCP pins and plugin paths once and reports effective records
+for all seven harnesses. The fixture compares 28 server, configuration, and settings records
+without an explicit target.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.
@@ -1385,7 +1406,7 @@ recorded and has a replay.
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
 | `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn finish`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#recorded_integration_mcp_worker_exec` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | done | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#mcp_file_warnings`; `integration/rust_host_cli_test.go#_mcp_mode_gate`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

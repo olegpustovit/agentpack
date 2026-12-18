@@ -68,7 +68,12 @@ pub(super) fn event_name(name: &str) -> Option<&str> {
     })
 }
 
-pub(super) fn run(directory: &Path, target: &str, event: &str, stdin: &[u8]) -> (Value, u8) {
+pub(super) fn run(
+    directory: &Path,
+    event: &str,
+    stdin: &[u8],
+    cwd: Option<&Path>,
+) -> Option<Result> {
     let input: Value = serde_json::from_slice(stdin).unwrap_or_default();
     let tool = input["tool_name"]
         .as_str()
@@ -89,7 +94,7 @@ pub(super) fn run(directory: &Path, target: &str, event: &str, stdin: &[u8]) -> 
         if spec.event != event || !matches(&spec.matcher, &candidates) {
             continue;
         }
-        match spec.result(stdin) {
+        match spec.result(stdin, cwd) {
             Ok(result) => {
                 merged.merge(result);
                 fired = true;
@@ -107,15 +112,7 @@ pub(super) fn run(directory: &Path, target: &str, event: &str, stdin: &[u8]) -> 
             }
         }
     }
-    if !(fired || merged.decision == "deny" || target == "agy") {
-        return (json!({}), 0);
-    }
-    let code = if merged.decision == "deny" && target != "agy" {
-        2
-    } else {
-        0
-    };
-    (render(target, event, merged), code)
+    (fired || merged.decision == "deny").then_some(merged)
 }
 
 fn spec_paths(path: &Path, paths: &mut Vec<PathBuf>) {

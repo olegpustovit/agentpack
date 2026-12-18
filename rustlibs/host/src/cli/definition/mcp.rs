@@ -337,8 +337,8 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
     definitions
 }
 
-pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
-    merge_file(output, mcp, ".agents", None, ".agents/mcp.json", &mut mcp_warning);
+pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value, mut warn: impl FnMut(&str, &str)) {
+    merge_file(output, mcp, ".agents", None, ".agents/mcp.json", &mut warn);
 }
 
 pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {

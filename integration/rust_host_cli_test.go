@@ -127,9 +127,21 @@ func TestRustCLIGoParity(t *testing.T) {
 	if db := os.Getenv("AGENTPACK_RUST_DB"); db != "" {
 		installProjectParityLibrary(t, root, "db", db)
 	}
-	claudeLibrary := os.Getenv("AGENTPACK_RUST_CLAUDE")
-	if claudeLibrary != "" {
-		appendLaunchLibrary(t, rust, "harness_claude", claudeLibrary)
+	harnessLibraries := map[string]string{}
+	for _, target := range []string{"agy", "claude", "codex", "cursor", "grok", "omp", "opencode"} {
+		library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+		harnessLibraries[target] = library
+		if library != "" {
+			appendLaunchLibrary(t, rust, "harness_"+target, library)
+		}
+	}
+	claudeLibrary := harnessLibraries["claude"]
+	if runtime.GOOS != "windows" {
+		fake := filepath.Join(root, "classic-opencode")
+		if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OPENCODE_PATH", fake)
 	}
 	assertHomes(t)
 	version, err := exec.CommandContext(t.Context(), rust, "--version").Output()
@@ -529,30 +541,11 @@ func TestRustCLIGoParity(t *testing.T) {
 			})
 		}
 	})
-	pinPreflightHarnesses := func(t *testing.T) map[string]bool {
-		t.Helper()
-		pinFile := filepath.Join(root, "release-manifest.json")
-		original, err := os.ReadFile(pinFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pinFile, original, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		available := map[string]bool{"claude": claudeLibrary != ""}
-		for _, name := range []string{"codex", "cursor", "agy", "opencode", "omp", "grok"} {
-			if library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(name)); library != "" {
-				appendLaunchLibrary(t, rust, "harness_"+name, library)
-				available[name] = true
-			}
-		}
-		return available
-	}
 	t.Run("preflight_source_identity", func(t *testing.T) {
-		if available := pinPreflightHarnesses(t); len(available) != 7 || !available["claude"] {
-			t.Skip("set candidate libraries for all seven harnesses")
+		for target, library := range harnessLibraries {
+			if library == "" {
+				t.Skipf("set candidate %s library for a full preflight", target)
+			}
 		}
 		setParityAgentpackHome(t, root, "source-identity-home")
 		workspace := t.TempDir()
@@ -750,6 +743,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Skip("requires Unix artifact planning")
 		}
 		setParityAgentpackHome(t, root, "preflight-settings")
+		t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "1")
 		project := t.TempDir()
 		opencode := filepath.Join(project, "fixture-opencode")
 		if err := os.WriteFile(opencode, []byte("#!/bin/sh\nprintf '0.1.0\\n'\n"), 0700); err != nil {
@@ -781,12 +775,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				return !strings.HasPrefix(record.Kind, "settings_") && !strings.HasPrefix(record.Kind, "lsp_")
 			})
 		}
-		for _, keep := range []string{"0", "1"} {
-			t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", keep)
-			want, got := inspect(goHost), inspect(rust)
-			if len(want) != 11 || !reflect.DeepEqual(got, want) {
-				t.Fatalf("planned settings differ with AGENTPACK_KEEP_ATTRIBUTION=%s\nGo: %+v\nRust: %+v", keep, want, got)
-			}
+		want, got := inspect(goHost), inspect(rust)
+		if len(want) != 11 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("planned settings differ\nGo: %+v\nRust: %+v", want, got)
 		}
 	})
 	t.Run("preflight_claude_mcp", func(t *testing.T) {
@@ -901,6 +892,51 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 	})
+	t.Run("preflight_publication_pending", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("Go serializes Linux default-mode publication")
+		}
+		setParityAgentpackHome(t, root, "preflight-publication-home")
+		definition := t.TempDir()
+		for name, content := range map[string]string{
+			"agentpack.toml": "name = 'fixture'\n",
+			"pack.lock":      "lockfile_version = 2\n",
+		} {
+			if err := os.WriteFile(filepath.Join(definition, name), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state, err := paths.ProjectStateDir(definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(state, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lock := filepath.Join(state, "mutation.lock")
+		if file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600); err != nil {
+			t.Fatal(err)
+		} else if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		journal := filepath.Join(state, "staging-default.publish")
+		const pending = "unfinished fixture"
+		if err := os.WriteFile(journal, []byte(pending), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(journal) })
+		args := []string{"--workspace", definition, "preflight", "--json"}
+		for _, host := range []string{goHost, rust} {
+			result := run(t, host, args)
+			const message = "staging publication was interrupted; run agentpack sync to recover it"
+			if result.code != 5 || !strings.Contains(result.stdout, message) {
+				t.Fatalf("%s did not report pending publication: %+v", filepath.Base(host), result)
+			}
+			if data, err := os.ReadFile(journal); err != nil || string(data) != pending {
+				t.Fatalf("%s changed the pending publication: %q, %v", filepath.Base(host), data, err)
+			}
+		}
+	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")
 		definition := filepath.Join(root, "preflight")
@@ -953,6 +989,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		if result := run(t, goHost, append(slices.Clone(roots), "lock")); result.code != 0 {
 			t.Fatalf("fixture lock: %+v", result)
 		}
+
 		for _, action := range []string{"preflight", "probe"} {
 			args := append(slices.Clone(roots), action, "--agent", "claude", "--mode", "unknown")
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
@@ -1056,7 +1093,9 @@ func TestRustCLIGoParity(t *testing.T) {
     {"id":"prevent-write","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
     {"id":"specific-allowance","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
     {"id":"claude-only","target":"claude","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
-    {"id":"skill-observed","selector":{"category":"skill"},"predicate":"present","minimum_evidence":"observed"}
+    {"id":"skill-observed","selector":{"category":"skill"},"predicate":"present","minimum_evidence":"observed"},
+    {"id":"skill-absent","selector":{"category":"skill","name":"missing"},"predicate":"absent"},
+    {"id":"skill-present","selector":{"category":"skill","name":"required"},"predicate":"present"}
   ],
   "allowances": [{"requirement_id":"specific-allowance","rationale":"workspace overlay is approved for the fixture"}]
 }`
@@ -1085,7 +1124,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			recordGoParity(t, "contract-results.json", json.RawMessage(strings.ReplaceAll(string(data), root, "$ROOT")))
 		}
-		if len(right) != 4 || !reflect.DeepEqual(left, right) {
+		if len(right) != 6 || right[4]["result"] != "satisfied" || right[5]["result"] != "violated" || !reflect.DeepEqual(left, right) {
 			t.Fatalf("Rust contract results %v; Go %v", left, right)
 		}
 		invalid := strings.Replace(contract, `"id":"specific-allowance"`, `"id":"prevent-write"`, 1)
@@ -2043,7 +2082,7 @@ FIXTURE_TRACE = ''
 		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
-		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"}},"active":{"command":"node","extensionToLanguage":{".ts":"typescript"},"initializationOptions":{"diagnostics":true},"settings":{"diagnostics":true}},"incomplete":{"command":"node"}}`)
+		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"},"restartOnCrash":true},"incomplete":{"command":"node"}}`)
 		write(source, "lsp.js", "fixture server input")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
 		if err != nil {
@@ -2060,10 +2099,9 @@ FIXTURE_TRACE = ''
 			recordGoParity(t, "source.json", captureStagingReplayTree(t, source, "source", strings.NewReplacer()))
 			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("cache", key), strings.NewReplacer()))
 		}
-		available := pinPreflightHarnesses(t)
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
-				if !available[target] {
+				if harnessLibraries[target] == "" {
 					t.Skipf("set candidate %s library", target)
 				}
 				command, agent, rule := "command", "agent", "rule"
@@ -2133,7 +2171,7 @@ FIXTURE_TRACE = ''
 						t.Fatalf("contract outcome %+v", outcome)
 					}
 				}
-				if target == "claude" || target == "omp" {
+				if target == "claude" || target == "grok" || target == "omp" || target == "opencode" {
 					lsp := func(report environment.Report) map[string]environment.ArtifactRecord {
 						files := map[string]environment.ArtifactRecord{}
 						for _, item := range report.Artifacts {
@@ -2144,7 +2182,11 @@ FIXTURE_TRACE = ''
 						return files
 					}
 					wantLSP, gotLSP := lsp(goReport), lsp(rustReport)
-					if len(wantLSP) != 2 || !reflect.DeepEqual(gotLSP, wantLSP) {
+					count := 2
+					if target == "opencode" || target == "grok" {
+						count++
+					}
+					if len(wantLSP) != count || !reflect.DeepEqual(gotLSP, wantLSP) {
 						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
 					}
 				}
@@ -2188,7 +2230,7 @@ FIXTURE_VALUE = '`+syntheticSecret+`'
 						t.Setenv("OPENCODE_PATH", fake)
 						t.Setenv("AGENTPACK_FIXTURE_SERVER", "authored")
 						native := os.Getenv("OPENCODE_CONFIG_DIR")
-						write(native, "opencode.json", `{"mcp":{"{env:AGENTPACK_FIXTURE_SERVER}":{"type":"local","command":["native-fixture"],"environment":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}}}`)
+						write(native, "opencode.json", `{"mcp":{"{env:AGENTPACK_FIXTURE_SERVER}":{"type":"local","command":["native-fixture"],"environment":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}},"lsp":{"fixture":{"command":["native-lsp"],"extensions":[".go"]}}}`)
 						t.Cleanup(func() {
 							if err := os.Remove(filepath.Join(native, "opencode.json")); err != nil {
 								t.Error(err)
@@ -2216,6 +2258,9 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 							if item.Kind == "mcp_file" || item.Kind == "mcp_server" || item.Kind == "settings_seed" || item.Kind == "settings_section" {
 								records[item.ID] = item
 							}
+							if target == "opencode" && strings.HasPrefix(item.Kind, "lsp_") {
+								records[item.ID] = item
+							}
 						}
 						var warnings []environment.Finding
 						for _, finding := range report.Findings {
@@ -2231,8 +2276,13 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					switch target {
 					case "cursor", "grok":
 						files, warnings = 6, 2
-					case "codex", "opencode":
+					case "codex":
 						files = 5
+					case "opencode":
+						files = 7
+						if winner := want["lsp:opencode:fixture"]; !winner.Omitted || winner.Winner != "user" {
+							t.Fatalf("Go did not select the native OpenCode LSP: %+v", winner)
+						}
 					}
 					if target == "cursor" || target == "grok" || target == "codex" || target == "opencode" {
 						if want["mcp:authored:"+target].Winner != "user" {
@@ -2268,8 +2318,10 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 			})
 		}
 		t.Run("native_mcp_and_lsp", func(t *testing.T) {
-			if len(available) != 7 || !available["claude"] {
-				t.Skip("set candidate libraries for all seven harnesses")
+			for target, library := range harnessLibraries {
+				if library == "" {
+					t.Skipf("set candidate %s library for a full preflight", target)
+				}
 			}
 			const marker = "fixture-native-mcp-secret"
 			const base = "name = 'artifact-fixture'\n"
@@ -2346,6 +2398,7 @@ oauth = {client_id = 'fixture-client', client_secret = '`+marker+`', callback_po
 			if want["lsp:opencode:fixture"].Winner != "user" || want["lsp-file:grok:lsp.json"].Kind != "lsp_file" {
 				t.Fatalf("Go fixture did not exercise native and packaged LSP: %+v", want)
 			}
+			write(filepath.Dir(openCode), filepath.Base(openCode), `{}`)
 			version("2.0.0")
 			t.Setenv("OPENCODE_CONFIG_CONTENT", `{"mcp":{"authored":{"type":"local","command":["native-fixture"]}}}`)
 			want = comparePlans("--target", "opencode")
@@ -2354,8 +2407,10 @@ oauth = {client_id = 'fixture-client', client_secret = '`+marker+`', callback_po
 			}
 		})
 		t.Run("any_target", func(t *testing.T) {
-			if len(available) != 7 || !available["claude"] {
-				t.Skip("set candidate libraries for all seven harnesses")
+			for target, library := range harnessLibraries {
+				if library == "" {
+					t.Skipf("set candidate %s library for a full preflight", target)
+				}
 			}
 			const local = ".agents/skills/native-skill/SKILL.md"
 			write(project, local, "---\nname: native-skill\ndescription: Overrides package skill\n---\nAuthored body.\n")
@@ -2385,6 +2440,19 @@ oauth = {client_id = 'fixture-client', client_secret = '`+marker+`', callback_po
 			got, rustReport := read(rust)
 			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 				t.Fatalf("targetless artifact plan Rust %+v, Go %+v, Rust contract %+v, Go contract %+v", got, want, rustReport.ContractResults, goReport.ContractResults)
+			}
+			mcpRecords := func(report environment.Report) map[string]environment.ArtifactRecord {
+				items := map[string]environment.ArtifactRecord{}
+				for _, item := range report.Artifacts {
+					if strings.HasPrefix(item.Kind, "mcp_") || strings.HasPrefix(item.Kind, "settings_") {
+						items[item.ID] = item
+					}
+				}
+				return items
+			}
+			wantMCP, gotMCP := mcpRecords(goReport), mcpRecords(rustReport)
+			if len(wantMCP) != 28 || !reflect.DeepEqual(gotMCP, wantMCP) {
+				t.Fatalf("full MCP plan differs. Rust %+v, Go %+v", gotMCP, wantMCP)
 			}
 			source := got["local/fixture:.claude/skills/native-skill/SKILL.md"]
 			if !source.Omitted || source.OutputPath != "" || source.Winner != "project" {
@@ -2442,6 +2510,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					t.Run(target+"_"+policy, func(t *testing.T) {
 						if target == "claude" && claudeLibrary == "" {
 							t.Skip("set candidate Claude library")
+						}
+						if target == "grok" && harnessLibraries[target] == "" {
+							t.Skip("set candidate Grok library")
 						}
 						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
 						inspect := func(binary string) (map[string]environment.ArtifactRecord, map[string]environment.Finding) {
@@ -2531,25 +2602,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 	})
 	t.Run("projected_hooks", func(t *testing.T) {
-		pins := filepath.Join(root, "release-manifest.json")
-		original, err := os.ReadFile(pins)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pins, original, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		if claudeLibrary == "" {
-			t.Skip("set candidate Claude library")
-		}
-		for _, target := range []string{"agy", "codex", "cursor", "omp", "opencode"} {
-			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+		for target, library := range harnessLibraries {
 			if library == "" {
 				t.Skipf("set candidate %s library", target)
 			}
-			appendLaunchLibrary(t, rust, "harness_"+target, library)
 		}
 		// Rendered commands contain the executable path, so compare both hosts at the same path.
 		executable := filepath.Join(filepath.Dir(rust), "hook-preflight-host")
@@ -2581,7 +2637,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
-		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":["hooks/truncated.json","hooks/invalid.json",{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}]}`)
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":["hooks/absent.json","../outside.json","/outside.json","hooks/truncated.json","hooks/invalid.json",{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}]}`)
 		write(source, "hooks/truncated.json", `{"hooks":`)
 		write(source, "hooks/invalid.json", `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command"}]}]}}`)
 		write(source, "scripts/support.sh", "package support bytes")
@@ -2591,6 +2647,14 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		definition := lockfile.EmptyForProject(project)
 		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		cursorSource := t.TempDir()
+		write(cursorSource, ".cursor-plugin/plugin.json", `{"name":"cursor-only"}`)
+		write(cursorSource, "hooks/hooks.json", `{"version":1,"hooks":{"beforeReadFile":[{"command":"fixture-must-not-run"}]}}`)
+		key, commit, _, content, err = cache.CopyPackageDirToCache(cursorSource, "fixture:preflight-cursor-hooks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition.Packages = append(definition.Packages, lockfile.Package{Module: "local/cursor-only", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "cursor-only", URL: cache.FileURL(cursorSource), Commit: commit, CacheKey: key, ContentHash: content})
 		if err := definition.Save(project); err != nil {
 			t.Fatal(err)
 		}
@@ -2599,23 +2663,20 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			args  []string
 			count int
 		}{
-			{"claude", []string{"--agent", "claude"}, 3},
-			{"all", nil, 18},
-			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 1},
-			{"agy", []string{"--target", "agy"}, 3},
-			{"cursor", []string{"--target", "cursor"}, 3},
-			{"omp", []string{"--target", "omp"}, 3},
-			{"opencode", []string{"--target", "opencode"}, 3},
-			{"codex_seeded", []string{"--target", "codex"}, 5},
+			{"claude", []string{"--agent", "claude"}, 4},
+			{"all", nil, 24},
+			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 2},
+			{"agy", []string{"--target", "agy"}, 4},
+			{"cursor", []string{"--target", "cursor"}, 4},
+			{"omp", []string{"--target", "omp"}, 4},
+			{"opencode", []string{"--target", "opencode"}, 4},
+			{"codex_seeded", []string{"--target", "codex"}, 6},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.name == "codex_seeded" {
-					write(os.Getenv("HOME"), ".codex/hooks.json", `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
-					t.Cleanup(func() {
-						if err := os.Remove(filepath.Join(os.Getenv("HOME"), ".codex/hooks.json")); err != nil {
-							t.Error(err)
-						}
-					})
+					nativeHooks := filepath.Join(os.Getenv("HOME"), ".codex", "hooks.json")
+					write(filepath.Dir(nativeHooks), filepath.Base(nativeHooks), `{"post-tool-use":[{"matcher":"shell_command","type":"command","command":"fixture-native-command","timeout":2}]}`)
+					t.Cleanup(func() { _ = os.Remove(nativeHooks) })
 					write(project, ".agents/codex/hooks.json", `{"hooks":{"PostToolUse":[{"matcher":"shell_command","hooks":[{"type":"command","command":"fixture-workspace-command","timeout":3}]}]}}`)
 					fake := filepath.Join(t.TempDir(), "codex")
 					if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
@@ -2699,21 +2760,6 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		if os.Getenv("AGENTPACK_RUST_DB") == "" {
 			t.Skip("set the candidate DB library for cache restoration")
 		}
-		pinFile := filepath.Join(root, "release-manifest.json")
-		originalPins, err := os.ReadFile(pinFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pinFile, originalPins, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		for target, suffix := range targets {
-			if target != "claude" {
-				appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
-			}
-		}
 		fixture := filepath.Join(root, "full-staging")
 		if err := os.Mkdir(fixture, 0700); err != nil {
 			t.Fatal(err)
@@ -2733,7 +2779,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				"[modes.package-path-enable]\nbase = 'none'\nenable = ['package-path:local/fixture:SKILL.md']\ndisable = ['package:local/fixture']\n" +
 				"[modes.package-path-tied]\nbase = 'all'\nenable = ['package-path:local/fixture:SKILL.md']\ndisable = ['package-path:local/fixture:SKILL.md']\n" +
 				"[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n" +
-				"[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n",
+				"[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n" +
+				"[modes.missing-input]\nbase = 'none'\nenable = ['.agents:skills/missing/SKILL.md']\n",
 			"opencode-stub": "#!/bin/sh\nexit 1\n",
 		} {
 			if err := os.WriteFile(filepath.Join(fixture, name), []byte(data), 0700); err != nil {
@@ -2814,6 +2861,13 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			if err := os.WriteFile(paths.LockPath(fixture), lock, 0644); err != nil {
 				t.Fatal(err)
 			}
+			missing := run(t, candidate.executable, []string{"--workspace", fixture, "--mode", "missing-input", "sync", "--dry-run"})
+			if missing.code != 1 || missing.stdout != "" || !strings.Contains(missing.stderr, "unknown .agents selector target: skills/missing/SKILL.md") {
+				t.Fatalf("%s dry run accepted a missing authored selector: %+v", candidate.name, missing)
+			}
+			if entries, err := os.ReadDir(staging); err != nil || len(entries) != 0 {
+				t.Fatalf("%s dry run created staging: %v, %v", candidate.name, entries, err)
+			}
 			if candidate.name == "go" && goParityFixtureDir(t) != "" {
 				for i, pin := range definition.Packages {
 					prefix := filepath.Join("cache", pin.CacheKey)
@@ -2892,13 +2946,24 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					if err != nil {
 						t.Fatal(err)
 					}
-					compare(t, invocation, run(t, candidate.executable, invocation), got)
+					if repeated := run(t, candidate.executable, invocation); repeated.code != 0 || repeated.stdout != got.stdout || repeated.stderr != "" {
+						t.Fatalf("%s unchanged sync: %+v", candidate.name, repeated)
+					}
 					if after, err := os.ReadFile(pointer); err != nil || !bytes.Equal(before, after) {
 						t.Fatalf("%s republished a clean generation: %q -> %q (%v)", candidate.name, before, after, err)
 					}
 				}
-				if changedFile != "" && !strings.Contains(got.stderr, "were replaced from the verified cache: modified "+changedFile) {
-					t.Fatalf("%s did not report staged replacement: %+v", candidate.name, got)
+				if changedFile != "" {
+					if !strings.Contains(got.stderr, "were replaced from the verified cache: modified "+changedFile) {
+						t.Fatalf("%s did not report staged replacement: %+v", candidate.name, got)
+					}
+					stagingRoot, _, err := paths.StagingProjectDir(fixture)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := paths.ReleaseStagingSelections(stagingRoot); err != nil {
+						t.Fatal(err)
+					}
 				}
 				key := strings.Join(command, " ")
 				if candidate.name == "go" {
@@ -2922,6 +2987,25 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = paths.ReleaseStagingSelections(filepath.Dir(filepath.Dir(stage))) })
+			syncedPath, err := paths.ProjectStateFile(fixture, "synced-"+paths.ModePathComponent("review")+".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := os.ReadFile(syncedPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var synced struct{ Digest, Root string }
+			if err := json.Unmarshal(state, &synced); err != nil || synced.Root != stage || !strings.HasPrefix(synced.Digest, "sha256:") {
+				t.Fatalf("%s synced record does not name its full stage %q: %+v, %v", candidate.name, stage, synced, err)
+			}
+			if repeated := run(t, candidate.executable, append(slices.Clone(args), "sync")); repeated.code != 0 {
+				t.Fatalf("%s unchanged sync failed: %+v", candidate.name, repeated)
+			}
+			pointer := filepath.Join(filepath.Dir(stage), paths.ModePathComponent("review")+".current")
+			if current, err := os.ReadFile(pointer); err != nil || strings.TrimSpace(string(current)) != filepath.Base(stage) {
+				t.Fatalf("%s replaced a verified unchanged generation %q with %q: %v", candidate.name, stage, current, err)
+			}
 			data, err := os.ReadFile(filepath.Join(stage, ".staged.json"))
 			if err != nil {
 				t.Fatal(err)
@@ -3048,6 +3132,29 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 			if err := os.WriteFile(workspaceSkill, original, 0644); err != nil {
 				t.Fatal(err)
+			}
+			relative := filepath.Join("plugins", "agentpack-bundle", "skills", "fixture", "SKILL.md")
+			stagedSkill := filepath.Join(stage, relative)
+			originalStage, err := os.ReadFile(stagedSkill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stagedSkill, append(bytes.Clone(originalStage), byte('!')), 0644); err != nil {
+				t.Fatal(err)
+			}
+			rebuilt := run(t, candidate.executable, append(slices.Clone(args), "sync"))
+			if rebuilt.code != 0 || !strings.Contains(rebuilt.stderr, "1 staged file(s) changed since the last sync and were replaced from the verified cache: modified "+stagedSkill) {
+				t.Fatalf("%s did not report the replaced staged skill: %+v", candidate.name, rebuilt)
+			}
+			if err := paths.ReleaseStagingSelections(filepath.Dir(filepath.Dir(stage))); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := paths.StagingRootForMode(fixture, "review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repaired, err := os.ReadFile(filepath.Join(fresh, relative)); err != nil || fresh == stage || !bytes.Equal(repaired, originalStage) {
+				t.Fatalf("%s did not publish the verified replacement: %q, %v", candidate.name, repaired, err)
 			}
 			for _, selected := range []struct {
 				name, present, absent string

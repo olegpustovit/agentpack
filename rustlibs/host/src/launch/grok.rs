@@ -264,8 +264,16 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
     enable_bundle(library, &mut config)?;
     let lsp_input = bundle.join(super::LSP_INPUT);
     if let Some(servers) = read_regular(&lsp_input)? {
-        if enable_lsp(&mut config)? {
-            eprintln!("warning: Grok user config already disables LSP tools");
+        let features = config.entry("features")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("features must be a TOML table")?;
+        match features.get("lsp_tools") {
+            Some(value) if value.as_bool() == Some(false) => {
+                eprintln!("warning: Grok user config already disables LSP tools");
+            }
+            Some(_) => (),
+            None => { features.insert("lsp_tools", toml_edit::value(true)); }
         }
         write_private(&root.join("lsp.json"), &servers)?;
         fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
@@ -315,18 +323,6 @@ pub(crate) fn enable_bundle(library: &mut Handle, config: &mut DocumentMut) -> R
         }
     }
     Ok(())
-}
-
-pub(crate) fn enable_lsp(config: &mut DocumentMut) -> Result<bool, String> {
-    let features = config.entry("features")
-        .or_insert(Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or("features must be a TOML table")?;
-    if let Some(value) = features.get("lsp_tools") {
-        return Ok(value.as_bool() == Some(false));
-    }
-    features.insert("lsp_tools", toml_edit::value(true));
-    Ok(false)
 }
 
 pub(crate) fn parse(data: &[u8]) -> Result<DocumentMut, String> {

@@ -74,26 +74,21 @@ pub(crate) struct Profile {
 impl Profile {
     pub(crate) fn detect(workspace: &Path) -> Result<Self, String> {
         let version = match super::resolve_binary("OPENCODE_PATH", "opencode") {
-            Ok(binary) => major(binary.as_os_str(), workspace).unwrap_or(0),
+            Ok(binary) => major(binary.as_os_str(), workspace)?,
             Err(_) => 0,
         };
         Self::read(version)
     }
 
+    pub(crate) fn for_preflight(workspace: &Path) -> Result<Self, String> {
+        let version = super::resolve_binary("OPENCODE_PATH", "opencode").ok()
+            .and_then(|binary| major(binary.as_os_str(), workspace).ok())
+            .unwrap_or_default();
+        Self::read(version)
+    }
+
     pub(crate) fn seed_path(&self) -> PathBuf {
         self.native.join(CLASSIC_CONFIG)
-    }
-
-    pub(crate) fn uses_native_config(&self) -> bool {
-        matches!(self.version, 1 | 2)
-    }
-
-    pub(crate) fn native_servers(&self, workspace: &Path) -> Result<inputs::NativeServers, String> {
-        if self.uses_native_config() {
-            inputs::native_servers(workspace, self.version)
-        } else {
-            Ok(inputs::NativeServers::default())
-        }
     }
 
     pub(crate) fn mcp_seed_order(&self) -> &'static str {
@@ -135,17 +130,17 @@ impl Profile {
     pub(crate) fn project_mcp<'a>(
         &self,
         library: &mut Handle,
-        native: &inputs::NativeServers,
+        workspace: &Path,
         mcp: &'a Value,
         omit: impl FnMut(&'a str, &[&'static str]),
     ) -> Result<super::mcp::JsonProjection<'a>, String> {
-        let config = if self.uses_native_config() {
-            Map::new()
+        let (config, overridden) = if self.version == 0 {
+            (read_optional_config(&self.seed_path())?.unwrap_or_default(), Default::default())
         } else {
-            read_optional_config(&self.seed_path())?.unwrap_or_default()
+            (Map::new(), inputs::native_servers(workspace, self.version)?.mcp)
         };
         let entries = mcp["servers"].as_object().ok_or("missing OpenCode MCP servers")?;
-        render_mcp(library, config, &native.mcp, mcp, entries, omit)
+        render_mcp(library, config, &overridden, mcp, entries, omit)
     }
 
     pub(super) fn prepare(
@@ -191,8 +186,8 @@ impl Profile {
         mcp: Option<&Value>,
     ) -> Result<(), String> {
         setup(library, root, &self.native, self.config_file, self.version)?;
-        let native = if mcp.is_some() || root.join(super::LSP_INPUT).is_file() {
-            self.native_servers(workspace)?
+        let native = if self.version != 0 && (mcp.is_some() || root.join(super::LSP_INPUT).is_file()) {
+            inputs::native_servers(workspace, self.version)?
         } else {
             inputs::NativeServers::default()
         };
@@ -230,34 +225,75 @@ impl Profile {
         let input = root.join(super::LSP_INPUT);
         let Some(servers) = read_optional_config(&input)? else { return Ok(()) };
         let file = root.join(self.config_file);
-        let mut config = read_config(&file)?;
-        let (render, _) = project_lsp(&mut config, servers, native, Some(library), false, |warning| {
+        let projection = merge_lsp(library, read_config(&file)?, native, servers, false)?;
+        for warning in projection.warnings {
             eprintln!("warning: {warning}");
-        })?;
-        if render {
-            super::files::write_private(&file, pretty(&Value::Object(config), true)?.as_bytes())?;
+        }
+        if let Some(config) = projection.config {
+            super::files::write_private(&file, config.as_bytes())?;
         }
         fs::remove_file(input).map_err(|error| format!("remove staged OpenCode LSP input: {error}"))
     }
+
+    pub(crate) fn project_lsp(
+        &self,
+        library: &mut Handle,
+        workspace: &Path,
+        servers: Map<String, Value>,
+        seed: Option<&[u8]>,
+    ) -> Result<LspProjection, String> {
+        let mut config = if let Some(seed) = seed {
+            serde_json::from_slice(seed).map_err(|_| "invalid projected OpenCode MCP configuration")?
+        } else if self.version == 0 {
+            read_optional_config(&self.seed_path())?.unwrap_or_default()
+        } else {
+            Map::new()
+        };
+        config.entry("$schema").or_insert_with(|| "https://opencode.ai/config.json".into());
+        if !super::keep_attribution() {
+            add(&mut config, "instructions", INSTRUCTIONS.into());
+        }
+        let native = if self.version == 0 {
+            inputs::NativeServers::default()
+        } else {
+            inputs::native_servers(workspace, self.version)?
+        };
+        merge_lsp(library, config, &native, servers, self.version == 0)
+    }
 }
 
-pub(crate) fn project_lsp(
-    config: &mut Map<String, Value>,
-    servers: Map<String, Value>,
+#[derive(Default)]
+pub(crate) struct LspProjection {
+    pub(crate) config: Option<String>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) omitted: Vec<String>,
+}
+
+fn merge_lsp(
+    library: &mut Handle,
+    mut config: Map<String, Value>,
     native: &inputs::NativeServers,
-    mut library: Option<&mut Handle>,
+    mut servers: Map<String, Value>,
     render_empty: bool,
-    mut warn: impl FnMut(String),
-) -> Result<(bool, Vec<String>), String> {
+) -> Result<LspProjection, String> {
+    let mut projection = LspProjection::default();
     if native.lsp_disabled || config.get("lsp") == Some(&Value::Bool(false)) {
-        warn(format!("OpenCode config disables LSP; skipped {} language servers", servers.len()));
-        return Ok((false, servers.into_iter().map(|(name, _)| name).collect()));
+        projection.warnings.push(format!("OpenCode config disables LSP; skipped {} language servers", servers.len()));
+        projection.omitted.extend(servers.into_iter().map(|(name, _)| name));
+        projection.config = render_empty.then(String::new);
+        return Ok(projection);
     }
     let mut existing = config.get("lsp").and_then(Value::as_object).cloned().unwrap_or_default();
-    let (omitted, servers): (Vec<_>, Vec<_>) = servers.into_iter().partition(|(name, _)| {
-        native.lsp.contains(name) || existing.contains_key(name)
+    servers.retain(|name, _| {
+        let omitted = native.lsp.contains(name) || existing.contains_key(name);
+        if omitted {
+            projection.omitted.push(name.clone());
+        }
+        !omitted
     });
-    let render = !servers.is_empty() || render_empty;
+    if servers.is_empty() && !render_empty {
+        return Ok(projection);
+    }
     for (name, server) in servers {
         let mut command = vec![server["command"].clone()];
         if let Some(args) = server.get("args").filter(|args| !args.is_null()) {
@@ -280,21 +316,19 @@ pub(crate) fn project_lsp(
             !matches!(key.as_str(), "command" | "args" | "extensionToLanguage" | "env" | "initializationOptions")
         }).map(String::as_str).collect::<Vec<_>>();
         if !omitted.is_empty() {
-            warn(format!("OpenCode: language server {name:?}: leaving out [{}], which OpenCode has no setting for", omitted.join(" ")));
+            projection.warnings.push(format!("OpenCode: language server {name:?}: leaving out [{}], which OpenCode has no setting for", omitted.join(" ")));
         }
         let command = serde_json::to_vec(&command).map_err(|_| "encode language server command")?;
         let extensions = serde_json::to_vec(&extensions).map_err(|_| "encode language server extensions")?;
-        let (status, [data]) = library.as_deref_mut().ok_or("OpenCode LSP projection requires its harness library")?.invoke(OP_STAGE_LSP, &[&command, &extensions, &environment, &initialization], 1 << 20)?;
+        let (status, [data]) = library.invoke(OP_STAGE_LSP, &[&command, &extensions, &environment, &initialization], 1 << 20)?;
         let data = data.strip_prefix(b"lsp\0").filter(|_| status == ap_abi::ERR_OK)
             .ok_or("pinned OpenCode library cannot stage language servers")?;
         let projected = serde_json::from_slice(data).map_err(|_| "invalid projected OpenCode language server JSON")?;
         existing.insert(name, projected);
     }
-
-    if render {
-        config.insert("lsp".into(), existing.into());
-    }
-    Ok((render, omitted.into_iter().map(|(name, _)| name).collect()))
+    config.insert("lsp".into(), existing.into());
+    projection.config = Some(pretty(&Value::Object(config), true)?);
+    Ok(projection)
 }
 
 fn write_mcp(
@@ -529,7 +563,7 @@ fn setup(
             root,
             &[(INSTRUCTIONS, b"instructions", 0o644)],
         )?;
-        add_attribution_instructions(&mut value);
+        add(&mut value, "instructions", INSTRUCTIONS.into());
     }
     let skills = root.join("skills");
     if version == 2 && skills.is_dir() {
@@ -667,10 +701,6 @@ fn boolean(value: bool) -> &'static [u8] {
     }
 }
 
-pub(crate) fn add_attribution_instructions(config: &mut Map<String, Value>) {
-    add(config, "instructions", INSTRUCTIONS.into());
-}
-
 fn add(config: &mut Map<String, Value>, key: &str, value: Value) {
     let mut list = config
         .remove(key)
@@ -724,7 +754,7 @@ fn read_optional_config(file: &Path) -> Result<Option<Map<String, Value>>, Strin
         .transpose()
 }
 
-pub(crate) fn pretty(config: &Value, newline: bool) -> Result<String, String> {
+fn pretty(config: &Value, newline: bool) -> Result<String, String> {
     let text = serde_json::to_string_pretty(config).map_err(|_| "encode OpenCode config")?;
     let mut text = crate::pm::go_json_escapes(&text);
     if newline {

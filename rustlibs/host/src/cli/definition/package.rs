@@ -1009,7 +1009,7 @@ pub(super) fn sync(
         }
         let state = super::state_dir(home, root);
         let staging = Staging::read(&state, &super::mode_component(mode))?;
-        verify_staging(pm, &staging, &state, &roots.workspace, mode)?;
+        verify_staging(pm, &staging, &state, root, mode)?;
         #[cfg(unix)]
         crate::pm::frozen::verify_selected_skills(pm, home, &state, &roots.workspace, mode, &staging, selected, lock.encode().as_bytes())?;
         if !quiet {
@@ -1019,19 +1019,6 @@ pub(super) fn sync(
     }
     if lock.is_none() && document::table(&project.unwrap_or_default()["dependencies"]).next().is_none() {
         return Err(missing_lock(root).into());
-    }
-    let state = super::state_dir(home, root);
-    let staging = Staging::read(&state, &super::mode_component(mode))?;
-    if let Some(changes) = staged_drift(pm, &staging, &state, &roots.workspace, mode, "")? {
-        if !changes.is_empty() {
-            let mut shown: Vec<_> = changes.iter().take(5).map(|change| {
-                change.split_once(' ').map_or_else(|| change.clone(), |(kind, path)| format!("{kind} {}", path.trim_start()))
-            }).collect();
-            if changes.len() > shown.len() {
-                shown.push(format!("and {} more", changes.len() - shown.len()));
-            }
-            eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
-        }
     }
     let options = crate::pm::frozen::SyncOptions {
         strict_external: inv.global("strict-external") == "true",
@@ -1100,10 +1087,10 @@ fn verify_staging(
     pm: &mut Handle,
     staging: &Staging,
     state: &Path,
-    workspace: &Path,
+    definition: &Path,
     mode: &str,
 ) -> Result<(), String> {
-    let changes = staged_drift(pm, staging, state, workspace, mode, "")?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
+    let changes = staged_drift(pm, staging, state, definition, mode, "", true)?.ok_or_else(|| format!("cannot verify staging: no sync by this version of agentpack has recorded what it staged for mode {mode:?}; run \x60agentpack sync\x60 once"))?;
     if changes.is_empty() {
         return Ok(());
     }
@@ -1208,16 +1195,18 @@ pub(crate) fn staged_drift(
     pm: &mut Handle,
     staging: &Staging,
     state: &Path,
-    workspace: &Path,
+    definition: &Path,
     mode: &str,
     selected_target: &str,
+    full: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let component = super::mode_component(mode);
     let Some(staged) = staging.manifest()? else {
         return Ok(None);
     };
-    let expected: Value = serde_json::from_str(&staged)
-        .map_err(|error| format!("read staged manifest {}: {error}", staging.record.display()))?;
+    let Ok(expected @ Value::Object(_)) = serde_json::from_str(&staged) else {
+        return Ok(None);
+    };
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
@@ -1229,7 +1218,7 @@ pub(crate) fn staged_drift(
         }
         let path = staging.harness_root(state, &component, target)?;
         if !path.is_dir() {
-            if expected[target]
+            if full && expected[target]
                 .as_object()
                 .is_some_and(|files| !files.is_empty())
             {
@@ -1243,10 +1232,14 @@ pub(crate) fn staged_drift(
         roots.push(0);
         paths.push((target, path));
     }
-    let agents = workspace.join(".agents");
+    let agents = definition.join(".agents");
+    let mut inputs = vec![agents.as_os_str().as_encoded_bytes(), &roots];
+    if !full {
+        inputs.push(b"metadata");
+    }
     let (status, [actual]) = pm.invoke(
         ap_abi::OP_PM_STAGED_MANIFEST,
-        &[agents.as_os_str().as_encoded_bytes(), &roots],
+        &inputs,
         32 << 20,
     )?;
     if status != ERR_OK {
@@ -1261,7 +1254,7 @@ pub(crate) fn staged_drift(
             if after.is_null() {
                 changes.push(format!("missing   {}", file.display()));
             } else if !(before["project"] == true && after["project"] == true)
-                && ["kind", "size", "digest"]
+                && ["kind", "size", if full { "digest" } else { "mtime" }]
                     .iter()
                     .any(|key| before[*key] != after[*key])
             {

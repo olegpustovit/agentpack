@@ -1,5 +1,5 @@
 use super::{Error, Handle, Lock, Manifest, Selection, PLUGIN_DATA_VARS, PLUGIN_ROOT_VARS, rejected};
-use crate::cli::definition::mcp::{Entry, apply_enabled, authored_entries, manifest_entries};
+use crate::cli::definition::mcp::{Entry, apply_enabled, authored_entries, manifest_entries, mcp_warning};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,15 +8,25 @@ use std::{
 };
 
 pub(super) fn finish(
-    mut entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, Entry>,
     authored: Option<&Value>,
     manifest: Option<&Manifest>,
     mode: &Selection,
 ) -> BTreeMap<String, Entry> {
+    finish_with_warnings(entries, authored, manifest, mode, mcp_warning)
+}
+
+pub(super) fn finish_with_warnings(
+    mut entries: BTreeMap<String, Entry>,
+    authored: Option<&Value>,
+    manifest: Option<&Manifest>,
+    mode: &Selection,
+    warn: impl FnMut(&str, &str),
+) -> BTreeMap<String, Entry> {
     let project = manifest.and_then(|m| m.mcp.as_ref()).unwrap_or(&Value::Null);
     manifest_entries(&mut entries, project);
     if let Some(authored) = authored.filter(|_| mode.authored("mcp.json")) {
-        authored_entries(&mut entries, authored);
+        authored_entries(&mut entries, authored, warn);
     }
     apply_enabled(&mut entries, project);
     entries.retain(|name, _| mode.mcp(name));

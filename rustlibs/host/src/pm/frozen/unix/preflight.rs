@@ -401,8 +401,12 @@ fn plan(
             add_artifact(&mut plan, record, path, bytes, reason);
         }
     }
+    if !cache_ready {
+        authored.validate(pm, workspace)?;
+        return Ok((ArtifactPlan { artifacts: plan, findings: Vec::new() }, false));
+    }
     let dot_agents = workspace.join(".agents");
-    if cache_ready && selected.authored("hooks/hooks.json") {
+    if selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
             let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &dot_agents };
             hooks.add_origin(pm, &origin, &[source], &selected)?;
@@ -410,24 +414,77 @@ fn plan(
     }
     let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
     plan.extend(artifacts);
-    if cache_ready {
-        let mut warnings = Vec::new();
-        crate::cli::definition::mcp::merge_project(
-            &mut mcp, workspace, manifest.mcp.as_ref().unwrap_or(&Value::Null), selected.authored("mcp.json"),
-            |name, reason| warnings.push(json!({"id":format!("mcp-omission:{}", warnings.len()),
-                "kind":"mcp_omission","name":name,"winner":"omitted","omitted":true,"reason":reason,"evidence":"generated"})),
-        );
-        mcp.retain(|name, _| selected.mcp(name));
-        plan.extend(warnings);
-    }
+    let mcp = super::mcp_stage::finish_with_warnings(mcp, authored.mcp().as_ref(), Some(&manifest), &selected, |name, reason| {
+        let count = plan.iter().filter(|item| item["kind"] == "mcp_omission").count();
+        plan.push(json!({"id":format!("mcp-omission:{count}"), "kind":"mcp_omission",
+            "name":name, "winner":"omitted", "omitted":true, "reason":reason, "evidence":"generated"}));
+    });
+    let seeds = mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
+    lsp_artifacts(&mut plan, language_servers, definition, workspace, stage, target, &seeds)?;
     authored.validate(pm, workspace)?;
-    if cache_ready {
-        let mcp = mcp_plan::prepare(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage)?;
-        let warnings = std::mem::take(&mut language_servers.warnings);
-        let language_config = language_servers.render(definition, stage, None)?;
-        settings::append(&mut plan, target, workspace, mcp.as_ref(), &language_config, &warnings)?;
+    Ok((ArtifactPlan { artifacts: plan, findings }, true))
+}
+
+fn lsp_artifacts(
+    plan: &mut Vec<Value>,
+    servers: super::lsp::LanguageServers,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    target: &str,
+    seeds: &mcp_plan::Seeds,
+) -> Result<(), Error> {
+    for (index, (source, warning)) in servers.warnings.iter().enumerate() {
+        plan.push(json!({
+            "id": format!("lsp-source-omission:{index}"), "kind": "lsp_omission",
+            "name": source, "winner": "omitted", "omitted": true,
+            "reason": warning, "evidence": "generated",
+        }));
     }
-    Ok((ArtifactPlan { artifacts: plan, findings }, cache_ready))
+    if !matches!(target, "" | "claude" | "grok" | "omp" | "opencode") {
+        return Ok(());
+    }
+    let contents = servers.render(definition, stage, None)?;
+    let record = |plan: &mut Vec<Value>, target, file, contents: &str| {
+        plan.push(json!({
+            "id": format!("lsp-file:{target}:{file}"), "kind": "lsp_file",
+            "name": file, "winner": "merged", "output_path": file, "evidence": "generated",
+            "properties": {"target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes())},
+        }));
+    };
+    if matches!(target, "" | "claude") {
+        record(plan, "claude", ".lsp.json", &contents);
+    }
+    if matches!(target, "" | "opencode") {
+        let profile = crate::launch::opencode::Profile::for_preflight(workspace)?;
+        let mut library = crate::libraries::load_pinned("harness_opencode")?.allocate()?;
+        let servers = serde_json::from_str(&contents).map_err(|_| super::rejected("invalid language server projection"))?;
+        let projection = profile.project_lsp(&mut library, workspace, servers, seeds.opencode.as_deref())?;
+        if let Some(contents) = projection.config {
+            record(plan, "opencode", profile.config_file, &contents);
+        }
+        for (index, warning) in projection.warnings.into_iter().enumerate() {
+            plan.push(json!({
+                "id": format!("lsp-warning:opencode:{index}"), "kind": "lsp_omission",
+                "name": "opencode", "winner": "omitted", "omitted": true,
+                "reason": warning, "evidence": "generated",
+            }));
+        }
+        for name in projection.omitted {
+            plan.push(json!({
+                "id": format!("lsp:opencode:{name}"), "kind": "lsp_server", "name": name,
+                "winner": "user", "omitted": true, "reason": "existing target configuration wins",
+                "evidence": "generated",
+            }));
+        }
+    }
+    if matches!(target, "" | "grok") {
+        settings::append_grok_lsp(plan, &contents, seeds.grok.as_deref())?;
+    }
+    if matches!(target, "" | "omp") {
+        record(plan, "omp", ".lsp.json", &contents);
+    }
+    Ok(())
 }
 
 fn rule_source(path: &Path) -> bool {

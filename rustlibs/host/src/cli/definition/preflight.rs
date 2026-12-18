@@ -234,6 +234,12 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
             root.join(MANIFEST).display()
         )));
     }
+    #[cfg(target_os = "linux")]
+    let _publication = if mode == "default" {
+        crate::pm::frozen::lock_preflight_publication(&state).map_err(operational)?
+    } else {
+        None
+    };
     let contract_flag = options.contract;
     let path = if contract_flag.is_empty() {
         root.join("contract.json")
@@ -506,7 +512,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
         }
     }
     match stage.as_ref().map_err(Clone::clone).and_then(|stage| {
-        package::staged_drift(&mut pm, stage, &state, workspace, mode, options.target)
+        package::staged_drift(&mut pm, stage, &state, root, mode, options.target, true)
     }) {
         Ok(None) => findings.push(staging(
             "STAGING_NOT_RECORDED",
@@ -568,15 +574,10 @@ strict={}
     #[cfg(not(unix))]
     let complete = false;
     #[cfg(unix)]
-    let mut pure = false;
-    #[cfg(not(unix))]
-    let pure = false;
-    #[cfg(unix)]
     if let Some((plan, complete_inputs)) = crate::pm::frozen::planned_artifacts(
         &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home, cache_ready,
     ).map_err(operational)? {
-        complete = true;
-        pure = complete_inputs;
+        complete = complete_inputs;
         let artifacts = plan.artifacts;
         report["findings"].as_array_mut().unwrap().extend(plan.findings);
         let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
@@ -620,15 +621,19 @@ strict={}
         freshness::apply_receipt(&mut report, workspace, options.receipt);
     }
     if let Some(contract) = contract {
-        contract.apply(&mut report);
+        contract.apply(&mut report, complete);
     }
     normalize_artifact_findings(&mut report);
+    #[cfg(not(unix))]
     let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty() && !workspace.join(".agents/mcp.json").exists()
         && project.as_ref().is_some_and(|p| {
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
                 && super::document::table(&p["dependencies"]).next().is_none()
         });
-    let verified_inputs = pure || (empty_definition && !workspace.join(".agents/hooks").exists());
+    #[cfg(unix)]
+    let verified_inputs = complete;
+    #[cfg(not(unix))]
+    let verified_inputs = empty_definition && !workspace.join(".agents/hooks").exists();
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
         "ready" | "ready_with_warnings" if !verified_inputs => {

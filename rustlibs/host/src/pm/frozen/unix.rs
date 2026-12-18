@@ -6,7 +6,7 @@ mod generation;
 mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
-pub(crate) use generation::lock_publication_reader;
+pub(crate) use generation::{lock_preflight_publication, lock_publication_reader};
 pub(super) mod launch;
 mod launch_state;
 mod lsp;
@@ -701,8 +701,7 @@ fn staging_profile(
     {
         return Err(unsupported("MCP staging"));
     }
-    let unverified = lock.packages.iter().filter(|entry| entry.content_hash.is_empty()).count();
-    if (!allow_legacy || crate::cli::definition::package::require_verified()) && (unverified != 0 || lock.legacy_content_hashes != 0) {
+    if !allow_legacy && lock.packages.iter().any(|entry| entry.content_hash.is_empty()) {
         return Err(unsupported("frozen staging requires content-hashed skill or plugin packages"));
     }
     if lock.packages.iter().any(|entry| {
@@ -754,7 +753,7 @@ fn validate_selectors(
                     crate::cli::definition::mcp::manifest_entries(&mut entries, mcp);
                 }
                 if let Some(mcp) = authored::mcp(workspace)? {
-                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp);
+                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp, |_, _| {});
                 }
                 if !entries.contains_key(name) {
                     return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
