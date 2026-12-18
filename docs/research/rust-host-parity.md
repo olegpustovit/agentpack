@@ -62,7 +62,7 @@ row; WP15 decides which of them ship.
 | tasks | 63 | 55 | 8 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 38 | 40 | 5 | 0 |
-| packages | 45 | 12 | 27 | 2 | 4 |
+| packages | 45 | 13 | 26 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -1194,7 +1194,7 @@ recorded and has a replay.
 | `internal/cache/indexdb` | partial | `rustlibs/host/src/cli/definition/github.rs#fn index` | — | WP03 |
 | `internal/cli` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/crew` | done | `rustlibs/host/src/gateway/crew_threads/tell.rs#fn prompt_mentions`; `rustlibs/host/src/gateway/crew_threads/prompt.rs#fn build` | `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity`; `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity` | — |
-| `internal/eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/eject` | done | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#full_frozen_staging` | WP03 |
 | `internal/environment` | partial | `rustlibs/host/src/cli/definition/environment.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/environment/definitions` | done | `rustlibs/host/src/cli/definition/environment/bundle.rs` | `integration/rust_host_cli_test.go#external_environments` | WP03 |
 | `internal/gateway` | done | `rustlibs/host/src/gateway/mod.rs` | `integration/rust_host_gateway_test.go#TestRustGatewayHeadersGoParity`; `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
