@@ -54,9 +54,18 @@ impl Home {
     pub fn reserve(project: &Path, state: &Path, mode: &str) -> Result<Self, String> {
         let pointer = pointer(state, mode);
         let dir = homes(project, mode, &pointer)?;
-        for path in [pointer.parent().unwrap(), dir.parent().unwrap(), &dir] {
-            private_dir(path)?;
+        let parent = dir.parent().unwrap();
+        #[cfg(unix)]
+        private_dir(parent)?;
+        #[cfg(windows)]
+        {
+            // Go and Rust share this container. The mode directory owns the private ACL.
+            fs::create_dir_all(parent)
+                .and_then(|()| crate::platform::staging::open(parent, true))
+                .map_err(|error| format!("open Codex short home parent: {error}"))?;
         }
+        private_dir(pointer.parent().unwrap())?;
+        private_dir(&dir)?;
         let guard = lock_file(&pointer.with_extension("current.lock"))?;
         guard.lock_shared().map_err(|error| error.to_string())?;
         let mut random = [0; 4];

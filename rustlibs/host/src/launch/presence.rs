@@ -72,8 +72,6 @@ impl Presence {
         }
         let dir = builder.tempdir_in(&sessions)
             .map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        crate::platform::private_directory(dir.path())?;
         let id = dir
             .path()
             .file_name()
