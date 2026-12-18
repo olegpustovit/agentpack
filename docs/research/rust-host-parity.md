@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 48 | 34 | 1 | 0 |
+| harness | 83 | 49 | 33 | 1 | 0 |
 | packages | 45 | 13 | 26 | 2 | 4 |
 <!-- /inventory:summary -->
 
@@ -177,7 +177,9 @@ It prefers a package’s Claude hooks, with Cursor and Codex fallbacks that pres
 The pinned Claude library wraps command hooks, preserving their timeouts and options.
 The parity fixture executes both hosts’ staged specs and checks support assets and
 the native HTTP, prompt, and agent handlers. Antigravity and Cursor dispatch translated
-package hooks, and OpenCode and OMP stage their native JavaScript extensions. Grok preserves its
+package hooks. The Antigravity fixture checks matcher groups, timeouts, translated hook responses,
+and warnings for degraded or omitted events. OpenCode and OMP stage their native JavaScript
+extensions. Grok preserves its
 raw plugin hook files. Full-mode sync stages those same hooks together and writes Codex wrappers
 against the leased durable home. The Codex fixtures check flat and grouped native hook
 inputs, normalized timeouts, and ordering when package hooks are also present. Workspace `.agents` hooks
@@ -1184,7 +1186,7 @@ recorded and has a replay.
 | `agy/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_worker_selected_environment_claude` | — |
 | `agy/artifacts.go` | partial | `rustlibs/harness_agy/src/staging.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `agy/harness.go` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `agy/hooks.go` | partial | `rustlibs/harness_agy/src/staging.rs#fn hook` | `integration/rust_host_launch_unix_test.go#agy_hooks` | WP04 |
+| `agy/hooks.go` | done | `rustlibs/harness_agy/src/staging.rs#fn hook` | `integration/rust_host_launch_unix_test.go#agy_hooks` | WP04 |
 | `agy/limits.go` | done | `rustlibs/harness_agy/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_agy/src/limits.rs#limit_window_matches_fixture` | — |
 | `agy/login.go` | done | `rustlibs/harness_agy/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `agy/mcp.go` | done | `rustlibs/host/src/launch/agy.rs#fn stage_mcp` | `integration/rust_host_launch_unix_test.go#agy_direct_mcp` | WP04 |
