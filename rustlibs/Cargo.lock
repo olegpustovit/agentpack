@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "ap_db"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ap_abi",
  "ap_mem",
