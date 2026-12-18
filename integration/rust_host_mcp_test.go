@@ -1495,6 +1495,7 @@ done
 			}
 			found := false
 			var pings []map[string]any
+			var recordedStream map[string]any
 			for _, server := range sessionNew.Params.MCPServers {
 				if server.Name != "agentpack" || server.URL == "" {
 					continue
@@ -1533,7 +1534,8 @@ done
 				for _, header := range server.Headers {
 					req.Header.Set(header.Name, header.Value)
 				}
-				for k, value := range map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "test", "Mcp-Param-Mode": "fixture"} {
+				routing := map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "test", "Mcp-Param-Mode": "fixture"}
+				for k, value := range routing {
 					req.Header.Set(k, value)
 				}
 				stream, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
@@ -1549,6 +1551,7 @@ done
 				if err != nil || tailErr != nil || stream.Header.Get("Content-Type") != "text/event-stream" || string(prefix) != "data: first\n\n" || string(tail) != "data: done\n\n" {
 					t.Fatalf("relay did not flush the stream: %q %q %v %v", prefix, tail, err, tailErr)
 				}
+				recordedStream = map[string]any{"routing": routing, "prefix": string(prefix), "tail": string(tail), "content_type": stream.Header.Get("Content-Type")}
 			}
 			if !found {
 				t.Fatal("adapter did not receive the Agentpack HTTP relay")
@@ -1599,10 +1602,13 @@ done
 			image := []byte("\x89PNG\r\n\x1a\nscript fixture")
 			sha := fmt.Sprintf("%x", sha256.Sum256(image))
 			post("/exec/script", fmt.Sprintf(`{"cell_id":%q,"result":{"cell_id":%q,"result":42},"images":[{"data":%q,"mime_type":"image/png"},{"data":"YQ==","mime_type":"image/png"}]}`, cell, cell, base64.StdEncoding.EncodeToString(image)))
-			if code, raw := conversationCall(t, rec, "GET", "/blobs/"+sha, nil); code != 200 || !bytes.Equal(raw, image) {
+			blobStatus, blob := conversationCall(t, rec, "GET", "/blobs/"+sha, nil)
+			if code, raw := blobStatus, blob; code != 200 || !bytes.Equal(raw, image) {
 				t.Fatalf("script attachment retrieval: %d %q", code, raw)
 			}
-			if code, raw := conversationCall(t, rec, "POST", "/exec/script", []byte(`{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","running":"true"}}`)); code != 409 || strings.TrimSpace(string(raw)) != "invalid script cell result" {
+			invalid := `{"cell_id":"` + cell + `","result":{"cell_id":"` + cell + `","running":"true"}}`
+			invalidStatus, invalidBody := conversationCall(t, rec, "POST", "/exec/script", []byte(invalid))
+			if code, raw := invalidStatus, invalidBody; code != 409 || strings.TrimSpace(string(raw)) != "invalid script cell result" {
 				t.Fatalf("malformed script result: %d %s", code, raw)
 			}
 			client := &http.Client{Timeout: 6 * time.Second}
@@ -1664,7 +1670,14 @@ done
 					if answer.err != nil || answer.status != 200 {
 						t.Fatalf("%s: %d %s %v", path, answer.status, answer.body, answer.err)
 					}
-					if path == "/exec/ask" {
+					if len(answer.body) > 1024*1024 {
+						var bounded network.ExecResult
+						if err := json.Unmarshal(answer.body, &bounded); err != nil {
+							t.Fatal(err)
+						}
+						projection, _ := json.Marshal(map[string]any{"stdout_bytes": len(bounded.Stdout), "ends_in_y": strings.HasSuffix(bounded.Stdout, "y"), "exit_code": bounded.ExitCode, "truncated": bounded.Truncated})
+						capture(path, body, decision, answer.status, projection)
+					} else if path == "/exec/ask" {
 						capture(path, body, decision, answer.status, []byte(`{"call":"$CALL"}`))
 					} else {
 						capture(path, body, decision, answer.status, answer.body)
@@ -1675,13 +1688,13 @@ done
 					return nil
 				}
 			}
-			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
+			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","timeout_ms":-1,"cell":"`+tag+`"}`, "allow")
 			var out network.ExecResult
 			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
 				t.Fatalf("exec result: %s", raw)
 			}
 			var complete network.ExecResult
-			bounded := send("/exec", `{"cmd":"head -c 1048576 /dev/zero | tr '\\000' x; printf y","timeout_ms":-1}`, "allow")
+			bounded := send("/exec", `{"cmd":"printf -v chunk '%08192d' 0; for ((i=0;i<128;i++)); do printf '%s' \"$chunk\"; done; printf y","timeout_ms":-1}`, "allow")
 			if err := json.Unmarshal(bounded, &complete); err != nil || !complete.Truncated || complete.ExitCode != 0 || len(complete.Stdout) != 1<<20 || !strings.HasSuffix(complete.Stdout, "y") {
 				t.Fatalf("bounded shell tail: stdout=%d truncated=%v exit=%d, decode=%v", len(complete.Stdout), complete.Truncated, complete.ExitCode, err)
 			}
@@ -1707,7 +1720,11 @@ done
 				}
 			}
 			if record {
-				recordGoParity(t, "worker.json", []any{map[string]any{"adapter": adapter, "pings": pings, "commands": observations, "history": matches}})
+				recordGoParity(t, "worker.json", []any{map[string]any{
+					"adapter": adapter, "pings": pings, "commands": observations, "history": matches, "stream": recordedStream,
+					"blob":    map[string]any{"path": "/blobs/" + sha, "status": blobStatus, "bytes": blob},
+					"invalid": map[string]any{"input": invalid, "status": invalidStatus, "body": strings.TrimSpace(string(invalidBody))},
+				}})
 			}
 		})
 	}
