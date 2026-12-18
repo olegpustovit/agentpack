@@ -213,7 +213,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatalf("failed plugin sync left output or scratch: %v %v", entries, err)
 		}
 	}
-	assertProjection := func(t *testing.T, directories ...string) {
+	assertProjection := func(t *testing.T, directories ...string) string {
 		t.Helper()
 		t.Setenv("AGENTPACK_HOME", goHome)
 		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
@@ -240,6 +240,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			recordFrozenInputs(t, project, rustHome, sources, replayBase)
 			recordGoParity(t, "digests.json", []map[string]string{digests})
 		}
+		return published
 	}
 	t.Run("changed local plugin", func(t *testing.T) {
 		path := filepath.Join(restoreSource, "skills", "restore", "SKILL.md")
@@ -254,10 +255,14 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(path, frontmatter, 0755) })
 		assertFailure(t, 1, disabled.ContentHash)
 	})
-	t.Run("declared component fallback", func(t *testing.T) {
+	t.Run("declared components", func(t *testing.T) {
 		source := t.TempDir()
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"declared","skills":"alternate"}`, 0600)
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"declared","skills":"alternate/n*","commands":"tasks/*.md","agents":"team","rules":"policy/*.mdc"}`, 0600)
 		write(filepath.Join(source, "alternate", "new", "SKILL.md"), frontmatter, 0600)
+		write(filepath.Join(source, "alternate", "new", "script.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		write(filepath.Join(source, "tasks", "inspect.md"), frontmatter, 0600)
+		write(filepath.Join(source, "team", "review.md"), frontmatter, 0600)
+		write(filepath.Join(source, "policy", "scope.mdc"), frontmatter, 0600)
 		entry := seed(t, source, "declared", lockfile.PackagePlugin, false)
 		t.Setenv("AGENTPACK_HOME", rustHome)
 		declared := lock
@@ -266,7 +271,10 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "plugin manifest field skills")
+		published := assertProjection(t, "skills", "commands", "agents")
+		if _, err := os.Lstat(filepath.Join(published, "rules")); !os.IsNotExist(err) {
+			t.Fatalf("declared rules contributed unexpected verbatim files: %v", err)
+		}
 	})
 	t.Run("rich command", func(t *testing.T) {
 		source := t.TempDir()

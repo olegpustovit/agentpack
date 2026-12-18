@@ -214,8 +214,8 @@ fn recorded_integration_frozen_plugin_integrity() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_unsupported() {
-    plugin_refusals(["declared_component_fallback"]);
+fn recorded_integration_frozen_plugin_declared_components() {
+    replay_frozen_projection("declared_components");
 }
 
 #[test]
@@ -241,8 +241,12 @@ fn replay_frozen_projection(case: &str) {
     let output = frozen_command(&replay, &root).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let digests = recording::<std::collections::BTreeMap<String, String>>(FROZEN_PLUGIN, &format!("{case}/digests.json"));
+    let published = root.join("output/published");
     for (directory, want) in &digests[0] {
-        assert_eq!(&tree_digest(&replay, &root.join("output/published").join(directory)), want);
+        assert_eq!(&tree_digest(&replay, &published.join(directory)), want);
+    }
+    if case == "declared_components" {
+        assert!(!published.join("rules").exists());
     }
     replay.check_budget(FROZEN_PLUGIN);
 }

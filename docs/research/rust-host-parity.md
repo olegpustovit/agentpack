@@ -202,7 +202,10 @@ Claude, OMP and Grok files byte for byte after normalizing generation paths, and
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture
 also checks that a project-native server takes precedence over a package declaration.
 Full-mode staging keeps executable package scripts in the layouts that support them.
-Package path selectors apply to the staged files, hook and server sources, and preflight
+Manifest-declared skill, command, agent, and rule paths and globs resolve within the
+package. The frozen plugin fixture compares the rendered trees and executable skill
+assets. Preflight and worker selection apply mode selectors to each declared file’s
+actual package path. Package path selectors apply to the staged files, hook and server sources, and preflight
 contracts. A selected file can override a broader package exclusion. The MCP catalogue
 fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP commands
 resolve relative working directories and plugin root and data variables from verified

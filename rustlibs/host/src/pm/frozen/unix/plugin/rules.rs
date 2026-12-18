@@ -171,6 +171,7 @@ pub(super) fn project(
     module: &str,
     target: &str,
     files: &[&Path],
+    raw_files: &BTreeSet<PathBuf>,
     skills: &BTreeSet<String>,
     mut guidance: Option<&mut Guidance>,
 ) -> Result<usize, Error> {
@@ -184,7 +185,7 @@ pub(super) fn project(
     let native = matches!(target, "agy" | "cursor" | "omp");
     let raw = !matches!(target, "codex" | "opencode");
     for &source in files {
-        let direct = source.starts_with("rules");
+        let direct = raw_files.contains(source);
         let filename = source.file_name().unwrap().to_str().unwrap();
         let parsed = if markdown_stem(filename).is_some() {
             let data = required_document(&snapshot.join(source))?;

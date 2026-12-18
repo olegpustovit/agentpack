@@ -1220,8 +1220,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n")
 		write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Review workspace inputs\n---\nReview workspace inputs.\n")
 		write(project, ".agents/mcp.json", "{\n// Workspace MCP source\n\"authored\":{\"url\":\"http://127.0.0.1:1/sse\",\"type\":\"sse\",\"credential\":\"fixture-login-reference\"},\n}\n")
-		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
-		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","commands":"command-variants/*.md"}`)
+		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
 		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
@@ -1295,7 +1295,7 @@ func TestRustCLIGoParity(t *testing.T) {
 					write(project, "agentpack.toml", base+`
 [modes.audit]
 base = "all"
-enable = ["package-path:local/fixture:commands/inspect.md"]
+enable = ["package-path:local/fixture:command-variants/inspect.md"]
 disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents:mcp.json"]
 `)
 					t.Cleanup(func() { write(project, "agentpack.toml", base) })
@@ -1305,7 +1305,7 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 					if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 						t.Fatalf("selected path plan Rust %+v, Go %+v", got, want)
 					}
-					if got["local/fixture:commands/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
+					if got["local/fixture:command-variants/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
 						t.Fatalf("artifact selectors did not apply: %+v", got)
 					}
 					if _, present := got["mcp:authored:claude"]; present {

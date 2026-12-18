@@ -1,6 +1,6 @@
 use super::plugin::{named, rules::project_rule};
 use super::{
-    authored, io_error, list_files, overlay, skill_folder, staging_profile,
+    authored, io_error, overlay, skill_folder, staging_profile,
     validate_cache_key, verify, Error, Handle,
 };
 use serde_json::{Value, json};
@@ -107,8 +107,9 @@ fn plan(
                 plugin["reason"] = "disabled by lock".into();
             }
             plan.push(plugin);
-            let files = list_files(pm, &source)?;
-            if files.iter().any(|path| {
+            let files = super::plugin::declared::package_files(pm, &source, &package.module, true)?;
+            if files.iter().any(|file| {
+                let path = &file.output;
                 !rule_source(path)
                         && path.components().next().is_some_and(|part| {
                             matches!(
@@ -128,23 +129,24 @@ fn plan(
             }
             let mut skill_names: BTreeSet<_> = files
                 .iter()
-                .filter_map(|path| {
-                    let path = path.strip_prefix("skills").ok()?;
+                .filter_map(|file| {
+                    let path = file.output.strip_prefix("skills").ok()?;
                     (path.components().count() == 2 && path.ends_with("SKILL.md")
-                        && selected.package(&package.module, Path::new("skills").join(path).to_str().unwrap()))
+                        && selected.package(&package.module, file.source.to_str().unwrap()))
                         .then(|| path.parent().unwrap().to_str().unwrap().to_owned())
                 })
                 .collect();
             let mut flattened = BTreeSet::new();
-            for path in files.iter().filter(|path| path.starts_with("commands") || path.starts_with("agents")) {
+            for file in files.iter().filter(|file| file.output.starts_with("commands") || file.output.starts_with("agents")) {
+                let path = &file.output;
                 let filename = path.file_name().unwrap().to_str().unwrap();
                 if !super::plugin::named_artifact(filename) {
                     continue;
                 }
-                let mut input = super::open_package_file(&root, path)
-                    .map_err(|error| io_error(&source.join(path), error))?;
-                let contents = super::read_artifact_file(&mut input, &source.join(path))?;
-                let omission = omitted(path);
+                let mut input = super::open_package_file(&root, &file.source)
+                    .map_err(|error| io_error(&source.join(&file.source), error))?;
+                let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
+                let omission = omitted(&file.source);
                 let reserved = omission.is_none().then_some(&mut skill_names);
                 let projection = named::render(target, path, &contents, false, false, None, reserved)
                     .map_err(super::unsupported)?;
@@ -156,11 +158,11 @@ fn plan(
                 let kind = if omission.is_none() && output.path.starts_with("skills") { "skill" } else { category };
                 let name = path.file_stem().unwrap().to_str().unwrap();
                 let mut record = json!({
-                    "id":format!("{}:{}", package.module, path.display()), "kind":kind,
+                    "id":format!("{}:{}", package.module, file.source.display()), "kind":kind,
                     "name": name, "module":package.module, "winner":"package", "evidence":"generated",
                     "properties":{"source_digest":digest(&contents),"source_kind":category},
                 });
-                if target == "codex" && category == "agent" && selected.package(&package.module, path.to_str().unwrap()) {
+                if target == "codex" && category == "agent" && selected.package(&package.module, file.source.to_str().unwrap()) {
                     record["properties"]["additional_outputs"] = json!([format!("agents/{name}.toml")]);
                 }
                 if omission.is_none() && !projection.dropped_fields.is_empty() {
@@ -168,17 +170,18 @@ fn plan(
                 }
                 add_artifact(&mut plan, record, output.path.to_str().unwrap(), &output.bytes, omission);
             }
-            for path in files.iter().filter(|path| rule_source(path)) {
+            for file in files.iter().filter(|file| rule_source(&file.output)) {
+                let path = &file.output;
                 let filename = path.file_name().unwrap().to_str().unwrap();
                 let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
                     continue;
                 };
-                let mut input = super::open_package_file(&root, path)
-                    .map_err(|error| io_error(&source.join(path), error))?;
-                let contents = super::read_artifact_file(&mut input, &source.join(path))?;
+                let mut input = super::open_package_file(&root, &file.source)
+                    .map_err(|error| io_error(&source.join(&file.source), error))?;
+                let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
                 let text = std::str::from_utf8(&contents)
                     .map_err(|_| super::unsupported("invalid rule encoding"))?;
-                let omission = omitted(path);
+                let omission = omitted(&file.source);
                 let mut unused_names = BTreeSet::new();
                 let names = if omission.is_none() { &mut skill_names } else { &mut unused_names };
                 let rule = project_rule(path, text, target, names, None).unwrap();
@@ -195,7 +198,7 @@ fn plan(
                     stem
                 };
                 let mut record = json!({
-                    "id":format!("{}:{}", package.module, path.display()),"kind":if converted { "skill" } else { "rule" },
+                    "id":format!("{}:{}", package.module, file.source.display()),"kind":if converted { "skill" } else { "rule" },
                     "name":name,"module":package.module,"winner":"package","evidence":"generated",
                     "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
                 });
@@ -207,17 +210,18 @@ fn plan(
                     record,
                     rule.path.to_str().unwrap(),
                     rule.rendered.as_bytes(),
-                    omitted(path),
+                    omitted(&file.source),
                 );
             }
-            for path in files.iter().filter(|path| {
-                path.starts_with("skills")
-                    && path.ends_with("SKILL.md")
-                    && path.components().count() == 3
+            for file in files.iter().filter(|file| {
+                file.output.starts_with("skills")
+                    && file.output.ends_with("SKILL.md")
+                    && file.output.components().count() == 3
             }) {
-                let mut input = super::open_package_file(&root, path)
-                    .map_err(|error| io_error(&source.join(path), error))?;
-                let contents = super::read_artifact_file(&mut input, &source.join(path))?;
+                let path = &file.output;
+                let mut input = super::open_package_file(&root, &file.source)
+                    .map_err(|error| io_error(&source.join(&file.source), error))?;
+                let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
                 let folder = path
                     .components()
                     .nth(1)
@@ -229,9 +233,9 @@ fn plan(
                     &mut plan,
                     &package.module,
                     folder,
-                    path.to_str().unwrap(),
+                    file.source.to_str().unwrap(),
                     &contents,
-                    omitted(path),
+                    omitted(&file.source),
                     false,
                     target,
                 )?;

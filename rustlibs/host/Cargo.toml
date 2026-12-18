@@ -52,6 +52,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 age = { version = "0.12.1", default-features = false }
+globset = "0.4"
 rustix = { version = "1", features = ["fs", "process"] }
 
 libc = "0.2"

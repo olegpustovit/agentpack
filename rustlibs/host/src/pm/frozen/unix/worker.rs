@@ -1,5 +1,5 @@
 use super::{
-    check_pins, decode_manifest, document, generation, io_error, launch_state, list_files,
+    check_pins, decode_manifest, document, generation, io_error, launch_state,
     open_package_file, plugin, provenance, publication, read_lock, rejected, staging_pm,
     staging_profile, unsupported, validate_cache_key, verify, Error,
 };
@@ -136,19 +136,15 @@ fn selected(
             let entries = servers.entry(&package.cache_key).or_default();
             crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
         }
-        let mut files = list_files(&mut pm, &root)?;
-        files.sort_by(|a, b| {
-            a.as_os_str()
-                .as_encoded_bytes()
-                .cmp(b.as_os_str().as_encoded_bytes())
-        });
-        for path in files {
-            let virtual_path = path.to_str().unwrap();
+        let files = plugin::declared::package_files(&mut pm, &root, &package.module, is_plugin)?;
+        for file in files {
+            let path = &file.source;
+            let virtual_path = file.output.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true, false)?;
+                plugin::check_manifest_fields(&root.join(path), virtual_path, &package.module, true, false)?;
                 continue;
             }
-            if !effective.package(&package.module, virtual_path) {
+            if !effective.package(&package.module, path.to_str().unwrap()) {
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
@@ -162,10 +158,10 @@ fn selected(
             {
                 return Err(unsupported("plugin hook identity"));
             }
-            let input = open_package_file(&fd, &path)
-                .map_err(|error| io_error(&root.join(&path), error))?;
+            let input = open_package_file(&fd, path)
+                .map_err(|error| io_error(&root.join(path), error))?;
             let file = SelectedFile::read(input, &package.module, &package.name, virtual_path)
-                .map_err(|error| io_error(&root.join(&path), error))?;
+                .map_err(|error| io_error(&root.join(path), error))?;
             if let Some(item) = file.item() {
                 items.insert(item);
             }
