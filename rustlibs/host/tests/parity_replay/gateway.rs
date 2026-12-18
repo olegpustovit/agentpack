@@ -32,6 +32,9 @@ mod integration_mcp_start;
 #[path = "integration_checkout.rs"]
 mod integration_checkout;
 #[cfg(unix)]
+#[path = "integration_accounts.rs"]
+mod integration_accounts;
+#[cfg(unix)]
 #[path = "integration_service.rs"]
 mod integration_service;
 #[cfg(unix)]
