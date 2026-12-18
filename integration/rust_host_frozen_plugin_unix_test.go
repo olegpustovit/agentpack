@@ -299,6 +299,12 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
 			}
 		}
+		if goParityFixtureDir(t) != "" {
+			recordFrozenInputs(t, project, rustHome, sources, replayBase)
+			recordGoParity(t, "digests.json", []map[string]string{
+				{"skills": treeDigest(filepath.Join(bundle, "skills")), "rules": treeDigest(filepath.Join(bundle, "rules"))},
+			})
+		}
 	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock

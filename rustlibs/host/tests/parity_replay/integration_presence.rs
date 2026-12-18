@@ -101,6 +101,12 @@ fn replay(signal: bool) {
     if signal {
         launcher.signal(Signal::SIGTERM);
     } else {
+        // The gateway reads worker.json while registering presence.
+        await_state(
+            &mut db,
+            &format!("SELECT json(count(*)) FROM sessions WHERE id='{}' AND ended_at=0", worker.id),
+            &json!(1),
+        );
         for want in recording::<WorkerReply>(name, "worker.json") {
             let mut headers = json!({});
             if want.auth {
