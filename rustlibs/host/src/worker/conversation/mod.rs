@@ -122,6 +122,9 @@ pub(super) fn run(
             owner.register(db)?;
         }
         let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
+        if launch.startup_cancel.as_ref().is_some_and(|path| !path.is_file()) {
+            return Err("worker startup cancelled".into());
+        }
         // The gateway serves agent-env and may itself be waiting for prompt.lock.
         let env = prepare_agent(&mut launch, &endpoint, home, &fixture)?;
         let handoff =
@@ -227,6 +230,7 @@ pub(super) fn run(
         endpoint.publish()?;
         handoff.unlock()?;
         ready(&endpoint.id, announced)?;
+        chat.launch.startup_cancel = None;
         chat.drain()?;
         chat.serve()?;
         chat.log.append("agent_exit", json!({}))?;

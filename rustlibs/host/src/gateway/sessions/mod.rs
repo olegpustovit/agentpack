@@ -165,6 +165,7 @@ impl Sessions {
         let Some(guard) = self.begin_close(id) else {
             return;
         };
+        self.cancel_start(id);
         let (home, logs, id) = (home.to_owned(), Arc::clone(logs), id.to_owned());
         let spawned = std::thread::Builder::new()
             .name("close-stop".into())
@@ -273,7 +274,12 @@ pub(super) fn stop(g: &mut Gateway, request: Request, call: &Call) {
         if !key.is_empty() && !valid_operation_id(key) {
             return Err((400, "invalid stop request ID"));
         }
-        let record = worker_record(g.archive.home, &id).map_err(|_| UNAVAILABLE)?;
+        let starting = key.is_empty() && g.sessions.cancel_start(&id);
+        let record = if starting {
+            None
+        } else {
+            worker_record(g.archive.home, &id).map_err(|_| UNAVAILABLE)?
+        };
         if key.is_empty() {
             return Ok((id, record, None));
         }
@@ -388,7 +394,9 @@ pub(super) struct Sessions {
     pub(super) session_lists: Arc<std::sync::atomic::AtomicUsize>,
     native_lists: Arc<std::sync::atomic::AtomicUsize>,
     // Chats this gateway is launching; their rows may have no worker yet.
-    starting: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
+    starting: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    >,
     pub(super) auto_resume:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     // A chat's automatic wait shows in session lists, which refresh on the sessions topic.
@@ -421,6 +429,15 @@ impl Drop for SessionClaim {
 impl Sessions {
     fn begin_close(&self, id: &str) -> Option<SessionClaim> {
         SessionClaim::take(&self.closing, id)
+    }
+
+    fn cancel_start(&self, id: &str) -> bool {
+        let starting = self.starting.lock().unwrap();
+        if let Some(flag) = starting.get(id) {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+            return true;
+        }
+        false
     }
 
     pub(super) fn starting(&self, id: &str) -> bool {

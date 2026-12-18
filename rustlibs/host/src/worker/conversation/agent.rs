@@ -96,6 +96,7 @@ pub(super) struct Agent {
     pub(super) shell_env: BTreeMap<String, String>,
     dir: PathBuf,
     _lease: Option<fs::File>,
+    startup_cancel: Option<PathBuf>,
     pub prepared: crate::launch::PreparedLaunch,
     tx: SyncSender<Value>,
     rx: Receiver<Frame>,
@@ -419,6 +420,7 @@ impl Agent {
             repaired: false,
             prompt_steers: false,
             _lease: lease,
+            startup_cancel: launch.startup_cancel.clone(),
             prepared,
             tx,
             rx,
@@ -619,6 +621,7 @@ impl Agent {
         agent.restore_config(log, &mut config, info)?;
         agent.config = config;
         agent.snapshot(log)?;
+        agent.startup_cancel = None;
         Ok(agent)
     }
 
@@ -998,6 +1001,9 @@ impl Agent {
         let id = self.request(method, params)?;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
+            if self.startup_cancel.as_ref().is_some_and(|path| !path.is_file()) {
+                return Err("worker startup cancelled".into());
+            }
             if Instant::now() > deadline {
                 return Err("ACP handshake timeout".into());
             }

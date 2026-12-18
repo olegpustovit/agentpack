@@ -33,7 +33,12 @@ while IFS= read -r line; do
     *'"method":"session/list"'*)
       printf 'list\n' >> list-calls
       result=$(printf '{"sessions":[{"sessionId":"fixture-listed","cwd":"%s","title":"Local fixture"},{"sessionId":"fixture-archived","cwd":"%s"}]}' "$PWD" "$PWD") ;;
-    *'"method":"session/new"'*) result='{"sessionId":"fixture-native-source"}' ;;
+    *'"method":"session/new"'*)
+      if [ -f pause-start ]; then
+        : > start-paused
+        while [ -f pause-start ]; do sleep 0.02; done
+      fi
+      result='{"sessionId":"fixture-native-source"}' ;;
     *'"method":"session/fork"'*'"sessionId":"fixture-native-source"'*) echo fork >> fork-calls; result='{"sessionId":"fixture-native-child"}' ;;
     *'"method":"session/load"'*'"sessionId":"fixture-native-child"'*) echo load >> fork-calls; result='{}' ;;
     *) exit 9 ;;
@@ -165,6 +170,39 @@ done
 			post("/api/sessions/"+source+"/stop", "")
 			waitWorkerGone(t, lane.home, fork)
 			waitWorkerGone(t, lane.home, source)
+			t.Run("stop before worker ready", func(t *testing.T) {
+				const pending = "session-33333333333333333333333333333333"
+				stopAtCleanup(t, []string{lane.home}, pending)
+				pause, paused := filepath.Join(project, "pause-start"), filepath.Join(project, "start-paused")
+				t.Cleanup(func() { _ = os.Remove(pause); _ = os.Remove(paused) })
+				if err := os.WriteFile(pause, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				post("/api/sessions", fmt.Sprintf(`{"id":%q,"directory":%q,"harness":"opencode","mode":"default","transport":"acp","tools":false}`, pending, project))
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				awaitFixtureFile(t, ctx, paused)
+				post("/api/sessions/"+pending+"/stop", "")
+				for {
+					var ended, failures int
+					err := store.Reader.QueryRowContext(ctx, "SELECT ended_at,(SELECT count(*) FROM conversation_events WHERE session_id=? AND kind='notice') FROM sessions WHERE id=?", pending, pending).Scan(&ended, &failures)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ended != 0 {
+						if failures != 0 {
+							t.Fatalf("stopping a pending chat recorded %d failure notices", failures)
+						}
+						break
+					}
+					select {
+					case <-time.After(10 * time.Millisecond):
+					case <-ctx.Done():
+						t.Fatal("pending chat did not end after stop")
+					}
+				}
+				waitWorkerGone(t, lane.home, pending)
+			})
 		})
 	}
 }

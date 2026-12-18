@@ -127,6 +127,7 @@ fn launch(home: &Path, mut info: Value, folder_id: String) -> Result<Value, Stri
             "columns": 80,
             "session": session,
         }),
+        None,
     )?;
     info["id"] = id.into();
     Ok(info)

@@ -68,10 +68,12 @@ func runLifecycleGoFixture(ctx context.Context, home string) error {
 			launch.Program = os.Getenv("OPENCODE_PATH")
 			launch.Rows, launch.Columns = 24, 80
 		}
+		workerCtx, cancelWorker := context.WithCancel(workers)
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			_, err := network.RunWorker(workers, home, "fixture", launch, func(id string) error { ready <- id; return nil })
+			defer cancelWorker()
+			_, err := network.RunWorker(workerCtx, home, "fixture", launch, func(id string) error { ready <- id; return nil })
 			exited <- err
 		}()
 		select {
@@ -80,6 +82,8 @@ func runLifecycleGoFixture(ctx context.Context, home string) error {
 		case err := <-exited:
 			return "", err
 		case <-ctx.Done():
+			cancelWorker()
+			<-exited
 			return "", ctx.Err()
 		}
 	}
