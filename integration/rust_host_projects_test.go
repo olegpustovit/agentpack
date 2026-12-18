@@ -1986,6 +1986,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			companion = lockfile.Package{Module: "companion", Kind: lockfile.PackageSkill, Owner: "path", Repo: "companion",
 				URL: cache.FileURL(provider), Commit: commit, CacheKey: key, ContentHash: content}
 		}
+		publicationClient := &http.Client{Timeout: 15 * time.Second}
 		var projected [2]map[string]string
 		var returned [2]map[string]string
 		t.Cleanup(func() {
@@ -2081,7 +2082,7 @@ command = "/fixture/bin/checks"
 					if err != nil {
 						t.Fatal(err)
 					}
-					res := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
+					res := projectParityRequest(t, publicationClient, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
 					if res.code != 200 {
 						t.Fatalf("%s: %+v", path, res)
 					}
