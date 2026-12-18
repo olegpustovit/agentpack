@@ -1,5 +1,5 @@
 mod credentials;
-mod generation;
+pub(crate) mod generation;
 #[cfg(all(test, target_os = "linux"))]
 mod startup;
 

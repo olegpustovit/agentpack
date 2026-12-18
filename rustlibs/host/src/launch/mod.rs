@@ -7,7 +7,7 @@ mod agy;
 #[cfg(unix)]
 mod claude;
 #[cfg(unix)]
-mod codex;
+pub(crate) mod codex;
 #[cfg(unix)]
 pub(crate) mod cursor;
 #[cfg(unix)]

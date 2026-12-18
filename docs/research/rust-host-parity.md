@@ -130,9 +130,11 @@ Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fix
 
 The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
 with and without descriptions. The preflight fixture checks contract parsing, generated-write
-outcomes and stale targeted materialization. Probe refuses unmaterialized or stale inputs before
-executing the native CLI. Effective artifact planning, broader contract evaluation and native
-receipts remain open.
+outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
+substitutions. Probe refuses unmaterialized or stale inputs before executing the native CLI. Eject
+applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Each host
+can remove the other host’s eject. Claude rule ejection, effective artifact planning, broader
+contract evaluation and native receipts remain open.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
@@ -151,7 +153,9 @@ Linux ARM64 reference host.
 All seven Unix launchers use harness-library writers for direct local command MCP.
 Full-mode sync and environment restore use the same writers and publish a single
 code-mode configuration with one entry per harness. The CLI parity fixture checks
-the staged inventory and code-mode bytes after sync, verification and restore.
+the staged inventory and code-mode bytes after sync, verification and restore. Authored workspace
+skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
+candidates against proposed authored skill files and verify their identity after checkout changes.
 Remote MCP, pinned MCP trees and the remaining staging shapes keep their partial status.
 
 ### WP05 Session worker and PTY runtime

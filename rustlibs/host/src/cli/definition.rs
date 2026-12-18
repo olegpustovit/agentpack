@@ -70,7 +70,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     let action = inv.command.path;
     let args = inv.args()?;
     if action == "eject" {
-        return eject::run(inv, &args, &roots.workspace);
+        return eject::run(inv, &args, &roots);
     }
     if matches!(action, "preflight" | "probe") {
         return preflight::run(inv, &args, &roots);

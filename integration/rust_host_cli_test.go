@@ -807,6 +807,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpCode := map[string][]byte{}
+		var goEject map[string]any
 		wantOutput := map[string]string{}
 		for _, candidate := range []struct{ name, executable string }{{"go", goHost}, {"rust", rust}} {
 			setParityAgentpackHome(t, root, candidate.name+"-stage-home")
@@ -1041,6 +1042,53 @@ func TestRustCLIGoParity(t *testing.T) {
 			for target := range targets {
 				if servers := codeTargets[target]; len(servers) != 1 || servers["fixture"] == nil {
 					t.Fatalf("%s selected the wrong code-mode MCP servers for %s: %v", candidate.name, target, servers)
+				}
+			}
+			result := run(t, candidate.executable, append(slices.Clone(mcpArgs), "eject"))
+			if result.code != 0 || !strings.Contains(result.stdout, "Ejected mode mcp-review for [claude cursor codex agy]") {
+				t.Fatalf("%s eject: %+v", candidate.name, result)
+			}
+			projection := map[string]any{}
+			for _, name := range []string{
+				".claude/skills/fixture/SKILL.md", ".cursor/skills/fixture/SKILL.md", ".agents/skills/fixture/SKILL.md",
+				".agents/plugins/agentpack-bundle/skills/fixture/SKILL.md", ".mcp.json", ".claude/settings.json", ".cursor/mcp.json", ".codex/config.toml",
+			} {
+				contents, err := os.ReadFile(filepath.Join(fixture, name))
+				if err != nil {
+					t.Fatalf("%s eject did not write %s: %v", candidate.name, name, err)
+				}
+				switch filepath.Ext(name) {
+				case ".json":
+					var value any
+					if err := json.Unmarshal(contents, &value); err != nil {
+						t.Fatal(err)
+					}
+					projection[name] = value
+				case ".toml":
+					var value map[string]any
+					if err := toml.Unmarshal(contents, &value); err != nil {
+						t.Fatal(err)
+					}
+					projection[name] = value
+				default:
+					projection[name] = string(contents)
+				}
+			}
+			if candidate.name == "go" {
+				goEject = projection
+			} else if !reflect.DeepEqual(projection, goEject) {
+				t.Errorf("Rust eject %v; Go eject %v", projection, goEject)
+			}
+			remover := rust
+			if candidate.name == "rust" {
+				remover = goHost
+			}
+			if result := run(t, remover, append(slices.Clone(mcpArgs), "eject", "--remove")); result.code != 0 {
+				t.Fatalf("removing %s eject with %s: %+v", candidate.name, filepath.Base(remover), result)
+			}
+			for name := range projection {
+				if _, err := os.Stat(filepath.Join(fixture, name)); !os.IsNotExist(err) {
+					t.Fatalf("%s eject removal left %s: %v", candidate.name, name, err)
 				}
 			}
 			if err := os.WriteFile(paths.ManifestPath(fixture), manifest, 0700); err != nil {

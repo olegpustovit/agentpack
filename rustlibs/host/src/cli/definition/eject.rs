@@ -1,4 +1,7 @@
-use super::{Failure, Invocation, Path, PathBuf, fs, io, io_detail, read};
+use super::{Failure, Invocation, Path, PathBuf, Roots, fs, io, io_detail, read};
+
+#[cfg(unix)]
+mod apply;
 use jsonc_parser::{
     ParseOptions,
     cst::{CstObject, CstRootNode},
@@ -16,33 +19,43 @@ const EJECT: &str = ".agentpack/eject";
 const BEGIN: &str = "<!-- agentpack:eject:begin -->";
 const END: &str = "<!-- agentpack:eject:end -->";
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 struct Manifest {
     version: u32,
+    mode: String,
+    targets: Vec<String>,
     files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     json_keys: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     json_entries: Vec<Entry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     toml_keys: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     blocks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     created: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Key {
     file: String,
     path: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Entry {
     #[serde(flatten)]
     key: Key,
     value: Value,
 }
 
-pub(super) fn run(inv: &Invocation, args: &[&str], workspace: &Path) -> Result<(), Failure> {
+pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     if inv.flag("remove") != "true" {
+        #[cfg(unix)]
+        return apply::run(inv, args, roots);
+        #[cfg(not(unix))]
         return Err(Failure::command(
             2,
             "eject is not available in the Rust host yet",
@@ -51,7 +64,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], workspace: &Path) -> Result<(
     if !args.is_empty() {
         return Err("eject --remove takes no agent names; it removes the whole last eject".into());
     }
-    let removed = remove(workspace)?;
+    let removed = remove(&roots.workspace)?;
     if inv.global("quiet") != "true" {
         println!("Removed the eject: {removed} file(s) and every setting it added.");
     }

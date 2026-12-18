@@ -20,7 +20,7 @@ const MAX_SOCKET: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
 const SOCKET: &str = "/app-server-control/app-server-control.sock";
 const LEASE: &str = "lease";
 
-pub(super) struct Home {
+pub(crate) struct Home {
     pub root: PathBuf,
     pointer: PathBuf,
     _lease: LockedFile,
