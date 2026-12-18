@@ -152,6 +152,17 @@ pub(super) fn stage_mode(
     let authored = super::authored::Tree::read(pm, authored_root.clone())?;
     let rule_root = stage.workspace.join(super::authored::RULES);
     let rules = super::authored::Tree::read(pm, rule_root.clone())?;
+    let project = manifest
+        .map(|bytes| decode_manifest(pm, bytes, stage.definition))
+        .transpose()?;
+    let selected = super::ModeSelection(
+        project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
+    );
+    let guides = ["claude", "codex"].map(|target| super::authored::guidance_path(stage.workspace, target, selected));
+    let guide_inputs = [
+        guides[0].as_deref().map(super::document).transpose()?,
+        guides[1].as_deref().map(super::document).transpose()?,
+    ];
     let codex = crate::launch::codex::LaunchHome::reserve(
         stage.definition, stage.mode, stage.state,
         &crate::launch::user_home()?.join(".codex"), stage.agentpack,
@@ -172,12 +183,6 @@ pub(super) fn stage_mode(
         Some(&mut servers),
         || Ok(()),
     )?;
-    let project = manifest
-        .map(|bytes| decode_manifest(pm, bytes, stage.definition))
-        .transpose()?;
-    let selected = super::ModeSelection(
-        project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
-    );
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
     crate::cli::definition::mcp::merge_project(&mut servers, authored_workspace, project_mcp.unwrap_or(&serde_json::Value::Null));
     servers.retain(|name, _| selected.allows("mcp:", name));
@@ -206,6 +211,13 @@ pub(super) fn stage_mode(
         authored.write(claude, selected, authored_workspace != stage.workspace, ejected_files)?;
     }
     super::authored::write_named(pm, stage.workspace, claude, selected, "claude")?;
+    for (target, (source, before)) in ["claude", "codex"].into_iter().zip(guides.into_iter().zip(guide_inputs)) {
+        let (_, bundle) = harnesses.roots.iter().find(|(name, _)| *name == target).unwrap();
+        super::authored::link_guidance(source.as_deref(), bundle)?;
+        if source.as_deref().map(super::document).transpose()? != before {
+            return Err(super::rejected("authored guidance changed during staging"));
+        }
+    }
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
     } else {

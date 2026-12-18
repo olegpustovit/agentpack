@@ -399,6 +399,9 @@ fn prepare_target<T>(
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let authored_root = workspace.join(super::authored::SKILLS);
     let authored = super::authored::Tree::read(&mut pm, authored_root.clone())?;
+    let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
+    let guidance = super::authored::guidance_path(workspace, target, selected);
+    let guidance_input = guidance.as_deref().map(document).transpose()?;
     let rule_root = workspace.join(super::authored::RULES);
     let rules = if target == "claude" {
         super::authored::Tree::read(&mut pm, rule_root.clone())?
@@ -412,18 +415,21 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
-        let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" {
             if let Some(authored) = &authored {
                 authored.write(&bundle, selected, false, &std::collections::BTreeSet::new())?;
             }
             super::authored::write_named(&mut pm, workspace, &bundle, selected, "claude")?;
         }
+        super::authored::link_guidance(guidance.as_deref(), &bundle)?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         super::check_dot_agents(workspace)?;
         super::authored::validate_input(authored.as_ref(), &mut pm, &authored_root)?;
         if target == "claude" {
             super::authored::validate_input(rules.as_ref(), &mut pm, &rule_root)?;
+        }
+        if guidance.as_deref().map(document).transpose()? != guidance_input {
+            return Err(rejected("authored guidance changed during staging"));
         }
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest

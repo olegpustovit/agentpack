@@ -75,6 +75,8 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		t.Fatal(err)
 	}
 	writeLaunchMode(t, project, mode)
+	authoredGuide := filepath.Join(project, ".agents", "AGENTS.md")
+	write(authoredGuide, "# Fixture instructions\n", 0644)
 	write(filepath.Join(project, ".agents", "commands", "project-check.md"), "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(filepath.Join(project, ".agents", "agents", "project-review.md"), "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	if withMCP {
@@ -151,6 +153,16 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		return home
 	}
 	rustHome := run(false)
+	authored, err := os.Stat(authoredGuide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{goHome, rustHome} {
+		guide, err := os.Stat(filepath.Join(home, "AGENTS.md"))
+		if err != nil || !os.SameFile(authored, guide) {
+			t.Fatalf("%s did not retain the authored guide inode: %v", home, err)
+		}
+	}
 	for _, skill := range []string{"project-check", "project-review"} {
 		for _, home := range []string{goHome, rustHome} {
 			if _, err := os.Stat(filepath.Join(home, "skills", skill, "SKILL.md")); err != nil {

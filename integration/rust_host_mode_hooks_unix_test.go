@@ -88,6 +88,9 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
 	write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Workspace guidance\nalwaysApply: true\n---\nUse the workspace guidance.\n", 0644)
+	const userGuide = "# Authored guide\n\nKeep this workspace note.\n"
+	write(project, ".agents/AGENTS.md", userGuide, 0644)
+	write(project, ".agents/CLAUDE.md", userGuide, 0644)
 	write(os.Getenv("HOME"), ".codex/hooks.json", `{"PreToolUse":[{"matcher":"NativeFixture","type":"command","command":"true","timeout":2,"async":true}]}`, 0600)
 	fake := filepath.Join(project, "opencode-stub")
 	if nativeOpenCode {
@@ -289,8 +292,19 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 					t.Fatalf("%s %s guidance: %v: %s", engine, target, err, data)
 				}
 				projected[target+":guidance"] = string(data)
+				if target == "codex" {
+					original, err := os.ReadFile(filepath.Join(project, ".agents", "AGENTS.md"))
+					if err != nil || string(original) != userGuide || !bytes.HasPrefix(data, []byte(userGuide)) {
+						t.Fatalf("%s changed or lost the authored Codex guide: %v: %s", engine, err, original)
+					}
+				}
 			}
 			if target == "claude" {
+				original, readErr := os.Stat(filepath.Join(project, ".agents", "CLAUDE.md"))
+				linked, linkErr := os.Stat(filepath.Join(root, "CLAUDE.md"))
+				if readErr != nil || linkErr != nil || !os.SameFile(original, linked) {
+					t.Fatalf("%s did not link authored CLAUDE.md: %v, %v", engine, readErr, linkErr)
+				}
 				settings, err := os.ReadFile(filepath.Join(root, "agentpack-settings.json"))
 				if err != nil {
 					t.Fatal(err)

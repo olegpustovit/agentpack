@@ -18,6 +18,35 @@ pub(super) const SKILLS: &str = ".agents/skills";
 pub(super) const NAMED: [&str; 2] = [".agents/agents", ".agents/commands"];
 pub(super) const RULES: &str = ".agents/rules";
 
+pub(super) fn guidance_path(
+    workspace: &Path,
+    target: &str,
+    selected: super::ModeSelection<'_>,
+) -> Option<PathBuf> {
+    let name = match target {
+        "claude" => "CLAUDE.md",
+        "codex" => "AGENTS.md",
+        _ => return None,
+    };
+    (selected.allows_authored_path(Path::new(name))
+        && std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref()))
+    .then(|| workspace.join(".agents").join(name))
+}
+
+pub(super) fn link_guidance(source: Option<&Path>, bundle: &Path) -> Result<(), Error> {
+    let Some(source) = source else { return Ok(()) };
+    let target = bundle.join(source.file_name().unwrap());
+    if source.ends_with("AGENTS.md") && super::exists(&target)? {
+        return Ok(());
+    }
+    let input = match openat(CWD, source, input_flags(), Mode::empty()) {
+        Ok(file) => File::from(file),
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(io_error(source, error.into())),
+    };
+    link_file(source, input, &target, false)
+}
+
 pub(super) fn rule_output(relative: &Path) -> Option<PathBuf> {
     let extension = relative.extension()?.to_str()?;
     let relative = relative.to_str()?;
@@ -84,9 +113,15 @@ impl Tree {
         }
         let category = Path::new(self.root.file_name().unwrap());
         let staged = bundle.join(category);
-        for relative in self.files.iter().filter(|path| selected.allows_authored_path(&category.join(path))) {
+        for relative in self
+            .files
+            .iter()
+            .filter(|path| selected.allows_authored_path(&category.join(path)))
+        {
             let output = if category == Path::new("rules") {
-                let Some(path) = rule_output(relative) else { continue };
+                let Some(path) = rule_output(relative) else {
+                    continue;
+                };
                 bundle.join(path)
             } else {
                 staged.join(relative)
@@ -95,46 +130,53 @@ impl Tree {
             if ejected_files.contains(&source) {
                 continue;
             }
-            let mut input = self.open(relative)?;
-            let info = input.metadata().map_err(|error| io_error(&source, error))?;
-            if !info.is_file() {
-                return Err(rejected(format!(
-                    "nonregular authored file {}",
-                    source.display()
-                )));
-            }
-            let parent = output.parent().unwrap();
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-            let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
-            let file = scratch.path().join("resource");
-            match fs::hard_link(&source, &file) {
-                Ok(()) => {
-                    let linked = file
-                        .symlink_metadata()
-                        .map_err(|error| io_error(&file, error))?;
-                    if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino())
-                    {
-                        return Err(rejected(format!(
-                            "authored file changed while linking {}",
-                            source.display()
-                        )));
-                    }
-                }
-                Err(error) if require_links => return Err(io_error(&source, error)),
-                Err(_) => {
-                    let mut writer = OpenOptions::new()
-                        .create_new(true)
-                        .write(true)
-                        .mode(info.mode() & 0o777)
-                        .open(&file)
-                        .map_err(|error| io_error(&file, error))?;
-                    io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
-                }
-            }
-            fs::rename(&file, &output).map_err(|error| io_error(&output, error))?;
+            link_file(&source, self.open(relative)?, &output, require_links)?;
         }
         Ok(())
     }
+}
+
+fn link_file(
+    source: &Path,
+    mut input: File,
+    output: &Path,
+    require_links: bool,
+) -> Result<(), Error> {
+    let info = input.metadata().map_err(|error| io_error(source, error))?;
+    if !info.is_file() {
+        return Err(rejected(format!(
+            "nonregular authored file {}",
+            source.display()
+        )));
+    }
+    let parent = output.parent().unwrap();
+    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
+    let file = scratch.path().join("resource");
+    match fs::hard_link(source, &file) {
+        Ok(()) => {
+            let linked = file
+                .symlink_metadata()
+                .map_err(|error| io_error(&file, error))?;
+            if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino()) {
+                return Err(rejected(format!(
+                    "authored file changed while linking {}",
+                    source.display()
+                )));
+            }
+        }
+        Err(error) if require_links => return Err(io_error(source, error)),
+        Err(_) => {
+            let mut writer = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(info.mode() & 0o777)
+                .open(&file)
+                .map_err(|error| io_error(&file, error))?;
+            io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
+        }
+    }
+    fs::rename(&file, output).map_err(|error| io_error(output, error))
 }
 
 pub(super) fn write_named(
@@ -226,7 +268,16 @@ impl FutureSkills {
         let current = workspace.join(".agents");
         let future = snapshot.path().join(".agents");
         fs::create_dir(&future).map_err(|error| io_error(&future, error))?;
-        let entries = ["hooks", "mcp.json", "commands", "agents", "rules"].map(std::ffi::OsString::from);
+        let entries = [
+            "hooks",
+            "mcp.json",
+            "commands",
+            "agents",
+            "rules",
+            "AGENTS.md",
+            "CLAUDE.md",
+        ]
+        .map(std::ffi::OsString::from);
         crate::launch::copy_seed_using(pm, &current, &future, &entries)?;
         let from = workspace.join(SKILLS);
         let to = snapshot.path().join(SKILLS);

@@ -187,7 +187,9 @@ projections against Go. Claude flattens authored workspace rules into the bundle
 checkout inodes intact. Always-on rules follow package guidance, and the preflight
 fixture checks the authored rule’s output path, digests and mode selection. Codex and
 OpenCode materialize the same ordered guidance in `AGENTS.md`. The full-mode fixture
-compares both files byte for byte with Go.
+compares both files byte for byte with Go. Authored `CLAUDE.md` and `AGENTS.md`
+retain their checkout inodes when linked as-is. Both hosts write a separate Codex
+file when adding generated guidance, preserving the authored source.
 Package language servers merge default files, declared paths,
 and inline settings from verified package snapshots. The mode fixture compares the
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks

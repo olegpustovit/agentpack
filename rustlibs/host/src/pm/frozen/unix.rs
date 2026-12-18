@@ -473,10 +473,15 @@ fn render_packages(
             Output::ModeOverlay(_, root, _) => {
                 guidance.write_claude(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?;
                 for target in ["codex", "opencode"] {
-                    guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target))?;
+                    let source = authored::guidance_path(workspace, target, effective);
+                    guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source.as_deref())?;
                 }
             }
-            Output::CodexLaunch(..) | Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage)?,
+            Output::CodexLaunch(..) => {
+                let source = authored::guidance_path(workspace, "codex", effective);
+                guidance.write_markdown(&stage, source.as_deref())?;
+            }
+            Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
             _ => (),
         }
         match output {
@@ -800,7 +805,7 @@ fn staging_profile<'a>(
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
                 if !Path::new(&path).components().next().is_some_and(|part| {
-                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules"))
+                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules" | "AGENTS.md" | "CLAUDE.md"))
                 })
                 || !project.join(".agents").join(&path)
                     .symlink_metadata().is_ok_and(|info| info.is_file())
@@ -827,7 +832,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             let name = entry.file_name();
-            if directory == &agents && name == "mcp.json"
+            if directory == &agents && matches!(name.to_str(), Some("mcp.json" | "AGENTS.md" | "CLAUDE.md"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
             {
                 continue;
