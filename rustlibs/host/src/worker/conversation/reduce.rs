@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 // survive a fold, never a copy of the transcript or arguments to background work.
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Thread {
+pub(in crate::gateway) struct Thread {
     pub state: State,
     wait_keys: Vec<String>,
     wait_tools: BTreeMap<String, String>,
@@ -19,7 +19,7 @@ pub(super) struct Thread {
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct State {
+pub(in crate::gateway) struct State {
     pub working: bool,
     pub needs_you: bool,
     pub waiting: Vec<Value>,

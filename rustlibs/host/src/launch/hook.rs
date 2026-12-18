@@ -1,7 +1,7 @@
 mod dispatch;
 mod spec;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use spec::Spec;
 use std::{
     collections::BTreeMap,
@@ -265,6 +265,41 @@ fn report_state(id: &str, state: &str, agent_session: Option<&str>) -> Result<()
         .map_err(|error| error.to_string())?;
     if reply.status() != 204 {
         return Err("worker refused agent state".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn code_command(
+    specs: &Path,
+    target: &str,
+    event: &str,
+    cwd: &Path,
+    session: &str,
+    (tool, tool_input): (&str, Value),
+    response: Option<&Value>,
+) -> Result<(), String> {
+    if target == "grok" {
+        return Ok(());
+    }
+    let mut input = json!({"hook_event_name":event,"session_id":session,"cwd":cwd,"tool_name":tool,"tool_input":tool_input});
+    if let Some(response) = response {
+        input["tool_response"] = response.clone();
+    }
+    let (result, status) = dispatch::run(specs, target, event, input.to_string().as_bytes());
+    if status == 2 || result["decision"] == "deny" {
+        let reason = [
+            &result["hookSpecificOutput"]["permissionDecisionReason"],
+            &result["permissionDecisionReason"],
+            &result["user_message"],
+            &result["reason"],
+            &result["systemMessage"],
+        ];
+        return Err(reason
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(|s| !s.is_empty())
+            .unwrap_or("blocked by a hook")
+            .into());
     }
     Ok(())
 }

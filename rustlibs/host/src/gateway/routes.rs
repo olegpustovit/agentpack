@@ -103,6 +103,7 @@ static ROUTES: &[Route] = &[
     route!("/oauth/", Serve(mcp::oauth::fallback), policy: Public),
     route!("/api/", Serve(not_found)),
     route!("GET /api/config", Serve(assets), policy: Public, no_etag: true),
+    route!("POST /api/exec", Stream(mcp::code::remote::serve), policy: Owner, peer: Write, timeout: Long),
     route!("POST /api/sessions/{id}/move", Stream(replication::moves::start), peer: Write, session: true, timeout: Long),
     route!("POST /api/mesh/moves", Serve(replication::moves::receive), peer: Write, timeout: Long),
     route!("GET /api/mesh/moves/{id}/bundle", Stream(replication::moves::bundle), peer: Read, timeout: Long, no_etag: true),

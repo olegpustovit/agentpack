@@ -1,5 +1,5 @@
 use super::*;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use regex_lite::Regex;
 use std::sync::LazyLock;
 
@@ -143,10 +143,12 @@ impl Chat<'_> {
             serde_json::from_str::<Vec<Value>>(header(req, "X-Agentpack-Mentions"))
         {
             if item["from"].is_null() {
-                item["mentions"] = json!(mentions
-                    .into_iter()
-                    .filter(|m| !field(m, "id").is_empty() && !field(m, "name").is_empty())
-                    .collect::<Vec<_>>());
+                item["mentions"] = json!(
+                    mentions
+                        .into_iter()
+                        .filter(|m| !field(m, "id").is_empty() && !field(m, "name").is_empty())
+                        .collect::<Vec<_>>()
+                );
             }
         }
 
@@ -312,10 +314,18 @@ impl Chat<'_> {
         self.used_tools = false;
         self.cancelled = false;
         if let Some(agent) = self.agent.as_mut() {
-            let id = agent.request(
-                "session/prompt",
-                json!({"sessionId":agent.session,"prompt":blocks}),
-            )?;
+            let mut params = json!({"sessionId":agent.session,"prompt":blocks});
+            if let Some(relay) = &self.tools_relay {
+                let meta = relay.begin(&key);
+                if !meta.is_null() {
+                    params["_meta"] = meta;
+                }
+            }
+            let id = agent.request("session/prompt", params).inspect_err(|_| {
+                if let Some(relay) = &self.tools_relay {
+                    relay.revoke();
+                }
+            })?;
             self.current = Some((id, key));
         } else if self.fixture == "2" {
             for e in &self.replay {
@@ -360,6 +370,9 @@ impl Chat<'_> {
     pub(super) fn cancel(&mut self) -> Result<()> {
         self.due = None;
         self.cancelled = true;
+        if let Some(relay) = &self.tools_relay {
+            relay.revoke();
+        }
         self.pause_goal("stopped by the user")?;
         if let Some(agent) = &self.agent {
             agent.cancel(&agent.session)?;
@@ -457,6 +470,9 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         Ok(())
     }
     pub(super) fn finish(&mut self, f: &Value) -> Result<()> {
+        if let Some(relay) = &self.tools_relay {
+            relay.revoke();
+        }
         self.current = None;
         let replacing = self.restored;
         self.restored = false;
@@ -483,7 +499,9 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
                     || message.contains("context canceled")
                     || message.contains("Request cancelled")
                 {
-                    notice["description"]=json!("The request to the agent was interrupted before it finished. Send the message again.");
+                    notice["description"] = json!(
+                        "The request to the agent was interrupted before it finished. Send the message again."
+                    );
                 }
                 notice
             };

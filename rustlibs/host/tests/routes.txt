@@ -136,6 +136,7 @@ POST /api/crew/threads/{id}/stop
 POST /api/crew/wakes
 POST /api/crew/wakes/{id}/run
 POST /api/debug/timings
+POST /api/exec
 POST /api/folders
 POST /api/git-identities
 POST /api/git-identities/github/login
