@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -131,6 +132,13 @@ func (r *projectReadRecorder) observe(t *testing.T, method, path, input, account
 				for _, key := range []string{"revision", "cache_key"} {
 					value, _ := object[key].(string)
 					bind(key, value)
+				}
+			}
+			if phase == "capture_redacts_local_values" {
+				if revision, ok := object["revision"].(map[string]any); ok {
+					revision = maps.Clone(revision)
+					revision["source_node"] = "$SOURCE_NODE"
+					object["revision"] = revision
 				}
 			}
 			for _, key := range []string{"revision", "pack", "package"} {

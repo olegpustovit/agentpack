@@ -117,10 +117,10 @@ impl Library {
                 *error = json!("MCP Registry unavailable");
             }
         }
-        if wanted["source_node"] == "$SOURCE_NODE" {
-            let node = hostname::get().unwrap().into_string().unwrap();
-            assert!(!node.is_empty());
-            wanted["source_node"] = json!(node);
+        for field in ["/source_node", "/revision/source_node"] {
+            if let Some(value) = wanted.pointer_mut(field).filter(|v| **v == "$SOURCE_NODE") {
+                *value = json!(hostname::get().unwrap().into_string().unwrap());
+            }
         }
         normalize(&mut wanted);
         normalize(&mut observed);
@@ -523,7 +523,17 @@ impl ArtifactMove {
         let extracted = recording::<String>(LIBRARY, "artifact_move_apply/go/extracted.json");
         let directory = &self.workspace;
         let lib = &mut self.library;
-        lib.git(directory, &["rm", "-r", "--", ".agents/skills/build", MOVE_AGENT, MOVE_COMMAND]);
+        lib.git(
+            directory,
+            &[
+                "rm",
+                "-r",
+                "--",
+                ".agents/skills/build",
+                MOVE_AGENT,
+                MOVE_COMMAND,
+            ],
+        );
         fs::write(
             directory.join("agentpack.toml"),
             lib.expand(&extracted[0], false),
@@ -603,11 +613,16 @@ fn recorded_integration_library_extract_artifact() {
     let extracted = library.step(address, &fixture.steps[6]);
     assert_eq!(library.step(address, &fixture.steps[7]), extracted);
     for path in [MOVE_AGENT, MOVE_COMMAND, MOVE_SKILL, MOVE_SCRIPT] {
-        assert!(!fixture.workspace.join(path).exists(), "extraction retained {path}");
+        assert!(
+            !fixture.workspace.join(path).exists(),
+            "extraction retained {path}"
+        );
     }
     assert_eq!(
         library.git(&fixture.workspace, &["diff", "--cached", "--name-status"]),
-        format!("D\t{MOVE_SKILL}\nD\t{MOVE_SCRIPT}\nM\tunrelated\n")
+        format!(
+            "D\t{MOVE_AGENT}\nD\t{MOVE_COMMAND}\nD\t{MOVE_SKILL}\nD\t{MOVE_SCRIPT}\nM\tunrelated\n"
+        )
     );
     verify_artifact_stage(library, &fixture.workspace, "extracted");
     library.check_budget();
@@ -632,7 +647,14 @@ fn recorded_integration_library_put_back_go_artifact() {
         return;
     };
     let checkout = fixture.workspace.clone();
-    let contents = [MOVE_SKILL, MOVE_AGENT, MOVE_COMMAND].map(|path| (path, fs::read(checkout.join(path)).unwrap()));
+    let contents = [
+        MOVE_SKILL,
+        MOVE_AGENT,
+        MOVE_COMMAND,
+        ".agents/codex/config.toml",
+        ".agents/claude/settings.json",
+    ]
+    .map(|path| (path, fs::read(checkout.join(path)).unwrap()));
     fixture.stage_go_extraction();
     let (_server, address) = fixture.library.server();
     let library = &mut fixture.library;
@@ -666,44 +688,127 @@ fn recorded_integration_library_put_back_go_artifact() {
 fn verify_artifact_stage(library: &Library, checkout: &std::path::Path, state: &str) {
     use sha2::{Digest, Sha256};
     let key = Sha256::digest(checkout.as_os_str().as_encoded_bytes())[..8]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let modes = library.test.replay.root().join("AGENTPACK_STAGING_ROOT/projects").join(&key).join("modes");
-    let codex = library.test.replay.home.join("projects").join(&key).join("codex-generations");
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let modes = library
+        .test
+        .replay
+        .root()
+        .join("AGENTPACK_STAGING_ROOT/projects")
+        .join(&key)
+        .join("modes");
+    let codex = library
+        .test
+        .replay
+        .home
+        .join("projects")
+        .join(&key)
+        .join("codex-generations");
+    #[derive(Deserialize)]
+    struct Entry {
+        digest: String,
+        #[serde(default)]
+        project: bool,
+    }
     let mut files = BTreeMap::new();
     for mode in ["default", "review", "minimal"] {
-        let pointer = format!("{mode}.current");
+        let pointer = if mode == "default" {
+            "default.current".to_owned()
+        } else {
+            let hash = Sha256::digest(mode.as_bytes());
+            format!(
+                "{mode}-{:02x}{:02x}{:02x}{:02x}.current",
+                hash[0], hash[1], hash[2], hash[3]
+            )
+        };
         let generation = modes.join(fs::read_to_string(modes.join(&pointer)).unwrap().trim());
         let bundle = generation.join("plugins/agentpack-bundle");
-        let codex_home = std::path::PathBuf::from(fs::read_to_string(codex.join(&pointer)).unwrap().trim());
+        let codex_home =
+            std::path::PathBuf::from(fs::read_to_string(codex.join(&pointer)).unwrap().trim());
+        let native_config = fs::read_to_string(codex_home.join("config.toml")).unwrap();
+        assert_eq!(
+            native_config.contains("fixture-native-codex"),
+            mode != "minimal",
+            "{mode}"
+        );
+        assert_eq!(
+            native_config.contains("/fixture/bin/checks"),
+            mode != "review",
+            "{mode}"
+        );
+        let authored = |path| fs::read_to_string(checkout.join(path)).unwrap();
+        let hook = authored(".agents/hooks/hooks.json");
+        let style = authored(".agents/claude/output-styles/concise.md");
+        let settings = authored(".agents/claude/settings.json");
         for (path, content) in [
-            (bundle.join("rules/dot-agents--team--style.mdc"), "---\ndescription: Fixture rule\nalwaysApply: false\n---\nUse the fixture.\n"),
+            (
+                bundle.join("hooks/_packages/dot-agents-dot-agents/package/hooks/hooks.json"),
+                hook.as_str(),
+            ),
+            (bundle.join("output-styles/concise.md"), style.as_str()),
+            (bundle.join("settings.json"), settings.as_str()),
+            (
+                bundle.join("rules/dot-agents--team--style.mdc"),
+                "---\ndescription: Fixture rule\nalwaysApply: false\n---\nUse the fixture.\n",
+            ),
             (bundle.join("CLAUDE.md"), "# Claude fixture\n"),
             (codex_home.join("AGENTS.md"), "# Codex fixture\n"),
         ] {
             let data = fs::read_to_string(&path).unwrap_or_else(|error| {
-                assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{}", path.display());
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{}",
+                    path.display()
+                );
                 String::new()
             });
-            assert_eq!(data == content, mode != "minimal", "{} {mode}", path.display());
+            assert_eq!(
+                data == content,
+                mode != "minimal",
+                "{} {mode}",
+                path.display()
+            );
         }
         let mcp = fs::read_to_string(bundle.join(".mcp.json")).unwrap_or_default();
         for command in ["/fixture/bin/checks", "/fixture/bin/local-checks"] {
             assert_eq!(mcp.contains(command), mode != "review", "{mode} {command}");
         }
-        let inventory: BTreeMap<String, BTreeMap<String, Value>> = serde_json::from_slice(
-            &fs::read(generation.join(".staged.json")).unwrap(),
-        ).unwrap();
-        assert_eq!(inventory["claude"].contains_key("skills/keep/SKILL.md"), mode != "review");
-        assert_eq!(inventory["claude"].contains_key("skills/companion/SKILL.md"), mode == "default");
+        let inventory: BTreeMap<String, BTreeMap<String, Entry>> =
+            serde_json::from_slice(&fs::read(generation.join(".staged.json")).unwrap()).unwrap();
+        assert_eq!(
+            inventory["claude"].contains_key("skills/keep/SKILL.md"),
+            mode != "review"
+        );
+        assert_eq!(
+            inventory["claude"].contains_key("skills/companion/SKILL.md"),
+            mode == "default"
+        );
         for (target, entries) in inventory {
             for (file, info) in entries {
-                if file.contains("review-fixture") || file.contains("check-fixture") || file == "skills/build/SKILL.md" {
-                    files.insert(format!("{mode}/{target}/{file}"), format!("{}/{}", info["Digest"].as_str().unwrap(), info["Project"].as_bool().unwrap()));
+                if !["agents/", "commands/", "skills/"]
+                    .iter()
+                    .any(|prefix| file.starts_with(prefix))
+                {
+                    continue;
+                }
+                if file.contains("review-fixture")
+                    || file.contains("check-fixture")
+                    || file == "skills/build/SKILL.md"
+                {
+                    files.insert(
+                        format!("{mode}/{target}/{file}"),
+                        format!("{}/{}", info.digest, info.project),
+                    );
                 }
             }
         }
     }
-    let expected = recording::<BTreeMap<String, String>>(LIBRARY, &format!("artifact_move_apply/go/stage-{state}.json"));
+    let expected = recording::<BTreeMap<String, String>>(
+        LIBRARY,
+        &format!("artifact_move_apply/go/stage-{state}.json"),
+    );
     assert_eq!(files, expected[0]);
 }
 
@@ -782,7 +887,11 @@ fn recorded_integration_library_catalog() {
             let (authority, _, mut stream) = tunnel(
                 socket,
                 &tls,
-                &["registry.modelcontextprotocol.io:443", "api.github.com:443", "github.com:443"],
+                &[
+                    "registry.modelcontextprotocol.io:443",
+                    "api.github.com:443",
+                    "github.com:443",
+                ],
             );
             let (line, fields) = header(&mut BufReader::new(&mut stream));
             assert!(line.starts_with("GET "));
@@ -810,7 +919,11 @@ fn recorded_integration_library_catalog() {
     });
     library.phase(address, "catalog");
     let observed = fixture_server.join().unwrap();
-    assert!(observed.iter().any(|path| path.starts_with("/fixtures/fallback.git/info/refs?")));
+    assert!(
+        observed
+            .iter()
+            .any(|path| path.starts_with("/fixtures/fallback.git/info/refs?"))
+    );
     assert_eq!(
         observed
             .iter()
