@@ -48,9 +48,9 @@ func loadTestCursorPlan(t *testing.T) (planCall, string) {
 }
 
 func TestNativePlansMatchGo(t *testing.T) {
-	call, path := loadTestCursorPlan(t)
+	call, _ := loadTestCursorPlan(t)
 	t.Run("staged_bundle", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
+		t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", filepath.Join(t.TempDir(), "unavailable-library"))
 		root := t.TempDir()
 		pack := filepath.Join(root, "agentpack-bundle")
 		if err := writeManifests(root); err != nil {
@@ -81,8 +81,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatalf("op %d = %q, want %q", op.id, got, op.want)
 		}
 	}
-	t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", path)
-	t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
+	t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", filepath.Join(t.TempDir(), "unavailable-library"))
 	rollback := base.NativePlanFor(base.Cursor)
 	for _, kind := range []string{"ask_question", "create_plan", "update_todos", "task", "generate_image", "invalid"} {
 		if got := call(4, kind); !slices.Equal(got, []string{cursorExtensionDecision(kind, rollback)}) {
@@ -146,9 +145,9 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkCursorBoundary(t, old)
 	})
-	t.Run("go_rollback", func(t *testing.T) {
+	t.Run("no_library", func(t *testing.T) {
 		if result := rollback(1); result != nil {
-			t.Fatalf("forced Go returned native flags %q", result)
+			t.Fatalf("missing library returned native flags %q", result)
 		}
 		checkCursorBoundary(t, rollback)
 	})

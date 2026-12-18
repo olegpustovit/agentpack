@@ -519,7 +519,7 @@ done
 				checkCodexRecovery(t, root, rec)
 			}
 			if harness == "agy" {
-				t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
+				t.Setenv("AGENTPACK_LIB_HARNESS_AGY", filepath.Join(t.TempDir(), "unavailable-library"))
 				t.Setenv("AGENTPACK_HOME", goHome)
 				realGo := conversationWorker(t, goHome, "", root, harness)
 				run(t, realGo, "")

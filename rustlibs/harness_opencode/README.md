@@ -18,8 +18,7 @@ return one NUL-delimited output buffer.
 | 9 | `0x10` | None | Built-in tools denied in code mode |
 
 Every Rust operation returns static bytes. The Go adapter handles missing
-libraries and unsupported operations. Set `AGENTPACK_IMPL_HARNESS_OPENCODE=go`
-to force it.
+libraries and unsupported operations where a compatibility path exists.
 
 `scripts/qualify-release-lib.sh lib/harness/opencode/v0.1.0` runs the scoped
 release-mode parity suite. Set `AGENTPACK_TEST_OPENCODE_LIBRARY` to an absolute

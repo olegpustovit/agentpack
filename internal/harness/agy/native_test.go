@@ -44,7 +44,6 @@ func loadTestNativePlan(t testing.TB) func(uint32, ...string) []string {
 			t.Fatalf("build libap_harness_agy: %v\n%s", err, output)
 		}
 	}
-	t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "")
 	t.Setenv("AGENTPACK_LIB_HARNESS_AGY", filepath.Join(t.TempDir(), "missing"))
 	if got := base.FindNativePlan(base.Agy); got != nil {
 		t.Fatal("loaded missing Agy library")
@@ -153,11 +152,11 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkLaunchLoginAndAdapt(t, legacy)
 	})
-	t.Run("go_rollback", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
+	t.Run("no_library", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_HARNESS_AGY", filepath.Join(t.TempDir(), "unavailable-library"))
 		plan := base.NativePlanFor(base.Agy)
 		if got := plan(opAccountProbeStatus, "SUCCESS"); got != nil {
-			t.Fatalf("forced Go returned a native account decision %q", got)
+			t.Fatalf("missing library returned a native account decision %q", got)
 		}
 		checkLaunchLoginAndAdapt(t, plan)
 	})

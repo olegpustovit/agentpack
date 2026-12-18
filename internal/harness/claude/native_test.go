@@ -80,7 +80,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatal("ACP bootstrap accepted an invalid replace-subagents flag")
 	}
 	t.Run("release_facade", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
 		plan := base.NativePlanFor(base.Claude)
 		checkClaudeBoundary(t, func(op uint32, args ...string) []string {
@@ -99,7 +98,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 			return call(op, args...)
 		}
 		if path := os.Getenv("AGENTPACK_TEST_CLAUDE_LEGACY_LIBRARY"); path != "" {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
 			legacy = base.NativePlanFor(base.Claude)
 			if legacy(1) == nil || legacy(opTerminal, "false", "0") != nil {
@@ -110,7 +108,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 	})
 	if path := os.Getenv("AGENTPACK_TEST_CLAUDE_ABI_1_1_LIBRARY"); path != "" {
 		t.Run("abi_1_1_facade", func(t *testing.T) {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
 			previous := base.NativePlanFor(base.Claude)
 			if previous(opTerminal, "false", "0") == nil || previous(opTerminalSession) != nil {
@@ -121,7 +118,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 	}
 	if path := os.Getenv("AGENTPACK_TEST_CLAUDE_ABI_1_2_LIBRARY"); path != "" {
 		t.Run("abi_1_2_facade", func(t *testing.T) {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
 			previous := base.NativePlanFor(base.Claude)
 			if previous(opTerminalSession) == nil || previous(opACPBootstrap, "true") != nil {
@@ -130,9 +126,8 @@ func TestNativePlansMatchGo(t *testing.T) {
 			checkClaudeBoundary(t, previous)
 		})
 	}
-	t.Run("go_rollback", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
-		t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", path)
+	t.Run("no_library", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", filepath.Join(t.TempDir(), "unavailable-library"))
 		plan := base.NativePlanFor(base.Claude)
 		if got := plan(1); got != nil {
 			t.Fatalf("Go rollback returned %q", got)

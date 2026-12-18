@@ -33,14 +33,9 @@ func TestInstalledReleaseNativePin(t *testing.T) {
 	if agent, ok := strings.CutPrefix(name, "harness_"); ok {
 		suffix := strings.ToUpper(agent)
 		t.Setenv("AGENTPACK_LIB_HARNESS_"+suffix, "")
-		t.Setenv("AGENTPACK_IMPL_HARNESS_"+suffix, "")
 		plan := harness.NativePlanFor(harness.Target(agent))
 		if result := plan(1); len(result) == 0 {
 			t.Fatal("installed harness did not dispatch op 1")
-		}
-		t.Setenv("AGENTPACK_IMPL_HARNESS_"+suffix, "go")
-		if result := plan(1); result != nil {
-			t.Fatal("forced Go still dispatched to the installed harness")
 		}
 	}
 }

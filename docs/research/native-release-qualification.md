@@ -325,7 +325,16 @@ The first attempt's macOS arm64 job expired before a runner started it. The
 published macOS arm64 dylib passed signature verification, the manifest hash
 check and the ABI smoke with SHA-256
 `3cd226991d4f4784729b9e4718599a43a656dae700928a4918d6449f0b87f99b`, ABI 1.4 and
-caps `0x807f`.
+caps `0x807f`. The local arm64 product from `5629a91713c383c02474a3d2706aa59b16f98593`
+had SHA-256 `22852c34b393c6dfe9d54ba0536cf7d077f3cdfd0108015fa3d9679c1df604ac`.
+It installed the release and passed pin discovery. The release façade,
+published ABI 1.0 and forced-Go parity fixtures passed. OpenCode now uses the
+native grouping decision for child-session tool updates. If that operation is
+unavailable, the adapter forwards the original update.
+
+The seven harnesses now use normal pin discovery. The Go-only environment
+overrides are gone. Compatibility fixtures exercise an absent library and
+selected older published ABIs.
 
 DB `v0.1.1` timed out in strict-launch preflight while taking a second lock on
 the project mutation file. `v0.1.2` hit a transient Apple certificate DNS failure.

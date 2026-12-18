@@ -104,7 +104,7 @@ if [[ -n $stdio || $library == harness_grok ]]; then
         node --version | tee "$reports/node-version.txt"
     fi
     bash scripts/prepare-harness-rollbacks.sh "$agent" "$reports"
-    lanes=(release_facade legacy_facade go_rollback)
+    lanes=(release_facade legacy_facade no_library)
     for minor in "${minors[@]}"; do
         report="$reports/$agent-abi-1-$minor"
         "${hash[@]}" -c "$report/library.sha256"
@@ -156,7 +156,7 @@ if [[ -n $stdio ]]; then
     done
 elif [[ $library == harness_grok ]]; then
     required+=(release/code_mode)
-    for lane in release published_abi_1_0 abi_1_1 forced_go; do
+    for lane in release published_abi_1_0 abi_1_1 no_library; do
         required+=("$lane/plain")
     done
 fi

@@ -126,7 +126,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 	})
 	t.Run("release_facade", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 		plan := base.NativePlanFor(base.Codex)
 		checkCodexBoundary(t, func(op uint32, args ...string) []string {
@@ -148,7 +147,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 			return call(op, args...)
 		}
 		if path := os.Getenv("AGENTPACK_TEST_CODEX_LEGACY_LIBRARY"); path != "" {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			legacy = base.NativePlanFor(base.Codex)
 			if legacy(1) == nil || legacy(opTerminal, "false") != nil {
@@ -157,9 +155,8 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkCodexBoundary(t, legacy, false)
 	})
-	t.Run("go_rollback", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "go")
-		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+	t.Run("no_library", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", filepath.Join(t.TempDir(), "unavailable-library"))
 		plan := base.NativePlanFor(base.Codex)
 		if got := plan(1); got != nil {
 			t.Fatalf("Go rollback returned %q", got)
@@ -181,7 +178,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 			continue
 		}
 		t.Run(previous.name, func(t *testing.T) {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			call := base.NativePlanFor(base.Codex)
 			if call(previous.oldOp, previous.oldInput...) == nil || call(previous.newOp, previous.newInput...) != nil {

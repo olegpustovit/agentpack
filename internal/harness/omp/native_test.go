@@ -51,7 +51,7 @@ func loadTestOMPPlan(t testing.TB) (func(uint32, ...string) []string, string) {
 }
 
 func TestNativePlansMatchGo(t *testing.T) {
-	call, path := loadTestOMPPlan(t)
+	call, _ := loadTestOMPPlan(t)
 	if got := call(1); !slices.Equal(got, []string{"--plugin-dir", "--config", "--yolo"}) {
 		t.Fatalf("launch flags = %q", got)
 	}
@@ -106,13 +106,12 @@ func TestNativePlansMatchGo(t *testing.T) {
 		checkNativeCommands(t, legacy)
 	})
 
-	t.Setenv("AGENTPACK_IMPL_HARNESS_OMP", "go")
-	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", path)
+	t.Setenv("AGENTPACK_LIB_HARNESS_OMP", filepath.Join(t.TempDir(), "unavailable-library"))
 	rollback := base.NativePlanFor(base.OMP)
 	if got := rollback(1); got != nil {
 		t.Fatalf("Go rollback returned %q", got)
 	}
-	t.Run("go_rollback", func(t *testing.T) { checkNativeCommands(t, rollback) })
+	t.Run("no_library", func(t *testing.T) { checkNativeCommands(t, rollback) })
 }
 
 func TestRewriteClientLine(t *testing.T) {
