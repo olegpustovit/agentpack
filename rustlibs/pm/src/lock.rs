@@ -208,7 +208,7 @@ fn check_package(fields: &Fields<'_>) -> Option<()> {
     {
         return None;
     }
-    check_pin(pin, true).ok()
+    check_lock_pin(pin).ok()
 }
 
 /// The fields needed to validate a decoded lock package before cache access.
@@ -264,10 +264,6 @@ pub enum LockPinError {
 /// parsing. A project caller must report malformed hashes and clear v1 hashes
 /// before passing a pin here.
 pub fn check_lock_pin(pin: LockPin<'_>) -> Result<(), LockPinError> {
-    check_pin(pin, false)
-}
-
-fn check_pin(pin: LockPin<'_>, legacy_toml: bool) -> Result<(), LockPinError> {
     let content = pin.content_hash.unwrap_or_default();
     let mut hash = Sha256::new();
     const LIBRARY_MODULE: &[u8] = b"library/";
@@ -314,7 +310,7 @@ fn check_pin(pin: LockPin<'_>, legacy_toml: bool) -> Result<(), LockPinError> {
     {
         return Ok(());
     }
-    let expected = github_cache_key(pin.owner, pin.repo, pin.path, pin.commit, legacy_toml)?;
+    let expected = github_cache_key(pin.owner, pin.repo, pin.path, pin.commit)?;
     if pin.cache_key != expected {
         return Err(LockPinError::Inconsistent(expected));
     }
@@ -326,29 +322,20 @@ pub(crate) fn github_cache_key(
     repo: &[u8],
     path: &[u8],
     commit: &[u8],
-    legacy_toml: bool,
 ) -> Result<[u8; 64], LockPinError> {
     let mut hash = Sha256::new();
     hash.update(b"github:");
-    update_coordinate(&mut hash, owner, false, legacy_toml)?;
+    update_coordinate(&mut hash, owner, false)?;
     hash.update(b"/");
-    update_coordinate(&mut hash, repo, false, legacy_toml)?;
+    update_coordinate(&mut hash, repo, false)?;
     hash.update(b"\0");
     hash.update(path);
     hash.update(b"\0");
-    update_coordinate(&mut hash, commit, true, legacy_toml)?;
+    update_coordinate(&mut hash, commit, true)?;
     Ok(hash.hex())
 }
 
-fn update_coordinate(
-    hash: &mut Sha256,
-    field: &[u8],
-    trim: bool,
-    legacy_toml: bool,
-) -> Result<(), LockPinError> {
-    if !legacy_toml && !field.is_ascii() {
-        return Err(LockPinError::UnsupportedIdentity);
-    }
+fn update_coordinate(hash: &mut Sha256, field: &[u8], trim: bool) -> Result<(), LockPinError> {
     let field = std::str::from_utf8(field).map_err(|_| LockPinError::UnsupportedIdentity)?;
     let field = if trim { field.trim() } else { field };
     if field.is_ascii() {
@@ -360,7 +347,12 @@ fn update_coordinate(
             hash.update(buf);
         }
     } else {
-        hash.update(field.to_lowercase().as_bytes());
+        // Go uses simple Unicode case mapping, without contextual sigma or dotted-I expansion.
+        let mut bytes = [0; 4];
+        for character in field.chars() {
+            let lowercase = character.to_lowercase().next().unwrap();
+            hash.update(lowercase.encode_utf8(&mut bytes).as_bytes());
+        }
     }
     Ok(())
 }
@@ -535,6 +527,10 @@ mod tests {
                 ..valid
             },
         );
-        assert_eq!(pins_wire(&wire), Ok(None));
+        let mut inconsistent = pin_result(2, 0);
+        inconsistent.extend_from_slice(
+            &github_cache_key(b"i", valid.repo, valid.path, valid.commit).unwrap(),
+        );
+        assert_eq!(pins_wire(&wire), Ok(Some(inconsistent)));
     }
 }

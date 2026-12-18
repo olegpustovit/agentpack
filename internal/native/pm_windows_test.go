@@ -23,5 +23,12 @@ func TestPMWindowsLinkedMarketplaceABI(t *testing.T) {
 	if pm.info.caps&(1<<(pmOpMaterializeWindowsLinks-1)) == 0 {
 		t.Fatalf("PM DLL lacks Windows linked marketplace op %d (caps %#x)", pmOpMaterializeWindowsLinks, pm.info.caps)
 	}
+	checkArchiveEntry(t)
+	if action, err := PeerArchiveEntry('2', "tools/run", "../README.md"); err != nil || action != PeerArchiveSymlink {
+		t.Fatalf("Windows peer archive entry: %d, %v", action, err)
+	}
+	if action, err := PeerArchiveEntry('2', "tools/run", "C:README.md"); err != nil || action != PeerArchiveInvalidLink {
+		t.Fatalf("Windows peer archive volume link: %d, %v", action, err)
+	}
 	t.Logf("PM DLL advertises Windows linked marketplace op %d (ABI %d.%d, caps %#x)", pmOpMaterializeWindowsLinks, pm.info.major, pm.info.minor, pm.info.caps)
 }

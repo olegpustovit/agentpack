@@ -66,9 +66,10 @@ case "$library" in
             AGENTPACK_TEST_PM_GIT=native require_tests pm-git ./internal/github TestNativeGitRefsAndCacheKeyParity
             if [[ $host_os != windows ]]; then
                 AGENTPACK_TEST_PM_NORMALIZE_TREE=native require_tests pm-normalize ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
-                AGENTPACK_TEST_PM_STAGED_MANIFEST=native require_tests pm-staged-manifest ./internal/staging TestNativeStagedManifestHardLinksAndSymlinks
-                AGENTPACK_TEST_PM_SEED=native require_tests pm-seed ./internal/harness TestNativeCopySelectedEntriesParity
             fi
+            AGENTPACK_TEST_PM_STAGE_SNAPSHOT=native require_tests pm-stage-snapshot ./internal/native TestNativeStageSnapshotParity
+            require_tests pm-staged-manifest ./internal/staging TestNativeStagedManifestHardLinksAndSymlinks
+            require_tests pm-seed ./internal/harness TestNativeCopyStageSeed
         fi
         if [[ $host_os == windows ]]; then
             AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native require_tests pm-windows-abi ./internal/native TestPMWindowsLinkedMarketplaceABI

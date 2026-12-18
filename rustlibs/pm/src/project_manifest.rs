@@ -11,7 +11,7 @@ pub enum ProjectManifestDecodeError<L = String> {
     InvalidModeBase { mode: L, value: L },
 }
 
-/// Validates the PM manifest writer forms and returns the decoded JSON record.
+/// Decodes the project manifest used for package and harness staging.
 /// The host supplies the directory basename used for a missing project name.
 /// App/environment policy and other TOML forms require the host decoder.
 pub fn decode_project_manifest(
@@ -21,7 +21,7 @@ pub fn decode_project_manifest(
     let mut scratch = ManifestScratch::default();
     let mut out = String::new();
     let result = scratch
-        .decode(data, directory_name, &mut out)
+        .decode(data, directory_name, false, &mut out)
         .map_err(|error| error.map(str::to_owned));
     scratch.clear();
     result?;
@@ -86,6 +86,7 @@ enum Value {
     Integer(i64),
     ShortDependency(Text),
     TableDependency(usize),
+    Unrecognized,
 }
 
 impl Value {
@@ -107,6 +108,7 @@ impl ManifestScratch {
         &'a mut self,
         data: &'a [u8],
         directory: &'a str,
+        project_config: bool,
         out: &mut String,
     ) -> Result<(), ProjectManifestDecodeError<&'a str>> {
         use ProjectManifestDecodeError::Unsupported;
@@ -114,8 +116,12 @@ impl ManifestScratch {
             input: std::str::from_utf8(data).map_err(|_| Unsupported)?,
             directory,
         };
-        self.read(&doc).ok_or(Unsupported)?;
-        self.validate(&doc)
+        if self.read(&doc).is_none() {
+            self.clear();
+            let parsed = toml_edit::Document::parse(doc.input).map_err(|_| Unsupported)?;
+            self.read_table(&doc, parsed.as_table(), TableKind::Implicit);
+        }
+        self.validate(&doc, project_config)
             .map_err(|error| error.map(|text| doc.get(&self.text, text)))?;
         self.write_table(&doc, 0, out);
         Ok(())
@@ -152,16 +158,38 @@ impl ManifestScratch {
         &mut fields[index].1
     }
 
-    fn validate(&mut self, doc: &Document<'_>) -> Result<(), ProjectManifestDecodeError<Text>> {
+    fn validate(
+        &mut self,
+        doc: &Document<'_>,
+        project_config: bool,
+    ) -> Result<(), ProjectManifestDecodeError<Text>> {
         use ProjectManifestDecodeError::Unsupported;
-        if self.tables[0].fields.iter().any(|(key, _)| {
-            !matches!(
-                doc.get(&self.text, *key),
-                "name" | "version" | "description" | "dependencies" | "modes" | "mcp"
-            )
-        }) {
-            return Err(Unsupported);
+        for key in ["apps", "env"] {
+            if let Ok(index) = self.search(doc, 0, key) {
+                let Some(table) = self.tables[0].fields[index].1.table() else {
+                    return Err(Unsupported);
+                };
+                if !project_config {
+                    return Err(Unsupported);
+                }
+                if key == "apps" && !self.valid_app_fields(doc, table) {
+                    return Err(Unsupported);
+                }
+            }
         }
+        self.tables[0].fields.retain(|(key, _)| {
+            matches!(
+                doc.get(&self.text, *key),
+                "name"
+                    | "version"
+                    | "description"
+                    | "dependencies"
+                    | "modes"
+                    | "mcp"
+                    | "apps"
+                    | "env"
+            )
+        });
         let name_declared = self.search(doc, 0, "name").is_ok();
         for (key, fallback) in [
             ("name", Text::Directory),
@@ -231,6 +259,30 @@ impl ManifestScratch {
             }
         }
         Ok(())
+    }
+
+    fn valid_app_fields(&self, doc: &Document<'_>, table: usize) -> bool {
+        self.tables[table].fields.iter().all(|(_, app)| {
+            app.table().is_some_and(|app| {
+                self.tables[app]
+                    .fields
+                    .iter()
+                    .all(|(key, value)| match doc.get(&self.text, *key) {
+                        "run" | "cwd" | "url_path" | "ready_path" | "git_identity" => {
+                            matches!(value, Value::String(_))
+                        }
+                        "prepare" => matches!(value, Value::Strings(_)),
+                        "port" => matches!(value, Value::Integer(_)),
+                        "env" => value.table().is_some_and(|env| {
+                            self.tables[env]
+                                .fields
+                                .iter()
+                                .all(|(_, value)| matches!(value, Value::String(_)))
+                        }),
+                        _ => true,
+                    })
+            })
+        })
     }
 
     fn validate_mode(
@@ -376,12 +428,52 @@ impl ManifestScratch {
                     self.write_table(doc, *table, out);
                     out.push('}');
                 }
+                Value::Unrecognized => out.push_str("null"),
             }
         }
         out.push('}');
     }
 
-    // shortcut: read writer-style one-line scalars, arrays and inline tables, defer other TOML forms until the full parser lands.
+    fn read_table(
+        &mut self,
+        doc: &Document<'_>,
+        table: &dyn toml_edit::TableLike,
+        kind: TableKind,
+    ) -> usize {
+        let index = self.new_table(kind);
+        for (key, item) in table.iter() {
+            let key = self.text.store(key);
+            let value = if let Some(table) = item.as_table() {
+                let kind = if table.is_implicit() {
+                    TableKind::Implicit
+                } else {
+                    TableKind::Declared
+                };
+                Value::Table(self.read_table(doc, table, kind))
+            } else if let Some(table) = item.as_inline_table() {
+                Value::Table(self.read_table(doc, table, TableKind::Inline))
+            } else if let Some(value) = item.as_str() {
+                Value::String(self.text.store(value))
+            } else if let Some(value) = item.as_bool() {
+                Value::Bool(value)
+            } else if let Some(value) = item.as_integer() {
+                Value::Integer(value)
+            } else if let Some(array) = item.as_array() {
+                self.text
+                    .store_strings(array)
+                    .map_or(Value::Unrecognized, Value::Strings)
+            } else {
+                Value::Unrecognized
+            };
+            self.tables[index].fields.push((key, value));
+        }
+        self.tables[index]
+            .fields
+            .sort_unstable_by_key(|(key, _)| doc.get(&self.text, *key));
+        index
+    }
+
+    // Keep writer forms allocation-free after warmup.
     fn read(&mut self, doc: &Document<'_>) -> Option<()> {
         let root = self.new_table(TableKind::Implicit);
         let mut table = root;
