@@ -119,6 +119,7 @@ if [[ $library == pm ]]; then
     AGENTPACK_RELEASE_AP="$product" AGENTPACK_TEST_INSTALLED_PM_HOME="$home" CGO_ENABLED=0 \
         go test -count=1 -json -run '^TestInstalledReleasePMParity$' ./integration | tee "$reports/product-pm.jsonl"
     jq -es 'any(.[]; .Test == "TestInstalledReleasePMParity" and .Action == "pass")' "$reports/product-pm.jsonl" >/dev/null
+    export AGENTPACK_TEST_PACKAGED_PM=1 AGENTPACK_TEST_PM_REQUIRE_CURRENT=1
 fi
 
 if [[ $library == db ]]; then
