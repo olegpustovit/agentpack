@@ -27,7 +27,8 @@
     "digest": "sha256-tree-v2:f7332c72712d3129eb84499796934bce1d283fa100aaf2e47f17e7c3193c49aa",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n",
     "flags": {
-      "direct_mcp": false
+      "direct_mcp": false,
+      "hooks": false
     },
     "inventory": {
       "grok": {

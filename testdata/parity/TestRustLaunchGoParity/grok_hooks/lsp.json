@@ -1,0 +1,10 @@
+[
+  {
+    "fixture": {
+      "command": "fixture-lsp",
+      "extensionToLanguage": {
+        ".go": "go"
+      }
+    }
+  }
+]

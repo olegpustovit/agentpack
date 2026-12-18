@@ -25,10 +25,11 @@
       ""
     ],
     "binary_key": "OMP_PATH",
-    "digest": "sha256-tree-v2:d1515436182858de82162cca396afd84bd16f2783c9e8b32aa6af79b667d5106",
+    "digest": "sha256-tree-v2:1aee22061fc657a617c30a4cb0f7ee56b8ffee16645cf825f5baa2b4895e32a5",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
     "flags": {
-      "direct_mcp": true
+      "direct_mcp": true,
+      "hooks": false
     },
     "inventory": {
       "omp": {
@@ -38,9 +39,9 @@
           "size": 27
         },
         ".mcp.json": {
-          "digest": "ae58c8457b3741ab06011ae98d93a084c9a8d5a6ba8dfe189931f5ab146a5f9d",
+          "digest": "eab8f79437a4c6c59dffa2f7e6db57140a894f8c4d060248585ac54db04b4c68",
           "kind": "f",
-          "size": 812
+          "size": 1066
         },
         ".omp-plugin/plugin.json": {
           "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
