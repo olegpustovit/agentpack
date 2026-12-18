@@ -79,6 +79,9 @@ mod integration_staging;
 #[cfg(unix)]
 #[path = "gateway_replication.rs"]
 mod replication;
+#[cfg(unix)]
+#[path = "gateway_rolling.rs"]
+mod rolling;
 
 fn gateway_db(replay: &Replay, library: &Path) -> libraries::Handle {
     #[cfg(windows)]

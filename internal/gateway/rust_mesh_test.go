@@ -47,7 +47,10 @@ func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.Response
 			t.Fatal(err)
 		}
 	}
-	root := t.TempDir()
+	rustHome, err := filepath.EvalSymlinks(t.TempDir())
+	check(err)
+	root := filepath.Join(rustHome, "install")
+	check(os.Mkdir(root, 0700))
 	binary := filepath.Join(root, "ap-host")
 	copyFile := func(src, dest string) []byte {
 		t.Helper()
@@ -78,8 +81,6 @@ func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.Response
 	}
 	check(os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(manifest), 0600))
 	goNode, _ = registryGateway(t, "go-node", "rust-node")
-	rustHome, err := filepath.EvalSymlinks(t.TempDir())
-	check(err)
 	rustNode, _ = identityGateway(t, rustHome, nil)
 	owner = session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
 	for name, g := range map[string]*Gateway{"go": goNode, "rust": rustNode} {

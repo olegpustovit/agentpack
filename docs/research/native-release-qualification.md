@@ -513,3 +513,17 @@ runtime and the secure timestamp on the installed host and all eleven dylibs. As
 
 Run `50320280586` failed the Windows archive tests because the UI pointer was written with
 CRLF. The successful run used a canonical LF pointer on Windows and the other four runners.
+
+## Rolling Rust host upgrade
+
+`TestRustRollingUpgradeGoParity` ran the Go peer handlers and a Cargo-built Rust gateway
+over loopback on macOS arm64 with isolated homes and a local mesh identity fixture. Both
+peers converged on synthetic sign-in revisions and payloads, owned session rows, and Library
+captures. The Rust CLI switched Main from Go. The old Main stopped acting at epoch 1 before
+it received epoch 2, and both stores saw archive ownership follow the separate readiness step
+for an empty archive. The older peer fixture returned a router 404 for the project artifacts
+read. The browser API test consumed that recorded response and mapped it to `Needs update`.
+
+The live recorder passed in 2.49 seconds. The Go-free `recorded_gateway_rolling_upgrade`
+passed in 1.08–1.69 seconds across three runs. All nine browser API tests and the UI type
+check passed. The fixture uses synthetic sign-ins and an empty archive.
