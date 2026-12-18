@@ -1,0 +1,93 @@
+[
+  {
+    "body": "{\"accounts\":[{\"id\":\"octo\",\"login\":\"octo\",\"name\":\"Octo\",\"owners\":[\"octo\",\"ACME\"]}]}\n",
+    "cookie": "viewer",
+    "path": "/api/github/accounts",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"accounts\":[{\"id\":\"octo\",\"login\":\"octo\",\"name\":\"Octo\",\"owners\":[\"octo\",\"ACME\"]}]}\n",
+    "cookie": "viewer",
+    "path": "/api/github/accounts",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"accounts\":[]}\n",
+    "cookie": "member",
+    "path": "/api/github/accounts",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"repos\":[{\"owner\":\"octo\",\"name\":\"alpha\",\"private\":true,\"default_branch\":\"dev\",\"clone_url\":\"https://github.com/octo/alpha.git\",\"pushed_at\":\"2026-01-02T03:04:05Z\"}],\"next\":\"2\"}\n",
+    "cookie": "viewer",
+    "path": "/api/github/repos?account=octo",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"repos\":[{\"owner\":\"octo\",\"name\":\"alpha\",\"private\":true,\"default_branch\":\"dev\",\"clone_url\":\"https://github.com/octo/alpha.git\",\"pushed_at\":\"2026-01-02T03:04:05Z\"}],\"next\":\"2\"}\n",
+    "cookie": "viewer",
+    "path": "/api/github/repos?account=octo",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"repos\":[{\"owner\":\"ACME\",\"name\":\"beta\",\"private\":false,\"default_branch\":\"main\",\"clone_url\":\"https://github.com/ACME/beta.git\",\"pushed_at\":\"\"}],\"next\":\"\"}\n",
+    "cookie": "viewer",
+    "path": "/api/github/repos?account=octo\u0026cursor=2",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"repos\":[{\"owner\":\"ACME\",\"name\":\"beta\",\"private\":false,\"default_branch\":\"main\",\"clone_url\":\"https://github.com/ACME/beta.git\",\"pushed_at\":\"\"}],\"next\":\"\"}\n",
+    "cookie": "viewer",
+    "path": "/api/github/repos?account=octo\u0026q=ACME",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "{\"branches\":[\"dev\",\"main\",\"release/1\"],\"default_branch\":\"dev\"}\n",
+    "cookie": "viewer",
+    "path": "/api/github/branches?account=octo\u0026owner=octo\u0026name=alpha",
+    "redacted_error": false,
+    "status": 200
+  },
+  {
+    "body": "GitHub could not read repository metadata (404: access denied ([redacted]))\n",
+    "cookie": "viewer",
+    "path": "/api/github/branches?account=octo\u0026owner=octo\u0026name=missing",
+    "redacted_error": true,
+    "status": 404
+  },
+  {
+    "body": "valid owner and repository name are required\n",
+    "cookie": "viewer",
+    "path": "/api/github/branches?account=octo\u0026owner=octo\u0026name=-bad",
+    "redacted_error": false,
+    "status": 400
+  },
+  {
+    "body": "git identity unavailable\n",
+    "cookie": "member",
+    "path": "/api/github/repos?account=octo",
+    "redacted_error": false,
+    "status": 404
+  },
+  {
+    "body": "git identity has no GitHub token\n",
+    "cookie": "viewer",
+    "path": "/api/github/repos?account=ssh",
+    "redacted_error": false,
+    "status": 400
+  },
+  {
+    "body": "invalid cursor\n",
+    "cookie": "viewer",
+    "path": "/api/github/repos?account=octo\u0026cursor=0",
+    "redacted_error": false,
+    "status": 400
+  }
+]

@@ -17,12 +17,23 @@ import (
 )
 
 func TestRustEventRelayGoParity(t *testing.T) {
-	source, _, _, base, _ := rustMeshPair(t, false)
+	requests := make(chan string, 1)
+	source, _, _, base, _ := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path == "/api/events" || r.URL.Path == "/api/sync/events" {
+			select {
+			case requests <- r.Method + " " + r.URL.RequestURI():
+			default:
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	input := []eventMessage{{Topic: "state"}, {Topic: "nested-fixture", Node: "unrelated"}, {Topic: "direct-fixture"}}
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		subscription, release := source.listen()
 		defer release()
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"topic\":\"state\"}\n\n")
+		initial, _ := json.Marshal(input[0])
+		fmt.Fprintf(w, "data: %s\n\n", initial)
 		w.(http.Flusher).Flush()
 		for {
 			select {
@@ -62,6 +73,7 @@ func TestRustEventRelayGoParity(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("Rust events: %s", res.Status)
 	}
+	var observed []eventMessage
 	waitGo := func(topic, node string) {
 		t.Helper()
 		for {
@@ -73,6 +85,7 @@ func TestRustEventRelayGoParity(t *testing.T) {
 					t.Fatal("Go relayed a nested message")
 				}
 				if change.Topic == topic && change.Node == node {
+					observed = append(observed, change)
 					return
 				}
 			}
@@ -94,8 +107,9 @@ func TestRustEventRelayGoParity(t *testing.T) {
 		}
 		if nodes && msg.Topic == "state" && msg.Node == "go-node" && !sent {
 			sent = true
-			source.emitEvent(eventMessage{Topic: "nested-fixture", Node: "unrelated"})
-			source.emitEvent(eventMessage{Topic: "direct-fixture"})
+			for _, event := range input[1:] {
+				source.emitEvent(event)
+			}
 		}
 		if msg.Topic == "nested-fixture" {
 			t.Fatal("Rust relayed a nested message")
@@ -105,6 +119,14 @@ func TestRustEventRelayGoParity(t *testing.T) {
 				t.Fatalf("Rust event origin = %q", msg.Node)
 			}
 			waitGo("direct-fixture", "go-node")
+			select {
+			case request := <-requests:
+				recordGoParity(t, "relay.json", []any{map[string]any{
+					"request": request, "input": input, "observed": observed, "browser_status": res.StatusCode,
+				}})
+			case <-ctx.Done():
+				t.Fatal("Rust did not request the Go event stream")
+			}
 			return
 		}
 	}

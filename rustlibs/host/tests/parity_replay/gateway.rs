@@ -5,6 +5,12 @@ use serde_json::{json, Value};
 #[path = "gateway_build.rs"]
 mod build;
 #[cfg(unix)]
+#[path = "gateway_events.rs"]
+mod events;
+#[cfg(unix)]
+#[path = "gateway_github.rs"]
+mod github;
+#[cfg(unix)]
 #[path = "gateway_library.rs"]
 mod library;
 #[cfg(unix)]
