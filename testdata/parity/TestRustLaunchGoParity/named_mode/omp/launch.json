@@ -28,7 +28,8 @@
     "digest": "sha256-tree-v2:9a6c64413dc0e54e8a3720c575527aa3633f55792db7bfaaff8611ba9889dfc4",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
     "flags": {
-      "direct_mcp": false
+      "direct_mcp": false,
+      "hooks": false
     },
     "inventory": {
       "omp": {

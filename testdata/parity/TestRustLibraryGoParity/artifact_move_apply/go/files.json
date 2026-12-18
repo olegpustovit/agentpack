@@ -15,9 +15,29 @@
     "body": "---\nname: check-fixture\ndescription: Check the fixture\ntools: [Read, Grep]\ndisallowedTools: [Grep]\nmodel: fixture/review\ncolor: blue\n---\n\nCheck it carefully\n"
   },
   {
+    "path": "move-go/.agents/claude/output-styles/concise.md",
+    "mode": 384,
+    "body": "# Concise fixture\n"
+  },
+  {
+    "path": "move-go/.agents/claude/settings.json",
+    "mode": 384,
+    "body": "{\"model\":\"fixture-native-claude\"}"
+  },
+  {
+    "path": "move-go/.agents/codex/config.toml",
+    "mode": 384,
+    "body": "model = \"fixture-native-codex\"\nsqlite_home = \"$ROOT/move-go/fixture-codex-sqlite\"\ncli_auth_credentials_store = \"file\"\nmcp_oauth_credentials_store = \"file\"\n"
+  },
+  {
     "path": "move-go/.agents/commands/team/review-fixture.md",
     "mode": 384,
     "body": "---\nname: review-fixture\ndescription: Review the fixture\nallowed-tools: [Read, Grep]\nargument-hint: [path] [--strict]\nmodel: fixture/review\n---\n\nReview it carefully\n"
+  },
+  {
+    "path": "move-go/.agents/hooks/hooks.json",
+    "mode": 384,
+    "body": "{\"hooks\":{\"PostToolUse\":[{\"matcher\":\"Read\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}]}}"
   },
   {
     "path": "move-go/.agents/mcp.json",

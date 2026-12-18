@@ -17,7 +17,7 @@ pub(crate) mod cursor;
 #[cfg(unix)]
 pub(crate) mod files;
 #[cfg(unix)]
-mod grok;
+pub(crate) mod grok;
 #[cfg(unix)]
 mod omp;
 #[cfg(unix)]

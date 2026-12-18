@@ -27,7 +27,8 @@
     "digest": "sha256-tree-v2:8df9dc384a01327a9ce0bbb025deb7e04283165dc1ed54c828776c9bdeff3b03",
     "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n",
     "flags": {
-      "direct_mcp": false
+      "direct_mcp": false,
+      "hooks": false
     },
     "inventory": {
       "cursor": {

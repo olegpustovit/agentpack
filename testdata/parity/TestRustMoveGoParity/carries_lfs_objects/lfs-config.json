@@ -1,0 +1,3 @@
+[
+  "[url \"$UPSTREAM/\"]\n\tinsteadOf = https://move-fixture.invalid/\n[filter \"lfs\"]\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n\tclean = git-lfs clean -- %f\n"
+]

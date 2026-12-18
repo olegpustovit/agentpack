@@ -71,7 +71,7 @@ func (tape *moveTape) proxy(t *testing.T, target *url.URL) *url.URL {
 	return address
 }
 
-func (tape *moveTape) record(t *testing.T, row session.SessionInfo, codes []string, source string) {
+func (tape *moveTape) record(t *testing.T, row session.SessionInfo, codes []string, source string, aliases ...string) {
 	t.Helper()
 	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
 		return
@@ -83,7 +83,7 @@ func (tape *moveTape) record(t *testing.T, row session.SessionInfo, codes []stri
 		mappings = append(mappings, row.Directory, "$DESTINATION", row.WorktreeOf, "$WORKTREE", row.FolderID, "$FOLDER")
 	}
 	mappings = append(mappings, source, "$CHECKOUT")
-	normalize := strings.NewReplacer(mappings...)
+	normalize := strings.NewReplacer(append(mappings, aliases...)...)
 	for _, exchanges := range [][]goPeerExchange{tape.toGo, tape.toRust} {
 		for i := range exchanges {
 			exchanges[i].Input = normalize.Replace(exchanges[i].Input)
@@ -124,7 +124,10 @@ func recordMoveCheckout(t *testing.T, root string) {
 			if name == ".git/hooks" || name == ".git/logs" || name == ".git/info" {
 				return fs.SkipDir
 			}
-			return nil
+			if name == "." {
+				return nil
+			}
+			return archive.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: 0700, ModTime: time.Unix(0, 0)})
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
