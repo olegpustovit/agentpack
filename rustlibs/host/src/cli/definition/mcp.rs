@@ -205,10 +205,10 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
     Ok(format!("{{ {} }}", fields.join(", ")))
 }
 
-pub(super) struct Entry {
+pub(crate) struct Entry {
     source: &'static str,
-    module: Option<String>,
-    server: Value,
+    pub(crate) module: Option<String>,
+    pub(crate) server: Value,
 }
 
 pub(super) fn entries(
@@ -231,46 +231,55 @@ pub(super) fn entries(
             continue;
         }
         let root = home.join("cache").join(&plugin.cache_key);
-        let read_json = |relative: &Path| -> Option<Value> {
-            let relative = root.join(relative).canonicalize().ok()?;
-            let canonical_root = root.canonicalize().ok()?;
-            if !relative.starts_with(canonical_root) || !relative.is_file() {
-                return None;
-            }
-            serde_json::from_slice(&fs::read(relative).ok()?).ok()
-        };
-        for leaf in ["mcp.json", ".mcp.json"] {
-            if let Some(value) = read_json(Path::new(leaf)) {
-                merge_file(&mut output, &value, "plugin", Some(&plugin.module));
-            }
+        merge_plugin(&mut output, &root, &plugin.module);
+    }
+    merge_project(&mut output, root, &project["mcp"]);
+    output
+}
+
+pub(crate) fn merge_plugin(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
+    let read_json = |relative: &Path| -> Option<Value> {
+        let relative = root.join(relative).canonicalize().ok()?;
+        let canonical_root = root.canonicalize().ok()?;
+        if !relative.starts_with(canonical_root) || !relative.is_file() {
+            return None;
         }
-        for leaf in [
-            ".codex-plugin/plugin.json",
-            ".cursor-plugin/plugin.json",
-            ".claude-plugin/plugin.json",
-        ] {
-            let Some(manifest) = read_json(Path::new(leaf)) else {
-                continue;
-            };
-            let declared = &manifest["mcpServers"];
-            for item in declared
-                .as_array()
-                .map_or_else(|| std::slice::from_ref(declared), |items| items.as_slice())
+        serde_json::from_slice(&crate::gateway::worker::conversation::cache::small_file(&relative, 1 << 20).ok()?).ok()
+    };
+    for leaf in ["mcp.json", ".mcp.json"] {
+        if let Some(value) = read_json(Path::new(leaf)) {
+            merge_file(output, &value, "plugin", Some(module));
+        }
+    }
+    for leaf in [
+        ".codex-plugin/plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+    ] {
+        let Some(manifest) = read_json(Path::new(leaf)) else {
+            continue;
+        };
+        let declared = &manifest["mcpServers"];
+        for item in declared
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(declared), |items| items.as_slice())
+        {
+            if let Some(p) = item
+                .as_str()
+                .filter(|p| !p.contains("://") && p.to_ascii_lowercase().ends_with(".json"))
             {
-                if let Some(p) = item
-                    .as_str()
-                    .filter(|p| !p.contains("://") && p.to_ascii_lowercase().ends_with(".json"))
-                {
-                    if let Some(value) = read_json(Path::new(p)) {
-                        merge_file(&mut output, &value, "plugin", Some(&plugin.module));
-                    }
-                } else {
-                    merge_file(&mut output, item, "plugin", Some(&plugin.module));
+                if let Some(value) = read_json(Path::new(p)) {
+                    merge_file(output, &value, "plugin", Some(module));
                 }
+            } else {
+                merge_file(output, item, "plugin", Some(module));
             }
         }
     }
-    for (name, server) in document::table(&project["mcp"]["servers"]) {
+}
+
+pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value) {
+    for (name, server) in document::table(&project_mcp["servers"]) {
         output.insert(
             name.to_owned(),
             Entry {
@@ -281,20 +290,18 @@ pub(super) fn entries(
         );
     }
     let dot = root.join(".agents/mcp.json");
-    if dot.is_file() {
-        if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
-        }) {
-            merge_file(&mut output, &value, ".agents", None);
+    if let Ok(bytes) = crate::gateway::worker::conversation::cache::small_file(&dot, 1 << 20) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            merge_file(output, &value, ".agents", None);
         }
     }
-    for (name, enabled) in document::table(&project["mcp"]["enabled"]) {
+    for (name, enabled) in document::table(&project_mcp["enabled"]) {
         if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
             entry.server["disabled"] = json!(!enabled);
         }
     }
-    output
 }
+
 
 fn merge_file(
     entries: &mut BTreeMap<String, Entry>,
@@ -329,7 +336,7 @@ fn present(value: &Value) -> bool {
     value.as_str().is_some_and(|str| !str.is_empty())
 }
 
-fn definition(server: &Value) -> String {
+pub(crate) fn definition(server: &Value) -> String {
     let mut hash = Sha256::new();
     for field in ["type", "command", "url"] {
         if let Some(value) = server[field].as_str() {
@@ -538,7 +545,7 @@ fn describe(name: &str, entry: &Entry) -> Value {
     record
 }
 
-fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> {
+pub(crate) fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> {
     let positional = |args: &[&str]| -> Option<usize> {
         let i = args
             .iter()

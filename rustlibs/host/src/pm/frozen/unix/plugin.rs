@@ -31,6 +31,7 @@ pub(super) fn stage(
     output: &Path,
     module: &str,
     layout: Layout,
+    code_mcp: bool,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -41,7 +42,7 @@ pub(super) fn stage(
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
-            check_manifest(&snapshot.join(path), relative, module)?;
+            check_manifest(&snapshot.join(path), relative, module, code_mcp)?;
             continue;
         }
         let mut parts = relative.split('/');
@@ -81,6 +82,7 @@ pub(super) fn stage(
                     rule_files.push(path.as_path());
                 }
             }
+            (".mcp.json" | "mcp.json", None) if code_mcp => (),
             ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
@@ -164,10 +166,13 @@ fn named_artifact(name: &str) -> bool {
         )
 }
 
-pub(super) fn check_manifest(path: &Path, relative: &str, module: &str) -> Result<(), Error> {
+pub(super) fn check_manifest(path: &Path, relative: &str, module: &str, code_mcp: bool) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
+        if code_mcp && field == "mcpServers" {
+            continue;
+        }
         if !matches!(
             field.as_str(),
             "name"

@@ -17,6 +17,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -293,5 +294,100 @@ base = "all"
 [dependencies]`, mode)
 	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "[dependencies]", definition, 1)), 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRustMCPStagingGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("requires pinned PM and Claude harness libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTPACK_HOME", filepath.Join(root, "agentpack"))
+	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	t.Setenv("AGENTPACK_SESSION_WORKER", "")
+	t.Setenv("AGENTPACK_DOT_AGENTS", "")
+	write := func(path, contents string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := filepath.Join(root, "workspace")
+	fake := filepath.Join(root, "claude")
+	write(fake, "#!/bin/sh\nexit 0\n", 0700)
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	write(paths.ManifestPath(project), `name = "fixture"
+[mcp.servers.direct]
+url = "http://127.0.0.1:8080/direct"
+type = "sse"
+headers = { x-test = "fixture" }
+[mcp.servers.override]
+url = "http://127.0.0.1:8080/manifest"
+[mcp.enabled]
+hidden = false
+`, 0600)
+	write(filepath.Join(project, ".agents", "mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/authored"}}`, 0600)
+	plugin := filepath.Join(root, "plugin")
+	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"fixture","mcpServers":["servers.json",{"inline":{"url":"http://127.0.0.1:8080/inline"}}]}`, 0600)
+	write(filepath.Join(plugin, "servers.json"), `{"plugin":{"url":"http://127.0.0.1:8080/plugin"},"hidden":{"url":"http://127.0.0.1:8080/hidden"}}`, 0600)
+	write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"},"local":{"command":"fixture-program"}}`, 0600)
+	key, commit, _, content, err := cache.CopyPackageDirToCache(plugin, "fixture:connected-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := lockfile.EmptyForProject(project)
+	lock.Packages = []lockfile.Package{{Module: "local/plugin", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "plugin", URL: cache.FileURL(plugin), Commit: commit, CacheKey: key, ContentHash: content}}
+	data, err := lock.SaveBytes(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(paths.LockPath(project), string(data), 0600)
+	args := []string{"claude", "--workspace", project}
+	var want map[string]mcp.CodeServer
+	for _, lane := range []string{"go", "rust"} {
+		t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(root, lane))
+		if lane == "go" {
+			runner := cli.NewRunner()
+			runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), new(bytes.Buffer), new(bytes.Buffer)
+			if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+				t.Fatalf("Go launch: %d %v", code, err)
+			}
+		} else {
+			if out, err := exec.CommandContext(t.Context(), binary, args...).CombinedOutput(); err != nil {
+				t.Fatalf("Rust launch: %v %s", err, out)
+			}
+		}
+		bundle, err := paths.StagingBundleDir(project, "default", "plugins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(bundle, mcp.CodeServersFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all map[string]map[string]mcp.CodeServer
+		if err := json.Unmarshal(raw, &all); err != nil {
+			t.Fatal(err)
+		}
+		catalogue := all["claude"]
+		if len(catalogue) != 5 || catalogue["override"].URL != "http://127.0.0.1:8080/authored" || !catalogue["direct"].SSE || catalogue["local"].Command != "fixture-program" {
+			t.Fatalf("%s staging yielded %+v", lane, catalogue)
+		}
+		if lane == "go" {
+			want = catalogue
+		} else if !reflect.DeepEqual(want, catalogue) {
+			t.Fatalf("Rust catalogue %+v, Go %+v", catalogue, want)
+		}
 	}
 }

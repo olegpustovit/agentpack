@@ -64,7 +64,7 @@ pub(super) fn lock_file(path: &Path) -> Result<LockedFile, String> {
     Ok(LockedFile(file))
 }
 
-pub(super) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().unwrap();
     let mut file = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("prepare {}: {error}", path.display()))?;

@@ -1,22 +1,22 @@
 //! MCP credentials, OAuth logins/refresh/revocation, approvals, static/env connections,
 //! and GET /api/sessions/{id}/agent-env — all sealed through libap_secrets ops 3,4,6,8,9,10,13,14.
 
-use super::agent_sync::{reload_sessions_for_credential, renewal_turn, MainRoles};
+use super::agent_sync::{MainRoles, reload_sessions_for_credential, renewal_turn};
 use super::git_identities::session_git_env;
 use super::secrets::{
-    load_mesh_secret_key, random_hex, SecretRecord, SecretsCodec, VaultEnvelope, VAULT_SEAL_FORMAT,
+    SecretRecord, SecretsCodec, VAULT_SEAL_FORMAT, VaultEnvelope, load_mesh_secret_key, random_hex,
 };
 use super::vault_fence::{is_sealed_cell, vault_authority_staged};
-use crate::gateway::{self, http::Call, Failure, Gateway, Reply, Request};
+use crate::gateway::{self, Failure, Gateway, Reply, Request, http::Call};
 use crate::libraries::Handle;
-use crate::state::obs::{runtime::Runtime, Event};
+use crate::state::obs::{Event, runtime::Runtime};
 use crate::state::{
-    bound_rows, db_string, execute, integer, take_integer, text_param, DB_EXEC, DB_PREPARE,
+    DB_EXEC, DB_PREPARE, bound_rows, db_string, execute, integer, take_integer, text_param,
 };
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -172,6 +172,7 @@ pub(crate) struct McpBroker {
     pub(crate) logins: Arc<Mutex<BTreeMap<String, PendingMcpLogin>>>,
     pub(crate) login_cond: Arc<Condvar>,
     pub(crate) refresh_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    pub(in crate::gateway) fresh: BTreeMap<String, Delivery>,
 }
 
 impl McpBroker {
@@ -183,7 +184,11 @@ impl McpBroker {
     }
 }
 
-pub(crate) fn mcp_seal_record<'a>(account: &'a str, id: &'a str, revision: u64) -> SecretRecord<'a> {
+pub(crate) fn mcp_seal_record<'a>(
+    account: &'a str,
+    id: &'a str,
+    revision: u64,
+) -> SecretRecord<'a> {
     SecretRecord {
         table: "mcp_credentials",
         account,
@@ -249,7 +254,10 @@ fn reserved_agent_env(name: &str) -> bool {
             .any(|prefix| upper.starts_with(prefix))
 }
 
-pub(in crate::gateway) fn load_mcp_row(db: &mut Handle, id: &str) -> Result<Option<McpCredentialRow>, Failure> {
+pub(in crate::gateway) fn load_mcp_row(
+    db: &mut Handle,
+    id: &str,
+) -> Result<Option<McpCredentialRow>, Failure> {
     let mut out = None;
     bound_rows(
         db,
@@ -276,7 +284,10 @@ pub(in crate::gateway) fn load_mcp_row(db: &mut Handle, id: &str) -> Result<Opti
     Ok(out)
 }
 
-pub(in crate::gateway) fn load_mcp_approvals(db: &mut Handle, credential_id: &str) -> Result<Vec<String>, Failure> {
+pub(in crate::gateway) fn load_mcp_approvals(
+    db: &mut Handle,
+    credential_id: &str,
+) -> Result<Vec<String>, Failure> {
     let mut out = Vec::new();
     bound_rows(
         db,
@@ -813,12 +824,95 @@ pub(in crate::gateway) fn serve_mcp_approval(
     )))
 }
 
+#[derive(Clone)]
 pub(in crate::gateway) struct Delivery {
     pub status: String,
     pub generation: i64,
     expires_at: Option<String>,
     pub headers: BTreeMap<String, Zeroizing<String>>,
     pub env: BTreeMap<String, Zeroizing<String>>,
+}
+
+impl Delivery {
+    pub(in crate::gateway) fn from_peer(data: &[u8], generation: i64) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Remote {
+            kind: String,
+            status: String,
+            generation: i64,
+            expires_at: Option<String>,
+            headers: BTreeMap<String, String>,
+        }
+        let Remote {
+            kind,
+            status,
+            generation: newer,
+            expires_at,
+            headers,
+        } = serde_json::from_slice(data).ok()?;
+        let secret = Self {
+            status,
+            generation: newer,
+            expires_at,
+            headers: headers
+                .into_iter()
+                .map(|(key, value)| (key, Zeroizing::new(value)))
+                .collect(),
+            env: BTreeMap::new(),
+        };
+        (kind == "oauth" && newer > generation && secret.usable(None)).then_some(secret)
+    }
+
+    fn usable(&self, rejected: Option<i64>) -> bool {
+        self.status == MCP_STATUS_CONNECTED
+            && rejected.is_none_or(|generation| generation < self.generation)
+            && self.expires_at.as_deref().is_none_or(|time| {
+                DateTime::parse_from_rfc3339(time)
+                    .is_ok_and(|time| time > DateTime::<Utc>::from(SystemTime::now()))
+            })
+    }
+}
+
+pub(in crate::gateway) enum CodeDelivery {
+    Ready(Delivery),
+    Refresh { node: String, generation: i64 },
+}
+
+fn due(token: &McpToken) -> Option<DateTime<Utc>> {
+    let issued = DateTime::parse_from_rfc3339(&token.issued_at).ok()?;
+    let expires = DateTime::parse_from_rfc3339(&token.expiry).ok()?;
+    Some((issued + (expires - issued) * 4 / 5).with_timezone(&Utc))
+}
+
+fn renewal(
+    db: &mut Handle,
+    local: &str,
+    row: &McpCredentialRow,
+    state: &McpCredentialState,
+    due_only: bool,
+) -> Result<(String, bool), String> {
+    let roles = MainRoles::load(db, local)?;
+    let publisher = if state.renewer.is_empty() {
+        &row.created_node
+    } else {
+        &state.renewer
+    };
+    let renewer = if roles.main_node.is_empty() {
+        publisher.clone()
+    } else {
+        roles.main_node.clone()
+    };
+    if roles.main_node == local && !roles.acts_as_main(local) {
+        return Ok((renewer, false));
+    }
+    let late = renewal_turn(db, &roles, publisher, local)?;
+    let may = !due_only && (renewer.is_empty() || late.is_zero())
+        || state.token.as_ref().and_then(due).is_some_and(|when| {
+            (DateTime::<Utc>::from(SystemTime::now()) - when)
+                .to_std()
+                .is_ok_and(|elapsed| elapsed >= late)
+        });
+    Ok((renewer, may))
 }
 
 fn delivery(
@@ -939,51 +1033,50 @@ pub(in crate::gateway) fn code_delivery(
     id: &str,
     command: bool,
     rejected: Option<i64>,
-) -> Result<Delivery, Failure> {
+) -> Result<CodeDelivery, Failure> {
     let row = load_mcp_row(g.db, id)?.ok_or((404, "MCP credential not found"))?;
     if row.account != account || (row.kind == "env") != command {
         return Err((404, "MCP credential not found"));
     }
-    if load_mcp_approvals(g.db, id)?
-        .iter()
-        .any(|module| module == AGENT_SHARED_MODULE)
-    {
-        return Err((403, "agent shared secrets are never returned via MCP"));
-    }
     let mut codec = g.credentials.codec().ok();
     let current = delivery(g, &row, &mut codec)?;
-    if row.kind != "oauth" || rejected.is_some_and(|generation| generation < current.generation) {
-        return Ok(current);
+    if row.kind != "oauth" {
+        return Ok(CodeDelivery::Ready(current));
     }
-    let expired = current
-        .expires_at
-        .as_deref()
-        .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
-        .is_some_and(|time| time <= DateTime::<Utc>::from(SystemTime::now()));
-    if rejected.is_none() && !expired {
-        return Ok(current);
+    // Replication can lag behind a successful one-shot response from the renewer.
+    if let Some(peer) = g.credentials.mcp.fresh.get(id) {
+        if peer.generation > current.generation && peer.usable(rejected) {
+            return Ok(CodeDelivery::Ready(peer.clone()));
+        }
+    }
+    if current.usable(rejected) {
+        return Ok(CodeDelivery::Ready(current));
+    }
+    if current.status == "needs_login" || !super::owns_agent_credentials(g.archive.home) {
+        return Err((502, "MCP token refresh unavailable on this machine"));
     }
     let local = gateway::mesh::node_id(g.db)?;
-    let roles = MainRoles::load(g.db, &local).map_err(|_| gateway::UNAVAILABLE)?;
-    if current.status == "needs_login"
-        || !roles.acting_main && (!roles.main_node.is_empty() || row.created_node != local)
-    {
-        // shortcut: re-use a newer replicated token here until WP11 exposes on-demand peer renewal.
-        return Err((502, "MCP token refresh unavailable on this machine"));
+    let (record, _) =
+        open_mcp_record(g.archive.home, &mut codec, &row).map_err(|_| gateway::UNAVAILABLE)?;
+    let (node, may) =
+        renewal(g.db, &local, &row, &record.state, false).map_err(|_| gateway::UNAVAILABLE)?;
+    let generation = rejected.unwrap_or_default().max(current.generation);
+    if !may {
+        if node.is_empty() || node == local {
+            return Err((502, "MCP token refresh unavailable on this machine"));
+        }
+        return Ok(CodeDelivery::Refresh { node, generation });
     }
     let lock = g.credentials.mcp.lock_for(id);
     let _guard = lock.lock().unwrap();
-    refresh_one_mcp_credential(
-        g.db,
-        g.archive.home,
-        &mut codec,
-        &row,
-        current.generation,
-        true,
-    )
-    .map_err(|_| (502, "MCP token refresh failed"))?;
+    refresh_one_mcp_credential(g.db, g.archive.home, &mut codec, &row, generation, true)
+        .map_err(|_| (502, "MCP token refresh failed"))?;
     let row = load_mcp_row(g.db, id)?.ok_or((404, "MCP credential not found"))?;
-    delivery(g, &row, &mut codec)
+    let secret = delivery(g, &row, &mut codec)?;
+    if !secret.usable(rejected) {
+        return Err((502, "MCP token refresh failed"));
+    }
+    Ok(CodeDelivery::Ready(secret))
 }
 
 pub(in crate::gateway) fn serve_mcp_credential_secret(
@@ -1055,7 +1148,13 @@ pub(in crate::gateway) fn serve_refresh_mcp_credential(
     }
     let account = super::require_enabled_account(g.db, call)?;
     let id = call.param("id")?;
-    let input: Input = super::read_json(request).unwrap_or_default();
+    let input: Input = super::read_json(request)?;
+    if !matches!(
+        call.caller,
+        gateway::http::Caller::Cli | gateway::http::Caller::Peer { account: true, .. }
+    ) {
+        return Err((403, "local or mesh access only"));
+    }
     let lock = g.credentials.mcp.lock_for(&id);
     let _guard = lock.lock().unwrap();
     let mut codec = g.credentials.codec().ok();
@@ -1065,11 +1164,18 @@ pub(in crate::gateway) fn serve_refresh_mcp_credential(
     if row.account != account.email {
         return Err((404, "MCP credential not found"));
     }
-    refresh_one_mcp_credential(g.db, g.archive.home, &mut codec, &row, input.generation, true)
-        .map_err(|e| {
-            g.logs.hook.fail_msg(&e);
-            (502, "MCP token refresh failed")
-        })?;
+    refresh_one_mcp_credential(
+        g.db,
+        g.archive.home,
+        &mut codec,
+        &row,
+        input.generation,
+        true,
+    )
+    .map_err(|e| {
+        g.logs.hook.fail_msg(&e);
+        (502, "MCP token refresh failed")
+    })?;
     reload_sessions_for_credential(g.db, &id, Some(&g.logs.hook.logs()));
     serve_mcp_credential_secret(g, request, call)
 }
@@ -1110,27 +1216,9 @@ pub(crate) fn refresh_one_mcp_credential(
         );
         s
     };
-    if !force {
-        let roles = MainRoles::load(db, &self_node)?;
-        let publisher = if !rec.state.renewer.is_empty() {
-            rec.state.renewer.as_str()
-        } else {
-            row.created_node.as_str()
-        };
-        let late = renewal_turn(db, &roles, publisher, &self_node)?;
-        if let Some(exp) = DateTime::parse_from_rfc3339(&tok.expiry)
-            .ok()
-            .map(|d| d.with_timezone(&Utc))
-        {
-            let now = DateTime::<Utc>::from(SystemTime::now());
-            let due_at = exp - chrono::Duration::minutes(10)
-                + chrono::Duration::seconds(late.as_secs() as i64);
-            if now < due_at {
-                return Ok(false);
-            }
-        } else {
-            return Ok(false);
-        }
+    if !super::owns_agent_credentials(home) || !renewal(db, &self_node, row, &rec.state, !force)?.1
+    {
+        return Ok(false);
     }
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
@@ -1636,7 +1724,10 @@ fn discover_mcp_oauth(
     Ok((auth_url, token_url, issuer, revocation, reg))
 }
 
-fn register_mcp_oauth_client(reg_url: &str, redirect_uri: &str) -> Result<(String, String), String> {
+fn register_mcp_oauth_client(
+    reg_url: &str,
+    redirect_uri: &str,
+) -> Result<(String, String), String> {
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -1733,7 +1824,11 @@ pub(in crate::gateway) fn serve_mcp_oauth_callback(
     };
     let status = if matched { 200 } else { 400 };
     let res = tiny_http::Response::from_data(body.as_bytes().to_vec()).with_status_code(status);
-    Ok(gateway::add(res, "Content-Type", "text/html; charset=utf-8"))
+    Ok(gateway::add(
+        res,
+        "Content-Type",
+        "text/html; charset=utf-8",
+    ))
 }
 
 pub(in crate::gateway) fn serve_add_mcp_server(
@@ -2096,9 +2191,9 @@ pub(crate) fn spawn_mcp_credentials_loop(
                             },
                         );
                         for row in &rows {
-                            if let Err(err) =
-                                refresh_one_mcp_credential(&mut db, &home, &mut codec, row, 0, false)
-                            {
+                            if let Err(err) = refresh_one_mcp_credential(
+                                &mut db, &home, &mut codec, row, 0, false,
+                            ) {
                                 let mut ev = Event::new(
                                     &logs.node,
                                     "gateway",
