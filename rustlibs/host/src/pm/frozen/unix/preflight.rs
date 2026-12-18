@@ -108,12 +108,7 @@ fn plan(
             verify(pm, &source, &package.content_hash)?;
         }
         if hooks_selected {
-            let mut sources = hooks::package_sources(&source, &package.module)?;
-            sources.retain(|input| {
-                let relative = input.relative.split_once("#hooks[")
-                    .map_or(input.relative.as_str(), |(path, _)| path);
-                selected.package(&package.module, relative)
-            });
+            let sources = hooks::package_sources(&source, &package.module, &selected)?;
             let origin = hooks::Origin { module: &package.module, key: &package.cache_key, layer: if package.kind == "skill" { 2 } else { 1 }, root: &source };
             hooks.add_origin(pm, &origin, &sources, &selected)?;
         }

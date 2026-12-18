@@ -230,7 +230,9 @@ and omitted diagnostics, summary counts, and skips for unsupported events and ha
 The code-mode worker fixture and replay verify that pre-tool hooks use the requested
 command directory and return their denial before showing a permission prompt.
 The fixture also checks that truncated and structurally invalid package hook files produce
-diagnostics while valid package and authored hooks still render in order. Missing, absolute,
+diagnostics while valid package and authored hooks still render in order. Disabling both files
+preserves the discovery diagnostic for truncated JSON and suppresses hook shape validation.
+Missing, absolute,
 and parent-traversing manifest hook paths are skipped with their provenance. Cursor-only
 events render on Cursor and appear as omissions on other targets.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline

@@ -136,14 +136,7 @@ fn selected(
         }
         let is_plugin = package.kind == "plugin";
         if flags & 2 == 0 && effective.any_package(&package.module) {
-            let mut sources = super::hooks::package_sources(&root, &package.module)?;
-            sources.retain(|source| {
-                let relative = source
-                    .relative
-                    .split_once("#hooks[")
-                    .map_or(source.relative.as_str(), |(path, _)| path);
-                effective.package(&package.module, relative)
-            });
+            let sources = super::hooks::package_sources(&root, &package.module, &effective)?;
             hooks.collect(
                 target,
                 &package.module,

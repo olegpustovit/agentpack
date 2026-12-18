@@ -2544,7 +2544,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatal(err)
 			}
 		}
-		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
+		// Go diagnoses unreadable JSON during discovery and validates the hook shape after selection.
+		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json', 'package-path:local/fixture:hooks/truncated.json', 'package-path:local/fixture:hooks/invalid.json']\n")
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")

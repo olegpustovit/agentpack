@@ -56,7 +56,7 @@ pub(super) enum Dialect {
 }
 
 pub(super) struct Source {
-    pub relative: String,
+    relative: String,
     value: Value,
     dialect: Dialect,
     digest: String,
@@ -1471,7 +1471,11 @@ fn validate_handler(value: &Value, cursor: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Source>, Error> {
+pub(super) fn package_sources(
+    snapshot: &Path,
+    module: &str,
+    selection: &Selection,
+) -> Result<Vec<Source>, Error> {
     let root = snapshot
         .canonicalize()
         .map_err(|error| io_error(snapshot, error))?;
@@ -1578,6 +1582,12 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
             });
         }
     }
+    // Discovery failures are reported even when the hook file is disabled.
+    sources.retain(|source| {
+        let relative = source.relative.split_once("#hooks[")
+            .map_or(source.relative.as_str(), |(path, _)| path);
+        source.invalid.is_some() || selection.package(module, relative)
+    });
     for Source {
         relative,
         value,

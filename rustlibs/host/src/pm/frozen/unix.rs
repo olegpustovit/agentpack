@@ -304,11 +304,12 @@ fn render_packages(
             }
             if entry.stage {
                 let module = &entry.package.module;
+                let sources = (!hooks.is_empty())
+                    .then(|| hooks::package_sources(snapshot.path(), module, &effective))
+                    .transpose()?;
                 select_package_files(pm, snapshot.path(), entry.package, &effective, true)?;
                 let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
-                if !hooks.is_empty() {
-                    let mut sources = hooks::package_sources(snapshot.path(), module)?;
-                    sources.retain(|source| effective.package(module, source.relative.split_once("#hooks[").map_or(source.relative.as_str(), |(path, _)| path)));
+                if let Some(sources) = sources {
                     let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 }, root: &entry.source };
                     for (hooks, path, published) in &mut hooks {
                         default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
