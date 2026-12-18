@@ -176,6 +176,16 @@ pub(super) fn stage_mode(
         crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
     }
     servers.retain(|name, _| selected.allows("mcp:", name));
+    if !servers.is_empty() {
+        let lock = read_lock(pm, Some(lock))?;
+        for (name, entry) in &mut servers {
+            if let Some((index, argument)) =
+                super::mcp::pinned_argument(name, &entry.server, &lock.mcp_servers)
+            {
+                entry.server["args"][index] = argument.into();
+            }
+        }
+    }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)

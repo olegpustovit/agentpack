@@ -150,11 +150,11 @@ Accept: `TestRustLaunchGoParity` (new; identical staged trees and `.staged.json`
 (`BenchmarkCodexSetup` cold < 20 ms, warm < 1 ms; `BenchmarkMaterializationHome` < 1 ms) on the
 Linux ARM64 reference host.
 
-All seven Unix launchers use harness-library writers for direct local command MCP. They accept
-the lock records Go writes for local commands. Full-mode sync and environment restore use the
-same writers and publish a single code-mode configuration with one entry per harness. The CLI
-parity fixture checks
-the staged inventory and code-mode bytes after sync, verification and restore. Authored workspace
+All seven Unix launchers use harness-library writers for direct local command MCP. They apply
+matching top-level npm pins from the lock without contacting the registry. Full-mode sync and
+environment restore use the same writers and publish a single code-mode configuration with one
+entry per harness. The CLI parity fixture checks staged inventory and code-mode bytes after sync,
+verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
 Remote MCP, pinned MCP trees and the remaining staging shapes keep their partial status.

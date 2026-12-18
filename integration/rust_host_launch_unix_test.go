@@ -117,6 +117,14 @@ cwd = "/fixture"
 [mcp.servers.disabled]
 command = "disabled-server"
 
+[mcp.servers.pinned]
+command = "pnpm"
+args = ["--silent", "dlx", "@fixture/server@latest", "@fixture/server@latest"]
+
+[mcp.servers.stale]
+command = "npx"
+args = ["--yes", "@fixture/server@latest"]
+
 [mcp.enabled]
 disabled = false
 
@@ -131,6 +139,14 @@ disabled = false
 		lock.MCPServers = []mcp.LockedServer{mcp.Describe("fixture", mcp.Entry{
 			Source: mcp.Manifest, Server: definition.MCP.Servers["fixture"],
 		})}
+		for _, name := range []string{"pinned", "stale"} {
+			pin := mcp.Describe(name, mcp.Entry{Source: mcp.Manifest, Server: definition.MCP.Servers[name]})
+			pin.Status, pin.Version = mcp.Pinned, "1.2.3"
+			if name == "stale" {
+				pin.Definition = "sha256:" + strings.Repeat("0", 64)
+			}
+			lock.MCPServers = append(lock.MCPServers, pin)
+		}
 	}
 	source := t.TempDir()
 	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
@@ -234,6 +250,26 @@ disabled = false
 	}
 	if got, err := cache.TreeDigest(rustBundle); err != nil || got != wantDigest {
 		t.Fatalf("Rust bundle digest %s (%v), Go digest %s", got, err, wantDigest)
+	}
+	if directMCP {
+		data, err := os.ReadFile(filepath.Join(rustBundle, ".mcp.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			MCPServers map[string]struct{ Args []string }
+		}
+		if err := json.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string][]string{
+			"pinned": {"--silent", "dlx", "@fixture/server@1.2.3", "@fixture/server@latest"},
+			"stale":  {"--yes", "@fixture/server@latest"},
+		} {
+			if got := config.MCPServers[name].Args; !reflect.DeepEqual(got, want) {
+				t.Errorf("MCP %s args %q, want %q", name, got, want)
+			}
+		}
 	}
 	inventory := func(bundle string) map[string]map[string]map[string]any {
 		t.Helper()

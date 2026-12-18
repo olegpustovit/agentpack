@@ -1168,6 +1168,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			const commandMCP = "\n[modes.mcp-review]\nbase = 'all'\nenable = ['mcp:ignored']\ndisable = ['mcp:ignored']\n" +
 				"[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
+				"[mcp.servers.pinned]\ncommand = 'npx'\nargs = ['--yes', '@fixture/server@latest', '--stdio']\n" +
 				"[mcp.servers.ignored]\ncommand = 'unselected-tool'\n"
 			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), commandMCP...), 0700); err != nil {
 				t.Fatal(err)
@@ -1180,6 +1181,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				Source: mcp.Manifest,
 				Server: project.MCP.Servers["fixture"],
 			})}
+			pin := mcp.Describe("pinned", mcp.Entry{Source: mcp.Manifest, Server: project.MCP.Servers["pinned"]})
+			pin.Status, pin.Version = mcp.Pinned, "1.2.3"
+			definition.MCPServers = append(definition.MCPServers, pin)
 			if err := definition.Save(fixture); err != nil {
 				t.Fatal(err)
 			}
@@ -1216,8 +1220,16 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			for target := range targets {
-				if servers := codeTargets[target]; len(servers) != 1 || servers["fixture"] == nil {
+				servers := codeTargets[target]
+				if len(servers) != 2 || servers["fixture"] == nil || servers["pinned"] == nil {
 					t.Fatalf("%s selected the wrong code-mode MCP servers for %s: %v", candidate.name, target, servers)
+				}
+				var pin struct{ Args []string }
+				if err := json.Unmarshal(servers["pinned"], &pin); err != nil {
+					t.Fatal(err)
+				}
+				if want := []string{"--yes", "@fixture/server@1.2.3", "--stdio"}; !slices.Equal(pin.Args, want) {
+					t.Fatalf("%s %s pinned args %q, want %q", candidate.name, target, pin.Args, want)
 				}
 			}
 			for attempt := 1; attempt <= 2; attempt++ {

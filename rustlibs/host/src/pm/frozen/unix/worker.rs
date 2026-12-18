@@ -177,7 +177,7 @@ fn selected(
         }
         authored.validate(&mut pm)?;
     }
-    if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode) {
+    if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers) {
         if let Some(servers) = mcp["servers"].as_object() {
             for (name, server) in servers {
                 let mut server: LocalServer = serde_json::from_value(server.clone())
