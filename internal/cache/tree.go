@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
@@ -36,49 +35,6 @@ func CopyPackageDirToCache(source, identityPrefix string) (cacheKey, commit, des
 		return "", "", "", "", err
 	}
 	return cacheKey, commit, destination, digest, nil
-}
-
-// copyInside copies the file or directory source of root into destination,
-// following links that stay inside root; os.Root refuses any other. A link
-// back to a directory being copied is skipped, so a cycle cannot recurse.
-func copyInside(root *os.Root, source, destination string, open []os.FileInfo) error {
-	info, err := root.Stat(source)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("inspect copy source %s: %w", source, err)
-	}
-	if !info.IsDir() {
-		input, err := root.Open(source)
-		if err != nil {
-			return fmt.Errorf("open copy source %s: %w", source, err)
-		}
-		defer input.Close()
-		bits, err := paths.PackageExecuteBits(filepath.Join(root.Name(), filepath.FromSlash(source)), info.Mode())
-		if err != nil {
-			return err
-		}
-		return copyReader(input, destination, bits)
-	}
-	for _, ancestor := range open {
-		if os.SameFile(ancestor, info) {
-			return nil
-		}
-	}
-	if err := os.MkdirAll(destination, 0o755); err != nil {
-		return fmt.Errorf("create copy destination %s: %w", destination, err)
-	}
-	entries, err := fs.ReadDir(root.FS(), source)
-	if err != nil {
-		return fmt.Errorf("read copy source %s: %w", source, err)
-	}
-	for _, entry := range entries {
-		if err := copyInside(root, path.Join(source, entry.Name()), filepath.Join(destination, entry.Name()), append(open, info)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func copyFile(source, destination string) error {

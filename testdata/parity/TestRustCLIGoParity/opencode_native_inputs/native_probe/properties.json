@@ -1,0 +1,28 @@
+[
+  {
+    "scope": "workspace_session",
+    "category": "runtime",
+    "property": "native_version",
+    "value": "1.17.11",
+    "evidence": "observed",
+    "method": "opencode --version"
+  },
+  {
+    "scope": "workspace_session",
+    "category": "skill",
+    "artifact_id": "skills/fixture",
+    "property": "presence",
+    "value": true,
+    "evidence": "observed",
+    "method": "native_catalog"
+  },
+  {
+    "scope": "workspace_session",
+    "category": "skill",
+    "artifact_id": "skills/fixture",
+    "property": "winner",
+    "value": "package",
+    "evidence": "observed",
+    "method": "native_catalog"
+  }
+]

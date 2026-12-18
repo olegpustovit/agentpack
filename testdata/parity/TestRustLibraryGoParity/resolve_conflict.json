@@ -1,0 +1,48 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks/ccc33333333333333333333333333333/conflict",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "fields": [
+        {
+          "base": "base",
+          "name": "name",
+          "path": "manifest:name",
+          "values": {
+            "867ab214b839e7dcbf7a73552b2c4ada23b250d51f125400771cbb4b7f6b057d": "first",
+            "bbeed841174426a6aa46786a8052111696019441d3a0be9a46e3b26486586aae": "second"
+          }
+        }
+      ],
+      "heads": [
+        "867ab214b839e7dcbf7a73552b2c4ada23b250d51f125400771cbb4b7f6b057d",
+        "bbeed841174426a6aa46786a8052111696019441d3a0be9a46e3b26486586aae"
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/agentpacks/ccc33333333333333333333333333333/resolve",
+    "input": "{\"choices\":{\"manifest:name\":\"bbeed841174426a6aa46786a8052111696019441d3a0be9a46e3b26486586aae\"},\"heads\":[\"867ab214b839e7dcbf7a73552b2c4ada23b250d51f125400771cbb4b7f6b057d\",\"bbeed841174426a6aa46786a8052111696019441d3a0be9a46e3b26486586aae\"]}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "agentpack_id": "ccc33333333333333333333333333333",
+      "created_at": "2026-12-18T15:42:48.080834Z",
+      "id": "",
+      "label": "Resolved conflict",
+      "lock": "lockfile_version = 2\n",
+      "manifest": "name = 'second'\n",
+      "parent_ids": [
+        "867ab214b839e7dcbf7a73552b2c4ada23b250d51f125400771cbb4b7f6b057d",
+        "bbeed841174426a6aa46786a8052111696019441d3a0be9a46e3b26486586aae"
+      ],
+      "project": "/fixture/conflict",
+      "schema": 1,
+      "source_node": "$SOURCE_NODE"
+    }
+  }
+]

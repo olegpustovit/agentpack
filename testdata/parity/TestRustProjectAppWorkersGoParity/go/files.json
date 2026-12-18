@@ -1,0 +1,8 @@
+[
+  {
+    "local_run": "session-6JRKXR4XIBAGOFA2NJZEMH5ARR",
+    "manifest": "[dependencies]\n",
+    "ports": "[12345]",
+    "tail": "{\"text\":\"safe tail\",\"truncated\":false}"
+  }
+]

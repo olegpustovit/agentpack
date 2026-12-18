@@ -115,14 +115,13 @@ func TestPMCargoLibrary(t *testing.T) {
 	} else {
 		caps &^= 1 << (pmOpMaterializeWindowsLinks - 1)
 	}
-	if pm.info.minor != pmProjectDocumentsABI || pm.info.caps != caps {
+	if pm.info.minor != pmWindowsPathBytesABI || pm.info.caps != caps {
 		t.Fatalf("PM ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
 	}
 
 	savedPM := processPM
 	t.Cleanup(func() { processPM = savedPM })
 	processPM = func() *pmLibrary { return pm }
-	t.Setenv("AGENTPACK_IMPL_PM", "")
 	t.Run("manifest stubs", func(t *testing.T) {
 		plain, cursor, ok := ManifestStubs([]byte(`{"name":"test","displayName":"<demo>"}`))
 		if !ok || string(plain) != "{\n  \"description\": \"\\u003cdemo\\u003e\",\n  \"name\": \"test\",\n  \"version\": \"1.0.0\"\n}" ||
@@ -139,8 +138,10 @@ func TestPMCargoLibrary(t *testing.T) {
 			string(cursor) != "{\n  \"description\": \"\",\n  \"displayName\": \"\\u003cdemo\\u003e\",\n  \"name\": \"\\u003cdemo\\u003e\",\n  \"version\": \"0.0.1\"\n}" {
 			t.Fatalf("project manifest stubs = %s, %s; native %t", plain, cursor, ok)
 		}
-		if _, _, ok := ProjectManifestStubs("invalid\xff", "0.0.1", ""); ok {
-			t.Fatal("native projection should decline a non-UTF-8 name")
+		plain, cursor, ok = ProjectManifestStubs("invalid\xff", "0.0.1", "")
+		if !ok || !strings.Contains(string(plain), `"name": "invalid�"`) ||
+			!strings.Contains(string(cursor), `"displayName": "invalid�"`) {
+			t.Fatalf("opaque project manifest stubs = %s, %s; native %t", plain, cursor, ok)
 		}
 	})
 
@@ -222,7 +223,7 @@ content_hash = "` + emptyTree + `"
 			t.Fatalf("StageFiles = %q, %t; want %q", files, ok, want)
 		}
 		if runtime.GOOS == "windows" {
-			t.Run("junction fallback", func(t *testing.T) {
+			t.Run("junction rejected", func(t *testing.T) {
 				link := filepath.Join(tree, "junction")
 				out, err := exec.Command("cmd", "/c", "mklink", "/J", link, t.TempDir()).CombinedOutput()
 				if err != nil {
@@ -285,8 +286,8 @@ content_hash = "` + emptyTree + `"
 		}
 	}
 
-	if wave, ok := ResolveWave("b\x00a\x00b\x00c\x00"); !ok || strings.Join(wave, ",") != "b,a,c" {
-		t.Fatalf("ResolveWave = %q, %t; want [b a c], true", wave, ok)
+	if wave, ok := ResolveWave(slices.Values([]string{"b\x00", "", "b\x00", "c"})); !ok || !slices.Equal(wave, []string{"b\x00", "", "c"}) {
+		t.Fatalf("ResolveWave = %q, %t; want [b-with-NUL empty c], true", wave, ok)
 	}
 
 	if action, ok := ResolveEdge(ResolveWasQueued|ResolveWasResolved, "new", "old"); !ok || action != ResolveRepin {
@@ -313,8 +314,8 @@ content_hash = "` + emptyTree + `"
 			t.Fatalf("empty candidate set = %d, %t", index, ok)
 		}
 		versions[0].Prerelease = versions[1].Prerelease
-		if _, ok := ResolveCandidate(len(versions), slices.Values(versions)); ok {
-			t.Fatal("tied maximum should use Go selection")
+		if index, ok := ResolveCandidate(len(versions), slices.Values(versions)); !ok || index != 5 {
+			t.Fatalf("tied maximum = %d, %t; want first eligible", index, ok)
 		}
 	})
 
@@ -332,7 +333,7 @@ content_hash = "` + emptyTree + `"
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
 		defer func() { pm.call = call }()
-		checkPMFallback(t, root, emptyTree)
+		checkPMUnavailable(t, root, emptyTree)
 	})
 	t.Run("legacy capability mask", func(t *testing.T) {
 		info := pm.info
@@ -355,7 +356,7 @@ content_hash = "` + emptyTree + `"
 		if checked, matched := VerifyPackage(emptyRoot, emptyTree); checked != (wantDigest != "") || matched != checked {
 			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
 		}
-		checkOptionalPMFallback(t, root)
+		checkOptionalPMUnavailable(t, root)
 		if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 			t.Fatal("archive package root was accepted without a capability bit")
 		}
@@ -365,15 +366,11 @@ content_hash = "` + emptyTree + `"
 			t.Fatal("candidate selection was accepted without a capability bit")
 		}
 	})
-	t.Run("forced Go", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_PM", "go")
-		checkOptionalPMFallback(t, root)
-	})
 	t.Run("missing library", func(t *testing.T) {
 		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
 		processPM = findPM
 		defer func() { processPM = func() *pmLibrary { return pm } }()
-		checkPMFallback(t, root, emptyTree)
+		checkPMUnavailable(t, root, emptyTree)
 	})
 }
 
@@ -432,65 +429,6 @@ func checkStageSnapshot(t *testing.T) {
 	}
 }
 
-// TestPMRelease011 uses an unpacked PM 0.1.1 release library supplied by qualification.
-func TestPMRelease011(t *testing.T) {
-	path := os.Getenv("AGENTPACK_TEST_PM_011")
-	if path == "" {
-		t.Skip("set AGENTPACK_TEST_PM_011 to the absolute PM 0.1.1 library path")
-	}
-	pm, err := loadPM(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pm.unload()
-	caps := uint64(1<<pmOpResolveCandidate) - 1
-	if runtime.GOOS != "linux" {
-		caps &^= 1 << (pmOpStageSnapshot - 1)
-	}
-	if runtime.GOOS == "windows" {
-		caps |= pmWindowsExecutableStream
-	}
-	if pm.info.minor != 8 || pm.info.caps != caps {
-		t.Fatalf("PM 0.1.1 ABI minor = %d, caps = %#x", pm.info.minor, pm.info.caps)
-	}
-	savedPM := processPM
-	defer func() { processPM = savedPM }()
-	processPM = func() *pmLibrary { return pm }
-	t.Setenv("AGENTPACK_IMPL_PM", "")
-	checkArchiveEntry(t)
-	if _, err := PeerArchiveEntry('0', "README.md", ""); err == nil {
-		t.Fatal("older PM library unexpectedly handled peer archive headers")
-	}
-	if index, checked := ResolveCandidate(1, slices.Values([]ResolveVersion{{Index: 0, Major: 2}})); !checked || index != 0 {
-		t.Fatalf("PM 0.1.1 candidate selection = %d, %t; want 0, true", index, checked)
-	}
-	if runtime.GOOS == "windows" {
-		if files, ok := StageFiles(t.TempDir()); ok {
-			t.Fatalf("PM 0.1.1 advertised Windows staging support: %q", files)
-		}
-	}
-	if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
-		t.Fatal("PM 0.1.1 unexpectedly handled archive package root selection")
-	}
-	if _, _, err := ArchiveHeader(0, "repo/README.md", "", ""); err == nil {
-		t.Fatal("PM 0.1.1 unexpectedly handled archive header planning")
-	}
-	if _, _, ok := ManifestStubs([]byte("{}")); ok {
-		t.Fatal("PM 0.1.1 unexpectedly handled manifest normalization")
-	}
-	if _, _, ok := ProjectManifestStubs("demo", "0.0.1", ""); ok {
-		t.Fatal("PM 0.1.1 unexpectedly handled project manifest projection")
-	}
-	root := t.TempDir()
-	const emptyTree = "sha256-tree-v2:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	if digest, err := TreeDigest(root); err != nil || digest != emptyTree {
-		t.Fatalf("PM 0.1.1 digest = %q, %v", digest, err)
-	}
-	if checked, matched := VerifyPackage(root, emptyTree); !checked || !matched {
-		t.Fatalf("PM 0.1.1 verification = %t, %t", checked, matched)
-	}
-}
-
 func checkArchiveEntry(t *testing.T) {
 	t.Helper()
 	if action, ok := ArchiveEntry(ArchiveIsSymlink|ArchiveIsExecutable, "scripts", "../README.md"); !ok || action != ArchiveSymlink|ArchiveExecutable {
@@ -509,30 +447,24 @@ func checkArchiveEntry(t *testing.T) {
 	}
 }
 
-func checkPMFallback(t *testing.T, root, expected string) {
+func checkPMUnavailable(t *testing.T, root, expected string) {
 	t.Helper()
 	if got, err := TreeDigest(root); err == nil || got != "" {
 		t.Fatalf("TreeDigest = %q, %v; want a native digest error", got, err)
 	}
-	checkOptionalPMFallback(t, root)
+	checkOptionalPMUnavailable(t, root)
 	if checked, matched := VerifyPackage(root, expected); checked || matched {
-		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
+		t.Fatalf("VerifyPackage = %v, %v; want unavailable", checked, matched)
 	}
 }
 
-func checkOptionalPMFallback(t *testing.T, root string) {
+func checkOptionalPMUnavailable(t *testing.T, root string) {
 	t.Helper()
 	if _, _, ok := ProjectManifestStubs("demo", "0.0.1", ""); ok {
 		t.Fatal("ProjectManifestStubs succeeded without falling back")
 	}
 	if _, _, ok := ManifestStubs([]byte("{}")); ok {
 		t.Fatal("ManifestStubs succeeded without falling back")
-	}
-	if _, ok := ResolveWave("a\x00"); ok {
-		t.Fatal("ResolveWave succeeded without falling back")
-	}
-	if _, ok := ResolveEdge(ResolveWasResolved, "new", "old"); ok {
-		t.Fatal("ResolveEdge succeeded without falling back")
 	}
 	if _, ok := ArchiveEntry(ArchiveIsSymlink, "scripts", "../README.md"); ok {
 		t.Fatal("ArchiveEntry succeeded without falling back")

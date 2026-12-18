@@ -1,0 +1,68 @@
+[
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"cursor form\"}",
+    "status": 200
+  },
+  {
+    "event": "elicitation",
+    "produces": {
+      "elicitationId": "$CONTROL_1"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_1\",\"value\":\"a\"}",
+    "status": 200
+  },
+  {
+    "event": "elicitation",
+    "produces": {
+      "elicitationId": "$CONTROL_2"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_2\",\"value\":\"[\\\"b\\\",\\\"c\\\"]\"}",
+    "status": 200
+  },
+  {
+    "event": "elicitation",
+    "produces": {
+      "elicitationId": "$CONTROL_3"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_3\",\"value\":\"Accept plan\"}",
+    "status": 200
+  },
+  {
+    "event": "elicitation",
+    "produces": {
+      "elicitationId": "$CONTROL_4"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_4\",\"value\":\"decline\"}",
+    "status": 200
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  }
+]

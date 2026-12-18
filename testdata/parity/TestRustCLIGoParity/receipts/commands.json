@@ -1,0 +1,46 @@
+[
+  {
+    "args": [
+      "config",
+      "compare",
+      "$ROOT/left.json",
+      "$ROOT/right.json"
+    ],
+    "exit_code": 0,
+    "stdout": "compare compatible=true left=fixture-0 right=fixture-1\ndelta\tskills|native_catalog|/private/fixture|present: true vs false\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "config",
+      "compare",
+      "--json",
+      "$ROOT/left.json",
+      "$ROOT/right.json"
+    ],
+    "exit_code": 0,
+    "stdout": "{\"compatible\":true,\"left_id\":\"fixture-0\",\"right_id\":\"fixture-1\",\"deltas\":[\"skills|native_catalog|/private/fixture|present: true vs false\"]}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "config",
+      "compare",
+      "latest",
+      "$ROOT/right.json"
+    ],
+    "exit_code": 5,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  No successful current-format probe receipt; run probe.                                                              \n\n"
+  },
+  {
+    "args": [
+      "support",
+      "export",
+      "$ROOT/left.json"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Support export requires --output PATH.                                                                              \n\n"
+  }
+]

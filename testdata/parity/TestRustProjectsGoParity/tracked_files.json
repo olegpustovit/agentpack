@@ -1,0 +1,50 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/files?directory=$PROJECT",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "files": [
+        "a.txt",
+        "b \u0026 c.txt"
+      ],
+      "truncated": false
+    },
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/files?directory=$PROJECT",
+    "account": "member",
+    "status": 304,
+    "body": "",
+    "conditional": true,
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/files?directory=relative",
+    "account": "owner",
+    "status": 400,
+    "body": "folder path must be absolute\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/files?directory=$ROOT%2Fabsent",
+    "account": "owner",
+    "status": 400,
+    "body": "choose a recent folder from this node\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/files?directory=$ROOT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "files": [],
+      "truncated": false
+    },
+    "etag": true
+  }
+]

@@ -20,7 +20,9 @@ const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
 const OP_STAGE_REMOTE_MCP: u32 = 12;
 const OP_STAGE_HOOK: u32 = 13;
+const OP_STAGE_LSP: u32 = 14;
 const MCP_TAG: &[u8] = b"mcp\0";
+const LSP_TAG: &[u8] = b"lsp\0";
 thread_local! {
     static MCP_CONFIG: Output = const { Output::new() };
 }
@@ -76,11 +78,12 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 6;
+    info.abi_minor = 7;
     info.caps = 0b111111
         | (1 << (OP_STAGE_MCP - OP_LAUNCH))
         | (1 << (OP_STAGE_REMOTE_MCP - OP_LAUNCH))
         | (1 << (OP_STAGE_HOOK - OP_LAUNCH))
+        | (1 << (OP_STAGE_LSP - OP_LAUNCH))
         | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
@@ -129,13 +132,18 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
         unsafe { out.write(window) };
         return ERR_OK;
     }
-    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP) {
+    if matches!(op, OP_STAGE_MCP | OP_STAGE_REMOTE_MCP | OP_STAGE_LSP) {
         let [endpoint, options, enabled, variables] = input else {
             return ERR_UNSUPPORTED;
         };
         let fields = [endpoint, options, enabled, variables].map(|buf| unsafe { input_bytes(buf) });
         let mut config = MCP_CONFIG.with(Output::take);
-        if staging::mcp(fields, op == OP_STAGE_REMOTE_MCP, &mut config).is_none() {
+        let rendered = if op == OP_STAGE_LSP {
+            staging::lsp(fields, &mut config)
+        } else {
+            staging::mcp(fields, op == OP_STAGE_REMOTE_MCP, &mut config)
+        };
+        if rendered.is_none() {
             MCP_CONFIG.with(|slot| slot.recycle(config));
             return ERR_UNSUPPORTED;
         }
@@ -203,7 +211,7 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
 /// buf must be an unmodified response from this library. Only tagged responses are owned.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_opencode_free(buf: ApBuf) {
-    if !buf.ptr.is_null() && unsafe { input_bytes(&buf) }.starts_with(MCP_TAG) {
+    if !buf.ptr.is_null() && [MCP_TAG, LSP_TAG].iter().any(|tag| unsafe { input_bytes(&buf) }.starts_with(tag)) {
         let config = unsafe { reclaim(buf) };
         let _ = MCP_CONFIG.try_with(|slot| slot.recycle(config));
     } else {
@@ -254,6 +262,7 @@ fn warm_calls_do_not_allocate() {
         (OP_STAGE_HOOK, &[input(b"PreToolUse")]),
         (OP_STAGE_MCP, &[input(br#"["tool","arg"]"#), input(br#""/fixture""#), input(b"false"), input(br#"{"FOO":"bar"}"#)]),
         (OP_STAGE_REMOTE_MCP, &[input(br#""http://127.0.0.1:1/mcp""#), input(br#"{"clientId":"fixture"}"#), input(b"true"), input(br#"{"X-Fixture":"bar"}"#)]),
+        (OP_STAGE_LSP, &[input(br#"["serve","--stdio"]"#), input(br#"[".go"]"#), input(br#"{"CACHE":"fixture"}"#), input(br#"{"index":true}"#)]),
     ] {
         let call = || {
             let mut out = input(b"");

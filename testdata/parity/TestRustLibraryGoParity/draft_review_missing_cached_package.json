@@ -1,0 +1,81 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/library/drafts",
+    "input": "{\"item\":\"github.com/fixture/a@234\",\"node\":\"local\",\"directory\":\"$WORKSPACE\",\"reason\":\"fixture\",\"folder_identity\":\"$WORKSPACE_INODE\",\"expected_pins\":null,\"needed_holder\":\"other-node\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "created_at": "$PACK_019",
+      "directory": "$WORKSPACE",
+      "expected_pins": {},
+      "folder_identity": "$WORKSPACE_INODE",
+      "id": "$PACK_018",
+      "item": "github.com/fixture/a@234",
+      "needed_holder": "other-node",
+      "node": "local",
+      "reason": "fixture"
+    },
+    "binds": {
+      "created_at": "$PACK_019",
+      "id": "$PACK_018"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/draft-state",
+    "input": "{\"created_at\":\"$PACK_019\",\"directory\":\"$WORKSPACE\",\"expected_pins\":{},\"folder_identity\":\"$WORKSPACE_INODE\",\"id\":\"$PACK_018\",\"item\":\"github.com/fixture/a@234\",\"needed_holder\":\"other-node\",\"node\":\"local\",\"reason\":\"fixture\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "current_diff": {
+        "add": [
+          "github.com/fixture/a"
+        ],
+        "mode": "",
+        "preview_digest": "20123b70785b09d45d2f968f217125b147da368d2a03510c104c73fbf98a0833",
+        "remove": [],
+        "update": []
+      },
+      "folder_identity": "$WORKSPACE_INODE",
+      "missing_objects": [
+        "66fd50767ca80bbf93b9f3f2a5ac9bc28b27f2639483ca793840cc64bf561cc5"
+      ],
+      "needed_holder": "other-node",
+      "pins": {},
+      "reachable": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/drafts/$PACK_018/review",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "diff": {
+        "add": [
+          "github.com/fixture/a"
+        ],
+        "mode": "",
+        "preview_digest": "20123b70785b09d45d2f968f217125b147da368d2a03510c104c73fbf98a0833",
+        "remove": [],
+        "update": []
+      },
+      "draft": {
+        "created_at": "$PACK_019",
+        "directory": "$WORKSPACE",
+        "expected_pins": {},
+        "folder_identity": "$WORKSPACE_INODE",
+        "id": "$PACK_018",
+        "item": "github.com/fixture/a@234",
+        "needed_holder": "other-node",
+        "node": "local",
+        "reason": "fixture"
+      },
+      "folder_match": false,
+      "pins_match": false,
+      "ready": false,
+      "reason": "exact package bytes are available only on other-node"
+    }
+  }
+]

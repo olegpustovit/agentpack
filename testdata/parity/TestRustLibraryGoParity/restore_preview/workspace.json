@@ -1,0 +1,4 @@
+[
+  "[package]\nname = \"fixture\"\nversion = \"0.0.1\"\n",
+  "lockfile_version = 2\n[[packages]]\nmodule = 'github.com/fixture/old'\ncommit = 'abcd'\ncache_key = 'fixture-old'\nkind = 'skill'\n"
+]

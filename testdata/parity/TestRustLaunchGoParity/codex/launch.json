@@ -1,0 +1,42 @@
+[
+  {
+    "args": [
+      "--debug",
+      "codex",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "exec",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$BUNDLE",
+      "exec",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "CODEX_PATH",
+    "digest": "sha256-tree-v2:c6ad36391670a6b0c5cf217de90e00297b3aed032d4a4f03c59eee67a98e4cbe",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false
+    },
+    "inventory": {
+      "codex": {
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "codex"
+  }
+]

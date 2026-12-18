@@ -2,6 +2,7 @@ package lockfile
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -77,22 +78,6 @@ func ValidContentHash(value string) bool {
 		}
 	}
 	return true
-}
-
-// contentHashKeys reports, per [[packages]] entry in file order, whether the
-// content_hash key is written at all, so an empty value is not read as absent.
-func contentHashKeys(data []byte) ([]bool, error) {
-	var raw struct {
-		Packages []map[string]any `toml:"packages"`
-	}
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("parse lockfile: %w", err)
-	}
-	present := make([]bool, len(raw.Packages))
-	for index, pkg := range raw.Packages {
-		_, present[index] = pkg["content_hash"]
-	}
-	return present, nil
 }
 
 type PackageKind string
@@ -202,69 +187,28 @@ func Parse(data []byte) (PackLock, error) {
 }
 
 func parse(data []byte, path string, dropLegacy bool) (PackLock, error) {
-	if dropLegacy {
-		var lock PackLock
-		if native.DecodeProjectLock(data, &lock) {
+	var lock PackLock
+	if issue, handled := native.ReadProjectLock(data, dropLegacy, &lock); handled {
+		switch issue.Code {
+		case "":
 			return lock, nil
+		case "versionConflict":
+			return PackLock{}, fmt.Errorf("parse lockfile: conflicting lockfile_version values in %s", path)
+		case "unsupportedVersion":
+			var version uint32
+			_ = json.Unmarshal(issue.Value, &version)
+			return PackLock{}, fmt.Errorf("parse lockfile: unsupported lockfile_version %d (expected %d to %d); run `agentpack lock` to regenerate %s", version, baseVersion, Version, path)
+		case "invalidKind":
+			return PackLock{}, fmt.Errorf("parse lockfile: unknown package kind %q", issue.ValueText())
+		case "malformedHash":
+			return PackLock{}, &ContentHashError{Module: issue.Module, Value: issue.ValueText(), Path: path}
+		case "unknownFields":
+			return PackLock{}, fmt.Errorf("parse lockfile: unsupported field(s) %s in %s; run `agentpack lock` to regenerate it", strings.Join(issue.Fields, ", "), path)
+		default:
+			return PackLock{}, fmt.Errorf("parse lockfile: %s", issue.Syntax())
 		}
 	}
-	return parseGo(data, path, dropLegacy)
-}
-
-func parseGo(data []byte, path string, dropLegacy bool) (PackLock, error) {
-	var disk diskLock
-	decoder := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields()
-	if err := decoder.Decode(&disk); err != nil {
-		var unknown *toml.StrictMissingError
-		if errors.As(err, &unknown) {
-			fields := make([]string, 0, len(unknown.Errors))
-			for _, item := range unknown.Errors {
-				fields = append(fields, strings.Join(item.Key(), "."))
-			}
-			return PackLock{}, fmt.Errorf("parse lockfile: unsupported field(s) %s in %s; run `agentpack lock` to regenerate it", strings.Join(fields, ", "), path)
-		}
-		return PackLock{}, fmt.Errorf("parse lockfile: %w", err)
-	}
-	if disk.LockfileVersion == 0 {
-		disk.LockfileVersion = disk.LegacyLockfileVersion
-	} else if disk.LegacyLockfileVersion != 0 && disk.LegacyLockfileVersion != disk.LockfileVersion {
-		return PackLock{}, fmt.Errorf("parse lockfile: conflicting lockfile_version values in %s", path)
-	}
-	if disk.LockfileVersion != baseVersion && disk.LockfileVersion != version3 && disk.LockfileVersion != Version {
-		return PackLock{}, fmt.Errorf("parse lockfile: unsupported lockfile_version %d (expected %d to %d); run `agentpack lock` to regenerate %s", disk.LockfileVersion, baseVersion, Version, path)
-	}
-	present, err := contentHashKeys(data)
-	if err != nil {
-		return PackLock{}, err
-	}
-	legacy := 0
-	for index, pkg := range disk.Packages {
-		// go-toml assigns string kinds directly and does not call UnmarshalText, so validate here.
-		if pkg.Kind != "" {
-			if err := new(PackageKind).UnmarshalText([]byte(pkg.Kind)); err != nil {
-				return PackLock{}, fmt.Errorf("parse lockfile: %w", err)
-			}
-		}
-		// "No content hash" means the key is absent. A key that is present must
-		// hold a well-formed digest of a known algorithm, or the lock is refused.
-		if !present[index] {
-			continue
-		}
-		if !ValidContentHash(pkg.ContentHash) {
-			return PackLock{}, &ContentHashError{Module: pkg.Module, Value: pkg.ContentHash, Path: path}
-		}
-		// A v1 hash cannot verify a tree that keeps execute bits, so it stages
-		// like an absent one; `agentpack lock` records v2 under the same pins.
-		if dropLegacy && strings.HasPrefix(pkg.ContentHash, legacyContentHashPrefix) {
-			disk.Packages[index].ContentHash = ""
-			legacy++
-		}
-	}
-	lock := PackLock{LockfileVersion: disk.LockfileVersion, Meta: disk.Meta, Packages: disk.Packages, MCPServers: disk.MCPServers, LegacyContentHashes: legacy}
-	if disk.Config != nil {
-		lock.Config = *disk.Config
-	}
-	return lock, nil
+	return PackLock{}, fmt.Errorf("parse lockfile %s: libap_pm ABI 1.33 or newer is required", path)
 }
 
 func (lock PackLock) Plugins() []Package { return lock.packagesByKind(PackagePlugin) }

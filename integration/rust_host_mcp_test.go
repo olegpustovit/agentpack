@@ -129,7 +129,10 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	recordMCPSeed(t, stores[goHome])
+	recordMCPDay(t, goHome, issue.TS.Format(time.DateOnly))
 	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
+	parity := newMCPReplayRecorder(t, goURL)
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(client.CloseIdleConnections)
 
@@ -181,8 +184,11 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Error(err)
 			return exchange{}, nil
 		}
+		if base == goURL && !strings.HasPrefix(path, "/api/logs/traces/") && (!strings.Contains(path, "/conversation?since=4") || bytes.Contains(data, []byte(`"seq":5`))) {
+			parity.observe("", method, path, header, body, res, data)
+		}
 		out := exchange{Status: res.StatusCode, Headers: map[string]string{}}
-		for _, name := range []string{"Content-Type", "Cache-Control", "Location", "Allow", "Www-Authenticate", "Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Content-Security-Policy", "Referrer-Policy", "Retry-After"} {
+		for _, name := range mcpResponseHeaders {
 			if value := res.Header.Values(name); len(value) > 0 {
 				out.Headers[name] = normalize(base, strings.Join(value, " | "))
 			}
@@ -335,6 +341,13 @@ func TestRustMCPGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if base == goURL {
+				data, err := io.ReadAll(res.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				parity.observe("", "POST", redirect(base), post, "consent="+tokens[index(base)]+"&decision="+decision, res, data)
+			}
 			_ = res.Body.Close()
 			bodies[index(base)] = []byte(res.Header.Get("Location"))
 		}
@@ -400,6 +413,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	second := parse(each("refresh", "POST", tokenPath, form, refresh(first)))
 
+	parity.setPhase("transport")
 	// The MCP transport and tools, as the OAuth client.
 	mcpHeader := func(token string) map[string]string {
 		return map[string]string{"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer " + token}
@@ -498,6 +512,7 @@ func TestRustMCPGoParity(t *testing.T) {
 		want, got, _ := pair(func(base string) (exchange, []byte) { return send(base, "POST", "/mcp", header(base), call.body) })
 		compare("oauth "+call.label, want, got)
 	}
+	parity.setPhase("versions")
 	const modern = "2026-07-28"
 	metadata := func(version string) string {
 		return fmt.Sprintf(`{"io.modelcontextprotocol/protocolVersion":%q,"io.modelcontextprotocol/clientCapabilities":{}}`, version)
@@ -540,11 +555,12 @@ func TestRustMCPGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for name, value := range mcpHeader(oauthToken(base)) {
+			header := mcpHeader(oauthToken(base))
+			header["Mcp-Protocol-Version"] = modern
+			header["Mcp-Method"] = "subscriptions/listen"
+			for name, value := range header {
 				req.Header.Set(name, value)
 			}
-			req.Header.Set("Mcp-Protocol-Version", modern)
-			req.Header.Set("Mcp-Method", "subscriptions/listen")
 			res, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -564,6 +580,9 @@ func TestRustMCPGoParity(t *testing.T) {
 						}
 					}
 				}
+				if base == goURL {
+					parity.observe("subscribe", "POST", "/mcp", header, body, res, []byte(strings.Join(events, "\n")))
+				}
 				var ack struct {
 					Method string
 					Params struct {
@@ -582,6 +601,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	}
 	both("mcp wrong content type", "POST", "/mcp", map[string]string{"Content-Type": "text/plain", "Accept": "application/json, text/event-stream", "Authorization": "Bearer x"}, "{}")
 
+	parity.setPhase("chat")
 	// A chat's own bearer: loopback only, its account, its helpers first, and its tools switch.
 	chat := func(id string) func(string) string { return func(string) string { return id + ".secret" } }
 	for _, call := range []struct{ label, body string }{
@@ -617,25 +637,38 @@ func TestRustMCPGoParity(t *testing.T) {
 	} {
 		rpcEach("chat show "+call.label, chat("session-chat"), `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"show","arguments":`+call.args+`}}`)
 	}
+	parity.setPhase("cards")
 	acpFixture := filepath.Join(t.TempDir(), "chat.jsonl")
-	if err := os.WriteFile(acpFixture, []byte(`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"show me"}}}`+"\n"), 0600); err != nil {
+	acpEvents := `{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"show me"}}}` + "\n"
+	recordGoParity(t, "chat-events.json", []string{acpEvents})
+	if err := os.WriteFile(acpFixture, []byte(acpEvents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_TEST_ACP", "1")
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", acpFixture)
-	workers := map[string]network.WorkerRecord{}
-	for _, base := range []string{goURL, rustURL} {
-		home := map[string]string{goURL: goHome, rustURL: rustHome}[base]
-		worker := conversationWorker(t, home, "", t.TempDir(), "opencode")
-		store := stores[home]
-		if _, err := store.DB.Exec("UPDATE sessions SET tools=1 WHERE id=?", worker.ID); err != nil {
-			t.Fatal(err)
+	startWorkers := func() map[string]network.WorkerRecord {
+		t.Helper()
+		workers := map[string]network.WorkerRecord{}
+		for _, base := range []string{goURL, rustURL} {
+			home := map[string]string{goURL: goHome, rustURL: rustHome}[base]
+			workDir := t.TempDir()
+			worker := conversationWorker(t, home, "", workDir, "opencode")
+			store := stores[home]
+			if _, err := store.DB.Exec("UPDATE sessions SET tools=1 WHERE id=?", worker.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "network", "sessions", worker.ID, "tools.token"), []byte(worker.ID+".secret"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			workers[base] = worker
+			if base == goURL {
+				parity.symbol(worker.ID, "$WORKER")
+				parity.symbol(workDir, "$WORKDIR")
+			}
 		}
-		if err := os.WriteFile(filepath.Join(home, "network", "sessions", worker.ID, "tools.token"), []byte(worker.ID+".secret"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		workers[base] = worker
+		return workers
 	}
+	workers := startWorkers()
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfixture"))
 	for _, args := range []string{
 		`{"title":" Card ","markdown":"**m**","table":{"columns":["a","b"],"rows":[["1"]]}}`,
@@ -682,11 +715,14 @@ func TestRustMCPGoParity(t *testing.T) {
 	if cards[0] != cards[1] || strings.Count(cards[1], "\n") != 2 {
 		t.Errorf("cards differ:\nGo   %s\nRust %s", cards[0], cards[1])
 	}
+	recordGoParity(t, "rich-blocks.json", strings.Split(cards[0], "\n"))
+	parity.setPhase("apps")
 	// Project app tools, as the owner's client in a folder and as a chat's agent in its checkout.
 	appDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	parity.symbol(appDir, "$APPDIR")
 	if err := os.WriteFile(filepath.Join(appDir, "agentpack.toml"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -727,6 +763,21 @@ func TestRustMCPGoParity(t *testing.T) {
 		}
 	}
 
+	if goParityFixtureDir(t) != "" {
+		for _, row := range goParitySeedRows(t, stores[goHome].DB, "sessions", "id,directory,folder_id,harness,mode,transport,started_at,last_used,started_by,node_id") {
+			if strings.Contains(row, "VALUES ('session-app',") {
+				identity, err := network.FolderIdentity(appDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row = strings.NewReplacer(appDir, "$APPDIR", "'"+identity+"'", "'$APPID'").Replace(row)
+				recordGoParity(t, "app-seed.json", []string{row})
+			}
+		}
+	}
+	parity.setPhase("tasks")
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	workers = startWorkers()
 	// Agent tasks: session-chat asks each gateway's live chat, which answers.
 	agnostic = true
 	for _, base := range []string{goURL, rustURL} {
@@ -812,6 +863,7 @@ func TestRustMCPGoParity(t *testing.T) {
 	rpcEach("chat wrong secret", chat("session-chat.wrong"), `{"jsonrpc":"2.0","id":5,"method":"ping"}`)
 	each("chat bearer elsewhere", "GET", func(string) string { return "/api/sessions" }, map[string]string{"Authorization": "Bearer session-chat.secret"}, none)
 
+	parity.setPhase("traces")
 	// A tool's failure is recorded on its own MCP request's trace, never on another request's.
 	for _, home := range []string{goHome, rustHome} {
 		store := stores[home]
@@ -834,6 +886,9 @@ func TestRustMCPGoParity(t *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, res.Body)
 		_ = res.Body.Close()
+		if base == goURL {
+			parity.observe("trace", method, path, header, body, res, nil)
+		}
 		trace := res.Header.Get("X-Agentpack-Trace")
 		if trace == "" {
 			t.Fatalf("%s %s: no trace", base, path)
@@ -855,9 +910,14 @@ func TestRustMCPGoParity(t *testing.T) {
 		if failedIn(base, before) {
 			t.Errorf("%s: the tool failure landed on an earlier request's trace", base)
 		}
+		if base == goURL {
+			parity.observe("failed_trace", "GET", "/api/logs/traces/"+failing, owner, "", &http.Response{StatusCode: 200}, []byte("true"))
+			parity.observe("clean_trace", "GET", "/api/logs/traces/"+before, owner, "", &http.Response{StatusCode: 200}, []byte("false"))
+		}
 	}
 	rpcEach("list_secrets with unreadable scopes", oauthToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_secrets","arguments":{}}}`)
 
+	parity.setPhase("revoke")
 	// Rotation: replaying a spent refresh token revokes its whole family.
 	each("refresh replay", "POST", tokenPath, form, refresh(first))
 	rpcEach("revoked family", oauthToken, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
@@ -890,6 +950,9 @@ func TestRustMCPGoParity(t *testing.T) {
 		if response.StatusCode != http.StatusContinue {
 			_ = conn.Close()
 			t.Fatalf("%s: expected 100 Continue before stalling body, got %s", base, response.Status)
+		}
+		if base == goURL {
+			parity.observe("stall", "POST", "/mcp", mcpHeader(third[index(base)].Access), "", response, nil)
 		}
 		if got, _ := send(base, "GET", "/healthz", nil, ""); got.Status != 200 {
 			t.Errorf("%s: a stalled MCP request blocked the gateway: %+v", base, got)
@@ -1083,13 +1146,17 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = library.Close() })
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
 		Library: projectartifacts.LibraryOptions{Store: library},
 		Install: projectParityInstall(goHome),
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	recording := goParityFixtureDir(t) != ""
+	var observations []map[string]any
+	replacements := []string{packageRoot, "$PACKAGE_SOURCE", filepath.Join(goHome, "install"), "$INSTALL"}
+	cell := regexp.MustCompile("Script running for [^\\n]+? with cell ID ([0-9a-f]{16})")
+	cellCount := 0
 	type toolResult struct {
 		Content    []struct{ Text string }              `json:"content"`
 		IsError    bool                                 `json:"isError"`
@@ -1131,6 +1198,38 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 				canonical, _ := json.Marshal(value)
 				out.Result.Content[i].Text = string(canonical)
 			}
+		}
+		if recording && base == goURL {
+			projection := out.Result
+			projection.Content = slices.Clone(projection.Content)
+			if spec, _ := out.Result.Structured["spec"].(string); strings.HasPrefix(spec, "library/") {
+				replacements = append(replacements, spec, "$LIBRARY_SPEC")
+				projection.Structured = map[string]any{
+					"name": out.Result.Structured["name"], "changed": out.Result.Structured["changed"],
+					"content_hash": out.Result.Structured["content_hash"],
+				}
+				text, err := json.Marshal(projection.Structured)
+				if err != nil {
+					t.Fatal(err)
+				}
+				projection.Content[0].Text = string(text)
+			}
+			for i, item := range projection.Content {
+				if id := cell.FindStringSubmatch(item.Text); len(id) == 2 {
+					cellCount++
+					replacements = append(replacements, id[1], fmt.Sprintf("$CELL_%d", cellCount))
+					projection.Content[i].Text = strings.Replace(item.Text, id[0], "Script running for 0s with cell ID "+id[1], 1)
+				}
+			}
+			normalize := strings.NewReplacer(replacements...)
+			freeze := func(value any) json.RawMessage {
+				data, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return json.RawMessage(normalize.Replace(string(data)))
+			}
+			observations = append(observations, map[string]any{"case": t.Name(), "chat": chat, "method": method, "params": freeze(params), "result": freeze(projection)})
 		}
 		return out.Result
 	}
@@ -1281,6 +1380,9 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 			}
 		}
 	})
+	if recording {
+		recordGoParity(t, "code.json", observations)
+	}
 }
 
 func codeModeMCPFixture(t *testing.T) (string, string) {
@@ -1380,7 +1482,6 @@ func TestRustMCPWorkerExecGoParity(t *testing.T) {
 	}
 	root := isolatedConversationHome(t)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", filepath.Join(t.TempDir(), "unavailable-library"))
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
@@ -1495,6 +1596,7 @@ done
 			}
 			found := false
 			var pings []map[string]any
+			var recordedStream map[string]any
 			for _, server := range sessionNew.Params.MCPServers {
 				if server.Name != "agentpack" || server.URL == "" {
 					continue
@@ -1533,7 +1635,8 @@ done
 				for _, header := range server.Headers {
 					req.Header.Set(header.Name, header.Value)
 				}
-				for k, value := range map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "test", "Mcp-Param-Mode": "fixture"} {
+				routing := map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "test", "Mcp-Param-Mode": "fixture"}
+				for k, value := range routing {
 					req.Header.Set(k, value)
 				}
 				stream, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
@@ -1549,6 +1652,7 @@ done
 				if err != nil || tailErr != nil || stream.Header.Get("Content-Type") != "text/event-stream" || string(prefix) != "data: first\n\n" || string(tail) != "data: done\n\n" {
 					t.Fatalf("relay did not flush the stream: %q %q %v %v", prefix, tail, err, tailErr)
 				}
+				recordedStream = map[string]any{"routing": routing, "prefix": string(prefix), "tail": string(tail), "content_type": stream.Header.Get("Content-Type")}
 			}
 			if !found {
 				t.Fatal("adapter did not receive the Agentpack HTTP relay")
@@ -1599,10 +1703,13 @@ done
 			image := []byte("\x89PNG\r\n\x1a\nscript fixture")
 			sha := fmt.Sprintf("%x", sha256.Sum256(image))
 			post("/exec/script", fmt.Sprintf(`{"cell_id":%q,"result":{"cell_id":%q,"result":42},"images":[{"data":%q,"mime_type":"image/png"},{"data":"YQ==","mime_type":"image/png"}]}`, cell, cell, base64.StdEncoding.EncodeToString(image)))
-			if code, raw := conversationCall(t, rec, "GET", "/blobs/"+sha, nil); code != 200 || !bytes.Equal(raw, image) {
+			blobStatus, blob := conversationCall(t, rec, "GET", "/blobs/"+sha, nil)
+			if code, raw := blobStatus, blob; code != 200 || !bytes.Equal(raw, image) {
 				t.Fatalf("script attachment retrieval: %d %q", code, raw)
 			}
-			if code, raw := conversationCall(t, rec, "POST", "/exec/script", []byte(`{"cell_id":"`+cell+`","result":{"cell_id":"`+cell+`","running":"true"}}`)); code != 409 || strings.TrimSpace(string(raw)) != "invalid script cell result" {
+			invalid := `{"cell_id":"` + cell + `","result":{"cell_id":"` + cell + `","running":"true"}}`
+			invalidStatus, invalidBody := conversationCall(t, rec, "POST", "/exec/script", []byte(invalid))
+			if code, raw := invalidStatus, invalidBody; code != 409 || strings.TrimSpace(string(raw)) != "invalid script cell result" {
 				t.Fatalf("malformed script result: %d %s", code, raw)
 			}
 			client := &http.Client{Timeout: 6 * time.Second}
@@ -1664,7 +1771,14 @@ done
 					if answer.err != nil || answer.status != 200 {
 						t.Fatalf("%s: %d %s %v", path, answer.status, answer.body, answer.err)
 					}
-					if path == "/exec/ask" {
+					if len(answer.body) > 1024*1024 {
+						var bounded network.ExecResult
+						if err := json.Unmarshal(answer.body, &bounded); err != nil {
+							t.Fatal(err)
+						}
+						projection, _ := json.Marshal(map[string]any{"stdout_bytes": len(bounded.Stdout), "ends_in_y": strings.HasSuffix(bounded.Stdout, "y"), "exit_code": bounded.ExitCode, "truncated": bounded.Truncated})
+						capture(path, body, decision, answer.status, projection)
+					} else if path == "/exec/ask" {
 						capture(path, body, decision, answer.status, []byte(`{"call":"$CALL"}`))
 					} else {
 						capture(path, body, decision, answer.status, answer.body)
@@ -1675,13 +1789,13 @@ done
 					return nil
 				}
 			}
-			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","cell":"`+tag+`"}`, "allow")
+			raw := send("/exec", `{"cmd":"printf %s ${WP08_AGENT_ONLY-isolated}:$WP08_GRANTED; printf err >&2; exit 7","timeout_ms":-1,"cell":"`+tag+`"}`, "allow")
 			var out network.ExecResult
 			if err := json.Unmarshal(raw, &out); err != nil || out.ExitCode != 7 || out.Stdout != "isolated:[redacted]" || out.Stderr != "err" || out.Truncated {
 				t.Fatalf("exec result: %s", raw)
 			}
 			var complete network.ExecResult
-			bounded := send("/exec", `{"cmd":"head -c 1048576 /dev/zero | tr '\\000' x; printf y","timeout_ms":-1}`, "allow")
+			bounded := send("/exec", `{"cmd":"printf -v chunk '%08192d' 0; for ((i=0;i<128;i++)); do printf '%s' \"$chunk\"; done; printf y","timeout_ms":-1}`, "allow")
 			if err := json.Unmarshal(bounded, &complete); err != nil || !complete.Truncated || complete.ExitCode != 0 || len(complete.Stdout) != 1<<20 || !strings.HasSuffix(complete.Stdout, "y") {
 				t.Fatalf("bounded shell tail: stdout=%d truncated=%v exit=%d, decode=%v", len(complete.Stdout), complete.Truncated, complete.ExitCode, err)
 			}
@@ -1707,7 +1821,11 @@ done
 				}
 			}
 			if record {
-				recordGoParity(t, "worker.json", []any{map[string]any{"adapter": adapter, "pings": pings, "commands": observations, "history": matches}})
+				recordGoParity(t, "worker.json", []any{map[string]any{
+					"adapter": adapter, "pings": pings, "commands": observations, "history": matches, "stream": recordedStream,
+					"blob":    map[string]any{"path": "/blobs/" + sha, "status": blobStatus, "bytes": blob},
+					"invalid": map[string]any{"input": invalid, "status": invalidStatus, "body": strings.TrimSpace(string(invalidBody))},
+				}})
 			}
 		})
 	}

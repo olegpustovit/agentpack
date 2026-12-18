@@ -1,0 +1,119 @@
+[
+  {
+    "args": [
+      "--debug",
+      "cursor-agent",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "default",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE_STAGE",
+      "--force",
+      "--workspace",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "CURSOR_AGENT_PATH",
+    "digest": "sha256-tree-v2:83b175d82c81aebb5f2568c4bc225e5b1218891ca84209b38583594433bb6cbb",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false,
+      "hooks": true
+    },
+    "inventory": {
+      "cursor": {
+        "agents/fixture-review.md": {
+          "digest": "dc27f5cfc8970278420d9f29c112d9483344232f1f6611d15a297b40e34571ad",
+          "kind": "f",
+          "size": 144
+        },
+        "agents/fixture.md": {
+          "digest": "093860744f3ef90c2dbf67ea9a7c7a46886e53a726055d9f567cd4b915e4f675",
+          "kind": "f",
+          "size": 65
+        },
+        "commands/fixture-check.md": {
+          "digest": "c6b0629ebfc53794767372bf78d352af8f619d08135e62e775ce3ff47c6f9489",
+          "kind": "f",
+          "size": 116
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/.claude-plugin/plugin.json": {
+          "digest": "c04ab18e6ea42f6580a0a9f8da5d560d5e5a5ee13c45d27263e242befa64671d",
+          "kind": "f",
+          "size": 18
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/.codex-plugin/plugin.json": {
+          "digest": "38d6f1ddd2cf54465d4da2281046f5e98453d596daf0d738b105b1c84f5a5c36",
+          "kind": "f",
+          "size": 66
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/.cursor-plugin/plugin.json": {
+          "digest": "ccf6ffa6e72543dd4b555dab955bb3cff514cb6b50d3ded3d36a67e017ddf736",
+          "kind": "f",
+          "size": 19
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/agents/fixture-review.md": {
+          "digest": "4eeb3022db723ab794074cc4d476e15e737b4fb3041966b65d932b0db0e2eff2",
+          "kind": "f",
+          "size": 127
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/agents/fixture.md": {
+          "digest": "9502a7f9d011412d7c2aa57556ffbc8ea9dbfbe929f665c0d75e63cfa83e4021",
+          "kind": "f",
+          "size": 64
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/commands/fixture-check.md": {
+          "digest": "29222462ba8f563f47f9b5489c21d0d0498bab978526d9e9c0c62410c484f57c",
+          "kind": "f",
+          "size": 115
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/hooks/check.sh": {
+          "digest": "c19cdd514865708fc7fff525af6655631b52d32c7b07ec7f8efd049ee457a1ed",
+          "kind": "x",
+          "size": 149
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/hooks/hooks.json": {
+          "digest": "301f5fbf3e7a1180bb5e71752fda527d3c09a233602b97841c63d38d7cd77b23",
+          "kind": "f",
+          "size": 241
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/package/skills/fixture/SKILL.md": {
+          "digest": "1d9cad76cb44473cf828190a6cd38ce9cb545c4cc3fa7a7c7bca63852b4b26b2",
+          "kind": "f",
+          "size": 57
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/specs/000-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/_packages/af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68/specs/001-000-000.json": {
+          "kind": "f"
+        },
+        "hooks/check.sh": {
+          "digest": "c19cdd514865708fc7fff525af6655631b52d32c7b07ec7f8efd049ee457a1ed",
+          "kind": "x",
+          "size": 149
+        },
+        "hooks/hooks.json": {
+          "kind": "f"
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "cursor"
+  }
+]

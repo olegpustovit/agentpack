@@ -312,7 +312,11 @@ func rustMoveRepo(t *testing.T) string {
 }
 
 func TestRustMoveGoParity(t *testing.T) {
-	rustMoveDestination(t, false, false, "https://move-fixture.invalid/")
+	const fixtureOrigin = "https://move-fixture.invalid/"
+	rustMoveDestination(t, false, false, fixtureOrigin)
+	t.Run("clones_before_requesting_full_history", func(t *testing.T) {
+		rustMoveDestination(t, true, false, fixtureOrigin)
+	})
 	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
 		t.Run("clones_ssh_before_requesting_full_history", func(t *testing.T) {
 			rustMoveDestination(t, true, false, "git@move-fixture.invalid:")
@@ -320,19 +324,21 @@ func TestRustMoveGoParity(t *testing.T) {
 		t.Run("clones_with_the_organizations_identity", func(t *testing.T) {
 			rustMoveDestination(t, true, false, "https://github.com/")
 		})
-		t.Run("carries_lfs_objects", func(t *testing.T) {
-			if _, err := exec.LookPath("git-lfs"); err != nil {
-				t.Skip("git lfs is not installed")
-			}
-			rustMoveDestination(t, false, true, "https://move-fixture.invalid/")
-		})
 	}
+	t.Run("carries_lfs_objects", func(t *testing.T) {
+		if _, err := exec.LookPath("git-lfs"); err != nil {
+			if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+				t.Fatal("git lfs is required to record the LFS move")
+			}
+			t.Skip("git lfs is not installed")
+		}
+		rustMoveDestination(t, false, true, fixtureOrigin)
+	})
 }
 
 func rustMoveDestination(t *testing.T, clone, lfs bool, originPrefix string) {
 	t.Helper()
 	repo := rustMoveRepo(t)
-	recording := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
 	t.Setenv("GIT_SSH_COMMAND", "false")
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	const orgToken = "fixture-org-token"
@@ -395,44 +401,45 @@ exec "$AP_MOVE_FIXTURE_GIT" "$@"
 		}
 	}
 	origin := originPrefix + "owner/repo.git"
-	var gitConfig string
-	if !recording {
-		upstream := t.TempDir()
-		if clone {
-			owner := filepath.Join(upstream, "owner")
-			if err := os.Mkdir(owner, 0700); err != nil {
+	upstream := t.TempDir()
+	if clone {
+		owner := filepath.Join(upstream, "owner")
+		if err := os.Mkdir(owner, 0700); err != nil {
+			t.Fatal(err)
+		}
+		bare := filepath.Join(owner, "repo.git")
+		git(t, repo, "clone", "--bare", "--template=", "-q", repo, bare)
+		git(t, bare, "remote", "remove", "origin")
+		recordMoveCheckout(t, bare)
+	}
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	git(t, repo, "config", "--file", config, "url.file://"+filepath.ToSlash(upstream)+"/.insteadOf", originPrefix)
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	if lfs {
+		git(t, repo, "lfs", "install", "--skip-repo")
+		if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+			data, err := os.ReadFile(config)
+			if err != nil {
 				t.Fatal(err)
 			}
-			git(t, repo, "clone", "--bare", "-q", repo, filepath.Join(owner, "repo.git"))
+			settings := strings.ReplaceAll(string(data), "file://"+filepath.ToSlash(upstream), "$UPSTREAM")
+			recordGoParity(t, "lfs-config.json", []string{settings})
 		}
-		gitConfig = filepath.Join(t.TempDir(), "gitconfig")
-		if lfs {
-			t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
-			git(t, repo, "lfs", "install", "--skip-repo")
-			git(t, repo, "config", "lfs.storage", filepath.Join(t.TempDir(), "lfs-cache"))
-			git(t, repo, "lfs", "track", "*.bin")
-			write(t, filepath.Join(repo, "data.bin"), "committed large-object content\n")
-			git(t, repo, "add", "--", ".gitattributes", "data.bin")
-			git(t, repo, "commit", "-qm", "LFS fixture")
-			if pointer := git(t, repo, "show", "HEAD:data.bin"); !strings.Contains(pointer, "oid sha256:") {
-				t.Fatalf("expected a Git LFS pointer")
-			}
-			write(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
-		} else {
-			git(t, repo, "config", "--file", gitConfig, "url.file://"+filepath.ToSlash(upstream)+"/.insteadOf", originPrefix)
+		git(t, repo, "config", "lfs.storage", filepath.Join(t.TempDir(), "lfs-cache"))
+		git(t, repo, "lfs", "track", "*.bin")
+		write(t, filepath.Join(repo, "data.bin"), "committed large-object content\n")
+		git(t, repo, "add", "--", ".gitattributes", "data.bin")
+		git(t, repo, "commit", "-qm", "LFS fixture")
+		if pointer := git(t, repo, "show", "HEAD:data.bin"); !strings.Contains(pointer, "oid sha256:") {
+			t.Fatalf("expected a Git LFS pointer")
 		}
-		git(t, repo, "remote", "add", "origin", origin)
-		git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+		write(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
 	}
+	git(t, repo, "remote", "add", "origin", origin)
+	git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	var tape moveTape
 	var thin, full atomic.Bool
 	peer := tape.peer(t)
-	var restoreConfig func()
-	if gitConfig != "" {
-		previous := os.Getenv("GIT_CONFIG_GLOBAL")
-		t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
-		restoreConfig = func() { t.Setenv("GIT_CONFIG_GLOBAL", previous) }
-	}
 	goNode, rustNode, _, _, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if strings.HasSuffix(r.URL.Path, "/bundle") {
 			if r.URL.RawQuery == "" {
@@ -450,9 +457,6 @@ exec "$AP_MOVE_FIXTURE_GIT" "$@"
 	})
 	if githubAPI != nil {
 		t.Setenv("PATH", path)
-	}
-	if restoreConfig != nil {
-		restoreConfig()
 	}
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
@@ -485,11 +489,26 @@ exec "$AP_MOVE_FIXTURE_GIT" "$@"
 	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
 	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
 	if lfs {
-		fileIs(t, filepath.Join(row.WorktreeOf, "data.bin"), "committed large-object content\n")
-		fileIs(t, filepath.Join(row.Directory, "data.bin"), "edited large-object content\n")
-		fileIs(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
+		payloads := []struct{ root, expected string }{
+			{row.WorktreeOf, "committed large-object content\n"},
+			{row.Directory, "edited large-object content\n"},
+			{repo, "edited large-object content\n"},
+		}
+		var observed []string
+		for _, payload := range payloads {
+			path := filepath.Join(payload.root, "data.bin")
+			fileIs(t, path, payload.expected)
+			if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				observed = append(observed, string(data))
+			}
+		}
+		recordGoParity(t, "lfs.json", observed)
 	}
-	if !recording && (!thin.Load() || full.Load() == clone) {
+	if !thin.Load() || full.Load() == clone {
 		t.Fatalf("bundle negotiation: asked for thin=%t full=%t with clone=%t", thin.Load(), full.Load(), clone)
 	}
 	if githubAPI != nil {
@@ -503,7 +522,7 @@ exec "$AP_MOVE_FIXTURE_GIT" "$@"
 			t.Fatalf("Go move did not resolve an organization identity: %v", err)
 		}
 	}
-	tape.record(t, row, nil, repo)
+	tape.record(t, row, nil, repo, "file://"+filepath.ToSlash(upstream), "$UPSTREAM")
 }
 
 func TestRustMoveSourceGoParity(t *testing.T)  { rustMoveSource(t, false) }

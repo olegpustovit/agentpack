@@ -221,16 +221,26 @@ pub(super) fn stage(
             write_json(&config, &value.into(), false)?;
         }
     }
-    let bytes = read_regular(&native.join("hooks.json"))?;
-    let mut events = match bytes {
-        Some(bytes) => serde_json::from_slice::<Value>(&bytes)
-            .map_err(|_| "invalid Cursor hooks configuration")?
-            .get("hooks")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default(),
-        None => Map::new(),
-    };
+    let mut events = BTreeMap::<String, Option<Vec<Value>>>::new();
+    for path in [native.join("hooks.json"), bundle.join("hooks/hooks.json")] {
+        let error = || format!("invalid Cursor hooks configuration at {}", path.display());
+        let Some(bytes) = read_regular(&path)? else { continue };
+        let text = std::str::from_utf8(&bytes).map_err(|_| error())?;
+        let value = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
+            .map_err(|_| error())?
+            .to_serde_value()
+            .filter(|value| value.is_object() || value.is_null())
+            .ok_or_else(error)?;
+        let Some(hooks) = value.get("hooks").filter(|value| !value.is_null()) else { continue };
+        let hooks: BTreeMap<String, Option<Vec<Value>>> =
+            serde_json::from_value(hooks.clone()).map_err(|_| error())?;
+        for (event, commands) in hooks {
+            let merged = events.entry(event).or_default();
+            if let Some(commands) = commands.filter(|commands| !commands.is_empty()) {
+                merged.get_or_insert_with(Vec::new).extend(commands);
+            }
+        }
+    }
     let executable = env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
@@ -246,10 +256,9 @@ pub(super) fn stage(
         format!("'{}'", executable.replace('\'', "'\\''"))
     };
     let matcher = std::str::from_utf8(matcher).map_err(|_| "invalid Cursor hook matcher")?;
-    let pre = events
-        .entry("preToolUse")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    pre.as_array_mut().ok_or("invalid Cursor preToolUse hooks")?.push(json!({"type":"command", "matcher":matcher, "command":format!("{word} hook-exec code-mode --target cursor")}));
+    events.entry("preToolUse".into()).or_default()
+        .get_or_insert_with(Vec::new)
+        .push(json!({"type":"command", "matcher":matcher, "command":format!("{word} hook-exec code-mode --target cursor")}));
     write_json(
         &cursor.join("hooks.json"),
         &json!({"hooks":events,"version":1}),
@@ -303,6 +312,8 @@ fn stage_mcp(
                 None, server.get("type").cloned(), None];
             let [args, auth, command, _, env, headers, _, url] = &mut fields;
             let code_server = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+                *args = (!remote.args.is_empty()).then(|| json!(remote.args));
+                *env = (!remote.env.is_empty()).then(|| json!(remote.env));
                 *headers = (!remote.headers.is_empty()).then(|| json!(remote.headers));
                 if let Some(oauth) = &remote.oauth {
                     let scopes = oauth.scopes.as_ref().filter(|scopes| !scopes.is_empty());
@@ -330,6 +341,7 @@ fn stage_mcp(
                 *args = (!local.args.is_empty()).then(|| json!(local.args));
                 *command = Some(json!(local.command));
                 *env = (!local.env.is_empty()).then(|| json!(local.env));
+                *url = server["url"].as_str().map(|url| json!(url));
                 Some(local.into())
             };
             tokens.push(encode(&json!(name)));
@@ -358,7 +370,7 @@ fn stage_mcp(
             .parent()
             .and_then(Path::parent)
             .ok_or("missing Cursor staging generation")?;
-        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code)?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "cursor", code, mcp)?;
     }
     if !servers.is_empty() || user.is_some_and(|data| !data.is_empty()) {
         servers.extend(user_servers);

@@ -1,0 +1,14 @@
+[
+  {
+    "default/claude/agents/team/check-fixture.md": "29626edfc3da77dd63109f03d973b17405a709231fe579920ba5ed52baadcafe/true",
+    "default/claude/commands/team/review-fixture.md": "6a821758ff8147a47fdab817c82ecbb0a60bc3fed2628fa9150ff3fba8eae6de/true",
+    "default/claude/skills/build/SKILL.md": "79af82d5c1740a8e71fd2a8e0b238915dad3ed31c547edde4bb5bae157cb0b5b/true",
+    "default/codex/skills/check-fixture/SKILL.md": "a9546716ade145823482a28e1754ca0cccba4bef715c0dcbc30d8a2ad2926cb0/false",
+    "default/codex/skills/review-fixture/SKILL.md": "7dccc811a189efe34bd7cf3fc8e50c310b170b8dbfcfc3950bba769c0416af89/false",
+    "review/claude/agents/team/check-fixture.md": "29626edfc3da77dd63109f03d973b17405a709231fe579920ba5ed52baadcafe/true",
+    "review/claude/commands/team/review-fixture.md": "6a821758ff8147a47fdab817c82ecbb0a60bc3fed2628fa9150ff3fba8eae6de/true",
+    "review/claude/skills/build/SKILL.md": "79af82d5c1740a8e71fd2a8e0b238915dad3ed31c547edde4bb5bae157cb0b5b/true",
+    "review/codex/skills/check-fixture/SKILL.md": "a9546716ade145823482a28e1754ca0cccba4bef715c0dcbc30d8a2ad2926cb0/false",
+    "review/codex/skills/review-fixture/SKILL.md": "7dccc811a189efe34bd7cf3fc8e50c310b170b8dbfcfc3950bba769c0416af89/false"
+  }
+]

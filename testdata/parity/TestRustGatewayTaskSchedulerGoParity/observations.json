@@ -1,0 +1,59 @@
+[
+  {
+    "action": "install",
+    "engine": "rust",
+    "error": "Windows Task Scheduler unavailable"
+  },
+  {
+    "action": "install",
+    "engine": "go",
+    "error": "",
+    "output": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+  },
+  {
+    "action": "stop",
+    "engine": "rust",
+    "error": "",
+    "output": "Gateway service stop complete. Existing CLI sessions keep running.\n"
+  },
+  {
+    "action": "install",
+    "engine": "rust",
+    "error": "",
+    "output": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+  },
+  {
+    "action": "uninstall",
+    "engine": "rust",
+    "error": "different or unverifiable home"
+  },
+  {
+    "action": "uninstall",
+    "engine": "rust",
+    "error": "different or unverifiable home"
+  },
+  {
+    "action": "stop",
+    "engine": "go",
+    "error": "",
+    "output": "Gateway service stop complete. Existing CLI sessions keep running.\n"
+  },
+  {
+    "action": "start",
+    "engine": "rust",
+    "error": "",
+    "output": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+  },
+  {
+    "action": "uninstall",
+    "engine": "rust",
+    "error": "",
+    "output": "Gateway service uninstall complete. Existing CLI sessions keep running.\n"
+  },
+  {
+    "action": "uninstall",
+    "engine": "rust",
+    "error": "",
+    "output": "Gateway service uninstall complete. Existing CLI sessions keep running.\n"
+  }
+]

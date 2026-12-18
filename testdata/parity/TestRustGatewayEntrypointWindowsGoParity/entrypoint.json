@@ -1,0 +1,9 @@
+[
+  {
+    "claimed": false,
+    "cold": "UNCLAIMED: open $ORIGIN now\n",
+    "joining": false,
+    "pipe_eof": true,
+    "warm": "UNCLAIMED: open $ORIGIN now\n"
+  }
+]

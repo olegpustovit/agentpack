@@ -39,8 +39,6 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", goHome)
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	// Go still uses the pinned PM library to digest the skill on reload.
 	t.Setenv("AGENTPACK_LIB_PM", pm)
 	t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", filepath.Join(t.TempDir(), "unavailable-library"))
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")

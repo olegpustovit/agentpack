@@ -1,0 +1,65 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/library/agentpacks",
+    "input": "{\"directory\":\"$WORKSPACE\",\"name\":\"Capture fixture\",\"agentpack_id\":\"a7333333333333333333333333333333\",\"auto_capture\":true}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "agentpack": {
+        "heads": [
+          "$PACK_003"
+        ],
+        "id": "a7333333333333333333333333333333",
+        "name": "Capture fixture",
+        "revisions": [
+          "$PACK_003"
+        ]
+      },
+      "revision": {
+        "agentpack_id": "a7333333333333333333333333333333",
+        "created_at": "2026-12-18T16:24:56.069637Z",
+        "id": "$PACK_003",
+        "lock": "lockfile_version = 2\n",
+        "manifest": "name = 'fixture'\n\n[mcp]\n[mcp.servers]\n[mcp.servers.fixture]\nargs = ['--token', '\u003clocal\u003e']\ncommand = 'tool-fixture'\n\n[mcp.servers.fixture.env]\nPRIVATE = ''\n",
+        "needs_local_configuration": true,
+        "project": "$WORKSPACE",
+        "schema": 1,
+        "source_node": "$SOURCE_NODE"
+      }
+    },
+    "binds": {
+      "revision.id": "$PACK_003"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/agentpacks",
+    "input": "{\"directory\":\"$WORKSPACE\",\"name\":\"Capture fixture\",\"agentpack_id\":\"a7333333333333333333333333333333\",\"auto_capture\":true}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "agentpack": {
+        "heads": [
+          "$PACK_003"
+        ],
+        "id": "a7333333333333333333333333333333",
+        "name": "Capture fixture",
+        "revisions": [
+          "$PACK_003"
+        ]
+      },
+      "revision": {
+        "agentpack_id": "a7333333333333333333333333333333",
+        "created_at": "2026-12-18T16:24:56.069637Z",
+        "id": "$PACK_003",
+        "lock": "lockfile_version = 2\n",
+        "manifest": "name = 'fixture'\n\n[mcp]\n[mcp.servers]\n[mcp.servers.fixture]\nargs = ['--token', '\u003clocal\u003e']\ncommand = 'tool-fixture'\n\n[mcp.servers.fixture.env]\nPRIVATE = ''\n",
+        "needs_local_configuration": true,
+        "project": "$WORKSPACE",
+        "schema": 1,
+        "source_node": "$SOURCE_NODE"
+      }
+    }
+  }
+]

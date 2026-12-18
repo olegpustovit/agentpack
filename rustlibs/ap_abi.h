@@ -138,6 +138,35 @@ typedef struct {
    and destination paths and NUL-separated immediate entry names. Ordinary
    files keep their mode with owner read and write enabled. Links and other
    unsupported layouts defer before writes. The host owns the transaction.
+   ABI 1.31 adds linked inventory to op 4. With in[1] bare or plugin, inventory
+   walks the cache entry and follows contained links. Plugin mode follows links
+   under artifact component directories only. With in[1] follow, in[2] is a
+   component path and in[3] its virtual prefix. Each output record starts with
+   f and a NUL-terminated virtual file path followed by its NUL-terminated real
+   path relative to the package root, or with a warning letter m (missing link),
+   o (outside package), c (cycle), d (depth limit) and a NUL-terminated path.
+   Paths are bytes. The one-input regular-file form is unchanged.
+   Ops 6 and 29 accept a second input sized. They use little-endian uint32 byte
+   lengths before each module or tag field, so empty and arbitrary byte fields
+   are representable. Op 11 accepts first-on-tie to select the first eligible
+   version among those of equal precedence. Op 27 accepts raw ref bytes. Op 28
+   applies Go-compatible Unicode lowercase to malformed coordinates as well.
+   Op 23 accepts library-snapshot as a second input to retain legacy hashes.
+   Op 24 accepts an opaque directory basename and returns nameFromDirectory
+   when the caller must use those bytes as the effective name.
+   ABI 1.32 accepts sized as a third input to op 16. The record kind is
+   unchanged. The five record fields and disabled keys use uint32 byte lengths.
+   In op 17, mode bit 1 enables the same sizing. The ASCII hash presence byte
+   is inside the first field, just before the module bytes.
+   With materialize-marketplace after their original inputs, ops 19 and 25
+   can return status 6 when a catalog must be materialized. The host resolves
+   the catalog and retries on the prepared provider tree. Metadata fields
+   after this option accept raw name, version and description bytes, as does
+   op 15.
+   In op 23, project-diagnostics and library-snapshot-diagnostics select the
+   existing legacy-hash policies and return JSON errors for malformed TOML.
+   In op 24, project-config-diagnostics includes app and environment records
+   and returns structured syntax and project configuration errors.
    Manifest decode output is caller-owned sensitive configuration. It may include
    MCP env, header and OAuth values and must stay out of logs.
    PM capability bit 32 advertises Windows executable streams for tree digest,

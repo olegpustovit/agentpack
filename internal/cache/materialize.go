@@ -26,11 +26,11 @@ func BlobParentPrefixes(blobPath string) []string {
 	return append(prefixes, "")
 }
 
-func githubCacheKey(source githubsource.Source, commit string) string {
+func githubCacheKey(source githubsource.Source, commit string) (string, error) {
 	if key, ok := native.GitHubPackageCacheKey(source.Owner, source.Repo, source.Path, commit); ok {
-		return key
+		return key, nil
 	}
-	return ComputeKey(githubsource.NormalizedIdentity(source, commit))
+	return "", fmt.Errorf("compute GitHub cache key for %s/%s: libap_pm is required", source.Owner, source.Repo)
 }
 
 func MaterializeGitHubTree(ctx context.Context, client *http.Client, source githubsource.Source, displayURL string, forceRefresh bool) (lockfile.Package, error) {
@@ -48,7 +48,10 @@ func MaterializeGitHubTree(ctx context.Context, client *http.Client, source gith
 		for _, prefix := range BlobParentPrefixes(source.Path) {
 			candidate := source
 			candidate.Path = prefix
-			key := githubCacheKey(candidate, commit)
+			key, err := githubCacheKey(candidate, commit)
+			if err != nil {
+				return lockfile.Package{}, err
+			}
 			out, entryErr := EntryDir(key)
 			if entryErr == nil && IsPackageRoot(out) {
 				effective.Path = prefix
@@ -69,7 +72,10 @@ func MaterializeGitHubTree(ctx context.Context, client *http.Client, source gith
 	} else {
 		effective.Path = strings.Trim(source.Path, "/")
 	}
-	cacheKey := githubCacheKey(effective, commit)
+	cacheKey, err := githubCacheKey(effective, commit)
+	if err != nil {
+		return lockfile.Package{}, err
+	}
 	out, err := EntryDir(cacheKey)
 	if err != nil {
 		return lockfile.Package{}, err
@@ -171,6 +177,7 @@ func archivePackagePrefix(reader io.Reader, blobPath string) (string, error) {
 	best := len(prefixes)
 	var batch [256]string
 	used, size := 0, 0
+	var inventoryErr error
 	flush := func() {
 		if used == 0 {
 			return
@@ -178,22 +185,13 @@ func archivePackagePrefix(reader io.Reader, blobPath string) (string, error) {
 		if index, checked := native.ArchivePackageRoot(directories[:best], batch[:used]); checked {
 			best = index
 		} else {
-			paths := make(map[string]struct{}, used)
-			for _, name := range batch[:used] {
-				paths[name] = struct{}{}
-			}
-			for i, prefix := range prefixes[:best] {
-				if RepoDirIsPackageRoot(paths, prefix) {
-					best = i
-					break
-				}
-			}
+			inventoryErr = fmt.Errorf("select archive package root for %s: libap_pm rejected the paths", blobPath)
 		}
 		clear(batch[:used])
 		used, size = 0, 0
 	}
 	if err := githubsource.ScanRepoRelativePaths(reader, func(name string) {
-		if best != 0 {
+		if best != 0 && inventoryErr == nil {
 			batch[used] = name
 			used++
 			size += len(name) + 1
@@ -205,6 +203,9 @@ func archivePackagePrefix(reader io.Reader, blobPath string) (string, error) {
 		return "", err
 	}
 	flush()
+	if inventoryErr != nil {
+		return "", inventoryErr
+	}
 	if best < len(prefixes) {
 		return prefixes[best], nil
 	}

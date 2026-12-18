@@ -1,0 +1,22 @@
+[
+  {
+    "path": "skills/restore/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: restore\ndescription: Tests the frozen sync path\n---\n\nUse the fixture\n"
+  },
+  {
+    "path": "skills/restore/bin/run",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "skills/warm/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: warm\ndescription: Tests the frozen sync path\n---\n\n"
+  },
+  {
+    "path": "skills/warm/bin/run",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  }
+]

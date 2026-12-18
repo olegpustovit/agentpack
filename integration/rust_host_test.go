@@ -162,7 +162,6 @@ func TestRustPMGoParity(t *testing.T) {
 	if library == "" {
 		t.Skip("set AGENTPACK_RUST_PM to the real PM dylib")
 	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	root := t.TempDir()
 	assertHomes := isolateParityHomes(t, root)
 	home := os.Getenv("AGENTPACK_HOME")

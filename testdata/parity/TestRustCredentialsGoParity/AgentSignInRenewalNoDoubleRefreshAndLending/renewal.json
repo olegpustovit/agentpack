@@ -1,0 +1,10 @@
+[
+  {
+    "borrower_has_refresh": false,
+    "harness": "codex",
+    "peer_refreshed": false,
+    "refresh_count": 1,
+    "revision": 2,
+    "status": 200
+  }
+]

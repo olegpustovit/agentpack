@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 )
 
 func TestRustLibraryBootstrapGoParity(t *testing.T) {
@@ -18,14 +19,16 @@ func TestRustLibraryBootstrapGoParity(t *testing.T) {
 	if pm == "" {
 		t.Skip("requires pinned PM")
 	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	rust := installBrowserParity(t, root, host, db)
 	installProjectParityLibrary(t, root, "pm", pm)
+	recorder := newProjectCutoverRecorder(t, root)
 	checkout := filepath.Join(root, "recent-library-project")
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"agentpack.toml": "name = 'fixture'\n[dependencies]\n", "pack.lock": "lockfile_version = 2\n"} {
+	files := map[string]string{"agentpack.toml": "name = 'fixture'\n[dependencies]\n", "pack.lock": "lockfile_version = 2\n"}
+	recordGoParity(t, "files.json", []map[string]string{files})
+	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(checkout, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -46,8 +49,20 @@ func TestRustLibraryBootstrapGoParity(t *testing.T) {
 		if err := os.Mkdir(entry, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(entry, "SKILL.md"), []byte("---\nname: fixture\n---\n"), 0600); err != nil {
+		const skill = "---\nname: fixture\n---\n"
+		if err := os.WriteFile(filepath.Join(entry, "SKILL.md"), []byte(skill), 0600); err != nil {
 			t.Fatal(err)
+		}
+		if home == goHome && recorder != nil {
+			index, err := indexdb.Open(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "index.json", goParitySeedRows(t, index, "cache_entries", "cache_key,body"))
+			recordGoParity(t, "skill.json", []string{skill})
+			if err := index.Close(); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	t.Setenv("AGENTPACK_HOME", goHome)
@@ -68,6 +83,15 @@ func TestRustLibraryBootstrapGoParity(t *testing.T) {
 				t.Fatalf("%s: expected one row, got %+v", path, rows)
 			}
 			row := rows[0].(map[string]any)
+			if base == goURL {
+				fields := []string{"0"}
+				var binds map[string]string
+				if row["module"] == nil {
+					fields = []string{"0.agentpack.id", "0.agentpack.name", "0.agentpack.heads.0", "0.revisions.0.id", "0.revisions.0.source_node", "0.revisions.0.project", "0.revisions.0.mode"}
+					binds = map[string]string{"0.agentpack.id": "$PACK", "0.revisions.0.id": "$REVISION", "0.revisions.0.source_node": "$HOSTNAME"}
+				}
+				recorder.observe(t, "GET", path, "", response, binds, fields...)
+			}
 			if row["module"] != nil {
 				if row["module"] != "github.com/fixture/skills/intact-skill" {
 					t.Fatalf("unexpected imported cache row: %+v", row)

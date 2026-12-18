@@ -96,7 +96,10 @@ func TestLSRemoteParsingPrefersPeeledTags(t *testing.T) {
 	if err != nil || sha != peeled {
 		t.Fatalf("resolveSHAFromLSRemote() = %q, %v", sha, err)
 	}
-	tags := tagPairsFromLSRemote(output)
+	tags, err := tagPairsFromLSRemote(output)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(tags) != 1 || tags[0] != (Tag{Name: "v1.0.0", SHA: peeled}) {
 		t.Fatalf("tagPairsFromLSRemote() = %#v", tags)
 	}
@@ -107,6 +110,7 @@ func TestNativeGitRefsAndCacheKeyParity(t *testing.T) {
 	peeled := strings.Repeat("B", 40)
 	listing := fmt.Sprintf("%s HEAD\n%s refs/heads/v1\n%s refs/tags/v2\n%s refs/tags/v1\n%s refs/tags/v1^{}\n%s refs/tags/v2\n%s refs/tags/v2:{}\ninvalid refs/heads/v1\n",
 		sha, sha, sha, sha, peeled, strings.Repeat("c", 40), sha)
+	listing += sha + "\vrefs/heads/odd\xff\n\xffA\u0085refs/tags/invalid\xff\x00\n"
 	_, handled := native.GitRemoteRef(listing, "HEAD")
 	if !handled && os.Getenv("AGENTPACK_TEST_PM_GIT") != "native" {
 		t.Skip("requires PM ABI 1.26")
@@ -114,7 +118,7 @@ func TestNativeGitRefsAndCacheKeyParity(t *testing.T) {
 	if !handled {
 		t.Fatal("native PM did not resolve a supported Git ref")
 	}
-	wantModes := []string{"HEAD", "v1", "v2", "refs/tags/v1", "absent"}
+	wantModes := []string{"HEAD", "v1", "v2", "refs/tags/v1", "absent", "odd\xff"}
 	refs := make(map[string]string)
 	for _, ref := range wantModes {
 		value, handled := native.GitRemoteRef(listing, ref)
@@ -131,19 +135,15 @@ func TestNativeGitRefsAndCacheKeyParity(t *testing.T) {
 	if !handled || key != "82a6d0b1b40407ae688a45a47030b37fb79ce149e391362b0c83f7e02a2ceb95" {
 		t.Fatalf("native GitHub key = %q, handled %v", key, handled)
 	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
+	wantRefs := map[string]string{"HEAD": sha, "v1": strings.ToLower(peeled), "v2": strings.Repeat("c", 40), "refs/tags/v1": sha, "odd\xff": sha}
 	for _, ref := range wantModes {
-		want, _ := resolveSHAFromLSRemote(listing, ref)
-		if refs[ref] != want {
-			t.Errorf("ref %q: native %q, Go %q", ref, refs[ref], want)
+		if refs[ref] != wantRefs[ref] {
+			t.Errorf("ref %q: native %q, want %q", ref, refs[ref], wantRefs[ref])
 		}
 	}
-	var wantTags []string
-	for _, tag := range tagPairsFromLSRemote(listing) {
-		wantTags = append(wantTags, tag.Name, tag.SHA)
-	}
+	wantTags := []string{"invalid\xff\x00", "\ufffda", "v1", strings.ToLower(peeled), "v2", strings.Repeat("c", 40), "v2:{}", sha}
 	if !slices.Equal(tags, wantTags) {
-		t.Fatalf("tags: native %q, Go %q", tags, wantTags)
+		t.Fatalf("tags: native %q, want %q", tags, wantTags)
 	}
 }
 

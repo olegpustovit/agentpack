@@ -1,0 +1,57 @@
+[
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/run",
+    "input": "{\"app\":{\"run\":\"printf 'worker starting\\\\n'; sleep 60\"},\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/run/start",
+    "input": "{\"directory\":\"$PROJECT\",\"request_id\":\"same-request\"}",
+    "account": "owner",
+    "status": 202,
+    "body": {
+      "same_run": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/run/start",
+    "input": "{\"directory\":\"$PROJECT\",\"request_id\":\"same-request\"}",
+    "account": "owner",
+    "status": 202,
+    "body": {
+      "same_run": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/run/stop",
+    "input": "{\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "state": "stopped"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/run/logs?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "contains": "Starting on port"
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/run",
+    "input": "{\"app\":null,\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": null
+  }
+]

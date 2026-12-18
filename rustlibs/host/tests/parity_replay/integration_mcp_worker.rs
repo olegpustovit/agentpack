@@ -3,10 +3,13 @@ use super::integration_service::Node;
 use super::integration_staging::unpack;
 use super::mesh::FakeServer;
 use super::{gateway_db, peer_http, pin_home, seed_mesh_owner, sql};
+use base64::prelude::*;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
+use std::sync::mpsc;
 use tiny_http::{Header, Response};
 
 const NAME: &str = "TestRustMCPWorkerExecGoParity";
@@ -18,6 +21,31 @@ struct RecordedWorker {
     pings: Vec<RecordedResponse>,
     commands: Vec<RecordedCommand>,
     history: Vec<String>,
+    stream: RecordedStream,
+    blob: RecordedBlob,
+    invalid: InvalidScript,
+}
+
+#[derive(Clone, Deserialize)]
+struct RecordedStream {
+    routing: BTreeMap<String, String>,
+    prefix: String,
+    tail: String,
+    content_type: String,
+}
+
+#[derive(Deserialize)]
+struct RecordedBlob {
+    path: String,
+    status: u16,
+    bytes: String,
+}
+
+#[derive(Deserialize)]
+struct InvalidScript {
+    input: String,
+    status: u16,
+    body: String,
 }
 
 #[derive(Deserialize)]
@@ -35,7 +63,11 @@ struct RecordedCommand {
     response: RecordedResponse,
 }
 
-fn upstream(home: &Path, ping: &Value) -> FakeServer {
+fn upstream(
+    home: &Path,
+    ping: &Value,
+    stream: Option<(RecordedStream, mpsc::Receiver<()>)>,
+) -> FakeServer {
     let ping = ping.to_owned();
     let (server, address) = FakeServer::tcp(move |request| {
         let body = match request.url() {
@@ -56,6 +88,29 @@ fn upstream(home: &Path, ping: &Value) -> FakeServer {
                     .headers()
                     .iter()
                     .any(|header| header.field.equiv("Agentpack-Crew-Delivery")));
+                if request
+                    .headers()
+                    .iter()
+                    .any(|header| header.field.equiv("Mcp-Method"))
+                {
+                    let (step, release) = stream.as_ref().unwrap();
+                    for (name, value) in &step.routing {
+                        assert!(request.headers().iter().any(|header| header
+                            .field
+                            .as_str()
+                            .as_str()
+                            .eq_ignore_ascii_case(name)
+                            && header.value.as_str() == value));
+                    }
+                    let mut wire = request.into_writer();
+                    write!(wire, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        step.content_type, step.prefix.len() + step.tail.len(), step.prefix).unwrap();
+                    wire.flush().unwrap();
+                    release.recv_timeout(Duration::from_millis(750)).unwrap();
+                    wire.write_all(step.tail.as_bytes()).unwrap();
+                    wire.flush().unwrap();
+                    return;
+                }
                 ping.clone()
             }
             _ => json!({}),
@@ -92,17 +147,22 @@ fn request_ids(value: &Value, out: &mut Vec<String>) {
 
 #[test]
 fn recorded_integration_mcp_worker_script() {
-    replay_worker(Some((0..4, &[0, 1, 2, 3])));
+    replay_worker(Some((0..5, &[0, 1, 2, 3, 6, 7, 8])));
 }
 
 #[test]
 fn recorded_integration_mcp_worker_exec() {
-    replay_worker(Some((4..7, &[0])));
+    replay_worker(Some((5..6, &[0])));
+}
+
+#[test]
+fn recorded_integration_mcp_worker_remote_call() {
+    replay_worker(Some((7..9, &[0])));
 }
 
 #[test]
 fn recorded_integration_mcp_worker_files() {
-    replay_worker(Some((7..9, &[0, 4, 5])));
+    replay_worker(Some((9..11, &[0, 4, 5])));
 }
 
 #[test]
@@ -140,7 +200,7 @@ fn replay_worker(steps: Option<(std::ops::Range<usize>, &[usize])>) {
     symlink("/usr/bin/sed", root.join("sed")).unwrap();
     let workspace = root.join("work");
     fs::create_dir(&workspace).unwrap();
-    let first = upstream(&replay.home, &test.pings[0].body);
+    let first = upstream(&replay.home, &test.pings[0].body, None);
     let launch = json!({"program":fake,"directory":workspace,"transport":"acp","stage_in_worker":true,
         "session":{"harness":"claude","transport":"acp","directory":workspace,"tools":true,
             "started_by":{"kind":"browser","node":"fixture-cancel-node","user":"owner@example.com","incarnation":"owner-fixture"}}});
@@ -161,13 +221,31 @@ fn replay_worker(steps: Option<(std::ops::Range<usize>, &[usize])>) {
         peer_http(method, path, json!({"Authorization":format!("Bearer {}",node.secret),"Content-Type":"application/json"}), input).request(node.address)
     };
     let active = match steps {
-        None => replay_relay(&workspace, &replay.home, &test.pings, first),
+        None => replay_relay(
+            &workspace,
+            &replay.home,
+            &test.pings,
+            test.stream.clone(),
+            first,
+        ),
         Some((commands, history)) => {
+            let script = commands.start == 0;
             replay_exec(
                 &test.commands[commands],
                 history.iter().map(|&index| test.history[index].as_str()),
                 call,
             );
+            if script {
+                let blob = call("GET", &test.blob.path, "");
+                assert_eq!(blob.status, test.blob.status);
+                assert_eq!(blob.body, BASE64_STANDARD.decode(&test.blob.bytes).unwrap());
+                let invalid = call("POST", "/exec/script", &test.invalid.input);
+                assert_eq!(invalid.status, test.invalid.status);
+                assert_eq!(
+                    std::str::from_utf8(&invalid.body).unwrap().trim(),
+                    test.invalid.body
+                );
+            }
             first
         }
     };
@@ -185,6 +263,7 @@ fn replay_relay(
     workspace: &Path,
     home: &Path,
     pings: &[RecordedResponse],
+    stream: RecordedStream,
     first: FakeServer,
 ) -> FakeServer {
     let deadline = Instant::now() + Duration::from_millis(400);
@@ -224,8 +303,39 @@ fn replay_relay(
     };
     ping(&pings[0]);
     drop(first);
-    let second = upstream(home, &pings[1].body);
+    let (release, wait) = mpsc::channel();
+    let second = upstream(home, &pings[1].body, Some((stream.clone(), wait)));
     ping(&pings[1]);
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_millis(900)))
+            .build(),
+    );
+    let mut request = agent
+        .post(relay_url.to_string())
+        .header("Content-Type", "application/json");
+    for header in relay["headers"].as_array().unwrap() {
+        request = request.header(
+            header["name"].as_str().unwrap(),
+            header["value"].as_str().unwrap(),
+        );
+    }
+    for (name, value) in stream.routing {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let response = request
+        .send(r#"{"jsonrpc":"2.0","method":"tools/call","id":1}"#)
+        .unwrap();
+    assert_eq!(response.headers()["Content-Type"], stream.content_type);
+    let mut body = response.into_body().into_reader();
+    let mut first_frame = vec![0; stream.prefix.len()];
+    body.read_exact(&mut first_frame).unwrap();
+    assert_eq!(first_frame, stream.prefix.as_bytes());
+    release.send(()).unwrap();
+    let mut tail = String::new();
+    body.read_to_string(&mut tail).unwrap();
+    assert_eq!(tail, stream.tail);
     second
 }
 

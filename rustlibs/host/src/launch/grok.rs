@@ -50,6 +50,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let mut inputs = vec![
         root.as_os_str().as_encoded_bytes(),
         workspace.as_os_str().as_encoded_bytes(),
@@ -119,13 +122,15 @@ pub(super) fn prepare(
                 .is_some_and(|(left, right)| {
                     (left.dev(), left.ino()) == (right.dev(), right.ino())
                 });
-            if !linked
-                || !sessions
-                || !root
-                    .join(CONFIG)
-                    .symlink_metadata()
-                    .is_ok_and(|info| info.is_file())
-            {
+            let enabled = read_regular(&root.join(CONFIG)).ok().flatten()
+                .and_then(|bytes| parse(&bytes).ok())
+                .and_then(|config| {
+                    let entries = config.get("plugins")?.get("enabled")?.as_array()?;
+                    Some(entries.iter().all(|value| value.is_str())
+                        && entries.iter().any(|value| value.as_str() == Some(PLUGIN)))
+                })
+                .unwrap_or(false);
+            if !linked || !sessions || !enabled {
                 return Ok(false);
             }
             *selected.borrow_mut() = Some(root);
@@ -162,6 +167,12 @@ pub(super) fn stage(
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
     setup(library, native, &staged.root, bundle)?;
+    if let Some(guidance) = super::staging::take_guidance(bundle)? {
+        let output = staged.root.join("AGENTS.md");
+        let existing = read_regular(&output)?.unwrap_or_default();
+        let base = std::str::from_utf8(&existing).map_err(|_| "invalid Grok guidance")?;
+        super::staging::write_guidance(&output, base, &guidance)?;
+    }
     if let Some(mcp) = mcp {
         write_mcp(library, &staged.root, bundle, mcp)?;
     }
@@ -177,6 +188,29 @@ fn home_path(bundle: &Path, state: &Path, component: &str) -> PathBuf {
         .file_name()
         .unwrap();
     state.join("grok-homes").join(component).join(generation)
+}
+
+pub(crate) fn retire_home(state: &Path, home: &Path, component: &str, generation: &str) -> io::Result<()> {
+    let homes = state.join("grok-homes");
+    let mode = homes.join(component);
+    let root = mode.join(generation);
+    for path in [&homes, &mode, &root] {
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => (),
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    let shared = home.join("shared/grok");
+    for name in CREDENTIALS {
+        match read_regular(&root.join(name)) {
+            Ok(None) => (),
+            Ok(Some(local)) if read_regular(&shared.join(name)).ok().flatten().as_ref() == Some(&local) => (),
+            _ => return Ok(()),
+        }
+    }
+    fs::remove_dir_all(root)
 }
 
 pub(super) struct Home {
@@ -259,6 +293,22 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
         } else {
             enabled.push_formatted(enabled_plugin.clone());
         }
+    }
+    let lsp_input = bundle.join(super::LSP_INPUT);
+    if let Some(servers) = read_regular(&lsp_input)? {
+        let features = config.entry("features")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("features must be a TOML table")?;
+        match features.get("lsp_tools") {
+            Some(value) if value.as_bool() == Some(false) => {
+                eprintln!("warning: Grok user config already disables LSP tools");
+            }
+            Some(_) => (),
+            None => { features.insert("lsp_tools", toml_edit::value(true)); }
+        }
+        write_private(&root.join("lsp.json"), &servers)?;
+        fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
     }
     fs::write(&config_file, config.to_string())
         .map_err(|error| format!("stage Grok configuration: {error}"))?;
@@ -350,7 +400,7 @@ fn write_mcp(
         .parent()
         .and_then(Path::parent)
         .ok_or("missing Grok staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code, mcp)
 }
 
 pub(super) fn sync_credentials(

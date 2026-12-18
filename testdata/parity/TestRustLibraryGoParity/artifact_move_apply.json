@@ -1,0 +1,366 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/artifacts?directory=$ROOT%2Fmove-go",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "directory": "$ROOT/move-go",
+      "extraction": {
+        "allowed": true
+      },
+      "items": [
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e",
+          "duplicates": [],
+          "id": "agent:team/check-fixture",
+          "kind": "agent",
+          "name": "team/check-fixture",
+          "paths": [
+            ".agents/agents/team/check-fixture.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749",
+          "duplicates": [],
+          "id": "command:team/review-fixture",
+          "kind": "command",
+          "name": "team/review-fixture",
+          "paths": [
+            ".agents/commands/team/review-fixture.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637",
+          "duplicates": [],
+          "id": "skill:build",
+          "kind": "skill",
+          "name": "build",
+          "paths": [
+            ".agents/skills/build"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:4756572429d1ef98cad080c3203d2da1fe4e7913bb45ea0fa7b36ffd5ccce40a",
+          "duplicates": [],
+          "id": "skill:keep",
+          "kind": "skill",
+          "name": "keep",
+          "paths": [
+            ".agents/skills/keep"
+          ],
+          "saved": []
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/artifacts?directory=$ROOT%2Fmove-go",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "directory": "$ROOT/move-go",
+      "extraction": {
+        "allowed": true
+      },
+      "items": [
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e",
+          "duplicates": [],
+          "id": "agent:team/check-fixture",
+          "kind": "agent",
+          "name": "team/check-fixture",
+          "paths": [
+            ".agents/agents/team/check-fixture.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749",
+          "duplicates": [
+            {
+              "commit": "b8c8a5991be6495563e36e9a0057e3ff80aeb93e",
+              "match": "name_collision",
+              "module": "declared"
+            }
+          ],
+          "id": "command:team/review-fixture",
+          "kind": "command",
+          "name": "team/review-fixture",
+          "paths": [
+            ".agents/commands/team/review-fixture.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637",
+          "duplicates": [
+            {
+              "commit": "92e1e6d2586e0aedac735b1372b66621296f40b6",
+              "match": "name_collision",
+              "module": "companion"
+            }
+          ],
+          "id": "skill:build",
+          "kind": "skill",
+          "name": "build",
+          "paths": [
+            ".agents/skills/build"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:4756572429d1ef98cad080c3203d2da1fe4e7913bb45ea0fa7b36ffd5ccce40a",
+          "duplicates": [],
+          "id": "skill:keep",
+          "kind": "skill",
+          "name": "keep",
+          "paths": [
+            ".agents/skills/keep"
+          ],
+          "saved": []
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 409,
+    "body": {
+      "code": "source_conflict",
+      "message": "A selected item has a packaging conflict."
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/artifacts?directory=$ROOT%2Fmove-go",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "directory": "$ROOT/move-go",
+      "duplicate_check": "incomplete",
+      "extraction": {
+        "allowed": true
+      },
+      "items": [
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e",
+          "duplicates": [],
+          "id": "agent:team/check-fixture",
+          "kind": "agent",
+          "name": "team/check-fixture",
+          "paths": [
+            ".agents/agents/team/check-fixture.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749",
+          "duplicates": [],
+          "id": "command:team/review-fixture",
+          "kind": "command",
+          "name": "team/review-fixture",
+          "paths": [
+            ".agents/commands/team/review-fixture.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637",
+          "duplicates": [],
+          "id": "skill:build",
+          "kind": "skill",
+          "name": "build",
+          "paths": [
+            ".agents/skills/build"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:4756572429d1ef98cad080c3203d2da1fe4e7913bb45ea0fa7b36ffd5ccce40a",
+          "duplicates": [],
+          "id": "skill:keep",
+          "kind": "skill",
+          "name": "keep",
+          "paths": [
+            ".agents/skills/keep"
+          ],
+          "saved": []
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 409,
+    "body": {
+      "code": "source_conflict",
+      "message": "A selected item has a packaging conflict."
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "definition": "repo",
+      "modes": [
+        "default",
+        "minimal",
+        "review"
+      ],
+      "package_name": "extract-go",
+      "paths": [
+        ".agents/agents/team/check-fixture.md",
+        ".agents/commands/team/review-fixture.md",
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "preview_digest": "$PACK_004"
+    },
+    "binds": {
+      "preview_digest": "$PACK_004"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_004\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "cache_key": "$PACK_007",
+      "changed": true,
+      "commit": "198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee",
+      "content_hash": "sha256-tree-v2:a33493b7a91c5ba366a227788c5cadd584d5119301a737bd2245609ae2f4fc0f",
+      "extracted": true,
+      "id": "$PACK_005",
+      "module": "library/$PACK_005",
+      "name": "extract-go",
+      "receipt": "00000000000000000000000000000014",
+      "revision": "$PACK_006",
+      "spec": "library/$PACK_005@198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee"
+    },
+    "binds": {
+      "cache_key": "$PACK_007",
+      "id": "$PACK_005",
+      "revision": "$PACK_006"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:983f3cf9d5915701706c4ab5893cc3cc0bb81143ee7c4711946427a775f8ff1e\",\"id\":\"agent:team/check-fixture\"},{\"content_hash\":\"sha256-tree-v2:eed5f988e6919c58dfb8314e56c87be7bad692c3bfe661bdb89a988f0bcf3749\",\"id\":\"command:team/review-fixture\"},{\"content_hash\":\"sha256-tree-v2:826595f346121aa82346bca605eb1b9db3401f3b230ecc629581d32468e55637\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_004\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "cache_key": "$PACK_007",
+      "changed": true,
+      "commit": "198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee",
+      "content_hash": "sha256-tree-v2:a33493b7a91c5ba366a227788c5cadd584d5119301a737bd2245609ae2f4fc0f",
+      "extracted": true,
+      "id": "$PACK_005",
+      "module": "library/$PACK_005",
+      "name": "extract-go",
+      "receipt": "00000000000000000000000000000014",
+      "revision": "$PACK_006",
+      "spec": "library/$PACK_005@198ae43bc2fbcbd6c2d544d5407deb1fc2e5868f474dd08d9c84316d8d66e0ee"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 409,
+    "body": {
+      "code": "source_conflict",
+      "message": "A selected item has a packaging conflict."
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "definition": "repo",
+      "modes": [
+        "default",
+        "minimal",
+        "review"
+      ],
+      "package_name": "extract-go",
+      "paths": [
+        ".agents/agents/team/check-fixture.md",
+        ".agents/commands/team/review-fixture.md",
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "preview_digest": "$PACK_008"
+    },
+    "binds": {
+      "preview_digest": "$PACK_008"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_008\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "paths": [
+        ".agents/agents/team/check-fixture.md",
+        ".agents/commands/team/review-fixture.md",
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "restored": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_008\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "paths": [
+        ".agents/agents/team/check-fixture.md",
+        ".agents/commands/team/review-fixture.md",
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "restored": true
+    }
+  }
+]

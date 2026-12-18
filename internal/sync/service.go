@@ -211,7 +211,7 @@ func (service Service) resolveFile(ctx context.Context, projectRoot string, proj
 	if run.explicit || !exists || !sameLock(locked, resolved) {
 		data, err := resolved.SaveBytes(projectRoot)
 		if err == nil {
-			saved, err = parseLockFile(projectRoot, data, cache.CheckLockEntries)
+			saved, err = parseLockFile(projectRoot, data)
 		}
 		if err != nil {
 			return lockFile{}, err
@@ -460,7 +460,11 @@ func (service Service) sync(ctx context.Context, projectRoot string, options Syn
 	if err != nil {
 		return SyncResult{}, file, err
 	}
-	result := SyncResult{Skills: lock.SkillCount(), Plugins: lock.PluginCount(), Shadowed: staging.PlanPackOverlay(lock).ShadowedCount(), Mode: effective}
+	overlay, err := staging.PlanPackOverlay(lock)
+	if err != nil {
+		return SyncResult{}, file, err
+	}
+	result := SyncResult{Skills: lock.SkillCount(), Plugins: lock.PluginCount(), Shadowed: overlay.ShadowedCount(), Mode: effective}
 	if options.DryRun {
 		return result, file, nil
 	}
@@ -626,8 +630,7 @@ func (service Service) SyncForLaunchOptions(ctx context.Context, projectRoot str
 	if err != nil {
 		return mode.Effective{}, false, err
 	}
-	// Pin validation on a verified launch should not load the native PM.
-	file, readErr := loadLockFileChecking(projectRoot, cache.CheckLockEntriesGo)
+	file, readErr := loadLockFile(projectRoot)
 	used, err := file, readErr
 	if os.IsNotExist(rootCause(err)) {
 		used, err = lockFile{lock: lockfile.EmptyForProject(projectRoot), digest: missingDigest}, nil

@@ -1,0 +1,169 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/apps?directory=$PROJECT",
+    "account": "member",
+    "status": 404,
+    "body": {
+      "error": "Project apps unavailable"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "apps": [],
+      "env": [],
+      "project_key": "github.com/test/fixture",
+      "source": "folded"
+    },
+    "etag": true
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/demo",
+    "input": "{\"app\":{\"cwd\":\"../outside\",\"run\":\"echo demo\"},\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 409,
+    "body": {
+      "error": "invalid app working directory or URL path"
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/demo",
+    "input": "{\"app\":{\"run\":\"echo demo\"},\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "name": "demo",
+      "saved": true
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/app-env/PROJECT_FLAG",
+    "input": "{\"directory\":\"$PROJECT\",\"entry\":{\"value\":\"plain\"}}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "bound": false,
+      "name": "PROJECT_FLAG",
+      "optional": false,
+      "secret": false
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/app-env/OPTIONAL",
+    "input": "{\"directory\":\"$PROJECT\",\"entry\":{\"optional\":true,\"secret\":true}}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "bound": false,
+      "name": "OPTIONAL",
+      "next": "The owner adds an env connection providing OPTIONAL in Settings → Vault; it is used here automatically when it is the only one providing OPTIONAL, otherwise they bind one in the project Environment section.",
+      "optional": true,
+      "secret": true
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "apps": [
+        {
+          "instances": [],
+          "name": "demo",
+          "run": "echo demo"
+        }
+      ],
+      "env": [
+        {
+          "bound": false,
+          "name": "OPTIONAL",
+          "optional": true,
+          "secret": true
+        },
+        {
+          "bound": false,
+          "name": "PROJECT_FLAG",
+          "optional": false,
+          "secret": false,
+          "value": "plain"
+        }
+      ],
+      "project_key": "github.com/test/fixture",
+      "source": "folded"
+    },
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps/demo/instance?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "state": "never_started"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/apps/demo/stop",
+    "input": "{\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "state": "never_started"
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/demo",
+    "input": "{\"app\":null,\"directory\":\"$PROJECT\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "name": "demo",
+      "saved": false
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/app-env/PROJECT_FLAG",
+    "input": "{\"directory\":\"$PROJECT\",\"entry\":null}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "bound": false,
+      "name": "PROJECT_FLAG",
+      "optional": false,
+      "removed": true,
+      "secret": false
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/apps?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "apps": [],
+      "env": [
+        {
+          "bound": false,
+          "name": "OPTIONAL",
+          "optional": true,
+          "secret": true
+        }
+      ],
+      "project_key": "github.com/test/fixture",
+      "source": "folded"
+    },
+    "etag": true
+  }
+]

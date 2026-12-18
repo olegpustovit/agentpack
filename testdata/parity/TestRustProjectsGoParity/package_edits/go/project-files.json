@@ -1,0 +1,12 @@
+[
+  {
+    "path": "packages/first/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: first\ndescription: Fixture skill\n---\n"
+  },
+  {
+    "path": "packages/second/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: second\ndescription: Fixture skill\n---\n"
+  }
+]

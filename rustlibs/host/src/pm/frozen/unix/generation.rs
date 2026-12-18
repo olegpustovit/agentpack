@@ -137,12 +137,13 @@ impl Builder {
         let background_command = command.clone();
         let modes = self.modes.clone();
         let state = self.state.clone();
+        let home = self.home.clone();
         let owner = self.owner;
         let component = self.component.clone();
         let result = std::thread::Builder::new()
             .name("launch-staging-cleanup".into())
             .spawn(move || {
-                if reclaim(&modes, &state, owner, &component).is_err() {
+                if reclaim(&modes, &state, &home, owner, &component).is_err() {
                     crate::state::obs::command_failure(&[background_command]);
                 }
             });
@@ -370,7 +371,7 @@ pub(crate) fn lock_publication_reader(
     })
 }
 
-fn reclaim(modes: &Path, state: &Path, owner: u32, component: &str) -> Result<(), Error> {
+fn reclaim(modes: &Path, state: &Path, home: &Path, owner: u32, component: &str) -> Result<(), Error> {
     let pointer = modes.join(format!("{component}.current"));
     let guard_path = pointer.with_extension("current.lock");
     for entry in fs::read_dir(modes).map_err(|error| io_error(modes, error))? {
@@ -406,6 +407,8 @@ fn reclaim(modes: &Path, state: &Path, owner: u32, component: &str) -> Result<()
         if !can_reclaim(&root) || named_by_record(state, &root, component)? {
             continue;
         }
+        crate::launch::grok::retire_home(state, home, component, name)
+            .map_err(|error| io_error(&root, error))?;
         fs::remove_dir_all(&root).map_err(|error| io_error(&root, error))?;
         let guard = open_lock(&guard_path, owner, false)?;
         guard.lock().map_err(|error| io_error(&guard_path, error))?;
@@ -612,6 +615,19 @@ mod tests {
         let (recorded, _) = create(2);
         let (live, lease) = create(3);
         let (unused, _) = create(4);
+        let (recovery, _) = create(5);
+        let shared = scratch.path().join("shared/grok");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("auth.json"), b"mirrored fixture").unwrap();
+        let companion = |root: &Path, contents: &[u8]| {
+            let home = state.join("grok-homes/default").join(root.file_name().unwrap());
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join("auth.json"), contents).unwrap();
+            home
+        };
+        let leased_home = companion(&live, b"mirrored fixture");
+        let mirrored_home = companion(&unused, b"mirrored fixture");
+        let recovery_home = companion(&recovery, b"pending fixture");
         fs::write(modes.join("default.current"), b"default-g-1\n").unwrap();
         fs::write(
             state.join("launch-sync-default.claude.state"),
@@ -619,13 +635,16 @@ mod tests {
         )
         .unwrap();
         lease.lock_shared().unwrap();
-        reclaim(&modes, &state, owner, "default").unwrap();
+        reclaim(&modes, &state, scratch.path(), owner, "default").unwrap();
         assert!(current.is_dir() && recorded.is_dir() && live.is_dir());
         assert!(!unused.exists() && !unused.with_extension("lease").exists());
+        assert!(leased_home.is_dir());
+        assert!(!mirrored_home.exists());
+        assert!(!recovery.exists() && recovery_home.is_dir());
         let inherited_descriptor = lease.try_clone().unwrap();
         drop(lease);
-        reclaim(&modes, &state, owner, "default").unwrap();
-        assert!(!live.exists());
+        reclaim(&modes, &state, scratch.path(), owner, "default").unwrap();
+        assert!(!live.exists() && !leased_home.exists());
         drop(inherited_descriptor);
     }
 }

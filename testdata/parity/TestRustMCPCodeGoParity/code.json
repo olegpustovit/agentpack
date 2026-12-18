@@ -1,0 +1,683 @@
+[
+  {
+    "case": "TestRustMCPCodeGoParity",
+    "chat": "session-code",
+    "method": "tools/list",
+    "params": {},
+    "result": {
+      "content": null,
+      "isError": false,
+      "tools": [
+        {
+          "Name": "execute",
+          "Description": "Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. Code is limited to 128 KiB. Split larger changes into smaller chunks or work with files on disk. Call catalog tools as tools.\u003cname\u003e(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. text(value), image({image_url}) with up to 640 KiB of image bytes per response, notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. await answers(tasks) waits for run_helper or send_message tasks (their results or task IDs) and returns [{task_id, state, result}]; each answer it returns is not sent to this chat again. A cell yields after at most 40 s: call wait_cell with its cell_id. When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n- list_issues({cursor?, status?}): List recorded diagnostic issues, newest first, including offline machines.\n- get_issue({fingerprint}): Read an issue's machine counts, sample event and recent trace IDs.\n- get_trace({trace_id, all_nodes?, cursor?}): Read a page of retained trace events across machines in time order.\n- resolve_issue({version, fingerprint, note?}): Resolve an issue with the version containing its fix; newer occurrences can reopen it.\n- list_nodes({}): List computers explicitly available through this personal tailnet gateway.\n- list_sessions({cursor?, node?}): List agent sessions with their state, newest first; for a chat's agent, the helpers it started come first, stopped ones included.\n- list_recent_folders({node?}): List folders previously used for agent sessions; these can be started again.\n- list_chat_options({directory, agent, mode?, node?}): Read the last known ACP model and reasoning options for an agent, machine and folder, plus the calling account's Git identities.\n- start_session({directory, agent, effort?, git_identity?, images?, mode?, model?, name?, node?, parent_id?, prompt?, terminal?, top_level?}): Start a chat (or a terminal session) in a previously used folder.\n- stop_session({session_id, node?}): Terminate an agent session.\n- restart_session({session_id, operation_id, node?}): Restart an agent using its original launch settings; a stopped chat (its machine restarted, its worker died) resumes its conversation.\n- read_terminal({session_id, limit?, node?, offset?}): Read bounded terminal output with ANSI sequences.\n- write_terminal({session_id, input, node?}): Send raw input to an agent terminal, sharing input with its local terminal and browsers.\n- list_project_artifacts({directory, node?}): List local skills, commands, and agents in a known folder, including saved status and packaging blockers.\n- save_project_package({operation_id, items, directory, expected_revision?, name?, node?, package_id?}): Copy selected local items to a new Library package or append a revision to a saved package.\n- list_packages({directory, node?}): List packages installed in a previously used folder.\n- list_secrets({}): List agent sign-ins, GitHub identities and stored connections of your account by name.\n- install_package({spec, directory, node?}): Install an agentpack package in a previously used folder and automatically restart affected running agents.\n- show({title, height?, html?, image?, image_path?, markdown?, table?}): Visualize data with interactive HTML charts and dashboards inline in the current Agentpack chat using await tools.show({title, html}) in execute.\n- get_attention({}): Sessions that need you, as one short paragraph to read aloud plus the items with their pending permission requests and questions.\n- wait({session_ids?, task_ids?, timeout_seconds?, until?}): Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds.\n- read_conversation({session_id, cursor?, node?}): Read a chat's transcript as typed items after a sequence number.\n- respond_permission({session_id, request_id, decision?, node?, option_id?}): Approve or deny a chat's permission request, by decision kind or option_id from get_attention or read_conversation.\n- answer_question({session_id, question_id, answer, node?}): Answer a chat's question.\n- cancel({node?, session_id?, subagent?, task_id?}): Cancel a task this chat sent (task_id: the other agent stops working on it and its answer is refused), or a chat's running turn (session_id), or only one of its subagents.\n- fork_session({session_id, name?, node?}): Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork.\n- run_helper({name, agent?, effort?, images?, model?, prompt?}): Delegate a task to a new helper chat with a short, specific task name shown to the person.\n- get_usage({from?, to?}): Token, turn and cost usage for a time range, as the Usage page shows it: hourly rows, sessions and limit samples.\n- get_limits({node?}): Plan limits each agent reported, per machine, from the replicated limits table.\n- send_message({session_id, context_id?, images?, node?, send_now?, text?}): Send a message to a chat of this account, on any machine.\n- reply({task_id, images?, state?, text?}): Answer a message another agent sent this chat (completed; failed; rejected to decline; input_required to ask it a question first), or answer the question of a chat this chat asked.\n- tasks({context_id?, task_ids?}): Messages this chat sent (send_message, run_helper) and received from other agents, newest first, with their state, answers and the other chat's current state.\n- tell_agent({text, agent}): Post a message to a Crew agent the person named with @Name in this chat, in that agent's Crew thread, as the person.\n- list_apps({directory?, node?}): List app definitions, their running copies in every checkout of the project (instances; yours is marked own) and project environment names.\n- define_app({name, app, directory?, node?}): Save a complete app definition for the whole project (every checkout and worktree shares it; replaces the previous one), or delete it with app null.\n- set_project_env({name, entry, directory?, node?}): Declare one Vault secret by name (entry {secret:true}) or set one plain variable (entry {value}); entry null removes it.\n- start_app({name, directory?, node?, request_id?, restart?}): Start a saved app in this checkout (default: the chat's directory) and wait for its URL and resolved checkout directory, or a failure with the log tail and the ports the process listens on.\n- stop_app({name, directory?, node?}): Stop this checkout's copy of a saved app and its process group, including an in-flight start.\n- read_app_logs({name, directory?, max_bytes?, node?}): Read the bounded latest log tail of this checkout's copy.\n- sh(string | {cmd, cwd?, node?, require_complete_output?, timeout_ms?}): Run a shell command through the chat's worker, in the chat folder unless cwd; returns {exit_code, stdout, stderr, truncated, warning?}.\n- read(string | {cwd?, limit?, node?, offset?, path?}): Read a text file; offset and limit count lines.\n- write({path, content, cwd?, node?}): Create or replace a file.\n- edit({path, old, new, cwd?, node?, replace_all?}): Replace exact text in a file; old must occur once unless replace_all.\n- apply_patch(string | {cwd?, node?, patch?}): Apply a patch in apply_patch format: \"*** Begin Patch\\n*** Update File: path\\n@@\\n-old line\\n+new line\\n*** End Patch\", with Add File and Delete File sections.\nConnected MCP tools (each returns its structured result, or its text as a string):\n- mcp__in_box__echo_message({message}): Echo a message.\n- mcp__legacy__echo_message({message}): Echo a message.\n- mcp__stdio__ping({}): Ping.\n"
+        },
+        {
+          "Name": "tool_search",
+          "Description": "Search agentpack and connected MCP tools by name and description; returns TypeScript declarations."
+        },
+        {
+          "Name": "wait_cell",
+          "Description": "Wait for a script cell by cell_id. Returns new output, an error, or the final result. Set terminate to stop the cell. max_output_tokens defaults to the execute budget."
+        }
+      ],
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity",
+    "chat": "session-other",
+    "method": "tools/list",
+    "params": {},
+    "result": {
+      "content": null,
+      "isError": false,
+      "tools": [
+        {
+          "Name": "execute",
+          "Description": "Run JavaScript that chains agentpack and connected MCP tools. Optional first line: // @exec: {\"yield_time_ms\": N, \"max_output_tokens\": N}. Code is limited to 128 KiB. Split larger changes into smaller chunks or work with files on disk. Call catalog tools as tools.\u003cname\u003e(input). Use tool_search for full declarations and connected names like tools.mcp__server__tool. text(value), image({image_url}) with up to 640 KiB of image bytes per response, notify(value), store(key,value), load(key), yield_control(), exit(), ALL_TOOLS, setTimeout, clearTimeout. await answers(tasks) waits for run_helper or send_message tasks (their results or task IDs) and returns [{task_id, state, result}]; each answer it returns is not sent to this chat again. A cell yields after at most 40 s: call wait_cell with its cell_id. When a cell is still running, call wait_cell with its cell_id. Catalog tools:\n- list_issues({cursor?, status?}): List recorded diagnostic issues, newest first, including offline machines.\n- get_issue({fingerprint}): Read an issue's machine counts, sample event and recent trace IDs.\n- get_trace({trace_id, all_nodes?, cursor?}): Read a page of retained trace events across machines in time order.\n- resolve_issue({version, fingerprint, note?}): Resolve an issue with the version containing its fix; newer occurrences can reopen it.\n- list_nodes({}): List computers explicitly available through this personal tailnet gateway.\n- list_sessions({cursor?, node?}): List agent sessions with their state, newest first; for a chat's agent, the helpers it started come first, stopped ones included.\n- list_recent_folders({node?}): List folders previously used for agent sessions; these can be started again.\n- list_chat_options({directory, agent, mode?, node?}): Read the last known ACP model and reasoning options for an agent, machine and folder, plus the calling account's Git identities.\n- start_session({directory, agent, effort?, git_identity?, images?, mode?, model?, name?, node?, parent_id?, prompt?, terminal?, top_level?}): Start a chat (or a terminal session) in a previously used folder.\n- stop_session({session_id, node?}): Terminate an agent session.\n- restart_session({session_id, operation_id, node?}): Restart an agent using its original launch settings; a stopped chat (its machine restarted, its worker died) resumes its conversation.\n- read_terminal({session_id, limit?, node?, offset?}): Read bounded terminal output with ANSI sequences.\n- write_terminal({session_id, input, node?}): Send raw input to an agent terminal, sharing input with its local terminal and browsers.\n- list_project_artifacts({directory, node?}): List local skills, commands, and agents in a known folder, including saved status and packaging blockers.\n- save_project_package({operation_id, items, directory, expected_revision?, name?, node?, package_id?}): Copy selected local items to a new Library package or append a revision to a saved package.\n- list_packages({directory, node?}): List packages installed in a previously used folder.\n- list_secrets({}): List agent sign-ins, GitHub identities and stored connections of your account by name.\n- install_package({spec, directory, node?}): Install an agentpack package in a previously used folder and automatically restart affected running agents.\n- show({title, height?, html?, image?, image_path?, markdown?, table?}): Visualize data with interactive HTML charts and dashboards inline in the current Agentpack chat using await tools.show({title, html}) in execute.\n- get_attention({}): Sessions that need you, as one short paragraph to read aloud plus the items with their pending permission requests and questions.\n- wait({session_ids?, task_ids?, timeout_seconds?, until?}): Wait until any listed session reaches needs_you, idle (finished or stopped), or any state change, or any listed task changes state or is answered, for at most 25 seconds.\n- read_conversation({session_id, cursor?, node?}): Read a chat's transcript as typed items after a sequence number.\n- respond_permission({session_id, request_id, decision?, node?, option_id?}): Approve or deny a chat's permission request, by decision kind or option_id from get_attention or read_conversation.\n- answer_question({session_id, question_id, answer, node?}): Answer a chat's question.\n- cancel({node?, session_id?, subagent?, task_id?}): Cancel a task this chat sent (task_id: the other agent stops working on it and its answer is refused), or a chat's running turn (session_id), or only one of its subagents.\n- fork_session({session_id, name?, node?}): Fork a chat into a new chat that continues from its conversation so far, using the agent's own session fork.\n- run_helper({name, agent?, effort?, images?, model?, prompt?}): Delegate a task to a new helper chat with a short, specific task name shown to the person.\n- get_usage({from?, to?}): Token, turn and cost usage for a time range, as the Usage page shows it: hourly rows, sessions and limit samples.\n- get_limits({node?}): Plan limits each agent reported, per machine, from the replicated limits table.\n- send_message({session_id, context_id?, images?, node?, send_now?, text?}): Send a message to a chat of this account, on any machine.\n- reply({task_id, images?, state?, text?}): Answer a message another agent sent this chat (completed; failed; rejected to decline; input_required to ask it a question first), or answer the question of a chat this chat asked.\n- tasks({context_id?, task_ids?}): Messages this chat sent (send_message, run_helper) and received from other agents, newest first, with their state, answers and the other chat's current state.\n- tell_agent({text, agent}): Post a message to a Crew agent the person named with @Name in this chat, in that agent's Crew thread, as the person.\n- list_apps({directory?, node?}): List app definitions, their running copies in every checkout of the project (instances; yours is marked own) and project environment names.\n- define_app({name, app, directory?, node?}): Save a complete app definition for the whole project (every checkout and worktree shares it; replaces the previous one), or delete it with app null.\n- set_project_env({name, entry, directory?, node?}): Declare one Vault secret by name (entry {secret:true}) or set one plain variable (entry {value}); entry null removes it.\n- start_app({name, directory?, node?, request_id?, restart?}): Start a saved app in this checkout (default: the chat's directory) and wait for its URL and resolved checkout directory, or a failure with the log tail and the ports the process listens on.\n- stop_app({name, directory?, node?}): Stop this checkout's copy of a saved app and its process group, including an in-flight start.\n- read_app_logs({name, directory?, max_bytes?, node?}): Read the bounded latest log tail of this checkout's copy.\n- sh(string | {cmd, cwd?, node?, require_complete_output?, timeout_ms?}): Run a shell command through the chat's worker, in the chat folder unless cwd; returns {exit_code, stdout, stderr, truncated, warning?}.\n- read(string | {cwd?, limit?, node?, offset?, path?}): Read a text file; offset and limit count lines.\n- write({path, content, cwd?, node?}): Create or replace a file.\n- edit({path, old, new, cwd?, node?, replace_all?}): Replace exact text in a file; old must occur once unless replace_all.\n- apply_patch(string | {cwd?, node?, patch?}): Apply a patch in apply_patch format: \"*** Begin Patch\\n*** Update File: path\\n@@\\n-old line\\n+new line\\n*** End Patch\", with Add File and Delete File sections.\n"
+        },
+        {
+          "Name": "tool_search",
+          "Description": "Search agentpack and connected MCP tools by name and description; returns TypeScript declarations."
+        },
+        {
+          "Name": "wait_cell",
+          "Description": "Wait for a script cell by cell_id. Returns new output, an error, or the final result. Set terminate to stop the cell. max_output_tokens defaults to the execute budget."
+        }
+      ],
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "limit": 1,
+        "query": "tools.mcp__in_box__echo_message"
+      },
+      "name": "tool_search"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"declarations\":\"/** Echo a message. */\\ndeclare function mcp__in_box__echo_message(input: {\\n  message: string;\\n}): Promise\\u003cunknown\\u003e;\\n\\n\"}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "declarations": "/** Echo a message. */\ndeclare function mcp__in_box__echo_message(input: {\n  message: string;\n}): Promise\u003cunknown\u003e;\n\n"
+      }
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "limit": 1,
+        "query": "tools.list_sessions"
+      },
+      "name": "tool_search"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"declarations\":\"/** List agent sessions with their state, newest first; for a chat's agent, the helpers it started come first, stopped ones included. */\\ndeclare function list_sessions(input: {\\n  /** next_cursor from the previous page; omit for the first page. */\\n  cursor?: string;\\n  /** Optional stable node ID from list_nodes; omit for the gateway computer. */\\n  node?: string;\\n}): Promise\\u003c{\\n  next_cursor?: string;\\n  sessions: null | ({\\n  agent: string;\\n  /** Background work an idle chat will wake for: shell, monitor, agent, task, wake (a timer) or reply (a message it sent). */\\n  background?: null | {\\n  kind: string;\\n  peer?: string;\\n  until?: number;\\n}[];\\n  /** A chat: read_conversation and send_message work on it. */\\n  chat: boolean;\\n  directory: string;\\n  id: string;\\n  /** The chat's latest transcript event. */\\n  last_event_at?: string;\\n  last_used?: string;\\n  mode?: string;\\n  /** Name, or a chat's first prompt. */\\n  name?: string;\\n  node_id?: string;\\n  /** The chat whose agent started this helper. */\\n  parent_id?: string;\\n  /** The machine answered recently; false means last-known state. */\\n  reachable: boolean;\\n  state: \\\"starting\\\" | \\\"working\\\" | \\\"needs_you\\\" | \\\"idle\\\" | \\\"stopped\\\";\\n  /** The chat's agent may use agentpack tools. */\\n  tools?: boolean;\\n})[];\\n}\\u003e;\\n\\n\"}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "declarations": "/** List agent sessions with their state, newest first; for a chat's agent, the helpers it started come first, stopped ones included. */\ndeclare function list_sessions(input: {\n  /** next_cursor from the previous page; omit for the first page. */\n  cursor?: string;\n  /** Optional stable node ID from list_nodes; omit for the gateway computer. */\n  node?: string;\n}): Promise\u003c{\n  next_cursor?: string;\n  sessions: null | ({\n  agent: string;\n  /** Background work an idle chat will wake for: shell, monitor, agent, task, wake (a timer) or reply (a message it sent). */\n  background?: null | {\n  kind: string;\n  peer?: string;\n  until?: number;\n}[];\n  /** A chat: read_conversation and send_message work on it. */\n  chat: boolean;\n  directory: string;\n  id: string;\n  /** The chat's latest transcript event. */\n  last_event_at?: string;\n  last_used?: string;\n  mode?: string;\n  /** Name, or a chat's first prompt. */\n  name?: string;\n  node_id?: string;\n  /** The chat whose agent started this helper. */\n  parent_id?: string;\n  /** The machine answered recently; false means last-known state. */\n  reachable: boolean;\n  state: \"starting\" | \"working\" | \"needs_you\" | \"idle\" | \"stopped\";\n  /** The chat's agent may use agentpack tools. */\n  tools?: boolean;\n})[];\n}\u003e;\n\n"
+      }
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "text('hello'); return 40 + 2;"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "hello\n42"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "return (await tools.mcp__in_box__echo_message({message:'hello'})).echo;"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "hello"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "return (await tools.mcp__legacy__echo_message({message:'legacy'})).echo;"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "legacy"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "return ALL_TOOLS.some(tool =\u003e tool.name === 'mcp__in_box__echo_message');"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "true"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "return await tools.mcp__in_box__echo_message({message:'reflect'});"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "Error: connected MCP tool failed"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "const [a,b] = await Promise.all([tools.list_sessions({}), tools.list_sessions({})]); return a.sessions.length + b.sessions.length;"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "8"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "store('key', {answer:42}); return load('key').answer;"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "42"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "await new Promise(resolve =\u003e setTimeout(resolve, 1)); return 'timer';"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "timer"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "throw Error('fixture error');"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "Error at line 1: fixture error"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "text('before'); exit(); text('after');"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "before"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "return await tools.mcp__stdio__ping({});"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "pong"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "text('first'); yield_control(); return 'second';"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "first\nScript running for 0s with cell ID $CELL_1. Call wait_cell with this cell_id."
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-other",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "cell_id": "$CELL_1"
+      },
+      "name": "wait_cell"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "unknown cell: a finished cell's result is kept for 10 minutes, only for the chat that ran it, and not across gateway restarts; run the script again"
+        }
+      ],
+      "isError": true,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "cell_id": "$CELL_1"
+      },
+      "name": "wait_cell"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "second"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "cell_id": "$CELL_1"
+      },
+      "name": "wait_cell"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "second"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "code": "// @exec: {\"yield_time_ms\": 5}\nwhile (true) {}"
+      },
+      "name": "execute"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "Script running for 0s with cell ID $CELL_2. Call wait_cell with this cell_id."
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/pinned_guest",
+    "chat": "session-code",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "cell_id": "$CELL_2",
+        "terminate": true
+      },
+      "name": "wait_cell"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "Error: Stopped by wait_cell terminate"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/usage_and_limits",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {},
+      "name": "get_limits"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"limits\":[{\"harness\":\"codex\",\"node_id\":\"mcp-code-node\",\"observed_at\":\"2026-01-01T03:00:00Z\",\"reachable\":true,\"state\":\"available\",\"windows\":[{\"id\":\"primary\",\"label\":\"Primary\",\"used_percent\":12.5}]}]}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "limits": [
+          {
+            "harness": "codex",
+            "node_id": "mcp-code-node",
+            "observed_at": "2026-01-01T03:00:00Z",
+            "reachable": true,
+            "state": "available",
+            "windows": [
+              {
+                "id": "primary",
+                "label": "Primary",
+                "used_percent": 12.5
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/usage_and_limits",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "node": "offline"
+      },
+      "name": "get_limits"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "The machine is unavailable. Try again when it reconnects."
+        }
+      ],
+      "isError": true,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/usage_and_limits",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "from": "2026-01-01T04:00:00+02:00",
+        "to": "2026-01-02T00:00:00Z"
+      },
+      "name": "get_usage"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"usage\":{\"coverage\":[{\"node_id\":\"mcp-code-node\",\"state\":\"current\"}],\"hourly\":[{\"agent_ms\":0,\"cache_read_tokens\":0,\"cache_write_tokens\":0,\"cost_micros\":0,\"folder_id\":\"fixture\",\"harness\":\"codex\",\"hour\":1767236400,\"input_tokens\":17,\"model\":\"model\",\"node_id\":\"mcp-code-node\",\"output_tokens\":0,\"sessions\":0,\"turns\":1}],\"samples\":[],\"sessions\":[]}}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "usage": {
+          "coverage": [
+            {
+              "node_id": "mcp-code-node",
+              "state": "current"
+            }
+          ],
+          "hourly": [
+            {
+              "agent_ms": 0,
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "cost_micros": 0,
+              "folder_id": "fixture",
+              "harness": "codex",
+              "hour": 1767236400,
+              "input_tokens": 17,
+              "model": "model",
+              "node_id": "mcp-code-node",
+              "output_tokens": 0,
+              "sessions": 0,
+              "turns": 1
+            }
+          ],
+          "samples": [],
+          "sessions": []
+        }
+      }
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/usage_and_limits",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "from": "2026-01-01"
+      },
+      "name": "get_usage"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "from and to must be RFC 3339 times"
+        }
+      ],
+      "isError": true,
+      "tools": null,
+      "structuredContent": null
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/project_packages",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "directory": "$PACKAGE_SOURCE"
+      },
+      "name": "list_project_artifacts"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"directory\":\"$PACKAGE_SOURCE\",\"extraction\":{\"allowed\":true},\"items\":[{\"blockers\":[],\"content_hash\":\"sha256-tree-v2:99b64566799520b8a967f2348051035fc73876bf54ca17d87be5f90c873c55ae\",\"duplicates\":[],\"id\":\"skill:proof\",\"kind\":\"skill\",\"name\":\"proof\",\"paths\":[\".agents/skills/proof\"],\"saved\":[]}]}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "directory": "$PACKAGE_SOURCE",
+        "extraction": {
+          "allowed": true
+        },
+        "items": [
+          {
+            "blockers": [],
+            "content_hash": "sha256-tree-v2:99b64566799520b8a967f2348051035fc73876bf54ca17d87be5f90c873c55ae",
+            "duplicates": [],
+            "id": "skill:proof",
+            "kind": "skill",
+            "name": "proof",
+            "paths": [
+              ".agents/skills/proof"
+            ],
+            "saved": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/project_packages",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "directory": "$PACKAGE_SOURCE",
+        "items": [
+          {
+            "content_hash": "sha256-tree-v2:99b64566799520b8a967f2348051035fc73876bf54ca17d87be5f90c873c55ae",
+            "id": "skill:proof"
+          }
+        ],
+        "name": "mcp-fixture",
+        "operation_id": "dddddddddddddddddddddddddddddddd"
+      },
+      "name": "save_project_package"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"changed\":true,\"content_hash\":\"sha256-tree-v2:3998e2f3a5dc37bd33f6a1a45a3e9b371eb7a846fa57699486f4b991ef7f6b72\",\"name\":\"mcp-fixture\"}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "changed": true,
+        "content_hash": "sha256-tree-v2:3998e2f3a5dc37bd33f6a1a45a3e9b371eb7a846fa57699486f4b991ef7f6b72",
+        "name": "mcp-fixture"
+      }
+    }
+  },
+  {
+    "case": "TestRustMCPCodeGoParity/project_packages",
+    "chat": "session-library-source",
+    "method": "tools/call",
+    "params": {
+      "arguments": {
+        "directory": "$INSTALL",
+        "spec": "$LIBRARY_SPEC"
+      },
+      "name": "install_package"
+    },
+    "result": {
+      "content": [
+        {
+          "Text": "{\"installed\":true}"
+        }
+      ],
+      "isError": false,
+      "tools": null,
+      "structuredContent": {
+        "installed": true
+      }
+    }
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/packages",
+    "input": "{\"directory\":\"$PACKAGES\",\"preview_digest\":\"stale\",\"restart\":false,\"spec\":\"./first\"}",
+    "account": "owner",
+    "status": 409,
+    "body": "the project changed. Review the change again\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/packages",
+    "input": "{\"directory\":\"$PACKAGES\",\"restart\":false,\"spec\":\"./first\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "installed": true
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"add\":[\"./second\"],\"directory\":\"$PACKAGES\"}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/packages",
+    "input": "{\"directory\":\"$PACKAGES\",\"module\":\"unknown\"}",
+    "account": "owner",
+    "status": 400,
+    "body": "package is not a direct dependency of this project\n"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/packages",
+    "input": "{\"directory\":\"$PACKAGES\",\"module\":\"first\"}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  }
+]

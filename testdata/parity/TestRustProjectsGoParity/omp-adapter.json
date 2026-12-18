@@ -1,0 +1,3 @@
+[
+  "#!/bin/sh\ncase \"$*\" in\n  --version) echo omp/1.2.3 ;;\n  \"config list --json\") echo '{\"edit.fuzzyMatch\":{\"value\":true},\"ignored\":{\"value\":false}}' ;;\n  \"models --json --kind all\") echo '{\"models\":[{\"id\":\"fixture/model\"}]}' ;;\n  \"config set -- edit.fuzzyMatch false\") test -n \"$PI_CODING_AGENT_DIR\" ;;\n  *) printf 'Error: invalid OMP fixture arguments\n' \u003e\u00262; exit 1 ;;\nesac\n"
+]

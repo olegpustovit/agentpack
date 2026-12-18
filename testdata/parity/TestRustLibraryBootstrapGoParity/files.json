@@ -1,0 +1,6 @@
+[
+  {
+    "agentpack.toml": "name = 'fixture'\n[dependencies]\n",
+    "pack.lock": "lockfile_version = 2\n"
+  }
+]

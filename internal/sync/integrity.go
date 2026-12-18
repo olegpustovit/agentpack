@@ -82,23 +82,19 @@ var readLockFile = func(projectRoot string) ([]byte, error) {
 // loadLockFile loads pack.lock and refuses one whose hashed entries are not
 // self-consistent. Every command that acts on the lock reads it this way.
 func loadLockFile(projectRoot string) (lockFile, error) {
-	return loadLockFileChecking(projectRoot, cache.CheckLockEntries)
-}
-
-func loadLockFileChecking(projectRoot string, check func(lockfile.PackLock) error) (lockFile, error) {
 	data, err := readLockFile(projectRoot)
 	if err != nil {
 		return lockFile{digest: missingDigest}, err
 	}
-	return parseLockFile(projectRoot, data, check)
+	return parseLockFile(projectRoot, data)
 }
 
-func parseLockFile(projectRoot string, data []byte, check func(lockfile.PackLock) error) (lockFile, error) {
+func parseLockFile(projectRoot string, data []byte) (lockFile, error) {
 	lock, err := lockfile.ParseProject(projectRoot, data)
 	if err != nil {
 		return lockFile{digest: missingDigest}, err
 	}
-	return lockFile{lock: lock, digest: bytesDigest(data)}, check(lock)
+	return lockFile{lock: lock, digest: bytesDigest(data)}, cache.CheckLockEntries(lock)
 }
 
 func loadCheckedLock(projectRoot string) (lockfile.PackLock, error) {
