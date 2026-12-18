@@ -1,7 +1,7 @@
 use super::super::{init_db, sql};
-use super::{Deserialize, WindowsGateway, fs, windows_recording};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use super::{fs, windows_recording, Deserialize, WindowsGateway};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -49,14 +49,7 @@ struct Scheduler {
 
 impl Scheduler {
     fn new(running: bool) -> Option<Self> {
-        let mut gateway = WindowsGateway::new("home & Snow's 雪")?;
-        let prebuilt = PathBuf::from(
-            std::env::var_os("AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM")
-                .expect("compile windows_scheduler_shim.cs once as powershell.exe and set AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM"),
-        );
-        assert!(prebuilt.is_absolute() && prebuilt.is_file());
-        assert_eq!(prebuilt.file_name().unwrap(), "powershell.exe");
-        gateway.bin = prebuilt.parent().unwrap().to_owned();
+        let gateway = WindowsGateway::new("home & Snow's 雪")?;
         let root = gateway.replay.root();
         {
             // The live scheduler scenario binds its state database before the first registration.
@@ -117,14 +110,10 @@ impl Scheduler {
         self.gateway.replay.home.join("network/disabled")
     }
 
-    fn invoke(&self, action: &str, home: &Path, offline: bool) -> Output {
+    fn invoke(&self, action: &str, home: &Path) -> Output {
         self.gateway
             .command()
             .env("AGENTPACK_HOME", home)
-            .env(
-                "AGENTPACK_TEST_SCHEDULER_OFFLINE",
-                if offline { "1" } else { "" },
-            )
             .env(
                 "AGENTPACK_TEST_SCHEDULER_PORT",
                 self.recorder.address.port().to_string(),
@@ -134,9 +123,9 @@ impl Scheduler {
             .unwrap()
     }
 
-    fn step(&self, index: usize, home: &Path, offline: bool) {
+    fn step(&self, index: usize, home: &Path) {
         let step = &self.steps[index];
-        let actual = self.invoke(&step.action, home, offline);
+        let actual = self.invoke(&step.action, home);
         let stdout = String::from_utf8_lossy(&actual.stdout);
         let stderr = String::from_utf8_lossy(&actual.stderr);
         if step.error.is_empty() {
@@ -257,24 +246,19 @@ impl Recorder {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
-                let mut lines = BufReader::new(&mut stream).lines();
-                let Some(request) = lines.next().transpose().unwrap() else {
+                let mut line = String::new();
+                if BufReader::new(&mut stream).read_line(&mut line).unwrap() == 0 {
                     return;
-                };
-                let home = decode(&lines.next().unwrap().unwrap(), false);
-                let input = decode(&lines.next().unwrap().unwrap(), false);
-                let result = transitions.apply(&decode(&request, true), &home, &input);
-                match result {
-                    Ok(output) => {
-                        stream.write_all(b"0").unwrap();
-                        stream.write_all(output.as_bytes()).unwrap();
-                    }
-                    Err(error) => {
-                        fs::write(transitions.root.join("scheduler-server.log"), error).unwrap();
-                        stream.write_all(b"1").unwrap();
-                        stream.write_all(error.as_bytes()).unwrap();
-                    }
                 }
+                let (args, home, input, offline): (Vec<String>, String, String, bool) =
+                    serde_json::from_str(&line).unwrap();
+                let result = transitions.powershell(&args, &home, &input, offline);
+                if let Err(error) = &result {
+                    fs::write(transitions.root.join("scheduler-server.log"), error).unwrap();
+                }
+                let mut response = serde_json::to_vec(&result).unwrap();
+                response.push(b'\n');
+                stream.write_all(&response).unwrap();
             }
         }));
         recorder
@@ -302,7 +286,7 @@ impl Recorder {
             "TaskName": self.name.clone(),
             "TaskPath": state.path,
             "Enabled": state.enabled,
-            "Actions": [{"Execute": gateway.bin.join("powershell.exe"),
+            "Actions": [{"Execute": "powershell.exe",
                          "Arguments": format!("{} -EncodedCommand {}", state.argument_prefix, encode(&bootstrap))}],
         })
     }
@@ -328,6 +312,35 @@ struct Transitions {
 }
 
 impl Transitions {
+    fn powershell(
+        &mut self,
+        args: &[String],
+        home: &str,
+        input: &str,
+        offline: bool,
+    ) -> Result<&'static str, &'static str> {
+        let [profile, interactive, kind, value] = args else {
+            return Err("unexpected scheduler arguments");
+        };
+        if profile != "-NoProfile" || interactive != "-NonInteractive" {
+            return Err("unexpected scheduler flags");
+        }
+        if kind == "-Command"
+            && value == "if ((Get-Service Schedule).Status -ne 'Running') { exit 1 }"
+            && input.is_empty()
+        {
+            return if offline {
+                Err("scheduler unavailable")
+            } else {
+                Ok("")
+            };
+        }
+        if kind != "-EncodedCommand" || offline {
+            return Err("unexpected scheduler action");
+        }
+        self.apply(&decode(value), home, input)
+    }
+
     fn apply(
         &mut self,
         script: &str,
@@ -425,19 +438,16 @@ Start-ScheduledTask -TaskName $name -TaskPath '\'
     }
 }
 
-fn decode(encoded: &str, wide: bool) -> String {
+fn decode(encoded: &str) -> String {
     let data = STANDARD.decode(encoded).unwrap();
-    if wide {
-        String::from_utf16(
-            &data
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                .collect::<Vec<_>>(),
-        )
-        .unwrap()
-    } else {
-        String::from_utf8(data).unwrap()
-    }
+    assert_eq!(data.len() % 2, 0);
+    String::from_utf16(
+        &data
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
 }
 
 fn fixture_command(gateway: &WindowsGateway, binary: &Path) -> Command {
@@ -467,7 +477,7 @@ fn registered(index: usize, initial: Option<&str>, calls: std::ops::Range<usize>
     if let Some(fixture) = initial {
         test.seed(fixture);
     }
-    test.step(index, &test.gateway.replay.home, false);
+    test.step(index, &test.gateway.replay.home);
     assert_eq!(test.task_state(), test.state("rust-installed.json"));
     assert!(!test.disabled().exists());
     test.finish(calls);
@@ -478,7 +488,7 @@ fn stopped(index: usize, initial: &str, calls: std::ops::Range<usize>) {
         return;
     };
     test.seed(initial);
-    test.step(index, &test.gateway.replay.home, false);
+    test.step(index, &test.gateway.replay.home);
     assert_eq!(test.task_state()["Enabled"], false);
     assert!(test.disabled().exists());
     assert!(!test.node().exists());
@@ -490,9 +500,18 @@ fn recorded_integration_windows_scheduler_unavailable() {
     let Some(test) = WindowsGateway::new("offline home") else {
         return;
     };
-    test.offline_scheduler();
+    let recorder = Recorder::new(&test);
     let steps = windows_recording::<ScheduledStep>(SCHEDULER, "observations.json");
-    let result = test.run(&steps[0].action);
+    let result = test
+        .command()
+        .env(
+            "AGENTPACK_TEST_SCHEDULER_PORT",
+            recorder.address.port().to_string(),
+        )
+        .env("AGENTPACK_TEST_SCHEDULER_OFFLINE", "1")
+        .args(["gateway", &steps[0].action])
+        .output()
+        .unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains(&steps[0].error));
     assert!(!test.replay.home.exists());
@@ -522,7 +541,7 @@ fn recorded_integration_windows_scheduler_refuses_foreign_home() {
     test.seed("rust-installed.json");
     let before = fs::read(test.task()).unwrap();
     let foreign = test.gateway.replay.root().join("other home");
-    test.step(4, &foreign, false);
+    test.step(4, &foreign);
     assert!(!foreign.exists());
     assert_eq!(fs::read(test.task()).unwrap(), before);
     test.finish(0..0);
@@ -540,7 +559,7 @@ fn recorded_integration_windows_scheduler_refuses_unknown_action() {
     assert_ne!(unknown, before);
     *args = json!(unknown);
     fs::write(test.task(), task.to_string()).unwrap();
-    test.step(5, &test.gateway.replay.home, false);
+    test.step(5, &test.gateway.replay.home);
     assert_eq!(test.task_state(), task);
     test.finish(0..0);
 }
@@ -561,7 +580,7 @@ fn recorded_integration_windows_scheduler_uninstall() {
         return;
     };
     test.seed("rust-installed.json");
-    test.step(8, &test.gateway.replay.home, false);
+    test.step(8, &test.gateway.replay.home);
     assert!(!test.task().exists());
     assert!(!test.node().exists());
     assert!(test.disabled().exists());
@@ -573,7 +592,7 @@ fn recorded_integration_windows_scheduler_uninstall_again() {
     let Some(test) = Scheduler::new(false) else {
         return;
     };
-    test.step(9, &test.gateway.replay.home, false);
+    test.step(9, &test.gateway.replay.home);
     assert!(!test.task().exists());
     assert!(!test.node().exists());
     assert!(test.disabled().exists());

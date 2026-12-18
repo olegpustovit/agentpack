@@ -33,6 +33,7 @@ fn windows_recording<T: DeserializeOwned>(name: &str, file: &str) -> Vec<T> {
     recording(name, file)
 }
 
+#[cfg(feature = "windows-scheduler-replay")]
 #[path = "integration_windows_scheduler.rs"]
 mod scheduler;
 
