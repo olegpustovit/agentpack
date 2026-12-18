@@ -276,7 +276,10 @@ bindings. The launch fixture checks native configuration and code-mode metadata 
 synthetic scoped bridge and a JSONC workspace override. Full-mode sync and preflight
 apply the same authored MCP file selector. Claude preflight exposes the effective
 server sources and the fields its native configuration omits, using the launch
-projection. The full-mode fixture checks the catalogue and its executable assets.
+projection. Targeted Antigravity preflight uses its pinned renderer to report the merged
+configuration scope digest, server sources, and dropped OAuth fields. Its fixture checks
+that the report and diagnostics omit the synthetic client secret. The full-mode fixture
+checks the catalogue and its executable assets.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

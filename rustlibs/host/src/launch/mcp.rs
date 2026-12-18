@@ -150,10 +150,15 @@ impl OAuth {
 pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
     let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
     if !missing.is_empty() {
-        let pronoun = if missing.len() == 1 { "it" } else { "them" };
-        let fields = missing.join(", ");
-        eprintln!("warning: MCP server {name}: {agent} has no setting for {fields}; the server is staged for it without {pronoun}");
+        eprintln!("warning: {}", omission_warning(agent, name, &missing));
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn omission_warning(agent: &str, name: &str, fields: &[&str]) -> String {
+    let pronoun = if fields.len() == 1 { "it" } else { "them" };
+    let fields = fields.join(", ");
+    format!("MCP server {name}: {agent} has no setting for {fields}; the server is staged for it without {pronoun}")
 }
 
 #[cfg(unix)]

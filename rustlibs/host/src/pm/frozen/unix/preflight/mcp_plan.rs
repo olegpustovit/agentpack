@@ -1,12 +1,12 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::mcp::Entry, launch::claude, libraries};
+use crate::{cli::definition::mcp::Entry, launch::{agy, claude}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use super::super::{Lock, Selection, mcp, mcp_stage, open_package_file};
 
-pub(super) fn claude_artifacts(
+pub(super) fn artifacts(
     pm: &mut Handle,
     plan: &mut Vec<Value>,
     mut entries: BTreeMap<String, Entry>,
@@ -15,12 +15,15 @@ pub(super) fn claude_artifacts(
     definition: &Path,
     cache: &Path,
     stage: &Path,
+    target: &str,
 ) -> Result<(), Error> {
-    let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
     if entries.is_empty() {
-        let (_, companions) = claude::companions(&mut library)?;
-        let (_, settings) = super::super::claude::split_companions(&companions)?;
-        record_claude_settings(plan, settings);
+        if target == "claude" {
+            let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
+            let (_, companions) = claude::companions(&mut library)?;
+            let (_, settings) = super::super::claude::split_companions(&companions)?;
+            record_claude_settings(plan, settings);
+        }
         return Ok(());
     }
     let mut trees = mcp::Trees::new(stage);
@@ -51,18 +54,33 @@ pub(super) fn claude_artifacts(
         })
         .collect();
     let config = json!({"servers": definitions});
-    let projection = claude::project_mcp(&config)?
-        .ok_or_else(|| super::super::rejected("missing Claude MCP projection"))?;
-    let [settings, config] = projection.render(&mut library, claude::keep_attribution())?;
-    record_claude_settings(plan, &settings);
+    let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
+    let mut omissions = BTreeMap::new();
+    let mut merge_order = vec!["plugin definitions", "agentpack.toml", ".agents/mcp.json"];
+    let (name, rendered) = if target == "claude" {
+        let projection = claude::project_mcp(&config)?
+            .ok_or_else(|| super::super::rejected("missing Claude MCP projection"))?;
+        let [settings, rendered] = projection.render(&mut library, claude::keep_attribution())?;
+        record_claude_settings(plan, &settings);
+        for (name, field) in projection.omissions {
+            omissions.insert(name, (vec![field], claude::mcp_warning(name, field)));
+        }
+        (".mcp.json", rendered)
+    } else {
+        let projection = agy::project_mcp(&mut library, &config, |name, fields| {
+            omissions.insert(name, (fields.to_vec(), crate::launch::mcp::omission_warning("Antigravity", name, fields)));
+        })?.ok_or_else(|| super::super::rejected("missing Antigravity MCP projection"))?;
+        merge_order.push("Antigravity target projection");
+        ("mcp_config.json", projection.config)
+    };
     for (name, entry) in entries {
-        let mut properties = json!({"target": "claude", "source": entry.source});
-        if let Some(field) = projection.omissions.get(name.as_str()) {
-            properties["dropped_fields"] = json!([field]);
-            properties["warnings"] = json!([claude::mcp_warning(&name, field)]);
+        let mut properties = json!({"target": target, "source": entry.source});
+        if let Some((fields, warning)) = omissions.get(name.as_str()) {
+            properties["dropped_fields"] = json!(fields);
+            properties["warnings"] = json!([warning]);
         }
         let mut record = json!({
-            "id": format!("mcp:{name}:claude"), "kind": "mcp_server", "name": name,
+            "id": format!("mcp:{name}:{target}"), "kind": "mcp_server", "name": name,
             "winner": entry.source, "evidence": "generated", "properties": properties,
         });
         if let Some(module) = entry.module {
@@ -70,18 +88,18 @@ pub(super) fn claude_artifacts(
         }
         plan.push(record);
     }
-    let root: BTreeMap<String, &RawValue> = serde_json::from_slice(&config)
-        .map_err(|_| super::super::rejected("invalid Claude MCP projection"))?;
+    let root: BTreeMap<String, &RawValue> = serde_json::from_slice(&rendered)
+        .map_err(|_| super::super::rejected("invalid JSON MCP projection"))?;
     let servers = root
         .get("mcpServers")
-        .ok_or_else(|| super::super::rejected("missing Claude mcpServers projection"))?;
+        .ok_or_else(|| super::super::rejected("missing mcpServers projection"))?;
     plan.push(json!({
-        "id": "mcp-file:claude:.mcp.json", "kind": "mcp_file", "name": ".mcp.json",
-        "winner": "merged", "output_path": ".mcp.json", "evidence": "generated",
+        "id": format!("mcp-file:{target}:{name}"), "kind": "mcp_file", "name": name,
+        "winner": "merged", "output_path": name, "evidence": "generated",
         "properties": {
-            "target": "claude", "scope": "mcpServers",
+            "target": target, "scope": "mcpServers",
             "scope_digest": super::super::provenance::hex(&Sha256::digest(servers.get())),
-            "merge_order": ["plugin definitions", "agentpack.toml", ".agents/mcp.json"],
+            "merge_order": merge_order,
         },
     }));
     Ok(())
