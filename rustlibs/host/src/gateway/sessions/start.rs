@@ -374,7 +374,7 @@ fn claim_chat(
         .find(|f| worktrees::git::inside_worktrees(f, &directory))
         .and_then(|folder| worktrees::git::worktree_main(folder, &directory).ok());
     match in_worktree {
-        Some((main, _)) if startable_directory(g, call, &main) => {
+        Some(worktrees::git::LinkedWorktree { main, .. }) if startable_directory(g, call, &main) => {
             if definition_root.is_empty() {
                 definition_root = worktrees::definition_root_for(g.db, &main);
             }
