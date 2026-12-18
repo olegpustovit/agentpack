@@ -83,12 +83,13 @@ fn marketplace_preparation_requires_opt_in() {
     fs::create_dir(root.0.join(".claude-plugin")).unwrap();
     fs::write(root.0.join(".claude-plugin/marketplace.json"), b"{}").unwrap();
     let handle = Handle::new();
-    let path = buf(root.0.as_os_str().as_encoded_bytes());
-    let mode = buf(b"materialize-marketplace");
-    let old = [path, buf(b""), mode];
+    let path = root.0.as_os_str().as_encoded_bytes();
+    let mode = b"materialize-marketplace";
+    let prepare = [buf(path), buf(b""), buf(mode)];
+    let normalize = [buf(path), buf(mode)];
     for (op, inputs) in [
-        (OP_PM_PREPARE_PROJECT_TREE, old.as_slice()),
-        (OP_PM_NORMALIZE_TREE, &[path, mode][..]),
+        (OP_PM_PREPARE_PROJECT_TREE, prepare.as_slice()),
+        (OP_PM_NORMALIZE_TREE, normalize.as_slice()),
     ] {
         for (count, expected) in [
             (inputs.len() - 1, ERR_UNSUPPORTED),
