@@ -13,8 +13,6 @@ public static class LauncherFixture
 {
     public static int Main(string[] args)
     {
-        Console.InputEncoding = new UTF8Encoding(false);
-        Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
             if (args.Length == 3 && args[0] == "--fixture-console")
@@ -35,6 +33,8 @@ public static class LauncherFixture
         }
         catch (Exception error)
         {
+            if (args.Length == 1 && args[0] == "acp")
+                Publish("agent-fixture-error", error.ToString());
             Console.Error.WriteLine(error);
             return 98;
         }
@@ -45,6 +45,7 @@ public static class LauncherFixture
         }
         if (Array.IndexOf(args, "--fixture-exit-37") >= 0)
             return 37;
+        Console.OutputEncoding = new UTF8Encoding(false);
         Console.Write(Environment.CurrentDirectory + "\0");
         foreach (var arg in args)
             Console.Write(arg + "\0");
@@ -61,6 +62,7 @@ public static class LauncherFixture
     [DllImport("kernel32", SetLastError = true)] private static extern bool SetConsoleCtrlHandler(ControlHandler handler, bool add);
     [DllImport("kernel32", SetLastError = true)] private static extern bool GenerateConsoleCtrlEvent(uint control, uint group);
     [DllImport("kernel32", SetLastError = true)] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateProcess(string application, StringBuilder command, IntPtr processAttributes,
         IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string directory,
@@ -106,8 +108,8 @@ public static class LauncherFixture
             IntPtr.Zero, null, ref startup, out child), "start launcher in private console");
         using (var launcher = Process.GetProcessById((int)child.pid))
         {
-            CloseHandle(child.process);
-            CloseHandle(child.thread);
+            try { PinProcess(launcher); }
+            finally { CloseHandle(child.process); CloseHandle(child.thread); }
             try
             {
                 int agentId = int.Parse(WaitForFile("console-ready", launcher));
@@ -115,10 +117,11 @@ public static class LauncherFixture
                 {
                     try
                     {
+                        PinProcess(agent);
                         Check(GenerateConsoleCtrlEvent(control, control == 1 ? child.pid : 0), "send interrupt");
-                        ExpectExit(launcher, 40 + (int)control);
+                        int exit = ExpectExit(launcher, 40 + (int)control);
                         ExpectExit(agent, 40 + (int)control);
-                        receipt.WriteLine(Json.Serialize(new { control = control, exit = launcher.ExitCode }));
+                        receipt.WriteLine(Json.Serialize(new { control = control, exit = exit }));
                     }
                     finally { Kill(agent); }
                 }
@@ -159,8 +162,10 @@ public static class LauncherFixture
         var deadline = Stopwatch.StartNew();
         while (!File.Exists(path))
         {
+            if (File.Exists("agent-fixture-error"))
+                throw new Exception(File.ReadAllText("agent-fixture-error"));
             if (owner != null && owner.HasExited)
-                throw new Exception(path + ": fixture process exited " + owner.ExitCode);
+                throw new Exception(path + ": fixture process exited " + ExitCode(owner));
             if (deadline.ElapsedMilliseconds >= FixtureTimeout) throw new TimeoutException(path);
             Thread.Sleep(5);
         }
@@ -172,11 +177,29 @@ public static class LauncherFixture
         if (!process.HasExited) { process.Kill(); process.WaitForExit(FixtureTimeout); }
     }
 
-    private static void ExpectExit(Process process, int? code)
+    private static int ExitCode(Process process)
     {
-        if (!process.WaitForExit(FixtureTimeout) || (code.HasValue && process.ExitCode != code))
-            throw new Exception("unexpected exit for PID " + process.Id + ", expected " + code +
-                ", observed " + (process.HasExited ? process.ExitCode.ToString() : "still running"));
+        uint code;
+        Check(GetExitCodeProcess(process.Handle, out code), "get process exit code");
+        return unchecked((int)code);
+    }
+
+    private static int ExpectExit(Process process, int? code)
+    {
+        if (!process.WaitForExit(FixtureTimeout))
+            throw new TimeoutException("PID " + process.Id + " still running");
+        int observed = ExitCode(process);
+        if (observed == 99 || (code.HasValue && observed != code))
+            throw new Exception("unexpected exit for PID " + process.Id + ", expected " +
+                (code.HasValue ? code.ToString() : "job termination") + ", observed " + observed);
+        return observed;
+    }
+
+    private static void PinProcess(Process process)
+    {
+        // Force .NET to keep an OS handle before a signal or a job can end the process.
+        if (process.Handle == IntPtr.Zero || process.HasExited)
+            throw new Exception("PID " + process.Id + " exited prematurely");
     }
 
     private static int ProcessTree(string name)
@@ -195,10 +218,7 @@ public static class LauncherFixture
         string[] pids = WaitForFile(name, worker).Split(',');
         var processes = Array.ConvertAll(pids, pid => Process.GetProcessById(int.Parse(pid)));
         foreach (Process process in processes)
-        {
-            // Open and hold handles across release so PID reuse cannot satisfy the assertion.
-            if (process.Handle == IntPtr.Zero || process.HasExited) throw new Exception(name + " exited prematurely");
-        }
+            PinProcess(process);
         return processes;
     }
 
@@ -221,11 +241,13 @@ public static class LauncherFixture
             Process[] release = new Process[0], shutdown = new Process[0];
             try
             {
-                worker.StandardInput.WriteLine(Json.Serialize(new {
+                var spec = Json.Serialize(new {
                     program = Exe, directory = directory, transport = "acp",
                     session = new { harness = "opencode", directory = directory, definition_root = directory, transport = "acp",
-                        started_by = new { kind = "browser", user = "fixture@example.test", incarnation = "windows-fixture" } }
-                }));
+                        started_by = new { kind = "browser", node = "windows-job-fixture", user = "fixture@example.test", incarnation = "windows-fixture" } }
+                });
+                var launch = Encoding.UTF8.GetBytes(spec);
+                worker.StandardInput.BaseStream.Write(launch, 0, launch.Length);
                 worker.StandardInput.Close();
                 var ready = worker.StandardOutput.ReadLineAsync();
                 if (!ready.Wait(FixtureTimeout) || ready.Result == null || !ready.Result.StartsWith("session-"))
@@ -262,9 +284,11 @@ public static class LauncherFixture
 
     private static void Rpc(object frame) { Console.WriteLine(Json.Serialize(frame)); }
 
+    private static StreamReader agentInput;
+
     private static Dictionary<string, object> ReadFrame()
     {
-        return Json.Deserialize<Dictionary<string, object>>(Console.ReadLine());
+        return Json.Deserialize<Dictionary<string, object>>(agentInput.ReadLine());
     }
 
     private static object AcpResult(object id)
@@ -289,6 +313,7 @@ public static class LauncherFixture
 
     private static int Agent()
     {
+        agentInput = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         var init = ReadFrame();
         Rpc(new { jsonrpc = "2.0", id = init["id"], result = new { protocolVersion = 1, agentCapabilities = new { }, authMethods = new object[0] } });
         var session = ReadFrame();
@@ -299,7 +324,7 @@ public static class LauncherFixture
         Rpc(new { jsonrpc = "2.0", id = 102, method = "terminal/release", @params = new { sessionId = "fixture-session", terminalId = release } });
         AcpResult(102);
         Publish("release-ack", "");
-        while (Console.ReadLine() != null) { }
+        while (agentInput.ReadLine() != null) { }
         return 0;
     }
 }

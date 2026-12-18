@@ -301,17 +301,24 @@ fn replay_windows_process(name: &str, path: &str, mode: &str, extra: &[&str], li
     replay.check_budget(path);
 }
 
+fn replay_windows_interrupt(event: &str, code: &str) {
+    replay_windows_process(
+        NAME,
+        &format!("windows/{event}/process.json"),
+        "--fixture-console",
+        &[code],
+        &["pm", "harness_opencode"],
+    );
+}
+
 #[test]
-fn recorded_integration_windows_console_interrupts() {
-    for (event, code) in [("ctrl-c", "0"), ("ctrl-break", "1")] {
-        replay_windows_process(
-            NAME,
-            &format!("windows/{event}/process.json"),
-            "--fixture-console",
-            &[code],
-            &["pm", "harness_opencode"],
-        );
-    }
+fn recorded_integration_windows_ctrl_c() {
+    replay_windows_interrupt("ctrl-c", "0");
+}
+
+#[test]
+fn recorded_integration_windows_ctrl_break() {
+    replay_windows_interrupt("ctrl-break", "1");
 }
 
 #[test]

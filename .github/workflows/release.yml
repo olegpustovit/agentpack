@@ -359,7 +359,7 @@ jobs:
           $cases = & $replay 'gateway::integration_windows_launch::' --list | ForEach-Object {
             if ($_ -match '^(.+): test$') { $Matches[1] }
           }
-          if ($cases.Count -ne 4) { throw 'expected four Windows launcher, sync and process replay cases' }
+          if ($cases.Count -ne 5) { throw 'expected five Windows launcher, sync and process replay cases' }
           foreach ($case in $cases) {
             & $replay $case --exact --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
