@@ -246,19 +246,16 @@ fn secret(
             let fresh = vault::Delivery::from_peer(&data, generation).ok_or(UNAVAILABLE_MCP)?;
             let actor = ctx.actor.clone();
             ctx.gateway(move |g| {
-                // The peer call can outlive a session or a credential being deleted.
+                if active_chat(g, &actor)?.is_none() {
+                    return Err((404, "session not found"));
+                }
+                let key = (actor.email.clone(), id.clone());
                 let cache = &mut g.credentials.mcp.fresh;
                 if cache.len() >= MAX_CLIENTS {
                     cache.clear();
                 }
-                if cache
-                    .get(&id)
-                    .is_none_or(|old| old.generation < fresh.generation)
-                {
-                    cache.insert(id.clone(), fresh);
-                }
-                if active_chat(g, &actor)?.is_none() {
-                    return Err((404, "session not found"));
+                if cache.get(&key).is_none_or(|old| old.generation < fresh.generation) {
+                    cache.insert(key, fresh);
                 }
                 match vault::code_delivery(g, &actor.email, &id, command, rejected)? {
                     vault::CodeDelivery::Ready(secret) => Ok(Some(secret)),

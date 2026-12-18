@@ -176,7 +176,7 @@ fn sync_with_pm(
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), || {
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, || {
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
@@ -193,6 +193,7 @@ fn render_packages(
     builder: Option<&generation::Builder>,
     raw_manifest: Option<&[u8]>,
     raw_lock: Option<&[u8]>,
+    mut plugin_mcp: Option<&mut std::collections::BTreeMap<String, crate::cli::definition::mcp::Entry>>,
     validate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<serde_json::Value, Error> {
     use super::Output;
@@ -214,7 +215,7 @@ fn render_packages(
         Output::LaunchOverlay(_, target) => Some(target),
         _ => None,
     };
-    let supports_mcp = target.is_some();
+    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(_));
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -292,13 +293,19 @@ fn render_packages(
             if entry.stage {
                 if entry.package.kind == "plugin" {
                     let layout = match output {
+                        Output::ModeOverlay(_) => {
+                            if let Some(servers) = plugin_mcp.as_deref_mut() {
+                                crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
+                            }
+                            plugin::Layout::Mode
+                        }
                         Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
-                        Output::LaunchOverlay(_, _) | Output::ModeOverlay(_) => plugin::Layout::Skills,
+                        Output::LaunchOverlay(_, _) => plugin::Layout::Skills,
                         _ => plugin::Layout::Claude,
                     };
                     if supports_mcp {
                         let entries = servers.entry(&entry.package.cache_key).or_default();
-                        crate::cli::definition::mcp::merge_plugin(entries, snapshot.path(), &entry.package.module);
+                        crate::cli::definition::mcp::plugin_entries(entries, snapshot.path(), &entry.package.module);
                     }
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp)?;
                     staged_plugins += 1;
@@ -509,6 +516,10 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
         }
         _ => Err(rejected("invalid native pin decision")),
     }
+}
+
+fn supports_direct_mcp(target: &str) -> bool {
+    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
 fn staging_profile<'a>(

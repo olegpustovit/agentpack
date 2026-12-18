@@ -172,7 +172,7 @@ pub(crate) struct McpBroker {
     pub(crate) logins: Arc<Mutex<BTreeMap<String, PendingMcpLogin>>>,
     pub(crate) login_cond: Arc<Condvar>,
     pub(crate) refresh_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
-    pub(in crate::gateway) fresh: BTreeMap<String, Delivery>,
+    pub(in crate::gateway) fresh: BTreeMap<(String, String), Delivery>,
 }
 
 impl McpBroker {
@@ -464,6 +464,34 @@ fn account_rows(db: &mut Handle, account: &str) -> Result<Vec<McpCredentialRow>,
     Ok(rows)
 }
 
+pub(in crate::gateway) fn write_index(db: &mut Handle, home: &Path) -> Result<(), Failure> {
+    let mut credentials = Vec::new();
+    if let Some(account) = gateway::lifecycle::local_account(db)? {
+        bound_rows(db, DB_PREPARE,
+            b"SELECT id, match, kind, label FROM mcp_credentials WHERE account=? ORDER BY created_at, id",
+            &[&text_param(&account.email)], 4,
+            |row| {
+                credentials.push(json!({"id":db_string(row)?, "match":db_string(row)?, "kind":db_string(row)?, "label":db_string(row)?}));
+                Ok(())
+            },
+        ).map_err(|_| gateway::UNAVAILABLE)?;
+        for row in &mut credentials {
+            let id = row["id"].as_str().ok_or(gateway::UNAVAILABLE)?;
+            row["plugins"] = json!(load_mcp_approvals(db, id)?);
+        }
+    }
+    let path = home.join("mcp-credentials.json");
+    if credentials.is_empty() && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec_pretty(&json!({"credentials":credentials})).map_err(|_| gateway::UNAVAILABLE)?;
+    if gateway::lifecycle::regular(&path).map_err(|_| gateway::UNAVAILABLE)?
+       && std::fs::read(&path).is_ok_and(|previous| previous == bytes) {
+        return Ok(());
+    }
+    super::harnesses::atomic_write_private(&path, &bytes).map_err(|_| gateway::UNAVAILABLE)
+}
+
 pub(in crate::gateway) fn serve_list_mcp_credentials(
     g: &mut Gateway,
     _request: &mut Request,
@@ -588,6 +616,7 @@ pub(in crate::gateway) fn serve_create_mcp_credential(
         created_node: node,
         created_at,
     };
+    write_index(g.db, g.archive.home)?;
     let info = info_from_row(g.db, &row)?;
     Ok(gateway::json_response(format!(
         "{}\n",
@@ -631,6 +660,7 @@ pub(in crate::gateway) fn serve_delete_mcp_credential(
         )
         .map_err(|_| gateway::UNAVAILABLE)
     })?;
+    write_index(g.db, g.archive.home)?;
     if let Some((rec, _)) = revocation {
         spawn_mcp_revoke(rec, g.logs.hook.logs());
     }
@@ -817,6 +847,7 @@ pub(in crate::gateway) fn serve_mcp_approval(
         }
         .map_err(|_| gateway::UNAVAILABLE)
     })?;
+    write_index(g.db, g.archive.home)?;
     let info = info_from_row(g.db, &row)?;
     Ok(gateway::json_response(format!(
         "{}\n",
@@ -1044,7 +1075,7 @@ pub(in crate::gateway) fn code_delivery(
         return Ok(CodeDelivery::Ready(current));
     }
     // Replication can lag behind a successful one-shot response from the renewer.
-    if let Some(peer) = g.credentials.mcp.fresh.get(id) {
+    if let Some(peer) = g.credentials.mcp.fresh.get(&(account.into(), id.into())) {
         if peer.generation > current.generation && peer.usable(rejected) {
             return Ok(CodeDelivery::Ready(peer.clone()));
         }
@@ -1625,6 +1656,7 @@ fn finish_mcp_oauth_login(
         match save {
             Ok(()) => {
                 execute(&mut db, DB_EXEC, &[b"COMMIT"])?;
+                write_index(&mut db, &home).map_err(|error| error.1)?;
                 Ok(id)
             }
             Err(e) => {

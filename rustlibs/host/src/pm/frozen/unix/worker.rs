@@ -126,7 +126,7 @@ fn selected(
         }
         if is_plugin {
             let entries = servers.entry(&package.cache_key).or_default();
-            crate::cli::definition::mcp::merge_plugin(entries, &root, &package.module);
+            crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
         }
         let mut files = list_files(&mut pm, &root)?;
         files.sort_by(|a, b| {
@@ -137,7 +137,7 @@ fn selected(
         for path in files {
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest(&root.join(&path), virtual_path, &package.module, true)?;
+                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true)?;
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {

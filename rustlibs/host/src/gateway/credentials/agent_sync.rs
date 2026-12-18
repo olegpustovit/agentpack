@@ -431,7 +431,7 @@ pub(crate) fn renewal_turn(
         return Ok(Duration::ZERO);
     }
     let mut nodes = Vec::new();
-    let _ = bound_rows(
+    bound_rows(
         db,
         DB_PREPARE,
         b"SELECT node_id FROM mesh_nodes ORDER BY node_id",
@@ -441,7 +441,7 @@ pub(crate) fn renewal_turn(
             nodes.push(db_string(row)?);
             Ok(())
         },
-    );
+    )?;
     let mut turn: u64 = 1;
     for other in nodes {
         if other == self_node {

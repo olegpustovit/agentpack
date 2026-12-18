@@ -97,7 +97,11 @@ pub(super) fn config_inputs(home: &Path) -> [PathBuf; 2] {
     [home.join(".gemini/settings.json"), home.join(".gemini/GEMINI.md")]
 }
 
-fn stage_mcp(library: &mut Handle, bundle: &Path, mcp: &serde_json::Value) -> Result<(), String> {
+pub(super) fn stage_mcp(
+    library: &mut Handle,
+    bundle: &Path,
+    mcp: &serde_json::Value,
+) -> Result<(), String> {
     let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
         return Ok(());
     };

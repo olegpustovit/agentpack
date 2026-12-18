@@ -365,12 +365,23 @@ fn state_peer(
                 })
             });
         if result.as_ref().is_ok_and(|(_, tables, _)| {
-            ["registry_objects", "registry_heads", "registry_tombstones"]
+            ["registry_objects", "registry_heads", "registry_tombstones", "project_packs"]
                 .iter()
                 .any(|table| tables.contains(*table))
         }) {
-            if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db) {
-                failure(&logs, "gateway.state_peer", message);
+            if let Some(home) = crate::libraries::agentpack_home() {
+                if let Err((_, message)) = super::projects::library::merge::reconcile(&mut db, &home) {
+                    failure(&logs, "gateway.state_peer", message);
+                }
+            }
+        }
+        if result.as_ref().is_ok_and(|(_, tables, _)| {
+            ["local_node", "users", "mcp_credentials", "mcp_credential_approvals"].iter().any(|table| tables.contains(*table))
+        }) {
+            if let Some(home) = crate::libraries::agentpack_home() {
+                if let Err((_, message)) = super::credentials::mcp::write_index(&mut db, &home) {
+                    failure(&logs, "gateway.mcp_index", message);
+                }
             }
         }
         let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();

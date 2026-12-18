@@ -21,8 +21,10 @@ import (
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
+	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustLibrarySavedPackageGoParity(t *testing.T) {
@@ -168,8 +170,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	if _, err := store.LookupSavedPackage(pkg.ID, pkg.Commit, false); err != nil {
 		t.Fatalf("removal lost the pinned revision: %v", err)
 	}
-	t.Run("Rust merges equivalent Library heads", func(t *testing.T) {
-		const packID = "mergefixture00000000000000000000"
+	runMerge := func(t *testing.T, packID, siblingManifest string, linked bool) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		reference, err := registry.New(t.TempDir())
@@ -177,6 +178,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = reference.Close() })
+		var folded string
 		for _, destination := range []*registry.Store{store, reference} {
 			inputs := registry.CaptureInput{
 				ID: packID, Name: "Merge fixture", Project: "fixture-project", SourceNode: "go-node",
@@ -186,6 +188,28 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if linked && destination == store {
+				key := "github.com/fixture/linked-pack"
+				folded = paths.FoldedPackRoot(rustNode.options.Home, key)
+				if err := rustNode.store.PutProjectPack(ctx, state.ProjectPack{Key: key, Location: "agentpack", AgentpackID: packID, Name: inputs.Name}); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(folded, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for name, data := range map[string][]byte{"agentpack.toml": inputs.Manifest, "pack.lock": inputs.Lock} {
+					if err := os.WriteFile(filepath.Join(folded, name), data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				digest, err := registry.PackDigest(folded, parent.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(folded, ".project-pack"), []byte(parent.ID+" "+digest+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			inputs.ParentIDs = []string{parent.ID}
 			inputs.Manifest = []byte("name = 'updated'\n")
 			inputs.Label, inputs.CreatedAt = "first", time.Unix(2, 0).UTC()
@@ -194,6 +218,9 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Capture deduplicates equivalent heads on one node. Insert the concurrent peer object.
+			if siblingManifest != "" {
+				sibling.Manifest = siblingManifest
+			}
 			sibling.ID, sibling.Label, sibling.SourceNode, sibling.CreatedAt = "", "second", "other-node", time.Unix(3, 0).UTC()
 			data, err := json.Marshal(sibling)
 			if err != nil {
@@ -210,7 +237,7 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if err := reference.MergeHeads(); err != nil {
 			t.Fatal(err)
 		}
-		want, _, err := reference.Get(packID)
+		want, revisions, err := reference.Get(packID)
 		if err != nil || len(want.Heads) != 1 || len(want.Revisions) != 4 {
 			t.Fatalf("Go merge: %+v, %v", want, err)
 		}
@@ -233,10 +260,28 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 			if err := rustNode.store.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM registry_objects WHERE digest=?)", want.Heads[0]).Scan(&available); err != nil {
 				t.Fatalf("Rust did not publish the same revision as Go: %v", err)
 			}
+			if available && linked {
+				stamp, err := os.ReadFile(filepath.Join(folded, ".project-pack"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				available = strings.HasPrefix(string(stamp), want.Heads[0]+" ")
+			}
 			if available {
 				break
 			}
 			runtime.Gosched()
+		}
+		if linked {
+			manifest, err := os.ReadFile(filepath.Join(folded, "agentpack.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, revision := range revisions {
+				if revision.ID == want.Heads[0] && revision.Manifest != string(manifest) {
+					t.Fatalf("linked manifest = %q, want %q", manifest, revision.Manifest)
+				}
+			}
 		}
 		if _, _, err := pullState(ctx, goNode.store, client, peer, nil); err != nil {
 			t.Fatal(err)
@@ -245,7 +290,14 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if err != nil || len(got.Heads) != 1 || got.Heads[0] != want.Heads[0] {
 			t.Fatalf("Go rejected Rust merge: %+v, %v", got, err)
 		}
+	}
+	t.Run("Rust merges equivalent Library heads", func(t *testing.T) {
+		runMerge(t, "mergefixture00000000000000000000", "", false)
 	})
+	t.Run("Rust merges independent Library edits", func(t *testing.T) {
+		runMerge(t, "mergefixture00000000000000000001", "name = 'base'\n[modes]\n[modes.focused]\nbase = 'none'\n", true)
+	})
+
 	t.Run("Rust authors and Go reads", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()

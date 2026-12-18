@@ -88,21 +88,39 @@ pub(in crate::gateway::projects) fn read(
 }
 
 #[cfg(unix)]
-fn open(root: &Path, relative: &Path) -> io::Result<fs::File> {
-    use rustix::fs::{Mode, OFlags, open, openat};
+pub(super) fn open(root: &Path, relative: &Path) -> io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let (parent, name) = parent(root, relative, false)?;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    Ok(openat(&parent, name, flags, Mode::empty())?.into())
+}
+
+#[cfg(unix)]
+pub(super) fn parent<'a>(
+    root: &Path,
+    relative: &'a Path,
+    create: bool,
+) -> io::Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr)> {
+    use rustix::fs::{Mode, OFlags, fsync, mkdirat, open, openat};
     let shared = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let mut current = open(root, shared | OFlags::DIRECTORY, Mode::empty())?;
     let mut parts = relative.components().peekable();
     while let Some(Component::Normal(part)) = parts.next() {
-        let flags = if parts.peek().is_some() {
-            shared | OFlags::DIRECTORY
-        } else {
-            shared
-        };
-        current = openat(&current, part, flags, Mode::empty())?;
         if parts.peek().is_none() {
-            return Ok(current.into());
+            return Ok((current, part));
         }
+        let flags = shared | OFlags::DIRECTORY;
+        current = match openat(&current, part, flags, Mode::empty()) {
+            Err(rustix::io::Errno::NOENT) if create => {
+                match mkdirat(&current, part, Mode::from_bits_truncate(0o755)) {
+                    Ok(()) => fsync(&current)?,
+                    Err(rustix::io::Errno::EXIST) => (),
+                    Err(e) => return Err(e.into()),
+                }
+                openat(&current, part, flags, Mode::empty())?
+            }
+            other => other?,
+        };
     }
     Err(io::Error::other("artifact is outside the checkout"))
 }

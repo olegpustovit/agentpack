@@ -44,6 +44,10 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(buildRoot)
 		panic(string(output) + err.Error())
 	}
+	// The internal parity tests use this same binary for the tagged Go entrypoint.
+	if err := os.Setenv("AGENTPACK_TEST_GO_ENTRYPOINT", agentpackBinary); err != nil {
+		panic(err)
+	}
 	// os.Exit skips deferred calls, so the build directory is removed first.
 	code := paths.RunIsolated(m)
 	_ = os.RemoveAll(buildRoot)

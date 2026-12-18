@@ -9,7 +9,7 @@ const UNKNOWN: Failure = (400, "choose a recent folder from this node");
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Package {
-    module: String,
+    pub(super) module: String,
     commit: String,
     #[serde(alias = "contentHash")]
     content_hash: String,

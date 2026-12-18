@@ -231,13 +231,30 @@ pub(super) fn entries(
             continue;
         }
         let root = home.join("cache").join(&plugin.cache_key);
-        merge_plugin(&mut output, &root, &plugin.module);
+        plugin_entries(&mut output, &root, &plugin.module);
     }
     merge_project(&mut output, root, &project["mcp"]);
     output
 }
 
-pub(crate) fn merge_plugin(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
+pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value) {
+    manifest_entries(output, project_mcp);
+    let dot = root.join(".agents/mcp.json");
+    if dot.is_file() {
+        if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
+        }) {
+            merge_file(output, &value, ".agents", None);
+        }
+    }
+    for (name, enabled) in document::table(&project_mcp["enabled"]) {
+        if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
+            entry.server["disabled"] = json!(!enabled);
+        }
+    }
+}
+
+pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
     let read_json = |relative: &Path| -> Option<Value> {
         let relative = root.join(relative).canonicalize().ok()?;
         let canonical_root = root.canonicalize().ok()?;
@@ -278,30 +295,11 @@ pub(crate) fn merge_plugin(output: &mut BTreeMap<String, Entry>, root: &Path, mo
     }
 }
 
-pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value) {
-    for (name, server) in document::table(&project_mcp["servers"]) {
-        output.insert(
-            name.to_owned(),
-            Entry {
-                source: "manifest",
-                module: None,
-                server: server.clone(),
-            },
-        );
-    }
-    let dot = root.join(".agents/mcp.json");
-    if let Ok(bytes) = crate::gateway::worker::conversation::cache::small_file(&dot, 1 << 20) {
-        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-            merge_file(output, &value, ".agents", None);
-        }
-    }
-    for (name, enabled) in document::table(&project_mcp["enabled"]) {
-        if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
-            entry.server["disabled"] = json!(!enabled);
-        }
+pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
+    for (name, server) in document::table(&mcp["servers"]) {
+        output.insert(name.to_owned(), Entry { source: "manifest", module: None, server: server.clone() });
     }
 }
-
 
 fn merge_file(
     entries: &mut BTreeMap<String, Entry>,

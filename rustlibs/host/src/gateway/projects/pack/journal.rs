@@ -49,6 +49,14 @@ pub(in crate::gateway::projects) struct Journal {
     pub eject_manifest: Vec<u8>,
     #[serde(default, with = "base64_bytes", skip_serializing_if = "Vec::is_empty")]
     pub eject_lock: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mirror: Option<Mirror>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Mirror {
+    #[serde(with = "opt_base64_bytes")]
+    stamp: Option<Vec<u8>>,
 }
 
 impl Journal {
@@ -71,7 +79,13 @@ impl Journal {
             pack_eject: None,
             eject_manifest: Vec::new(),
             eject_lock: Vec::new(),
+            mirror: None,
         })
+    }
+
+    pub fn track_mirror(&mut self) -> Result<(), Failure> {
+        self.mirror = Some(Mirror { stamp: packages::read_optional(&self.project.join(".project-pack"))? });
+        Ok(())
     }
 
     pub fn read(path: &Path, project: &Path) -> Result<Option<Self>, Failure> {
@@ -107,6 +121,14 @@ impl Journal {
             let path = self.project.join(name);
             if let Some(data) = before {
                 publish(&path, data, permissions)?;
+            } else if lifecycle::regular(&path).map_err(|_| CHANGED)? {
+                remove(&path)?;
+            }
+        }
+        if let Some(mirror) = &self.mirror {
+            let path = self.project.join(".project-pack");
+            if let Some(stamp) = &mirror.stamp {
+                publish(&path, stamp, 0o600)?;
             } else if lifecycle::regular(&path).map_err(|_| CHANGED)? {
                 remove(&path)?;
             }

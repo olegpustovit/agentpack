@@ -181,7 +181,7 @@ impl Lock {
         Ok(())
     }
 
-    fn encode(&self) -> String {
+    pub(super) fn encode(&self) -> String {
         let version = if self.mcp_servers.iter().any(|server| {
             server["tree"]
                 .as_array()

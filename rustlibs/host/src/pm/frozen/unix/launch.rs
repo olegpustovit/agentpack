@@ -141,7 +141,12 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<(PathBuf, T), String>,
+    render: impl FnOnce(
+        &Path,
+        &Path,
+        &mut crate::libraries::Handle,
+        Option<&serde_json::Value>,
+    ) -> Result<(PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -154,7 +159,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         inherited,
         &[],
         verify,
-        |root, state, pm, _| {
+        |root, state, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -162,7 +167,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm)?)
+            Ok(render(root, state, pm, direct_mcp(manifest, mode))?)
         },
         finish,
     )
@@ -175,7 +180,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -188,7 +193,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, _| {
+        |root, state, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -196,7 +201,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state)?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
         },
         finish,
     )
@@ -208,7 +213,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
     mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -220,7 +225,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, _, pm, _| {
+        |root, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -228,7 +233,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm)?;
+            render(root, pm, direct_mcp(manifest, mode))?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -430,10 +435,10 @@ fn prepare_target<T>(
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" && selected.all() {
             if let Some(authored) = &authored {
-                authored.write(&bundle)?;
+                authored.write(&bundle, false)?;
             }
         }
-        write_inventory(&mut pm, project, root, [(target, bundle.as_path())])?;
+        write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
@@ -495,11 +500,11 @@ fn prepare_target<T>(
 
 pub(super) fn write_inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    definition: &Path,
+    project_agents: &Path,
     generation: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<(), Error> {
-    let data = inventory(pm, definition, roots)?;
+    let data = inventory(pm, project_agents, roots)?;
     let path = generation.join(".staged.json");
     OpenOptions::new()
         .create_new(true)
@@ -512,7 +517,7 @@ pub(super) fn write_inventory<'a>(
 
 pub(super) fn inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    definition: &Path,
+    project_agents: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<Vec<u8>, Error> {
     let mut fields = Vec::new();
@@ -521,10 +526,9 @@ pub(super) fn inventory<'a>(
         fields.extend_from_slice(root.as_os_str().as_encoded_bytes());
         fields.push(0);
     }
-    let agents = definition.join(".agents");
     let (status, [data]) = pm.invoke(
         OP_PM_STAGED_MANIFEST,
-        &[agents.as_os_str().as_encoded_bytes(), &fields],
+        &[project_agents.as_os_str().as_encoded_bytes(), &fields],
         super::MAX_WIRE,
     )?;
     if status != ERR_OK {

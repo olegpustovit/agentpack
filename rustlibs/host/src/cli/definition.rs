@@ -212,6 +212,45 @@ pub(crate) fn edit_dependency(
     .map_err(|_| FAILED)
 }
 
+/// Build an artifact move's pinned definition without resolving any unrelated dependency.
+#[cfg(unix)]
+pub(crate) fn artifact_definition(
+    pm: &mut Handle,
+    home: &Path,
+    workspace: &Path,
+    original: [Option<&[u8]>; 2],
+    spec: &str,
+    returning: bool,
+) -> Result<[Vec<u8>; 2], String> {
+    let (module, commit) = spec.split_once('@').ok_or("invalid artifact package pin")?;
+    let pin = package::library_pin(pm, home, spec, false)?;
+    let text = original[0]
+        .map(std::str::from_utf8)
+        .transpose().map_err(|_| "invalid project manifest")?
+        .map_or_else(|| stub(base(workspace), "0.0.1"), str::to_owned);
+    let mut lock = match original[1] {
+        Some(bytes) => lock::load_text(pm, &workspace.join(LOCK), std::str::from_utf8(bytes).map_err(|_| "invalid project lockfile")?)
+            .map_err(|error| error.message)?,
+        None => lock::empty(base(workspace), "0.0.1"),
+    };
+    let parsed = document::decode_toml(&text)?;
+    let dependency = parsed["dependencies"].get(module);
+    let manifest = if returning {
+        if !dependency.is_some_and(|entry| entry["commit"] == commit) || !lock.packages.contains(&pin) {
+            return Err("the active Library package pin changed".into());
+        }
+        lock.packages.retain(|entry| entry.module != module);
+        document::remove(&text, &["dependencies", module])?.ok_or("the Library package is missing")?
+    } else {
+        if dependency.is_some() || lock.packages.iter().any(|entry| entry.module == module) {
+            return Err("the Library package is already installed".into());
+        }
+        lock.packages.push(pin);
+        document::set(&text, &["dependencies"], module, &format!("{{ commit = {} }}", quoted(commit)), false)?
+    };
+    Ok([manifest.into_bytes(), lock.encode().into_bytes()])
+}
+
 /// Checks the pinned trees before a Library restore changes the working definition.
 pub(crate) fn verify_restore(
     home: &Path,

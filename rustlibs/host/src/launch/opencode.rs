@@ -114,19 +114,7 @@ impl Profile {
                     .is_ok_and(|info| info.is_file())
                     && root.join(PLUGIN).is_file() == requires_plugin
             },
-            |root, mcp| {
-                self.setup(library, root)?;
-                if let Some(mcp) = mcp {
-                    let config = root.join(self.config_file);
-                    let seed = if self.version == 0 {
-                        self.native.join(CLASSIC_CONFIG)
-                    } else {
-                        config.clone()
-                    };
-                    write_mcp(library, root, &config, &seed, mcp)?;
-                }
-                Ok(())
-            },
+            |root, mcp| self.setup(library, root, mcp),
         )
     }
 
@@ -139,8 +127,23 @@ impl Profile {
         configure(library, root, self.config_file, self.version, yolo)
     }
 
-    pub(super) fn setup(&self, library: &mut Handle, root: &Path) -> Result<(), String> {
-        setup(library, root, &self.native, self.config_file, self.version)
+    pub(super) fn setup(
+        &self,
+        library: &mut Handle,
+        root: &Path,
+        mcp: Option<&Value>,
+    ) -> Result<(), String> {
+        setup(library, root, &self.native, self.config_file, self.version)?;
+        if let Some(mcp) = mcp {
+            let config = root.join(self.config_file);
+            let seed = if self.version == 0 {
+                self.native.join(CLASSIC_CONFIG)
+            } else {
+                config.clone()
+            };
+            write_mcp(library, root, &config, &seed, mcp)?;
+        }
+        Ok(())
     }
 }
 
