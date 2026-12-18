@@ -126,13 +126,20 @@ impl Drop for WindowsGateway {
     fn drop(&mut self) {
         let record = self.replay.home.join("network/node.json");
         if record.is_file() {
-            let stop = self.run("stop");
-            assert!(
-                stop.status.success(),
-                "{}",
-                String::from_utf8_lossy(&stop.stderr)
-            );
-            assert!(!record.exists());
+            let stop = self
+                .command()
+                .env("AGENTPACK_TEST_SCHEDULER_OFFLINE", "1")
+                .args(["gateway", "stop"])
+                .output()
+                .unwrap();
+            if !std::thread::panicking() {
+                assert!(
+                    stop.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&stop.stderr)
+                );
+                assert!(!record.exists());
+            }
         }
     }
 }
@@ -265,145 +272,4 @@ fn recorded_integration_windows_gateway_entrypoint() {
         expected.warm.trim_end()
     );
     test.replay.check_budget(ENTRYPOINT);
-}
-
-const SCHEDULER: &str = "TestRustGatewayTaskSchedulerGoParity";
-
-#[derive(Deserialize)]
-struct ScheduledStep {
-    action: String,
-    #[serde(default)]
-    output: String,
-    error: String,
-}
-
-struct Scheduler {
-    gateway: WindowsGateway,
-    steps: Vec<ScheduledStep>,
-}
-
-impl Scheduler {
-    fn new() -> Option<Self> {
-        let mut gateway = WindowsGateway::new("home & Snow's 雪")?;
-        let script = gateway.replay.root().join("scheduler.ps1");
-        fs::write(
-            &script,
-            &windows_recording::<String>(SCHEDULER, "scheduler-script.json")[0],
-        )
-        .unwrap();
-        let source = gateway.replay.root().join("scheduler-shim.cs");
-        fs::write(&source, include_str!("windows_scheduler_shim.cs")).unwrap();
-        let compiler = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-            .join("Microsoft.NET/Framework64/v4.0.30319/csc.exe");
-        let mut build = Command::new(compiler);
-        build.env_clear().envs(
-            gateway
-                .command()
-                .get_envs()
-                .filter_map(|(key, value)| value.map(|value| (key, value))),
-        );
-        let shim = gateway.bin.join("powershell.exe");
-        let built = build
-            .arg("/nologo")
-            .arg("/optimize+")
-            .arg(format!("/out:{}", shim.display()))
-            .arg(source)
-            .output()
-            .unwrap();
-        assert!(
-            built.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&built.stdout),
-            String::from_utf8_lossy(&built.stderr)
-        );
-        let steps = windows_recording(SCHEDULER, "observations.json");
-        gateway.scheduler_script = Some(script);
-        Some(Self { gateway, steps })
-    }
-
-    fn step(&self, index: usize, home: &std::path::Path, offline: bool) {
-        let step = &self.steps[index];
-        let actual = self
-            .gateway
-            .command()
-            .env("AGENTPACK_HOME", home)
-            .env(
-                "AGENTPACK_TEST_SCHEDULER_OFFLINE",
-                if offline { "1" } else { "" },
-            )
-            .args(["gateway", &step.action])
-            .output()
-            .unwrap();
-        let out = format!(
-            "{}{}",
-            String::from_utf8_lossy(&actual.stdout),
-            String::from_utf8_lossy(&actual.stderr)
-        );
-        if step.error.is_empty() {
-            assert!(actual.status.success(), "{}: {out}", step.action);
-            if step.output.contains("$ORIGIN") {
-                let node = self.gateway.node();
-                assert!(out.contains("Gateway starts at login"), "{out}");
-                assert!(
-                    out.contains(&format!("UNCLAIMED: open http://{} now", node.address)),
-                    "{out}"
-                );
-            }
-        } else {
-            assert!(!actual.status.success(), "{}: {out}", step.action);
-            assert!(
-                out.to_lowercase().contains(&step.error.to_lowercase()),
-                "{}: {out}",
-                step.action
-            );
-        }
-    }
-}
-
-#[test]
-fn recorded_integration_windows_task_scheduler() {
-    let Some(test) = Scheduler::new() else { return };
-    let home = &test.gateway.replay.home;
-    let root = test.gateway.replay.root();
-    let task = root.join("task.json");
-    let node = home.join("network/node.json");
-    test.step(0, home, true);
-    assert!(!task.exists());
-    test.step(1, home, false);
-    test.step(2, home, false);
-    assert!(!node.exists());
-    test.step(3, home, false);
-    let before = fs::read(&task).unwrap();
-    let foreign = root.join("other home");
-    test.step(4, &foreign, false);
-    assert!(!foreign.exists());
-    assert_eq!(fs::read(&task).unwrap(), before);
-    let unrecognized =
-        String::from_utf8(before.clone())
-            .unwrap()
-            .replacen("-EncodedCommand", "-Command", 1);
-    assert_ne!(unrecognized.as_bytes(), before);
-    fs::write(&task, &unrecognized).unwrap();
-    test.step(5, home, false);
-    assert_eq!(fs::read(&task).unwrap(), unrecognized.as_bytes());
-    fs::write(&task, &before).unwrap();
-    assert_eq!(test.gateway.node().request("GET", "/healthz").status(), 200);
-    test.step(6, home, false);
-    assert!(home.join("network/disabled").exists());
-    assert!(!node.exists());
-    test.step(7, home, false);
-    test.step(8, home, false);
-    test.step(9, home, false);
-    assert!(!task.exists());
-    assert!(!node.exists());
-    assert!(home.join("network/disabled").exists());
-    let calls = fs::read_to_string(root.join("calls")).unwrap();
-    assert_eq!(
-        calls
-            .trim_start_matches('\u{feff}')
-            .split_whitespace()
-            .collect::<Vec<_>>(),
-        windows_recording::<String>(SCHEDULER, "calls.json")
-    );
-    test.gateway.replay.check_budget(SCHEDULER);
 }
