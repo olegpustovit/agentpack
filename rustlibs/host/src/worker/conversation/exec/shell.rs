@@ -54,19 +54,6 @@ fn shell(script: &str) -> Command {
     command
 }
 
-#[cfg(unix)]
-fn nonblocking(reader: &PipeReader) -> io::Result<()> {
-    use nix::fcntl::{FcntlArg, OFlag, fcntl};
-    let flags = OFlag::from_bits_truncate(fcntl(reader, FcntlArg::F_GETFL)?);
-    fcntl(reader, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn nonblocking(_: &PipeReader) -> io::Result<()> {
-    Ok(())
-}
-
 #[cfg(windows)]
 fn pipe_read(reader: &mut PipeReader, buf: &mut [u8]) -> io::Result<usize> {
     use std::os::windows::io::AsRawHandle;
@@ -100,6 +87,13 @@ fn pipe_read(reader: &mut PipeReader, buf: &mut [u8]) -> io::Result<usize> {
 
 #[cfg(unix)]
 fn pipe_read(reader: &mut PipeReader, buf: &mut [u8]) -> io::Result<usize> {
+    use nix::poll::{poll, PollFd, PollFlags};
+    use std::os::fd::AsFd as _;
+
+    // Nonblocking reads can stall behind a large pipe write on macOS.
+    if poll(&mut [PollFd::new(reader.as_fd(), PollFlags::POLLIN)], 5u16)? == 0 {
+        return Err(io::Error::from(io::ErrorKind::WouldBlock));
+    }
     reader.read(buf)
 }
 
@@ -157,8 +151,6 @@ pub(in crate::gateway) fn run(
     let mut command = shell(script);
     let (stdout, out) = io::pipe()?;
     let (stderr, err) = io::pipe()?;
-    nonblocking(&stdout)?;
-    nonblocking(&stderr)?;
     command
         .current_dir(dir)
         .env_clear()
