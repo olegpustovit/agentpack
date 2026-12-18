@@ -187,7 +187,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				got, want := run(t, rust, args), run(t, goHost, args)
-				if slices.Contains(args, "--version") || slices.Contains(args, "-V") {
+				if len(args) == 1 && (args[0] == "--version" || args[0] == "-V") {
 					if want.stdout != "agentpack "+cli.Version+"\n" || got.stdout != string(version) {
 						t.Fatalf("version flags disagree with the host version: Go %q, Rust %q", want.stdout, got.stdout)
 					}
