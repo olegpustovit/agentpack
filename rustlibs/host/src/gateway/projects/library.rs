@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+mod bootstrap;
 pub(super) mod capture;
 mod catalog;
 pub(in crate::gateway) use catalog::{catalog, latest};
