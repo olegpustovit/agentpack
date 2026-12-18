@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 152 | 54 | 0 | 3 |
-| routes | 238 | 195 | 42 | 0 | 1 |
+| routes | 238 | 197 | 40 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 55 | 8 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -176,8 +176,8 @@ use a verified snapshot for handlers and support files and keep their order afte
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
 A malformed packaged hook declaration is skipped as a unit, preserving the valid files
 and their execution order. Malformed authored hooks still fail staging.
-It also executes Claude’s always-on rule guidance hook and compares each harness’s command and
-agent files, including Codex custom-agent TOML and command-to-skill conversion. Preflight
+The full-mode fixture also executes Claude’s always-on guidance hook and compares command
+and agent files, including Codex custom-agent TOML and command-to-skill conversion. Preflight
 uses the staging projection for packaged commands and agents on all seven harnesses. The
 contract fixture compares those records, native Codex skill discovery, and Claude authored
 skill links with Go. Authored commands and agents retain their inodes in Claude
@@ -689,7 +689,7 @@ recorded and has a replay.
 | `DELETE /api/library/drafts/{id}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/library/drafts/{id}`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `DELETE /api/library/packages/{id}` | done | `rustlibs/host/src/gateway/projects/library/delete.rs#fn delete_library_item` | `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | — |
 | `DELETE /api/library/replication/peers/{peer}` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn peers` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
-| `DELETE /api/local/sessions/{id}/presence` | partial | `rustlibs/host/src/gateway/presence.rs#fn set` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | WP04 |
+| `DELETE /api/local/sessions/{id}/presence` | done | `rustlibs/host/src/gateway/presence.rs#fn set` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | WP04 |
 | `DELETE /api/mcp/credentials/{id}` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_delete_mcp_credential` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `DELETE /api/mcp/credentials/{id}/approvals` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_mcp_approval` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `DELETE /api/omp/settings/{key}` | done | `rustlibs/host/src/gateway/routes.rs#DELETE /api/omp/settings/{key}`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
@@ -833,7 +833,7 @@ recorded and has a replay.
 | `POST /api/library/replication/peers` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn peers` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
 | `POST /api/library/replication/sync` | done | `rustlibs/host/src/gateway/replication/mod.rs#fn peers` | `internal/gateway/rust_replication_test.go#TestRustReplicationGoParity` | — |
 | `POST /api/limits/refresh` | done | `rustlibs/host/src/gateway/usage_limits.rs#fn refresh` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity` | — |
-| `POST /api/local/sessions/{id}/presence` | partial | `rustlibs/host/src/gateway/presence.rs#fn set` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | WP04 |
+| `POST /api/local/sessions/{id}/presence` | done | `rustlibs/host/src/gateway/presence.rs#fn set` | `integration/rust_host_presence_unix_test.go#TestRustLaunchPresenceGoParity` | WP04 |
 | `POST /api/login` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn login` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
 | `POST /api/logout` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
 | `POST /api/logout-all` | done | `rustlibs/host/src/gateway/browser_auth.rs#fn logout` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | — |
