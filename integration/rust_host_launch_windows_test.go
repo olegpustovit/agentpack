@@ -237,9 +237,10 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			lock := lockfile.EmptyForProject(project)
+			lock.Meta.Name = "fixture"
 			url := cache.FileURL(source)
 			lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: url, Commit: revision, CacheKey: key, ContentHash: digest}}
-			original, err := lock.SaveBytes(project)
+			original, err := lock.Encode()
 			if err != nil {
 				t.Fatal(err)
 			}
