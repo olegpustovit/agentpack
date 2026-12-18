@@ -177,6 +177,12 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		t.Skip("set the Windows candidate PM library")
 	}
 	rust := installFrozenHost(t, host, pm)
+	db := os.Getenv("AGENTPACK_RUST_DB")
+	if db == "" {
+		t.Fatal("missing the DB library for the cache index")
+	}
+	appendLaunchLibrary(t, rust, "db", db)
+	t.Setenv("AGENTPACK_LIB_DB", db)
 	t.Setenv("AGENTPACK_LIB_PM", pm)
 	for _, target := range windowsLaunchTargets {
 		library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target[0]))

@@ -140,7 +140,7 @@ struct SyncReceipt {
 #[test]
 fn recorded_integration_windows_frozen_sync() {
     let mut replay = Replay::new();
-    if replay.pin("pm").is_none() {
+    if replay.pin("pm").is_none() || replay.pin("db").is_none() {
         return;
     }
     for target in [
