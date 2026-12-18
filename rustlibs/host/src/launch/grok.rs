@@ -261,6 +261,34 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
     let config_file = root.join(CONFIG);
     let config = read_regular(&config_file)?.unwrap_or_default();
     let mut config = parse(&config)?;
+    enable_bundle(library, &mut config)?;
+    let lsp_input = bundle.join(super::LSP_INPUT);
+    if let Some(servers) = read_regular(&lsp_input)? {
+        let features = config.entry("features")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("features must be a TOML table")?;
+        match features.get("lsp_tools") {
+            Some(value) if value.as_bool() == Some(false) => {
+                eprintln!("warning: Grok user config already disables LSP tools");
+            }
+            Some(_) => (),
+            None => { features.insert("lsp_tools", toml_edit::value(true)); }
+        }
+        write_private(&root.join("lsp.json"), &servers)?;
+        fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
+    }
+    fs::write(&config_file, config.to_string())
+        .map_err(|error| format!("stage Grok configuration: {error}"))?;
+    let plugins = root.join("plugins");
+    let target = plugins.join(PLUGIN);
+    fs::create_dir_all(&plugins)
+        .and_then(|()| symlink(bundle, target))
+        .map_err(|error| format!("link trusted Grok plugin: {error}"))?;
+    Ok(())
+}
+
+pub(crate) fn enable_bundle(library: &mut Handle, config: &mut DocumentMut) -> Result<(), String> {
     let (status, [defaults]) = library.invoke(OP_STAGE_COMPANION, &[b"plugin"], 1024)?;
     if status != ap_abi::ERR_OK {
         return Err(format!("Grok plugin settings failed: status {status}"));
@@ -294,33 +322,10 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
             enabled.push_formatted(enabled_plugin.clone());
         }
     }
-    let lsp_input = bundle.join(super::LSP_INPUT);
-    if let Some(servers) = read_regular(&lsp_input)? {
-        let features = config.entry("features")
-            .or_insert(Item::Table(Table::new()))
-            .as_table_like_mut()
-            .ok_or("features must be a TOML table")?;
-        match features.get("lsp_tools") {
-            Some(value) if value.as_bool() == Some(false) => {
-                eprintln!("warning: Grok user config already disables LSP tools");
-            }
-            Some(_) => (),
-            None => { features.insert("lsp_tools", toml_edit::value(true)); }
-        }
-        write_private(&root.join("lsp.json"), &servers)?;
-        fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
-    }
-    fs::write(&config_file, config.to_string())
-        .map_err(|error| format!("stage Grok configuration: {error}"))?;
-    let plugins = root.join("plugins");
-    let target = plugins.join(PLUGIN);
-    fs::create_dir_all(&plugins)
-        .and_then(|()| symlink(bundle, target))
-        .map_err(|error| format!("link trusted Grok plugin: {error}"))?;
     Ok(())
 }
 
-fn parse(data: &[u8]) -> Result<DocumentMut, String> {
+pub(crate) fn parse(data: &[u8]) -> Result<DocumentMut, String> {
     std::str::from_utf8(data)
         .ok()
         .and_then(|text| text.parse().ok())
@@ -341,6 +346,24 @@ fn write_mcp(
     }
     let path = home.join(CONFIG);
     let mut config = parse(&read_regular(&path)?.ok_or("missing staged Grok configuration")?)?;
+    let (code, _) = project_mcp(library, &mut config, entries, mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("Grok", name, fields));
+    })?;
+    write_private(&path, config.to_string().as_bytes())?;
+    let stage = bundle
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing Grok staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code, mcp)
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    config: &mut DocumentMut,
+    entries: &'a serde_json::Map<String, serde_json::Value>,
+    mcp: &serde_json::Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<(std::collections::BTreeMap<&'a String, super::mcp::CodeServer>, std::collections::BTreeSet<&'a str>), String> {
     let servers = config
         .entry("mcp_servers")
         .or_insert_with(|| {
@@ -351,19 +374,25 @@ fn write_mcp(
         .as_table_like_mut()
         .ok_or("MCP seed: mcp_servers must be a TOML table")?;
     let mut code = std::collections::BTreeMap::new();
+    let mut shadowed = std::collections::BTreeSet::new();
     for (name, server) in entries {
         if servers.contains_key(name) {
+            shadowed.insert(name.as_str());
             continue;
         }
         let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
         let (op, endpoint, args, vars, projection) = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
-            super::mcp::warn_unsupported("Grok", name, &[(remote.oauth.is_some(), "OAuth client settings")]);
+            if remote.oauth.is_some() {
+                omit(name, &["OAuth client settings"]);
+            }
             let endpoint = Value::from(remote.url.as_str()).to_string();
             let headers = super::mcp::toml_strings(&remote.headers);
             (OP_STAGE_REMOTE_MCP, endpoint, String::new(), headers, remote.code())
         } else {
             let local = super::mcp::local_server(name, server)?;
-            super::mcp::warn_unsupported("Grok", name, &[(local.cwd.is_some(), "a working directory (cwd)")]);
+            if local.cwd.is_some() {
+                omit(name, &["a working directory (cwd)"]);
+            }
             let command = Value::from(local.command.as_str()).to_string();
             let args = if local.args.is_empty() {
                 String::new()
@@ -395,12 +424,7 @@ fn write_mcp(
             code.extend(projection.map(|server| (name, server)));
         }
     }
-    write_private(&path, config.to_string().as_bytes())?;
-    let stage = bundle
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("missing Grok staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code, mcp)
+    Ok((code, shadowed))
 }
 
 pub(super) fn sync_credentials(

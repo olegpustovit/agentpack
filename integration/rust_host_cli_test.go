@@ -2034,27 +2034,31 @@ FIXTURE_TRACE = ''
 			recordGoParity(t, "source.json", captureStagingReplayTree(t, source, "source", strings.NewReplacer()))
 			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("cache", key), strings.NewReplacer()))
 		}
+		pinFile := filepath.Join(root, "release-manifest.json")
+		original, err := os.ReadFile(pinFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(pinFile, original, 0600); err != nil {
+				t.Error(err)
+			}
+		})
+		pins := map[string]string{}
+		for _, target := range []string{"agy", "omp", "cursor", "grok"} {
+			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+			pins[target] = library
+			if library != "" {
+				appendLaunchLibrary(t, rust, "harness_"+target, library)
+			}
+		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
 				if target == "claude" && claudeLibrary == "" {
 					t.Skip("set candidate Claude library")
 				}
-				if target == "agy" || target == "omp" || target == "cursor" {
-					library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
-					if library == "" {
-						t.Skipf("set candidate %s library", target)
-					}
-					pinFile := filepath.Join(root, "release-manifest.json")
-					original, err := os.ReadFile(pinFile)
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() {
-						if err := os.WriteFile(pinFile, original, 0600); err != nil {
-							t.Error(err)
-						}
-					})
-					appendLaunchLibrary(t, rust, "harness_"+target, library)
+				if library, required := pins[target]; required && library == "" {
+					t.Skipf("set candidate %s library", target)
 				}
 				command, agent, rule := "command", "agent", "rule"
 				if target == "codex" || target == "agy" {
@@ -2138,7 +2142,7 @@ FIXTURE_TRACE = ''
 						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
 					}
 				}
-				if target == "agy" || target == "omp" || target == "cursor" {
+				if _, supported := pins[target]; supported {
 					const syntheticSecret = "fixture-remote-mcp-secret"
 					if target == "cursor" {
 						home := os.Getenv("HOME")
@@ -2152,6 +2156,20 @@ FIXTURE_TRACE = ''
 								if err := os.Remove(filepath.Join(home, ".cursor", name)); err != nil {
 									t.Error(err)
 								}
+							}
+						})
+					} else if target == "grok" {
+						home := os.Getenv("HOME")
+						write(home, ".grok/config.toml", `[plugins]
+enabled = ['fixture-native']
+[mcp_servers.authored]
+command = 'native-fixture'
+[mcp_servers.authored.env]
+FIXTURE_VALUE = '`+syntheticSecret+`'
+`)
+						t.Cleanup(func() {
+							if err := os.Remove(filepath.Join(home, ".grok", "config.toml")); err != nil {
+								t.Error(err)
 							}
 						})
 					}
@@ -2173,7 +2191,7 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 						}
 						records := map[string]environment.ArtifactRecord{}
 						for _, item := range report.Artifacts {
-							if item.Kind == "mcp_file" || item.Kind == "mcp_server" || item.ID == "settings-seed:cursor" {
+							if item.Kind == "mcp_file" || item.Kind == "mcp_server" || item.Kind == "settings_seed" || item.Kind == "settings_section" {
 								records[item.ID] = item
 							}
 						}
@@ -2188,10 +2206,10 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					want, wantWarnings := readMCP(goHost)
 					got, gotWarnings := readMCP(rust)
 					files, warnings := 4, 1
-					if target == "cursor" {
+					if target == "cursor" || target == "grok" {
 						files, warnings = 6, 2
-						if want["mcp:authored:cursor"].Winner != "user" {
-							t.Fatalf("Go did not select the native Cursor MCP server: %+v", want)
+						if want["mcp:authored:"+target].Winner != "user" {
+							t.Fatalf("Go did not select the native %s MCP server: %+v", target, want)
 						}
 					}
 					if len(want) != files || len(wantWarnings) != warnings || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
@@ -2308,6 +2326,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					t.Run(target+"_"+policy, func(t *testing.T) {
 						if target == "claude" && claudeLibrary == "" {
 							t.Skip("set candidate Claude library")
+						}
+						if target == "grok" && pins[target] == "" {
+							t.Skip("set candidate Grok library")
 						}
 						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
 						inspect := func(binary string) (map[string]environment.ArtifactRecord, map[string]environment.Finding) {
