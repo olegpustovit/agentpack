@@ -513,3 +513,29 @@ runtime and the secure timestamp on the installed host and all eleven dylibs. As
 
 Run `50320280586` failed the Windows archive tests because the UI pointer was written with
 CRLF. The successful run used a canonical LF pointer on Windows and the other four runners.
+
+## Signed universal macOS cutover snapshot
+
+The owner dispatched `host-snapshot` with `sign_snapshot=true` and
+`rust_candidate_run_id=50321169548`. Run **50331652258** on `dev2-cutover` at
+`599105186b688ad471b1820060ddb38dcb407418` reused the signed Darwin archives from
+the five-target candidate. Job `155260609536` ran on `macos-26-intel` in 250 seconds.
+
+Apple accepted the DMG for notarization and the runner stapled and validated the ticket.
+On the read-only mount it checked both architectures of the desktop shell, host, libraries
+and Sparkle, verified the Developer ID signatures, then ran the bundled Rust host. The
+smoke checked the eleven library pins, exchanged state through WAL, and served the pinned UI.
+Artifact `17243570267` has archive SHA-256
+`c2132515ffd11b2c370b12462c5eacd1b290257d22096910888655f2c75c25b2`. The unsigned
+universal DMG also passed the mounted-app smoke locally on macOS arm64 in 71.11 seconds.
+
+Run `50322862492` lost the macOS ARM runner before that archive lane started. Run
+`50326649668` exposed UI data in the app code directory. The successful layout keeps UI
+data in Resources and universal libraries in Frameworks. It also checks the served UI
+against the pinned archive on the read-only mount. Runs `50328610977` and `50330078080`
+were canceled after their replacements were queued.
+
+The staged release gate checks 738 inventory entries. It reports 146 missing or partial
+rows and 100 replays for 117 Go scenarios at this checkpoint. The product-tag release
+path stays gated on inventory closure and full replay coverage. Sparkle feed publication
+and a rolling upgrade against running peers remain cutover checks.

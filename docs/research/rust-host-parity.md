@@ -454,8 +454,8 @@ archives and starts the universal bundled host in a temporary home.
    or intentional retirement. Replace the three `ap deploy` forms with the local release and
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
-   `TestRust…GoParity` inventory. WP15 and the `47f3cb4b` dev2 checkpoint contain recordings and
-   replays for 100 of 113 scenarios. Port the remaining installer and release checks to run without Go.
+   `TestRust…GoParity` inventory. This branch freezes 100 replays for 117 scenarios at the staged
+   cutover checkpoint. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.
