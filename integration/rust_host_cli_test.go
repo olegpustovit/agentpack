@@ -1109,6 +1109,21 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 		args := []string{"--workspace", fixture, "--mode", "review", "--no-progress"}
+		ruleSource := t.TempDir()
+		for name, text := range map[string]string{
+			".claude-plugin/plugin.json": "{\"name\":\"rule-fixture\"}",
+			"rules/always.mdc":           "---\ndescription: All files\nalwaysApply: true\n---\n Always here. \n",
+			"rules/scoped.mdc":           "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n",
+			"rules/optional.mdc":         "---\ndescription: Optional guidance\n---\nCall when needed.\n",
+		} {
+			path := filepath.Join(ruleSource, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpCode := map[string][]byte{}
@@ -1401,6 +1416,17 @@ func TestRustCLIGoParity(t *testing.T) {
 					t.Fatalf("%s %s pinned args %q, want %q", candidate.name, target, pin.Args, want)
 				}
 			}
+			ruleKey, ruleCommit, _, ruleDigest, err := cache.CopyPackageDirToCache(ruleSource, "fixture:rules")
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition.Packages = append(definition.Packages, lockfile.Package{
+				Module: "local/rules", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "rules", URL: cache.FileURL(ruleSource),
+				Commit: ruleCommit, CacheKey: ruleKey, ContentHash: ruleDigest,
+			})
+			if err := definition.Save(fixture); err != nil {
+				t.Fatal(err)
+			}
 			for attempt := 1; attempt <= 2; attempt++ {
 				result := run(t, candidate.executable, append(slices.Clone(mcpArgs), "eject"))
 				if result.code != 0 || !strings.Contains(result.stdout, "Ejected mode mcp-review for [claude cursor codex agy]") {
@@ -1408,9 +1434,24 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			projection := map[string]any{}
+			for name, want := range map[string]string{
+				".claude/rules/always.md":          "Always here.\n",
+				".claude/rules/scoped-code.md":     "---\npaths:\n  - \"**/*.go\"\n  - \"scripts/*.sh\"\n---\n\nRun the path checks.\n",
+				".claude/skills/optional/SKILL.md": "---\nname: optional\ndescription: Optional guidance\n---\n\nCall when needed.\n",
+			} {
+				data, err := os.ReadFile(filepath.Join(fixture, name))
+				if err != nil || string(data) != want {
+					t.Fatalf("%s eject %s: got %q, want %q (%v)", candidate.name, name, data, want, err)
+				}
+				projection[name] = string(data)
+			}
+			if _, err := os.Stat(filepath.Join(fixture, ".claude/rules/optional.md")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s wrote description-only rule: %v", candidate.name, err)
+			}
 			for _, name := range []string{
 				".claude/skills/fixture/SKILL.md", ".cursor/skills/fixture/SKILL.md", ".agents/skills/fixture/SKILL.md",
 				".agents/plugins/agentpack-bundle/skills/fixture/SKILL.md", ".mcp.json", ".claude/settings.json", ".cursor/mcp.json", ".codex/config.toml",
+				".cursor/rules/scoped.mdc", ".agents/skills/scoped/SKILL.md", ".agents/plugins/agentpack-bundle/rules/scoped.md",
 			} {
 				contents, err := os.ReadFile(filepath.Join(fixture, name))
 				if err != nil {

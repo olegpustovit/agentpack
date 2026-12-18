@@ -136,9 +136,10 @@ evaluating observed requirements against the receipt's scope and coverage. For t
 Claude skill layout, preflight also plans generated package and authored skill records from
 verified source files. Probe refuses
 unmaterialized or stale inputs before executing the native CLI. Eject
-applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Each host
-can remove the other host’s eject. Claude rule ejection, effective artifact planning, broader
-contract evaluation and native receipts remain open.
+applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Claude
+eject writes always-on and path-scoped rules and retains optional rules as skills. Each host can
+remove the other host’s eject. Effective artifact planning, broader contract evaluation and native
+receipts remain open.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers

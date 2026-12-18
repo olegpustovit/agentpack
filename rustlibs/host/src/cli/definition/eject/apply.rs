@@ -4,6 +4,7 @@ use super::{
 };
 use crate::cli::definition::{home, mode_component, package::Staging, state_dir};
 use crate::launch::codex::generation::Home;
+use crate::launch::staging::rule::{markdown_stem, Rule};
 use crate::{libraries, pm::frozen};
 use jsonc_parser::{
     ParseOptions,
@@ -307,9 +308,7 @@ impl Plan<'_> {
         let bundle = stage.join("plugins/agentpack-bundle");
         require_bundle(&bundle, ".claude-plugin/plugin.json", "Claude Code")?;
         self.artifacts(&bundle, ".claude", &["skills", "commands", "agents"])?;
-        if bundle.join("rules").is_dir() {
-            return Err("ejecting Claude rules is unsupported".into());
-        }
+        self.claude_rules(&bundle.join("rules"))?;
         self.mcp(&bundle.join(".mcp.json"), ".mcp.json")?;
         let settings = ".claude/settings.json";
         let prefs = json(&bundle.join("agentpack-settings.json"))?;
@@ -324,6 +323,42 @@ impl Plan<'_> {
             );
         }
         self.hooks(&bundle.join("hooks/hooks.json"), settings, true)
+    }
+
+    fn claude_rules(&mut self, source: &Path) -> Result<(), String> {
+        let mut rules = BTreeMap::new();
+        for path in children(source)? {
+            let Some(stem) = path.file_name().and_then(|name| name.to_str()).and_then(markdown_stem) else {
+                continue;
+            };
+            if path.is_dir() {
+                continue;
+            }
+            let text = fs::read_to_string(&path).map_err(io_message)?;
+            let rule = Rule::parse(&text, stem);
+            if !rule.always && rule.globs.is_empty() {
+                continue;
+            }
+            if rule.name.is_empty() || rule.name.contains(['/', '\\', ':', '\0']) || matches!(rule.name.as_str(), "." | "..") {
+                return Err(format!("invalid Claude rule name in {}", path.display()));
+            }
+            let mut output = String::new();
+            if !rule.always {
+                output.push_str("---\npaths:\n");
+                for glob in &rule.globs {
+                    let quoted = serde_json::to_string(glob).unwrap();
+                    output.push_str(&format!("  - {}\n", crate::pm::go_json_escapes(&quoted)));
+                }
+                output.push_str("---\n\n");
+            }
+            output.push_str(rule.body.trim());
+            output.push('\n');
+            rules.insert(format!(".claude/rules/{}.md", rule.name), output);
+        }
+        for (name, data) in rules {
+            self.new_file(&name, data.into_bytes())?;
+        }
+        Ok(())
     }
 
     fn cursor(&mut self, stage: &Path) -> Result<(), String> {
@@ -438,16 +473,18 @@ impl Plan<'_> {
                 continue;
             }
             let name = file.to_str().ok_or("eject path must be UTF-8")?;
-            let change = self.change(name)?;
-            if change.before.is_some() {
-                return Err(conflict(&format!("{name} exists")));
-            }
-            change.after = fs::read(&path).map_err(io_message)?;
-            self.manifest
-                .files
-                .get_or_insert_with(Vec::new)
-                .push(name.to_owned());
+            self.new_file(name, fs::read(&path).map_err(io_message)?)?;
         }
+        Ok(())
+    }
+
+    fn new_file(&mut self, name: &str, data: Vec<u8>) -> Result<(), String> {
+        let change = self.change(name)?;
+        if change.before.is_some() {
+            return Err(conflict(&format!("{name} exists")));
+        }
+        change.after = data;
+        self.manifest.files.get_or_insert_with(Vec::new).push(name.to_owned());
         Ok(())
     }
 

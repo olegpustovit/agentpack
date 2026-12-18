@@ -343,8 +343,7 @@ fn render_packages(
                             }
                             plugin::Layout::Mode
                         }
-                        Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
-                        Output::LaunchOverlay(_, _) => plugin::Layout::Skills,
+                        Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
                         _ => plugin::Layout::Claude,
                     };
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;

@@ -5,6 +5,19 @@ use std::{
 
 use crate::libraries::{self, Handle};
 
+pub(crate) mod rule;
+
+pub(crate) const MODE_RULES: &str = ".rule-projections";
+pub(crate) const TARGETS: [(&str, &str); 7] = [
+    ("claude", "plugins/agentpack-bundle"),
+    ("cursor", "cursor/agentpack-bundle"),
+    ("codex", "codex-home"),
+    ("opencode", "opencode"),
+    ("grok", "grok/agentpack-bundle"),
+    ("agy", "agy/agentpack-bundle"),
+    ("omp", "omp"),
+];
+
 pub(crate) struct ModeStage<'a> {
     pub(crate) definition: &'a Path,
     pub(crate) workspace: &'a Path,
@@ -43,31 +56,32 @@ impl ModeStage<'_> {
             .map(PathBuf::from)
             .ok_or("cannot find the user home")?;
         let component = crate::cli::definition::mode_component(self.mode);
-        let entries = fs::read_dir(overlay)
-            .and_then(|entries| {
-                entries
-                    .map(|entry| entry.map(|entry| entry.file_name()))
-                    .collect::<io::Result<Vec<_>>>()
-            })
-            .map_err(|error| format!("read verified skills overlay: {error}"))?;
-        let targets = [
-            ("claude", "plugins/agentpack-bundle"),
-            ("cursor", "cursor/agentpack-bundle"),
-            ("codex", "codex-home"),
-            ("opencode", "opencode"),
-            ("grok", "grok/agentpack-bundle"),
-            ("agy", "agy/agentpack-bundle"),
-            ("omp", "omp"),
-        ];
-        let mut roots = Vec::with_capacity(targets.len());
+        let mut entries = overlay_entries(overlay)?;
+        entries.retain(|entry| entry != MODE_RULES);
+        let mut roots = Vec::with_capacity(TARGETS.len());
         let mut codex = None;
         let mut grok = None;
-        for (target, relative) in targets {
+        for (target, relative) in TARGETS {
             let root = self.root.join(relative);
             fs::create_dir_all(&root)
                 .map_err(|error| format!("create staging directory {}: {error}", root.display()))?;
             if !entries.is_empty() {
                 super::copy_seed_using(pm, overlay, &root, &entries)?;
+            }
+            let rules = overlay.join(MODE_RULES).join(target);
+            if rules.is_dir() {
+                let skills = rules.join("skills");
+                if skills.is_dir() {
+                    for name in overlay_entries(&skills)? {
+                        if overlay.join("skills").join(&name).exists() {
+                            return Err(format!(
+                                "multiple packages own output skills/{}",
+                                name.to_string_lossy()
+                            ));
+                        }
+                    }
+                }
+                super::copy_seed_using(pm, &rules, &root, &overlay_entries(&rules)?)?;
             }
             let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
             let inventory = match target {
@@ -80,7 +94,14 @@ impl ModeStage<'_> {
                     root
                 }
                 "cursor" => {
-                    super::cursor::stage(&mut library, pm, &root, &home, &home.join(".cursor"), mcp)?;
+                    super::cursor::stage(
+                        &mut library,
+                        pm,
+                        &root,
+                        &home,
+                        &home.join(".cursor"),
+                        mcp,
+                    )?;
                     root
                 }
                 "codex" => {
@@ -111,8 +132,7 @@ impl ModeStage<'_> {
                         }
                         Err(_) => 0,
                     };
-                    super::opencode::Profile::read(version)?
-                        .setup(&mut library, &root, mcp)?;
+                    super::opencode::Profile::read(version)?.setup(&mut library, &root, mcp)?;
                     root
                 }
                 "grok" => {
@@ -151,4 +171,14 @@ impl ModeStage<'_> {
             grok: grok.unwrap(),
         })
     }
+}
+
+fn overlay_entries(root: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+    fs::read_dir(root)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<_>>()
+        })
+        .map_err(|error| format!("read verified package overlay {}: {error}", root.display()))
 }
