@@ -167,20 +167,23 @@ Accept: `TestRustLaunchGoParity` (new; identical staged trees and `.staged.json`
 (`BenchmarkCodexSetup` cold < 20 ms, warm < 1 ms; `BenchmarkMaterializationHome` < 1 ms) on the
 Linux ARM64 reference host.
 
-Windows frozen staging and launcher dispatch have separate cutover evidence. The hosted
-`windows-launch-parity` lane runs the Go reference and Rust candidate in temporary homes,
-records the observations, then replays them through Rust with Go off PATH.
+Windows release workflow run `50377415679` passed on Windows AMD64 at `70dde88b` on
+December 18, 2026. Go and Rust used temporary homes and a synthetic harness executable.
+Every launch case checked cold and warm staging, the working directory, quoted and Unicode
+arguments, a native skill in a Unicode path, and the child exit status. The Go observations
+matched the eight committed recordings, and Rust replayed all eight scenarios with Go off PATH.
+The confined staging and Cursor overlay unit tests and the PM warm allocation gate also passed.
 
-| Windows entry point | Status | Required evidence |
+| Windows entry point | Status | Evidence |
 | --- | --- | --- |
-| Frozen sync | Pending | Restore a pinned package offline, preserve its execute stream, verify the staged manifest, and keep lock bytes unchanged. |
-| Antigravity launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
-| Claude launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
-| Codex launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
-| Cursor launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
-| Grok launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
-| OMP launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
-| OpenCode launch | Pending | Go parity and Rust replay for cold and warm launch, working directory, argument quoting, and staged inventory. |
+| Frozen sync | Done | Restores an offline pinned package, retains its execute stream, detects staged drift, and preserves lock bytes. |
+| Antigravity launch | Done | Hosted Go parity and Rust replay for `agy`. |
+| Claude launch | Done | Hosted Go parity and Rust replay verify the staged fixture skill. |
+| Codex launch | Done | Hosted Go parity and Rust replay cover the private short home with synthetic credentials. |
+| Cursor launch | Done | Hosted Go parity and Rust replay through `ap agent`, plus overlay link replacement and cleanup. |
+| Grok launch | Done | Hosted Go parity and Rust replay for `grok`. |
+| OMP launch | Done | Hosted Go parity and Rust replay use an isolated home-relative OMP config root. |
+| OpenCode launch | Done | Hosted Go parity and Rust replay cover native executable discovery and launcher dispatch. |
 
 All seven Unix launchers use harness-library writers for direct local command MCP. They apply
 matching npm pins and stage locked npx tree specs without contacting the registry. Full-mode sync and
@@ -200,6 +203,8 @@ The Codex harness ABI warm-call test passed serially with zero allocations acros
 advertised operations. Seven Rust-only Codex replays passed, covering launcher, native
 probe, and ACP behavior. All three Linux ARM64 setup medians met the startup budgets
 for this candidate. See the [startup measurements](startup-performance.md#codex-rust-launcher-on-the-linux-arm64-reference-host).
+The merged host at `1ed1816e` also passed the focused macOS ARM64 launcher, preflight,
+and stage inventory comparisons in isolated homes.
 The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
 launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
 even when the launch can reuse a generation.
