@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 182 | 24 | 0 | 3 |
+| commands | 209 | 191 | 15 | 0 | 3 |
 | routes | 238 | 195 | 42 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 55 | 8 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 38 | 40 | 5 | 0 |
-| packages | 45 | 14 | 25 | 2 | 4 |
+| harness | 83 | 42 | 36 | 5 | 0 |
+| packages | 45 | 15 | 24 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -632,17 +632,17 @@ recorded and has a replay.
 | `ap pack eject` | partial | `rustlibs/host/src/gateway/projects/pack/eject.rs#fn eject` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap pack fold` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn fold` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP12 |
 | `ap preflight` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap preflight --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap preflight --contract` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap preflight --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap preflight --policy` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#target_and_policy` | WP03 |
+| `ap preflight --contract` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP03 |
+| `ap preflight --json` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#preflight_inputs` | WP03 |
+| `ap preflight --policy` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#target_and_policy` | WP03 |
 | `ap preflight --receipt` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inspect` | `integration/rust_host_cli_test.go#receipt_freshness` | WP03 |
-| `ap preflight --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap preflight --target` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#target_and_policy` | WP03 |
 | `ap probe` | partial | `rustlibs/host/src/cli/definition/preflight/probe.rs#fn observe` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap probe --agent` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap probe --json` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap probe --policy` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap probe --target` | partial | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap probe --agent` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#native_probe` | WP03 |
+| `ap probe --json` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn run` | `integration/rust_host_cli_test.go#native_probe` | WP03 |
+| `ap probe --policy` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#codex_native_probe` | WP03 |
+| `ap probe --target` | done | `rustlibs/host/src/cli/definition/preflight.rs#fn inputs` | `integration/rust_host_cli_test.go#codex_native_probe` | WP03 |
 | `ap remove` | done | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#definition_bytes` | WP03 |
 | `ap service` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap service run` | done | `rustlibs/host/src/main.rs#action == "run"`; `rustlibs/host/src/gateway/mod.rs#fn serve_service` | `integration/rust_host_service_test.go#TestRustGatewayServiceGoParity` | — |
@@ -1113,7 +1113,7 @@ recorded and has a replay.
 | `claude/lsp.go` | missing | — | — | WP04 |
 | `claude/mcp.go` | partial | `rustlibs/harness_claude/src/staging.rs#mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/native.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP04 |
-| `claude/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/claude.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `claude/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/claude.rs` | `integration/rust_host_cli_test.go#native_probe` | WP03 |
 | `claude/settings.go` | partial | `rustlibs/harness_claude/src/staging.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `codex/artifacts.go` | partial | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn plan` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP04 |
@@ -1130,8 +1130,8 @@ recorded and has a replay.
 | `codex/mcp.go` | partial | `rustlibs/harness_codex/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/mcp_auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#codex_reconcile_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/native.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
-| `codex/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/codex.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `codex/probe_prompt.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/codex.rs#fn prompt_skills` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `codex/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/codex.rs` | `integration/rust_host_cli_test.go#codex_native_probe` | WP03 |
+| `codex/probe_prompt.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/codex.rs#fn prompt_skills` | `integration/rust_host_cli_test.go#codex_native_probe` | WP03 |
 | `codex/retry.go` | done | `rustlibs/host/src/worker/conversation/history.rs#fn retry_wait` | `rustlibs/host/src/worker/conversation/history.rs#fn codex_retry_durations`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `codex/rollout.go` | done | `rustlibs/host/src/worker/conversation/rollout.rs#fn indexed` | `rustlibs/host/src/worker/conversation/rollout.rs#fn enforce_native_root_and_writer_lock`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `codex/rollout_repair.go` | done | `rustlibs/host/src/worker/conversation/rollout.rs#fn repair_line` | `rustlibs/host/src/worker/conversation/rollout.rs#fn enforce_native_root_and_writer_lock`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
@@ -1177,7 +1177,7 @@ recorded and has a replay.
 | `opencode/mcp.go` | partial | `rustlibs/harness_opencode/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/native_config.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn configure` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `opencode/pack_content.go` | partial | `rustlibs/host/src/launch/opencode.rs#fn setup` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `opencode/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/opencode.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `opencode/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/opencode.rs` | `integration/rust_host_cli_test.go#opencode_native_inputs` | WP03 |
 | `registry/registry.go` | missing | — | — | WP04 |
 <!-- /inventory:harness -->
 
@@ -1213,7 +1213,7 @@ recorded and has a replay.
 | `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
 | `internal/harness/registry` | missing | — | — | WP04 |
 | `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | WP04 |
-| `internal/lockfile` | partial | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility` | WP03 |
 | `internal/manifest` | partial | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/mcp` | partial | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/mode` | partial | `rustlibs/host/src/cli/definition/mode.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |

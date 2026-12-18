@@ -1,6 +1,6 @@
 use super::quoted;
 use serde_json::{json, Map, Value};
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 use toml_edit::{Document, Item, Table, TableLike};
 
 fn parse(text: &str) -> Result<Document<&str>, String> {
@@ -312,9 +312,9 @@ pub(super) fn table(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
         .map(|(key, val)| (key.as_str(), val))
 }
 
-pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
+pub(crate) fn decode_lock(text: &str, path: &Path) -> Result<Value, String> {
     let doc = parse(text)?;
-    fn convert(value: Value, section: &str) -> Result<Value, String> {
+    fn convert(value: Value, section: &str, unknown: &mut Vec<String>) -> Value {
         let allowed: &[&str] = match section {
             "" => &[
                 "lockfile_version",
@@ -358,7 +358,7 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                 "tree_digest",
                 "tree",
             ],
-            "tree" => &[
+            "mcp_servers.tree" => &[
                 "path",
                 "version",
                 "integrity",
@@ -367,7 +367,7 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                 "os",
                 "cpu",
             ],
-            _ => return Ok(value),
+            _ => return value,
         };
         match value {
             Value::Object(table) => {
@@ -379,7 +379,8 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                         } else {
                             format!("{section}.{key}")
                         };
-                        return Err(format!("parse lockfile: unsupported field(s) {name} in pack.lock; run \x60agentpack lock\x60 to regenerate it"));
+                        unknown.push(name);
+                        continue;
                     }
                     let mut parts = key.split('_');
                     let mut name = parts.next().unwrap().to_owned();
@@ -391,21 +392,35 @@ pub(crate) fn decode_lock(text: &str) -> Result<Value, String> {
                     out.insert(
                         name,
                         if section.is_empty() || key == "tree" {
-                            convert(value, &key)?
+                            let child = if section.is_empty() { key } else { format!("{section}.{key}") };
+                            convert(value, &child, unknown)
                         } else {
                             value
                         },
                     );
                 }
-                Ok(Value::Object(out))
+                Value::Object(out)
             }
-            Value::Array(values) => values
-                .into_iter()
-                .map(|value| convert(value, section))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array),
-            _ => Ok(value),
+            Value::Array(values) => Value::Array(values.into_iter().map(|value| convert(value, section, unknown)).collect()),
+            _ => value,
         }
     }
-    convert(json_table(doc.as_table()), "")
+    let mut unknown = Vec::new();
+    let result = convert(json_table(doc.as_table()), "", &mut unknown);
+    if !unknown.is_empty() {
+        fn field_offset(table: &dyn TableLike, field: &str) -> Option<usize> {
+            if let Some(item) = table.get(field) {
+                return item.span().map(|span| span.start);
+            }
+            let (section, rest) = field.split_once('.')?;
+            let item = table.get(section)?;
+            if let Some(entries) = item.as_array_of_tables() {
+                return entries.iter().find_map(|entry| field_offset(entry, rest));
+            }
+            field_offset(item.as_table_like()?, rest)
+        }
+        unknown.sort_by_key(|field| field_offset(doc.as_table(), field).unwrap_or(usize::MAX));
+        return Err(format!("parse lockfile: unsupported field(s) {} in {}; run \x60agentpack lock\x60 to regenerate it", unknown.join(", "), path.display()));
+    }
+    Ok(result)
 }

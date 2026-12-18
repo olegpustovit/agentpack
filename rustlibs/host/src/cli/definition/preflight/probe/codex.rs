@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 const CONTROLLED: &str = "controlled_projection";
 const SESSION: &str = "workspace_session";
 
-pub(super) fn observe(probe: &mut Probe<'_>, source: &Path) -> Result<(), String> {
+pub(super) fn observe(probe: &mut Probe<'_>, source: &Path, plan: &Value) -> Result<(), String> {
     let home = probe.diagnostic_home.join("home");
     super::private_directory(&home)?;
     probe.config_home = Some(("CODEX_HOME", home.clone()));
@@ -130,6 +130,8 @@ pub(super) fn observe(probe: &mut Probe<'_>, source: &Path) -> Result<(), String
         tally.0 += 1;
         tally.1 |= managed.is_some() && fs::canonicalize(root).ok() == managed;
     }
+    let [_, commands, agents] = super::packaged_names(plan);
+    let converted = [("command", &commands), ("agent", &agents)];
     for name in order {
         let id = format!("skills/{name}");
         probe.property(
@@ -143,25 +145,18 @@ pub(super) fn observe(probe: &mut Probe<'_>, source: &Path) -> Result<(), String
         );
         let (count, managed) = tallies[&name];
         if managed {
-            probe.property(
-                SESSION,
-                "skill",
-                &id,
-                "presence",
-                true.into(),
-                "native_catalog",
-                &evidence,
-            );
             let winner = if count > 1 { "ambiguous" } else { "package" };
-            probe.property(
-                SESSION,
-                "skill",
-                &id,
-                "winner",
-                winner.into(),
-                "native_catalog",
-                &evidence,
-            );
+            let categories = std::iter::once("skill").chain(converted.iter().filter_map(|(kind, names)| names.contains(&name).then_some(*kind)));
+            for category in categories {
+                for (property, value) in [("presence", true.into()), ("winner", winner.into())] {
+                    probe.property(SESSION, category, &id, property, value, "native_catalog", &evidence);
+                }
+            }
+        }
+    }
+    for (category, names) in converted {
+        if !names.is_empty() {
+            probe.coverage(SESSION, category, "partial", "rendered as skills for Codex and observed in the skill listing of the prompt input");
         }
     }
     probe.receipt["overall_status"] = "ready_with_warnings".into();

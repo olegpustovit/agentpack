@@ -551,6 +551,57 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("CLAUDE_CODE_PATH", fake)
+		t.Run("target_and_policy", func(t *testing.T) {
+			for _, flags := range [][]string{
+				{"--agent", "claude", "--target", "agy", "--policy", "controlled"},
+				{"--target", "claude", "--policy", "inherit"},
+			} {
+				args := append(append(slices.Clone(roots), "preflight", "--json"), flags...)
+				var expected environment.Report
+				for _, host := range []string{goHost, rust} {
+					result := run(t, host, args)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+						t.Fatalf("%s %v: %+v (%v)", filepath.Base(host), flags, result, err)
+					}
+					if result.code != 0 || !report.OK || report.OverallStatus != "ready_with_warnings" {
+						t.Fatalf("%s did not accept the empty plan: %+v", filepath.Base(host), result)
+					}
+					if host == goHost {
+						expected = report
+					} else if report.Target != expected.Target || report.Policy != expected.Policy || report.PolicyDigest != expected.PolicyDigest || report.ExpectedTarget != expected.ExpectedTarget {
+						t.Fatalf("%v: Go chose %q/%q, Rust chose %q/%q", flags, expected.Target, expected.Policy, report.Target, report.Policy)
+					}
+				}
+			}
+		})
+		t.Run("inherited_configuration", func(t *testing.T) {
+			path := filepath.Join(os.Getenv("HOME"), ".claude", "settings.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Remove(path); err != nil {
+					t.Error(err)
+				}
+			})
+			args := append(slices.Clone(roots), "preflight", "--agent", "claude", "--policy", "ci", "--json")
+			for _, host := range []string{goHost, rust} {
+				result := run(t, host, args)
+				var report environment.Report
+				if err := json.Unmarshal([]byte(result.stdout), &report); err != nil || result.code != 3 || report.OK {
+					t.Fatalf("%s inherited CI config: %+v (%v)", filepath.Base(host), result, err)
+				}
+				if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
+					return f.Code == "INHERITED_CONFIG" && f.Source == path && f.Severity == "violation"
+				}) {
+					t.Fatalf("%s omitted the inherited configuration finding: %+v", filepath.Base(host), report.Findings)
+				}
+			}
+		})
 		args := append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
 		got, want := run(t, rust, args), run(t, goHost, args)
 		stageFindings := func(stdout string) []json.RawMessage {
@@ -860,6 +911,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			"if [ \"$1\" = --version ]; then echo 1.17.11; exit 0; fi\n" +
 			"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n" +
 			"[ \"$*\" = 'debug skill --pure' ] || exit 127\n" +
+			"if [ -e .probe-invalid ]; then echo '[{\"name\":\"fixture\"}]'; exit; fi\n" +
 			"[ -f \"$OPENCODE_CONFIG_DIR/skills/fixture/SKILL.md\" ] || exit 127\n" +
 			"printf '[{\"name\":\"fixture\",\"location\":\"%s/skills/fixture/SKILL.md\"}]\\n' \"$OPENCODE_CONFIG_DIR\"\n"
 		write("opencode", script, 0700)
@@ -892,7 +944,7 @@ func TestRustCLIGoParity(t *testing.T) {
 						codes = append(codes, finding.Code)
 					}
 				}
-				if stale && !slices.Equal(codes, []string{"STAGING_INPUTS_STALE"}) || !stale && len(codes) != 0 {
+				if stale && (result.code != 3 || !slices.Equal(codes, []string{"STAGING_INPUTS_STALE"})) || !stale && len(codes) != 0 {
 					t.Fatalf("%s stale=%t: %v", filepath.Base(inspector), stale, codes)
 				}
 			}
@@ -913,6 +965,23 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 				if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
 					t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
+				}
+			}
+		})
+		t.Run("incomplete_native_catalog", func(t *testing.T) {
+			write(".probe-invalid", "", 0600)
+			command := append(slices.Clone(args), "probe", "--agent", "opencode", "--json")
+			var expected []environment.Finding
+			for _, host := range []string{goHost, rust} {
+				result := run(t, host, command)
+				var receipt environment.Receipt
+				if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 4 {
+					t.Fatalf("%s accepted an incomplete catalog: %+v (%v)", filepath.Base(host), result, err)
+				}
+				if host == goHost {
+					expected = receipt.Findings
+				} else if !reflect.DeepEqual(expected, receipt.Findings) {
+					t.Fatalf("OpenCode catalog findings differ\nGo: %+v\nRust: %+v", expected, receipt.Findings)
 				}
 			}
 		})
@@ -955,16 +1024,37 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := pack.Save(folder); err != nil {
 			t.Fatal(err)
 		}
-		const message = "[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<skills_instructions>\\\\n- \x60r0\x60 = \x60%s/skills\x60\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n</skills_instructions>\"}]}]"
-		const script = "#!/bin/sh\n" +
+		listing := strings.Join([]string{
+			"<skills_instructions>",
+			"- \x60r0\x60 = \x60{CODEX_HOME}/skills\x60",
+			"### Available skills",
+			"- fixture: Fixture (file: r0/fixture/SKILL.md)",
+			"- project-check: Check (file: r0/project-check/SKILL.md)",
+			"- project-review: Review (file: r0/project-review/SKILL.md)",
+			"</skills_instructions>",
+		}, "\n")
+		text, err := json.Marshal(listing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := fmt.Sprintf(`[{"type":"message","role":"developer","content":[{"type":"input_text","text":%s}]}]`, text)
+		before, after, _ := strings.Cut(message, "{CODEX_HOME}")
+		script := "#!/bin/sh\n" +
 			"if [ \"$1\" = --version ]; then echo 'codex-cli 0.159.2'; exit; fi\n" +
 			"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\n" +
 			"case \"$*\" in *'debug prompt-input') ;; *) exit 127 ;; esac\n" +
-			"[ -f \"$CODEX_HOME/skills/fixture/SKILL.md\" ] || exit 127\n" +
+			"for skill in fixture project-check project-review; do [ -f \"$CODEX_HOME/skills/$skill/SKILL.md\" ] || exit 127; done\n" +
 			"[ ! -e \"$CODEX_HOME/auth.json\" ] || exit 127\n" +
-			"printf '" + message + "\\n' \"$CODEX_HOME\"\n"
-		for name, data := range map[string]string{"agentpack.toml": "name = 'codex-probe'\n[dependencies]\n", "codex": script} {
-			if err := os.WriteFile(filepath.Join(folder, name), []byte(data), 0700); err != nil {
+			"printf '%s%s%s\\n' '" + before + "' \"$CODEX_HOME\" '" + after + "'\n"
+		for name, data := range map[string]string{"agentpack.toml": "name = 'codex-probe'\n[dependencies]\n", "codex": script,
+			".agents/commands/project-check.md": "---\nname: Project check\ndescription: Check files\n---\nCheck files.\n",
+			".agents/agents/project-review.md":  "---\nname: Project review\ndescription: Review files\n---\nReview files.\n",
+		} {
+			path := filepath.Join(folder, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(data), 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -973,17 +1063,34 @@ func TestRustCLIGoParity(t *testing.T) {
 		if result := run(t, goHost, append(slices.Clone(args), "codex")); result.code != 1 {
 			t.Fatalf("Go launch did not return the fake CLI exit: %+v", result)
 		}
+		var expected environment.Receipt
 		for _, host := range []string{goHost, rust} {
-			command := append(slices.Clone(args), "probe", "--agent", "codex", "--json")
+			command := append(slices.Clone(args), "probe", "--target", "codex", "--policy", "inherit", "--json")
 			result := run(t, host, command)
 			var receipt environment.Receipt
 			if err := json.Unmarshal([]byte(result.stdout), &receipt); err != nil || result.code != 0 {
 				t.Fatalf("%s Codex probe: %+v (%v)", filepath.Base(host), result, err)
 			}
-			if len(receipt.Properties) != 4 || !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
+			if !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
 				return property.ArtifactID == "skills/fixture" && property.Property == "winner" && property.Value == "package"
 			}) {
 				t.Fatalf("%s selected the wrong Codex skill: %+v", filepath.Base(host), receipt.Properties)
+			}
+			for category, name := range map[string]string{"command": "project-check", "agent": "project-review"} {
+				if !slices.ContainsFunc(receipt.Properties, func(property environment.ObservedProperty) bool {
+					return property.Category == category && property.Scope == "workspace_session" && property.ArtifactID == "skills/"+name && property.Property == "winner" && property.Value == "package"
+				}) {
+					t.Fatalf("%s omitted the Codex %s evidence: %+v", filepath.Base(host), category, receipt.Properties)
+				}
+			}
+			for i := range receipt.Properties {
+				receipt.Properties[i].EvidenceRef = ""
+				receipt.Properties[i].EvidenceDigest = ""
+			}
+			if host == goHost {
+				expected = receipt
+			} else if !reflect.DeepEqual(receipt.Properties, expected.Properties) || !reflect.DeepEqual(receipt.Coverage, expected.Coverage) {
+				t.Fatalf("Codex probe properties or coverage differ\nGo: %+v\nRust: %+v", expected, receipt)
 			}
 			if _, err := environment.LoadReceipt(folder, receipt.ReceiptID); err != nil {
 				t.Fatalf("%s wrote an unreadable receipt: %v", filepath.Base(host), err)
@@ -1193,6 +1300,33 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			if got.lock != want[i].lock {
 				t.Errorf("%q changed lock bytes\nRust:\n%s\nGo:\n%s", args, got.lock, want[i].lock)
+			}
+		}
+	})
+	t.Run("lockfile_compatibility", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "lockfile-home")
+		definition := filepath.Join(root, "lockfile-project")
+		if err := os.Mkdir(definition, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := manifest.WriteStub(definition, "lockfile-project", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		path := paths.LockPath(definition)
+		for _, fixture := range []struct{ lock, action string }{
+			{"lockfile-version = 2\n", "list"},
+			{"lockfile_version = 2\nlockfile-version = 3\n", "list"},
+			{"lockfile_version = 5\n", "list"},
+			{"lockfile_version = 2\nfuture = true\n[config]\nunknown = true\n", "list"},
+			{"lockfile_version = 3\n[[packages]]\nmodule = 'fixture'\nkind = 'skill'\ncontent_hash = ''\n", "lock"},
+		} {
+			if err := os.WriteFile(path, []byte(fixture.lock), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--definition-root", definition, "--no-progress", fixture.action}
+			compare(t, args, run(t, rust, args), run(t, goHost, args))
+			if data, err := os.ReadFile(path); err != nil || string(data) != fixture.lock {
+				t.Fatalf("%q changed the lockfile: %q, %v", args, data, err)
 			}
 		}
 	})
@@ -1469,7 +1603,25 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			for _, command := range [][]string{{"sync", "--dry-run"}, {"sync"}, {"sync", "--verify-only"}, {"sync", "--update-lock"}, {"sync", "--repair"}, {"env", "restore"}} {
 				invocation := append(slices.Clone(args), command...)
+				var changedFile string
 				switch strings.Join(command, " ") {
+				case "sync --verify-only":
+					if err := os.RemoveAll(cacheEntry); err != nil {
+						t.Fatal(err)
+					}
+				case "sync --update-lock":
+					stage, err := paths.StagingRootForMode(fixture, "review")
+					if err != nil {
+						t.Fatal(err)
+					}
+					changedFile = filepath.Join(stage, "plugins", "agentpack-bundle", "skills", "fixture", "SKILL.md")
+					replacement := changedFile + ".replacement"
+					if err := os.WriteFile(replacement, []byte("changed staged skill\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(replacement, changedFile); err != nil {
+						t.Fatal(err)
+					}
 				case "sync --repair":
 					if err := os.WriteFile(filepath.Join(cacheEntry, "SKILL.md"), []byte("modified cache"), 0644); err != nil {
 						t.Fatal(err)
@@ -1486,6 +1638,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				got := run(t, candidate.executable, invocation)
 				if got.code != 0 {
 					t.Fatalf("%s %v failed: %+v", candidate.name, command, got)
+				}
+				if changedFile != "" && !strings.Contains(got.stderr, "were replaced from the verified cache: modified "+changedFile) {
+					t.Fatalf("%s did not report staged replacement: %+v", candidate.name, got)
 				}
 				key := strings.Join(command, " ")
 				if candidate.name == "go" {

@@ -62,7 +62,8 @@ pub(super) fn observe(probe: &mut Probe<'_>, config: &Path, plan: &Value) -> Res
         );
         return Ok(());
     }
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
     struct Skill {
         name: String,
         location: PathBuf,

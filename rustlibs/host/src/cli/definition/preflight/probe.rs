@@ -9,6 +9,7 @@ use crate::cli::definition::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::{self, Read, Write},
     os::unix::{
@@ -104,7 +105,7 @@ pub(super) fn observe(
     };
     match options.target {
         "claude" => claude::observe(&mut probe, &config, report),
-        "codex" => codex::observe(&mut probe, &config),
+        "codex" => codex::observe(&mut probe, &config, report),
         "opencode" => opencode::observe(&mut probe, &config, report),
         _ => unreachable!("unregistered native probe"),
     }
@@ -216,6 +217,26 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .persist_noclobber(path)
         .map_err(|error| error.error.to_string())?;
     Ok(())
+}
+
+fn packaged_names(plan: &Value) -> [BTreeSet<String>; 3] {
+    let mut names = std::array::from_fn(|_| BTreeSet::new());
+    for artifact in plan["artifacts"].as_array().into_iter().flatten() {
+        if matches!(artifact["module"].as_str(), Some("user" | "project")) {
+            continue;
+        }
+        let Some(name) = artifact["name"].as_str() else {
+            continue;
+        };
+        for (index, kind) in ["skill", "command", "agent"].into_iter().enumerate() {
+            if artifact["kind"] == kind
+                || artifact["kind"] == "skill" && artifact["properties"]["source_kind"] == kind
+            {
+                names[index].insert(name.to_owned());
+            }
+        }
+    }
+    names
 }
 
 fn push(receipt: &mut Value, key: &str, value: Value) {

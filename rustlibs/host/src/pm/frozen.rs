@@ -13,6 +13,8 @@ pub(crate) use unix::provenance;
 #[cfg(unix)]
 pub(crate) use unix::preflight::planned_artifacts;
 #[cfg(unix)]
+pub(crate) use unix::sync::restore_locked_cache;
+#[cfg(unix)]
 pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
 use std::{collections::BTreeSet, path::{Path, PathBuf}, process::ExitCode};

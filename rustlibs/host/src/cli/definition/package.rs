@@ -809,6 +809,10 @@ pub(super) fn sync(
     }
     if inv.flag("verify-only") == "true" {
         let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
+        #[cfg(unix)]
+        if !lock.packages.is_empty() {
+            crate::pm::frozen::restore_locked_cache(pm, home, root, inv.flag("repair") == "true")?;
+        }
         for pkg in &lock.packages {
             verify(pm, home, pkg)?;
         }
@@ -820,6 +824,19 @@ pub(super) fn sync(
     }
     if lock.is_none() && document::table(&project.unwrap_or_default()["dependencies"]).next().is_none() {
         return Err(missing_lock(root).into());
+    }
+    let state = super::state_dir(home, root);
+    let staging = Staging::read(&state, &super::mode_component(mode))?;
+    if let Some(changes) = staged_drift(pm, &staging, &state, &roots.workspace, mode, "")? {
+        if !changes.is_empty() {
+            let mut shown: Vec<_> = changes.iter().take(5).map(|change| {
+                change.split_once(' ').map_or_else(|| change.clone(), |(kind, path)| format!("{kind} {}", path.trim_start()))
+            }).collect();
+            if changes.len() > shown.len() {
+                shown.push(format!("and {} more", changes.len() - shown.len()));
+            }
+            eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
+        }
     }
     let options = crate::pm::frozen::SyncOptions {
         strict_external: inv.global("strict-external") == "true",

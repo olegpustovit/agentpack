@@ -406,7 +406,7 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
     fingerprint_files(&roots)
 }
 
-pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<String, String> {
+pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<(String, Vec<PathBuf>), String> {
     let (home, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
     roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
     let inherited = match target {
@@ -422,8 +422,9 @@ pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<Stri
             paths
         }
     };
-    roots.extend(inherited);
-    fingerprint_files(&roots).map_err(|error| error.to_string())
+    roots.extend(inherited.iter().cloned());
+    let digest = fingerprint_files(&roots).map_err(|error| error.to_string())?;
+    Ok((digest, inherited))
 }
 
 fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {

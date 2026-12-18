@@ -10,11 +10,11 @@ pub(super) fn identities(
     target: &str,
     source_id: &str,
     manifest: &str,
-) -> Result<(String, String), String> {
-    use crate::pm::frozen::provenance::{fingerprint_files, mode_input, preflight_workspace};
+    workspace_digest: &str,
+) -> Result<String, String> {
+    use crate::pm::frozen::provenance::{fingerprint_files, mode_input};
     use sha2::{Digest, Sha256};
 
-    let workspace = preflight_workspace(&roots.workspace, target)?;
     let mut configs = Vec::new();
     if !target.is_empty() {
         let component = super::super::mode_component(mode);
@@ -43,15 +43,12 @@ pub(super) fn identities(
     let mode_input = mode_input(&roots.definition, Some(manifest.as_bytes()), mode)?;
     let mut hasher = Sha256::new();
     hasher.update(format!(
-        "{source_id}\0{mode_input}\0{workspace}\0{config_digest}\0"
+        "{source_id}\0{mode_input}\0{workspace_digest}\0{config_digest}\0"
     ));
     if let Some(inventory) = stage.manifest()? {
         hasher.update(inventory);
     }
-    Ok((
-        workspace,
-        format!("sha256:{}", super::super::hex(&hasher.finalize())),
-    ))
+    Ok(format!("sha256:{}", super::super::hex(&hasher.finalize())))
 }
 
 pub(super) fn apply_receipt(report: &mut Value, workspace: &Path, id: &str) {

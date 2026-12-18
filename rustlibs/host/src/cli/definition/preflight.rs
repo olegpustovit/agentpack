@@ -304,10 +304,38 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
     }
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
+        match options.target {
+            "claude" => Some("Claude still reads real ~/.claude.json and ~/.claude/settings.json; agentpack only adds --plugin-dir/--settings"),
+            "codex" => Some("Codex keeps native history/auth continuity under CODEX_HOME bridging"),
+            "opencode" => Some("OpenCode keeps its native config root; agentpack composes pack assets with native config and plugins"),
+            "cursor" => Some("Cursor fake HOME bridges user cli-config/mcp, seeds ~/.cursor/skills, and may write .cursor/agents in the workspace"),
+            "grok" => Some("Grok reads real ~/.grok and ~/.claude in addition to GROK_HOME"),
+            "agy" => Some("Antigravity leaves HOME untouched and writes a copy of the pack as a workspace plugin"),
+            "omp" => Some("OMP uses an additive --plugin-dir and keeps native profile settings, credentials, sessions and project discovery"),
+            _ => None,
+        },
         (options.policy == "ci").then_some("CI policy treats undeclared inheritance as a violation"),
     ].into_iter().flatten().collect::<Vec<_>>();
     for note in &notes {
         findings.push(finding("INHERITANCE_BOUNDARY", "info", note, "declared"));
+    }
+    #[cfg(unix)]
+    let (workspace_digest, inherited) = crate::pm::frozen::provenance::preflight_workspace(workspace, options.target).map_err(operational)?;
+    #[cfg(unix)]
+    for path in inherited {
+        let mut item = match path.metadata() {
+            Ok(info) if info.is_dir() || info.len() != 0 => {
+                let severity = if options.policy == "ci" { "violation" } else { "warning" };
+                let mut item = finding("INHERITED_CONFIG", severity, "native launch may read existing undeclared configuration", "generated");
+                remedy(&mut item, "use a controlled account/configuration home for CI, or use policy local");
+                item
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => finding("AMBIENT_SCAN_FAILED", "error", "cannot inspect inherited configuration", "unknown"),
+        };
+        item["source"] = json!(path);
+        findings.push(item);
     }
     let target = TARGETS.iter().find(|target| target.name == options.target);
     if options.strict {
@@ -511,13 +539,6 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "")),
         _ => {}
     }
-    // shortcut: the portable artifact plan and stage fingerprints must also match before reporting readiness.
-    findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
-    let overall_status = if findings.iter().any(|item| item["severity"] == "error") {
-        "error"
-    } else {
-        "unknown"
-    };
     let digest = |text: &str| format!("sha256:{}", super::hex(&super::Sha256::digest(text)));
     let mut report = json!({
         "schema_version": 1, "phase": "preflight", "definition_root": root, "workspace_root": workspace,
@@ -533,7 +554,7 @@ strict={}
         "inheritance": notes,
         "capabilities": TARGETS.iter().map(|target| (target.name, target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
-        "findings": findings, "overall_status": overall_status, "ok": false,
+        "findings": findings,
     });
     if !options.target.is_empty() {
         report["target"] = json!(options.target);
@@ -563,21 +584,36 @@ strict={}
     }
     #[cfg(unix)]
     if let Ok(stage) = &stage {
-        let (workspace, generation) = freshness::identities(
-            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(),
+        let generation = freshness::identities(
+            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(), &workspace_digest,
         ).map_err(operational)?;
-        report["workspace_digest"] = workspace.into();
+        report["workspace_digest"] = workspace_digest.into();
         report["generation_id"] = generation.into();
     }
     if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
         freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
-        if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
-            report["overall_status"] = "error".into();
-        }
     }
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
+    let verified_empty = lock.packages.is_empty()
+        && lock.mcp_servers.is_empty()
+        && project.as_ref().is_some_and(|p| {
+            super::document::table(&p["dependencies"]).next().is_none()
+                && p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
+        })
+        && empty_artifact_inputs(workspace);
+    let findings = report["findings"].as_array_mut().unwrap();
+    let status = match overall_status(findings) {
+        "ready" | "ready_with_warnings" if !verified_empty => {
+            // shortcut: report readiness once all effective artifact inputs can be verified.
+            findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
+            "unknown"
+        }
+        status => status,
+    };
+    report["overall_status"] = status.into();
+    report["ok"] = matches!(status, "ready" | "ready_with_warnings").into();
     Ok((report, complete))
 }
 
@@ -618,6 +654,31 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
+fn empty_artifact_inputs(workspace: &Path) -> bool {
+    let missing = |path: PathBuf| {
+        path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(home_var).filter(|home| !home.is_empty()).map(PathBuf::from)
+        .is_some_and(|home| [".claude/skills", ".grok/skills"].into_iter().all(|rel| missing(home.join(rel))))
+        && [".agents", ".claude/skills", ".opencode/skills", ".codex/skills", ".mcp.json"]
+            .into_iter().all(|rel| missing(workspace.join(rel)))
+}
+
+fn overall_status(findings: &[Value]) -> &'static str {
+    if findings.iter().any(|item| item["severity"] == "error") {
+        "error"
+    } else if findings.iter().any(|item| item["severity"] == "violation" && item["evidence"] == "unknown") {
+        "unknown"
+    } else if findings.iter().any(|item| item["severity"] == "violation") {
+        "violated"
+    } else if findings.iter().any(|item| item["severity"] == "warning") {
+        "ready_with_warnings"
+    } else {
+        "ready"
+    }
+}
+
 fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
     if inv.flag("json") == "true" {
         write_report(report)?;
@@ -630,14 +691,13 @@ fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
             field("mode"),
             field("policy")
         );
-        println!(
-            "definition	{}
-workspace	{}
-lock_digest	{}",
-            field("definition_root"),
-            field("workspace_root"),
-            field("lock_digest")
-        );
+        println!("definition\t{}\nworkspace\t{}", field("definition_root"), field("workspace_root"));
+        for key in ["environment", "source_identity", "lock_digest"] {
+            let value = field(key);
+            if !value.is_empty() {
+                println!("{key}\t{value}");
+            }
+        }
         if !field("target").is_empty() {
             println!("target	{}", field("target"));
         }
@@ -647,6 +707,9 @@ lock_digest	{}",
         );
         if report["strict_external"] == true {
             println!("strict_external	true");
+        }
+        for path in super::document::strings(&report["planned_writes"]) {
+            println!("planned_write\t{path}");
         }
         for item in report["findings"].as_array().into_iter().flatten() {
             let field = |key: &str| item[key].as_str().unwrap_or_default();
@@ -664,13 +727,12 @@ lock_digest	{}",
             println!();
         }
     }
-    if field("overall_status") == "error" {
-        Err(Failure::command(5, "preflight operational failure"))
-    } else {
-        Err(Failure::command(
-            4,
-            "preflight required observation unknown",
-        ))
+    match field("overall_status") {
+        "ready" | "ready_with_warnings" => Ok(()),
+        "violated" => Err(Failure::command(3, "preflight violated policy")),
+        "unknown" => Err(Failure::command(4, "preflight required observation unknown")),
+        "error" => Err(Failure::command(5, "preflight operational failure")),
+        _ => Err(Failure::command(1, "preflight failed")),
     }
 }
 

@@ -41,6 +41,17 @@ pub(crate) struct Package {
 pub(super) struct Error {
     pub message: String,
     pub hash: bool,
+    malformed: Option<(String, String)>,
+}
+
+impl Error {
+    pub(super) fn command_message(self) -> String {
+        if let Some((details, summary)) = self.malformed {
+            eprint!("{details}");
+            return summary;
+        }
+        self.message
+    }
 }
 
 impl From<String> for Error {
@@ -48,6 +59,7 @@ impl From<String> for Error {
         Self {
             message,
             hash: false,
+            malformed: None,
         }
     }
 }
@@ -67,6 +79,7 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
     let Some(text) = read(&path).map_err(|message| Error {
         message,
         hash: true,
+        malformed: None,
     })?
     else {
         return Ok(None);
@@ -77,17 +90,22 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
 pub(super) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock, Error> {
     let (status, [data]) = pm.invoke(OP_PM_DECODE_PROJECT_LOCK, &[text.as_bytes()], 32 << 20)?;
     let mut value: Value = if status == ERR_UNSUPPORTED {
-        document::decode_lock(text)?
+        document::decode_lock(text, path)?
     } else {
         serde_json::from_slice(&data).map_err(|error| format!("parse lockfile: {error}"))?
     };
-    let malformed = |module: &Value, value: &Value| Error {
-        message: format!(
-            "invalid content hash in lockfile: package {} has content_hash {value} in {}, but a content hash must be sha256-tree-v2: followed by 64 lowercase hex digits; nothing was fetched or staged; restore pack.lock from version control, or upgrade agentpack if a newer version wrote it",
-            module.as_str().unwrap_or_default(),
-            path.display()
-        ),
-        hash: true,
+    let malformed = |module: &Value, value: &Value| {
+        let module = module.as_str().unwrap_or_default();
+        let path = path.display();
+        let fix = "restore pack.lock from version control, or upgrade agentpack if a newer version wrote it";
+        Error {
+            message: format!("invalid content hash in lockfile: package {module} has content_hash {value} in {path}, but a content hash must be sha256-tree-v2: followed by 64 lowercase hex digits; nothing was fetched or staged; {fix}"),
+            hash: true,
+            malformed: Some((
+                format!("invalid content_hash in pack.lock: {module}\n  found     {value}\n  expected  sha256-tree-v2:<64 lowercase hex digits>\n  lockfile  {path}\n  fix       {fix}\n"),
+                format!("invalid content_hash for {module} in pack.lock: nothing was fetched or staged"),
+            )),
+        }
     };
     if status != ERR_OK && status != ERR_UNSUPPORTED {
         let error = match value["error"].as_str() {
@@ -114,7 +132,7 @@ pub(super) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock
         let clean = lock.encode();
         let (status, _) = pm.invoke::<0>(OP_PM_LOCK_CHECK, &[clean.as_bytes()], 0)?;
         if status != ERR_OK {
-            return Err(Error { hash: true, message: "pack.lock package pins are invalid; nothing was fetched or staged; restore pack.lock from version control".into() });
+            return Err(Error { hash: true, malformed: None, message: "pack.lock package pins are invalid; nothing was fetched or staged; restore pack.lock from version control".into() });
         }
     }
     Ok(lock)

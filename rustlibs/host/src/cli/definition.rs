@@ -141,7 +141,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
             );
             None
         }
-        Err(error) => return Err(error.message.into()),
+        Err(error) => return Err(error.command_message().into()),
     };
     let quiet = inv.global("quiet") == "true";
     let progress = !quiet && inv.global("no-progress") != "true";

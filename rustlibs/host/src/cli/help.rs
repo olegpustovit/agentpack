@@ -82,25 +82,24 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for mut word in text.split(' ') {
-        if !line.is_empty() {
-            let remaining = width.saturating_sub(line.chars().count() + 1);
-            if word.chars().count() > remaining && !line.trim().is_empty() {
-                if let Some((end, _)) = word
-                    .char_indices()
-                    .take(remaining)
-                    .filter(|(_, ch)| *ch == '-')
-                    .last()
-                {
-                    line.push(' ');
-                    line.push_str(&word[..=end]);
-                    word = &word[end + 1..];
-                }
-                lines.push(std::mem::take(&mut line));
-            } else {
-                line.push(' ');
+        loop {
+            let separator = if line.is_empty() { "" } else { " " };
+            let remaining = width.saturating_sub(line.chars().count() + separator.len());
+            if word.chars().count() <= remaining {
+                line.push_str(separator);
+                line.push_str(word);
+                break;
             }
+            let breakpoint = word.char_indices().take(remaining)
+                .filter_map(|(index, ch)| (ch == '-').then_some(index + 1)).last();
+            let end = breakpoint.or_else(|| line.is_empty().then(|| word.char_indices().nth(width).unwrap().0));
+            if let Some(end) = end {
+                line.push_str(separator);
+                line.push_str(&word[..end]);
+                word = &word[end..];
+            }
+            lines.push(std::mem::take(&mut line));
         }
-        line.push_str(word);
     }
     lines.push(line);
     lines

@@ -66,15 +66,7 @@ pub(in crate::pm::frozen) fn synchronize(
     if !lock.packages.is_empty() {
         fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
         super::generation::private_dir(&cache, builder.owner)?;
-    }
-    for package in &lock.packages {
-        restore_package(
-            pm,
-            &builder.home,
-            &cache,
-            package,
-            options.repair && !options.frozen,
-        )?;
+        restore_packages(pm, &builder.home, &cache, &lock, options.repair && !options.frozen)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
@@ -220,6 +212,36 @@ pub(super) fn stage_mode(
     super::check_dot_agents(authored_workspace)?;
     super::authored::validate_input(authored.as_ref(), pm, &authored_root)?;
     Ok(harnesses)
+}
+
+pub(crate) fn restore_locked_cache(
+    pm: &mut Handle,
+    home: &Path,
+    definition: &Path,
+    repair: bool,
+) -> Result<(), String> {
+    let mut restore = || -> Result<(), Error> {
+        let bytes = required_document(&definition.join("pack.lock"))?;
+        let lock = read_lock(pm, Some(&bytes))?;
+        check_pins(pm, &lock.packages)?;
+        let cache = home.join("cache");
+        super::generation::private_dir(&cache, rustix::process::geteuid().as_raw())?;
+        restore_packages(pm, home, &cache, &lock, repair)
+    };
+    restore().map_err(super::super::launch_error)
+}
+
+fn restore_packages(
+    pm: &mut Handle,
+    home: &Path,
+    cache: &Path,
+    lock: &super::Lock,
+    repair: bool,
+) -> Result<(), Error> {
+    for package in lock.packages.iter().filter(|package| !package.cache_key.is_empty()) {
+        restore_package(pm, home, cache, package, repair)?;
+    }
+    Ok(())
 }
 
 fn restore_package(
