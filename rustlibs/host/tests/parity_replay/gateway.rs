@@ -40,6 +40,9 @@ mod integration_service;
 #[cfg(unix)]
 #[path = "integration_presence.rs"]
 mod integration_presence;
+#[cfg(target_os = "macos")]
+#[path = "integration_launchd.rs"]
+mod integration_launchd;
 #[cfg(unix)]
 #[path = "integration_staging.rs"]
 mod integration_staging;

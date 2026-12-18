@@ -60,8 +60,12 @@ impl Process {
         self.0.as_mut().unwrap().stderr.take().unwrap()
     }
 
-    pub(super) fn finish(mut self) -> Output {
-        let deadline = Instant::now() + Duration::from_secs(1);
+    pub(super) fn finish(self) -> Output {
+        self.finish_within(Duration::from_secs(1))
+    }
+
+    pub(super) fn finish_within(mut self, timeout: Duration) -> Output {
+        let deadline = Instant::now() + timeout;
         while self.0.as_mut().unwrap().try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "service process failed to exit");
             std::thread::sleep(Duration::from_millis(5));
