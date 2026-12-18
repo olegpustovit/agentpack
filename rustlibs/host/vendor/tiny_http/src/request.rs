@@ -55,6 +55,7 @@ pub struct Request {
     response_writer: Option<Box<dyn Write + Send + 'static>>,
 
     pub(crate) upgrade_socket: Option<std::net::TcpStream>,
+    pub(crate) stream_socket: bool,
     remote_addr: Option<SocketAddr>,
 
     // true if HTTPS, false if HTTP
@@ -236,6 +237,7 @@ where
         data_reader: Some(reader),
         response_writer: Some(Box::new(writer) as Box<dyn Write + Send + 'static>),
         upgrade_socket: None,
+        stream_socket: false,
         remote_addr,
         secure,
         method,

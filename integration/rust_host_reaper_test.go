@@ -67,7 +67,7 @@ func TestRustReaperGoParity(t *testing.T) {
 	}
 	startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	for _, home := range []string{goHome, rustHome} {
-		startReplayWorker(t, home, "session-reap-closed")
+		startReplayWorkers(t, "session-reap-closed", home)
 		db := openCrewThreadStore(t, home)
 		// A close replicated from another machine: only the row changes here.
 		if _, err := db.DB.Exec("UPDATE sessions SET closed_at=? WHERE id='session-reap-closed'", time.Now().UnixNano()); err != nil {

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 	"github.com/olegpustovit/agentpack/internal/gateway"
@@ -630,12 +631,39 @@ direct = true
 				})
 				t.Run("mcp_login_bindings", func(t *testing.T) {
 					const endpoint = "/api/projects/settings"
-					const canonical = "https://mcp.example.invalid/docs"
-					const raw = "https://MCP.EXAMPLE.INVALID:443/docs/"
+					const headerValue = "fixture-docs-header"
+					sdkServer := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "docs-fixture", Version: "1"}, nil)
+					handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return sdkServer },
+						&mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != "/docs/" || r.Header.Get("X-Fixture-Login") != headerValue {
+							http.Error(w, "fixture header is missing", http.StatusForbidden)
+							return
+						}
+						handler.ServeHTTP(w, r)
+					}))
+					t.Cleanup(upstream.Close)
+					canonical := upstream.URL + "/docs"
+					raw := canonical + "/"
 					const credential = "fixture-owner-mcp"
 					const plugin = "binding-plugin"
+					key := projectFixtureMeshKey(t, host.home)
+					sealed, err := (native.SecretCodec{}).SealMCPRecord(native.SecretRecord{
+						Table: "mcp_credentials", Account: "owner@example.com", Row: credential, Revision: 1,
+					}, &key, native.MCPRecord{State: native.MCPCredentialState{
+						Generation: 1, Status: "connected", Headers: native.NewMCPBridgeHeaders(map[string]string{"X-Fixture-Login": headerValue}),
+					}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					record, err := json.Marshal(map[string]any{"seal_format": 1, "seal_revision": 1, "sealed_payload": sealed, "generation": 1, "status": "connected"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.DB.ExecContext(t.Context(), "INSERT INTO mcp_credentials(id,match,kind,account,state) VALUES(?,?,'header','owner@example.com',?)", credential, canonical, string(record)); err != nil {
+						t.Fatal(err)
+					}
 					for _, data := range []struct{ id, kind, account string }{
-						{credential, "header", "owner@example.com"},
 						{"other-account", "header", "member@example.com"},
 						{"environment", "env", "owner@example.com"},
 					} {
@@ -668,7 +696,7 @@ direct = true
 					}
 					direct(raw, "other-account", 404)
 					direct(raw, "environment", 404)
-					direct("https://mcp.example.invalid/other", credential, 404)
+					direct(upstream.URL+"/other", credential, 404)
 					direct(raw, credential, 204)
 					if got := read("mcp-logins.json"); !reflect.DeepEqual(got, map[string]any{canonical: credential}) {
 						t.Fatalf("direct login binding mismatch: %+v", got)
@@ -749,8 +777,16 @@ direct = true
 					if err := json.Unmarshal(data, &config); err != nil {
 						t.Fatal(err)
 					}
-					if args := config.Servers["docs"].Args; !reflect.DeepEqual(args, []string{"mcp-bridge", credential, "--url", raw}) {
-						t.Fatalf("full-mode Claude staging did not use the project login: %q", args)
+					args := config.Servers["docs"].Args
+					if !reflect.DeepEqual(args, []string{"mcp-bridge", credential, "--url", raw}) || bytes.Contains(data, []byte(headerValue)) {
+						t.Fatal("full-mode Claude staging did not reference the project login safely")
+					}
+					if os.Getenv("AGENTPACK_RUST_SECRETS") != "" {
+						binary := ""
+						if host.name == "rust" {
+							binary = filepath.Join(root, filepath.Base(os.Getenv("AGENTPACK_RUST_HOST")))
+						}
+						checkProjectMCPBridge(t, binary, host.home, work, args)
 					}
 				})
 			})
@@ -1010,6 +1046,59 @@ func testProjectCheckoutRemoval(t *testing.T, client *http.Client, goURL, goHome
 	})
 }
 
+func projectFixtureMeshKey(t *testing.T, home string) [32]byte {
+	t.Helper()
+	keyDir := filepath.Join(home, "vault-keys")
+	if err := os.MkdirAll(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	key := sha256.Sum256([]byte("project parity fixture"))
+	if err := os.WriteFile(filepath.Join(keyDir, "mesh.key"), key[:], 0600); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func checkProjectMCPBridge(t *testing.T, binary, home, work string, args []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	input, request := io.Pipe()
+	reply, output := io.Pipe()
+	defer context.AfterFunc(ctx, func() {
+		_ = input.CloseWithError(ctx.Err())
+		_ = reply.CloseWithError(ctx.Err())
+	})()
+	done := make(chan error, 1)
+	var stderr bytes.Buffer
+	go func() {
+		defer output.Close()
+		if binary == "" {
+			_, err := gateway.RunMCPBridge(ctx, gateway.MCPBridgeOptions{
+				Home: home, ID: args[1], URL: args[3], Stdin: input, Stdout: output, Stderr: &stderr,
+			})
+			done <- err
+		} else {
+			cmd := exec.CommandContext(ctx, binary, args...)
+			cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = work, input, output, &stderr
+			done <- cmd.Run()
+		}
+	}()
+	_, sendErr := fmt.Fprintln(request, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}`)
+	line, readErr := bufio.NewReader(reply).ReadBytes('\n')
+	_ = request.Close()
+	_ = reply.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("staged MCP bridge did not exit cleanly: %v (%s)", err, stderr.String())
+	}
+	var result struct {
+		Result struct{ ServerInfo struct{ Name string } }
+	}
+	if sendErr != nil || readErr != nil || json.Unmarshal(line, &result) != nil || result.Result.ServerInfo.Name != "docs-fixture" {
+		t.Fatalf("staged MCP bridge did not authenticate to the fixture server: %v %v", sendErr, readErr)
+	}
+}
+
 func testSealedAppEnvironment(t *testing.T, client *http.Client, project string, goURL, goHome, rustURL, rustHome string) {
 	t.Helper()
 	const run = "session-appparity-vault"
@@ -1027,14 +1116,7 @@ func testSealedAppEnvironment(t *testing.T, client *http.Client, project string,
 	}
 	defer os.Remove(folder)
 	for _, home := range []string{goHome, rustHome} {
-		keyDir := filepath.Join(home, "vault-keys")
-		if err := os.Mkdir(keyDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		key := sha256.Sum256([]byte("project parity fixture"))
-		if err := os.WriteFile(filepath.Join(keyDir, "mesh.key"), key[:], 0600); err != nil {
-			t.Fatal(err)
-		}
+		key := projectFixtureMeshKey(t, home)
 		store, err := state.Open(home)
 		if err != nil {
 			t.Fatal(err)
@@ -1890,6 +1972,20 @@ func TestRustLibraryGoParity(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
 			t.Skip("requires pinned PM and harnesses")
 		}
+		provider := t.TempDir()
+		if err := os.WriteFile(filepath.Join(provider, "SKILL.md"), []byte("---\nname: companion\ndescription: Already installed\n---\nBody\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		var companion lockfile.Package
+		for _, home := range []string{rustHome, goHome} {
+			t.Setenv("AGENTPACK_HOME", home)
+			key, commit, _, content, err := cache.CopyPackageDirToCache(provider, "artifact-move:companion")
+			if err != nil {
+				t.Fatal(err)
+			}
+			companion = lockfile.Package{Module: "companion", Kind: lockfile.PackageSkill, Owner: "path", Repo: "companion",
+				URL: cache.FileURL(provider), Commit: commit, CacheKey: key, ContentHash: content}
+		}
 		for i, tc := range []struct {
 			name, base string
 			store      *registry.Store
@@ -1911,6 +2007,15 @@ func TestRustLibraryGoParity(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
 						t.Fatal(err)
 					}
+				}
+				before := lockfile.EmptyForProject(checkout)
+				before.Packages = []lockfile.Package{companion}
+				lock, err := before.SaveBytes(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), lock, 0600); err != nil {
+					t.Fatal(err)
 				}
 				git := func(args ...string) string {
 					t.Helper()
@@ -1959,6 +2064,24 @@ func TestRustLibraryGoParity(t *testing.T) {
 				}
 				op := fmt.Sprintf("%032x", i+20)
 				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": []map[string]any{{"id": "skill:build", "content_hash": items[0].(map[string]any)["content_hash"]}}}
+				before.Packages[0].Repo = "build"
+				competing, err := before.SaveBytes(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), competing, 0600); err != nil {
+					t.Fatal(err)
+				}
+				body, err := json.Marshal(extract)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/extract", string(body), "owner", ""); response.code != 409 {
+					t.Fatalf("extract accepted a competing skill provider: %d", response.code)
+				}
+				if err := os.WriteFile(paths.LockPath(checkout), lock, 0600); err != nil {
+					t.Fatal(err)
+				}
 				extract["preview_digest"] = post("extract", extract)["preview_digest"]
 				extracted := post("extract", extract)
 				if extracted["extracted"] != true || extracted["receipt"] != op || !reflect.DeepEqual(post("extract", extract), extracted) {
@@ -1978,6 +2101,10 @@ func TestRustLibraryGoParity(t *testing.T) {
 				}
 				if git("ls-files", "--stage", "-z") != original {
 					t.Fatal("put-back changed the original index or unrelated entries")
+				}
+				finalLock, err := lockfile.Load(checkout)
+				if err != nil || !reflect.DeepEqual(finalLock.Packages, []lockfile.Package{companion}) {
+					t.Fatalf("put-back changed the unrelated package pin: %v", err)
 				}
 				if data, err := os.ReadFile(filepath.Join(checkout, skill)); err != nil || string(data) != skillText {
 					t.Fatalf("restored skill: %q %v", data, err)
@@ -2091,27 +2218,26 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(os.TempDir(), "ap-offline-"+network.RandomToken()[:14]+".sock"), true
 	t.Cleanup(func() { mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = socket, only })
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	ready := make(chan string, 1)
+	var startErr error
 	options.Home, options.Address, options.Version = goHome, "127.0.0.1:0", "fixture"
-	go func() { done <- gateway.ServeGateway(ctx, options) }()
+	options.OnReady = func(origin string) { ready <- origin }
+	go func() {
+		defer close(done)
+		startErr = gateway.ServeGateway(ctx, options)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Error(err)
+		case <-done:
+			if startErr != nil {
+				t.Error(startErr)
 			}
 		case <-time.After(5 * time.Second):
 			t.Error("Go gateway did not stop")
 		}
 	})
-	if err := gateway.WaitForGateway(ctx, goHome); err != nil {
-		t.Fatal(err)
-	}
-	goURL, err := gateway.GatewayURL(goHome)
-	if err != nil {
-		t.Fatal(err)
-	}
 	binary := installBrowserParity(t, root, host, db)
 	for name, artifact := range projectParityHarnesses() {
 		installProjectParityLibrary(t, root, "harness_"+name, artifact)
@@ -2119,16 +2245,26 @@ func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, o
 	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" {
 		installProjectParityLibrary(t, root, "pm", pm)
 	}
+	var rustURL string
 	if secrets := os.Getenv("AGENTPACK_RUST_SECRETS"); secrets != "" && runtime.GOOS != "windows" {
 		installProjectParityLibrary(t, root, "secrets", secrets)
 		login, err := user.Current()
 		if err != nil {
 			t.Fatal(err)
 		}
-		rustURL, _ := startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
-		return goURL, rustURL
+		rustURL, _ = startRustManagedGateway(t, login.HomeDir, binary, rustHome, os.Getenv("HOME"))
+	} else {
+		rustURL = startRustBrowser(t, binary, rustHome)
 	}
-	return goURL, startRustBrowser(t, binary, rustHome)
+	select {
+	case goURL := <-ready:
+		return goURL, rustURL
+	case <-done:
+		t.Fatalf("Go gateway exited before publishing its node record: %v", startErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Go gateway did not publish its node record")
+	}
+	return "", ""
 }
 
 func seedProjectPackageSession(t *testing.T, home, directory string, launched time.Time) {

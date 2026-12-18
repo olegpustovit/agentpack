@@ -1,11 +1,13 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -46,7 +48,11 @@ func eventStream(t *testing.T, record network.NodeRecord, cookie string) (*http.
 			}
 			var frame eventFrame
 			if json.Unmarshal([]byte(event.Data), &frame) == nil {
-				frames <- frame
+				select {
+				case frames <- frame:
+				case <-request.Context().Done():
+					return
+				}
 			}
 		}
 	}()
@@ -97,20 +103,44 @@ func TestRustEventsGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
-	fixture := filepath.Join(root, "replay.jsonl")
-	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"live <reply>\"}}}\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AGENTPACK_TEST_ACP", "2")
-	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
-	t.Setenv("AGENTPACK_TEST_STATE_POLL", "50ms")
+	t.Setenv("AGENTPACK_TEST_STATE_POLL", "10ms")
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	seedWorkerCancellation(t, goHome)
+	const node = "fixture-event-node"
+	seedLifecycleState(t, goHome, node)
+	const stored = "session-follow-stored"
+	const live = "session-follow-live"
+	const archived = "session-follow-archived"
+	{
+		store := openCrewThreadStore(t, goHome)
+		for _, id := range []string{cancelFixtureID, stored, live, archived} {
+			seedLiveChat(t, store.DB, id)
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET archived_at=1 WHERE id=?", archived); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES(?,'sharing','{\"enabled\":false}')", node); err != nil {
+			t.Fatal(err)
+		}
+		for seq, body := range []string{
+			`{"seq":1,"ts":5,"kind":"prompt","payload":{"text":{"text":"stored <one>"}}}`,
+			`{ "kind": "agent_message_chunk", "seq": 2, "ts": 6, "payload": { "text": {"text":"two"} } }`,
+		} {
+			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", stored, seq+1, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=2 WHERE id=?", stored); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 5 * time.Second}
-	send := func(record network.NodeRecord, method, path, body, cookie string) int {
+	send := func(t *testing.T, record network.NodeRecord, method, path, body, cookie string) int {
 		t.Helper()
 		origin := "http://" + record.Address
 		request, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
@@ -126,85 +156,25 @@ func TestRustEventsGoParity(t *testing.T) {
 		response.Body.Close()
 		return response.StatusCode
 	}
-	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
-		if status := send(record, "GET", "/api/events", "", ""); status != 401 {
-			t.Fatalf("%s: unauthenticated events answered %d", record.Address, status)
-		}
-	}
-	type lane struct {
-		name   string
-		record network.NodeRecord
-		frames <-chan eventFrame
-		member <-chan eventFrame
-	}
-	lanes := []*lane{{name: "Go", record: goRecord}, {name: "Rust", record: rustRecord}}
-	for _, l := range lanes {
-		response, frames := eventStream(t, l.record, "owner")
-		if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s: stream headers %d %v", l.name, response.StatusCode, response.Header)
-		}
-		l.frames = frames
-		_, l.member = eventStream(t, l.record, "member")
-		// Each poller reports its first baseline once a stream watches.
-		var topics []string
-		for len(topics) < 3 {
-			frame := awaitFrame(t, frames, l.name+" baseline", func(eventFrame) bool { return true })
-			if frame.Node != "" || frame.Tables != nil {
-				t.Fatalf("%s: baseline %+v", l.name, frame)
-			}
-			topics = append(topics, frame.Topic)
-		}
-		slices.Sort(topics)
-		if strings.Join(topics, ",") != "projects,sessions,state" {
-			t.Fatalf("%s: baseline topics %v", l.name, topics)
-		}
-	}
-	// A replicated write names its tables; a sessions write also refreshes the sessions topic.
-	for _, l := range lanes {
-		if status := send(l.record, "PATCH", "/api/sessions/"+cancelFixtureID, "{\"name\":\"events\"}", "owner"); status != 200 {
-			t.Fatalf("%s: rename answered %d", l.name, status)
-		}
-		// Background work (issues, mesh rows) may share the batch; streaming-only columns never show.
-		awaitFrame(t, l.frames, l.name+" sessions state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "sessions") })
-		awaitFrame(t, l.frames, l.name+" sessions topic", func(f eventFrame) bool { return f.Topic == "sessions" })
-	}
-	// ?session= follows one chat: its live worker, its stored log, or a fallback for other chats.
-	const stored = "session-follow-stored"
-	const live = "session-follow-live"
-	for _, home := range []string{goHome, rustHome} {
-		store := openCrewThreadStore(t, home)
-		seedLiveChat(t, store.DB, stored)
-		seedLiveChat(t, store.DB, live)
-		for seq, body := range []string{
-			`{"seq":1,"ts":5,"kind":"prompt","payload":{"text":{"text":"stored <one>"}}}`,
-			`{ "kind": "agent_message_chunk", "seq": 2, "ts": 6, "payload": { "text": {"text":"two"} } }`,
-		} {
-			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", stored, seq+1, body); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=2 WHERE id=?", stored); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Close(); err != nil {
-			t.Fatal(err)
-		}
-		startReplayWorker(t, home, live)
-	}
-	follow := func(record network.NodeRecord, query string, count int) []string {
+
+	follow := func(t *testing.T, record network.NodeRecord, path string, count int) []string {
 		t.Helper()
 		origin := "http://" + record.Address
-		request, err := http.NewRequestWithContext(t.Context(), "GET", origin+"/api/events?"+query, nil)
+		request, err := http.NewRequestWithContext(t.Context(), "GET", origin+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		request.Header.Set("Origin", origin)
+		request.Close = strings.HasPrefix(path, "/api/sessions/")
 		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
 		response, err := (&http.Client{}).Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer response.Body.Close()
+		if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("%s %s: expected SSE, got %d %v", record.Address, path, response.StatusCode, response.Header)
+		}
 		got := make(chan []string, 1)
 		go func() {
 			var frames []string
@@ -223,44 +193,138 @@ func TestRustEventsGoParity(t *testing.T) {
 		}()
 		select {
 		case frames := <-got:
+			if len(frames) != count {
+				t.Fatalf("%s %s: expected %d conversation frames, got %q", record.Address, path, count, frames)
+			}
 			return frames
 		case <-time.After(6 * time.Second):
-			t.Fatalf("%s %s: fewer than %d conversation frames", record.Address, query, count)
+			t.Fatalf("%s %s: fewer than %d conversation frames", record.Address, path, count)
 			return nil
 		}
 	}
-	for _, c := range []struct {
-		query string
-		count int
+	cases := []struct {
+		path   string
+		count  int
+		worker bool
 	}{
-		{"session=" + stored, 2},
-		{"session=" + stored + "&since=1", 1},
-		{"session=" + live, 1},
-		{"session=session-cancel-archived", 1},
-	} {
-		want, got := follow(goRecord, c.query, c.count), follow(rustRecord, c.query, c.count)
-		// Each worker stamps its own start time.
-		stamp := regexp.MustCompile(`"ts":[0-9]+`)
-		for i := range want {
-			want[i] = stamp.ReplaceAllString(want[i], `"ts":0`)
-		}
-		for i := range got {
-			got[i] = stamp.ReplaceAllString(got[i], `"ts":0`)
-		}
-		if !slices.Equal(want, got) {
-			t.Fatalf("follow %s: Go %q, Rust %q", c.query, want, got)
-		}
+		{"/api/events?session=" + stored, 2, false},
+		{"/api/events?session=" + stored + "&since=1", 1, false},
+		{"/api/events?session=" + live, 1, true},
+		{"/api/events?session=" + archived, 1, false},
+		{"/api/sessions/" + live + "/conversation?stream=1", 1, true},
 	}
+	var results [2][][]string
+	t.Run("gateways", func(t *testing.T) {
+		for i, lane := range []struct {
+			name, home string
+			record     network.NodeRecord
+		}{{"Go", goHome, goRecord}, {"Rust", rustHome, rustRecord}} {
+			t.Run(lane.name, func(t *testing.T) {
+				t.Parallel()
+				if status := send(t, lane.record, "GET", "/api/events", "", ""); status != 401 {
+					t.Fatalf("unauthenticated events answered %d", status)
+				}
+				response, frames := eventStream(t, lane.record, "owner")
+				if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("stream headers %d %v", response.StatusCode, response.Header)
+				}
+				_, member := eventStream(t, lane.record, "member")
+				// Startup issues and the Go mesh can emit frames between the baseline topics.
+				topics := map[string]bool{"projects": true, "sessions": true, "state": true}
+				for len(topics) > 0 {
+					frame := awaitFrame(t, frames, "baseline", func(f eventFrame) bool {
+						return f.Tables == nil && topics[f.Topic]
+					})
+					if frame.Node != "" {
+						t.Fatalf("baseline %+v", frame)
+					}
+					delete(topics, frame.Topic)
+				}
 
-	// Signing out ends that account's streams and leaves the others open.
-	for _, l := range lanes {
-		if status := send(l.record, "POST", "/api/logout", "", "member"); status != 200 && status != 204 {
-			t.Fatalf("%s: logout answered %d", l.name, status)
+				if status := send(t, lane.record, "PATCH", "/api/sessions/"+cancelFixtureID, "{\"name\":\"events\"}", "owner"); status != 200 {
+					t.Fatalf("rename answered %d", status)
+				}
+				awaitFrame(t, frames, "sessions state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "sessions") })
+				awaitFrame(t, frames, "sessions topic", func(f eventFrame) bool { return f.Topic == "sessions" })
+
+				// The same gateway follows the live worker and replies from stored history.
+				disconnected := streamFixtureWorker(t, lane.home, live)
+				awaitWorkerDisconnect := func(t *testing.T) {
+					t.Helper()
+					select {
+					case <-disconnected:
+					case <-time.After(2 * time.Second):
+						t.Fatal("closing browser events did not disconnect the idle worker stream")
+					}
+				}
+				results[i] = make([][]string, len(cases))
+				t.Run("follow", func(t *testing.T) {
+					for j, c := range cases {
+						t.Run(c.path, func(t *testing.T) {
+							t.Parallel()
+							results[i][j] = follow(t, lane.record, c.path, c.count)
+							if c.worker {
+								awaitWorkerDisconnect(t)
+							}
+						})
+					}
+				})
+
+				// Signing out ends the member's stream and leaves the owner's stream open.
+				if status := send(t, lane.record, "POST", "/api/logout", "", "member"); status != 200 && status != 204 {
+					t.Fatalf("logout answered %d", status)
+				}
+				awaitEnd(t, member, "member stream")
+				if status := send(t, lane.record, "PUT", "/api/agents/defaults", "{\"code_mode\":false}", "owner"); status != 200 {
+					t.Fatalf("defaults answered %d", status)
+				}
+				awaitFrame(t, frames, "defaults state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "agent_defaults") })
+			})
 		}
-		awaitEnd(t, l.member, l.name+" member stream")
-		if status := send(l.record, "PUT", "/api/agents/defaults", "{\"code_mode\":false}", "owner"); status != 200 {
-			t.Fatalf("%s: defaults answered %d", l.name, status)
-		}
-		awaitFrame(t, l.frames, l.name+" defaults state", func(f eventFrame) bool { return f.Topic == "state" && slices.Contains(f.Tables, "agent_defaults") })
+	})
+	if t.Failed() || results[0] == nil || results[1] == nil {
+		return
 	}
+	for i, c := range cases {
+		if want, got := results[0][i], results[1][i]; !slices.Equal(want, got) {
+			t.Fatalf("follow %s: Go %q, Rust %q", c.path, want, got)
+		}
+	}
+}
+
+func streamFixtureWorker(t *testing.T, home, id string) <-chan struct{} {
+	t.Helper()
+	secret := network.RandomToken()
+	disconnected := make(chan struct{}, 2)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/conversation" || r.URL.Query().Get("stream") != "1" || r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Cookie") != "" {
+			t.Error("unexpected fixture worker stream request")
+			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "id: 1\nevent: conversation\ndata: {\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"live <reply>\"}}}\n\n")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		<-r.Context().Done()
+		select {
+		case disconnected <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(func() {
+		defer worker.Close()
+		if !t.Failed() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := worker.Config.Shutdown(ctx); err != nil {
+				t.Errorf("worker did not drain after both streams closed: %v", err)
+			}
+		}
+		worker.CloseClientConnections()
+	})
+	putFixtureWorker(t, home, id, network.WorkerRecord{ID: id, Address: worker.Listener.Addr().String(), Secret: secret})
+	return disconnected
 }

@@ -37,10 +37,10 @@ func TestCompiledCLISharedTerminalSurvivesGatewayAndRestart(t *testing.T) {
 	if err := os.Chmod(agent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(agentpackBinary, "codex")
+	command := exec.Command(compiledCLI(t), "codex")
 	command.Dir = workspace
 	command.Env = installerEnvironment("HOME="+filepath.Join(root, "user"), "USERPROFILE="+filepath.Join(root, "user"), "AGENTPACK_HOME="+home, "AGENTPACK_STAGING_ROOT="+filepath.Join(root, "staging"), "CODEX_PATH="+agent, "TEST_WORKSPACE="+workspace, "AGENTPACK_PUBLIC_URL=", "AGENTPACK_SESSION_WORKER=")
-	init := exec.Command(agentpackBinary, "init")
+	init := exec.Command(compiledCLI(t), "init")
 	init.Dir = root
 	init.Env = command.Env
 	if output, err := init.CombinedOutput(); err != nil {
