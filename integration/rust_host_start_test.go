@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,7 +30,8 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	}
 	root := t.TempDir()
 	fixture := filepath.Join(root, "replay.jsonl")
-	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
+	const events = "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"
+	if err := os.WriteFile(fixture, []byte(events), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
@@ -65,11 +67,32 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	if err := session.EndSession(t.Context(), store.DB, sourceID, session.TerminalState{}); err != nil {
 		t.Fatal(err)
 	}
+	const fields = "id,node_id,name,title,directory,folder_id,harness,mode,transport,agent_session_id,account_private,started_by,last_used,last_seq,last_event_at,started_at,ended_at,turns,tools,conversation_state,state,git_identity,project_key,project_origin,code_mode,replace_shell"
+	const id = "session-0123456789abcdef0123456789abcdef"
+	recording := goParityFixtureDir(t) != ""
+	var setup, ended []string
+	hostname, _ := os.Hostname()
+	normalize := strings.NewReplacer(root, "$ROOT", "'"+identity+"'", "'$FOLDER_ID'", "\""+identity+"\"", "\"$FOLDER_ID\"",
+		"\"node\":\""+hostname+"\"", "\"node\":\"$HOSTNAME\"")
+	seedRows := func(db *sql.DB, table, columns, onlyID string) []string {
+		rows := goParitySeedRows(t, db, table, columns)
+		selected := rows[:0]
+		for _, row := range rows {
+			if onlyID == "" || strings.Contains(row, "VALUES ('"+onlyID+"',") {
+				selected = append(selected, normalize.Replace(row))
+			}
+		}
+		return selected
+	}
+	if recording {
+		setup = append(seedRows(store.DB, "sessions", fields, ""), seedRows(store.DB, "git_identities", "id,account,name", "")...)
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 10 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
 	path := "/api/sessions"
 	call := func(record network.NodeRecord, body string) (int, string) {
 		t.Helper()
@@ -93,6 +116,8 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	stamps := regexp.MustCompile(`"(last_used|started_at|last_event_at|ended_at)":"[^"]*"`)
 	native := regexp.MustCompile(`"agent_session_id":"[^"]*",("agent_capabilities":\{[^}]*\},)?`)
 	clean := func(body string) string { return native.ReplaceAllString(stamps.ReplaceAllString(body, "$1"), "") }
+	group := "validation"
+	observed := map[string][]goParityHTTP{}
 	compare := func(body string, status int) string {
 		t.Helper()
 		goStatus, goBody := call(goRecord, body)
@@ -101,9 +126,12 @@ func TestRustSessionStartGoParity(t *testing.T) {
 		if goStatus != status || rustStatus != goStatus || rustBody != goBody {
 			t.Fatalf("%s: want %d\nGo   %d %q\nRust %d %q", body, status, goStatus, goBody, rustStatus, rustBody)
 		}
+		if recording {
+			observed[group] = append(observed[group], goParityHTTP{Method: "POST", Path: path, Input: normalize.Replace(body),
+				Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=owner"}, Status: goStatus, Headers: []string{}, Body: []string{normalize.Replace(goBody)}})
+		}
 		return goBody
 	}
-	const id = "session-0123456789abcdef0123456789abcdef"
 	start := `{"id":"` + id + `","directory":"` + project + `","harness":"codex","mode":"default","transport":"acp","name":"Start <one>","first_message":"hello <world>","git_identity":"fixture-git"}`
 	compare(`{"id":"session-bad","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+root+`/missing","harness":"codex","mode":"default","transport":"acp"}`, 400)
@@ -112,9 +140,11 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","unknown":1}`, 400)
 	compare(strings.Replace(start, "fixture-git", "other-git", 1), 400)
 	stopAtCleanup(t, []string{goHome, rustHome}, id)
+	group = "start"
 	compare(start, 200)
 	compare(strings.Replace(start, "hello", "other", 1), 409)
 	// Both workers start from the queued first message.
+	var firstEvent json.RawMessage
 	for _, home := range []string{goHome, rustHome} {
 		db := openCrewThreadStore(t, home)
 		// A starting worker can briefly publish idle before replaying its queued prompt.
@@ -126,18 +156,23 @@ func TestRustSessionStartGoParity(t *testing.T) {
 		if !strings.Contains(first, `"kind":"queued_prompt"`) || !strings.Contains(first, `"queueId":"0123456789abcdef0123456789abcdef"`) {
 			t.Fatalf("%s first event: %s", home, first)
 		}
+		if home == goHome && recording {
+			firstEvent = json.RawMessage(first)
+		}
 	}
 	// A replayed start answers the stored row.
 	compare(start, 200)
 
 	// Every chat agent starts the same way on both gateways.
 	for i, harness := range []string{"claude", "codex", "opencode", "cursor", "grok", "omp", "agy"} {
+		group = "agent-" + harness
 		chat := fmt.Sprintf("session-%032x", i+1)
 		stopAtCleanup(t, []string{goHome, rustHome}, chat)
 		compare(`{"id":"`+chat+`","directory":"`+project+`","harness":"`+harness+`","mode":"default","transport":"acp"}`, 200)
 	}
 
 	// Stop, then resume with a message; tools and the agent switch.
+	group = "stop"
 	path = "/api/sessions/" + id + "/stop"
 	compare("", 200)
 	for _, home := range []string{goHome, rustHome} {
@@ -158,6 +193,12 @@ func TestRustSessionStartGoParity(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	if recording {
+		db := openCrewThreadStore(t, goHome)
+		ended = append(seedRows(db.DB, "sessions", fields, id), seedRows(db.DB, "conversation_events", "session_id,seq,body", id)...)
+		ended = append(ended, seedRows(db.DB, "git_identities", "id,account,name", "")...)
+	}
+	group = "resume"
 	path = "/api/sessions/" + id + "/tools"
 	compare(`{"enabled":false}`, 200)
 	compare(`{"enabled":"x"}`, 400)
@@ -176,6 +217,7 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	path = "/api/sessions/session-unknown/resume"
 	compare(`{}`, 404)
 	const forkID = "session-11111111111111111111111111111111"
+	group = "fork"
 	stopAtCleanup(t, []string{goHome, rustHome}, forkID)
 	path = "/api/sessions/" + sourceID + "/fork"
 	if forked := compare(`{"id":"`+forkID+`","name":"Private fork"}`, 200); !strings.Contains(forked, `"account_private":true`) {
@@ -188,6 +230,7 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	// The replay agent in the Go worker has no native fork method. This case proves the gateway
 	// claim and privacy flags. Wait for the Rust replay worker so cleanup can stop it.
 	awaitStart(t, openCrewThreadStore(t, rustHome).Reader, forkID, 0)
+	recordGoParity(t, "start.json", map[string]any{"sql": setup, "ended": ended, "events": events, "steps": observed, "queued_prompt": firstEvent})
 }
 
 func awaitStart(t *testing.T, db *sql.DB, id string, completedTurns int) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,10 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
+	recording := goParityFixtureDir(t) != ""
+	var observationsMu sync.Mutex
+	var public, race, worker []goParityHTTP
+	var health goParityHTTP
 	const sameKey = "fixture-prompt-same-001"
 	const rustPromptLimit = 8
 	type lane struct {
@@ -41,6 +46,14 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 		release chan struct{}
 	}
 	startWorker := func(home, name, secret string) *lane {
+		var observe []func(goParityHTTP)
+		if recording && name == "Go" {
+			observe = append(observe, func(step goParityHTTP) {
+				observationsMu.Lock()
+				defer observationsMu.Unlock()
+				worker = append(worker, step)
+			})
+		}
 		l := &lane{name: name, arrived: make(chan struct{}, rustPromptLimit), release: make(chan struct{})}
 		l.worker = startFixtureConversationWorker(t, strings.Repeat(secret, 64), func(r *http.Request) {
 			if r.Header.Get("Idempotency-Key") == sameKey {
@@ -50,7 +63,7 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 				case <-r.Context().Done():
 				}
 			}
-		})
+		}, observe...)
 		putFixtureWorker(t, home, cancelFixtureID, l.worker.record)
 		return l
 	}
@@ -61,6 +74,11 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 	remote := rustLane.worker.record
 	remote.ID = "session-cancel-remote"
 	putFixtureWorker(t, rustHome, remote.ID, remote)
+	t.Cleanup(func() {
+		for _, id := range []string{cancelFixtureID, remote.ID} {
+			_ = os.Remove(filepath.Join(rustHome, "network", "sessions", id, "worker.json"))
+		}
+	})
 
 	client := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
@@ -97,6 +115,29 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 		}
 		defer response.Body.Close()
 		data, err := io.ReadAll(response.Body)
+		if recording && l == goLane && err == nil {
+			headers := make(map[string]string)
+			for _, key := range []string{"Origin", "Cookie", "Authorization", "Idempotency-Key", "X-Agentpack-From", "X-Agentpack-Mentions"} {
+				if value := r.Header.Get(key); value != "" {
+					value = strings.ReplaceAll(value, origin, "$ORIGIN")
+					headers[key] = strings.ReplaceAll(value, l.record.Secret, "$NODE_TOKEN")
+				}
+			}
+			if len(body) == 1<<20+1 && strings.TrimSpace(body) == "" {
+				body = "$OVERSIZED_WHITESPACE"
+			}
+			step := goParityHTTP{Method: method, Path: path, Input: body, Request: headers, Status: response.StatusCode, Headers: []string{response.Header.Get("Content-Type")}, Body: []string{string(data)}}
+			observationsMu.Lock()
+			switch {
+			case key == sameKey:
+				race = append(race, step)
+			case path == "/healthz":
+				health = step
+			default:
+				public = append(public, step)
+			}
+			observationsMu.Unlock()
+		}
 		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}, err
 	}
 	mustCall := func(l *lane, method, path, body, who, key string) reply {
@@ -131,6 +172,7 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 		t.Fatal("an unauthorized or unavailable prompt reached the worker")
 	}
 
+	denials := len(public)
 	for _, l := range []*lane{goLane, rustLane} {
 		t.Run(l.name+"/concurrent", func(t *testing.T) {
 			release := sync.OnceFunc(func() { close(l.release) })
@@ -241,4 +283,13 @@ func TestRustWorkerPromptGoParity(t *testing.T) {
 			t.Fatalf("%s recorded %d copies of the retried prompt", l.name, queued)
 		}
 	}
+	if recording {
+		store := openCrewThreadStore(t, goHome)
+		seed := goParitySeedRows(t, store.DB, "sessions", "id,node_id,transport,started_by,account_private,archived_at")
+		observationsMu.Lock()
+		defer observationsMu.Unlock()
+		slices.SortFunc(race, func(a, b goParityHTTP) int { return strings.Compare(a.Request["Cookie"], b.Request["Cookie"]) })
+		recordGoParity(t, "prompt.json", map[string]any{"sql": seed, "denials": denials, "public": public, "race": race, "health": health, "worker": worker})
+	}
+
 }

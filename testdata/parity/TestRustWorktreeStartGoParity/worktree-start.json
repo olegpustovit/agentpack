@@ -1,0 +1,398 @@
+{
+  "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n",
+  "files": {
+    "outside": {
+      "bytes": "b3V0c2lkZSBmaXh0dXJlCg=="
+    },
+    "repo/.env": {
+      "bytes": "U1lOVEhFVElDPWZpeHR1cmUK"
+    },
+    "repo/.git/COMMIT_EDITMSG": {
+      "bytes": "Zml4dHVyZQo="
+    },
+    "repo/.git/HEAD": {
+      "bytes": "cmVmOiByZWZzL2hlYWRzL21haW4K"
+    },
+    "repo/.git/config": {
+      "bytes": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQpbdXNlcl0KCW5hbWUgPSBGaXh0dXJlCgllbWFpbCA9IGZpeHR1cmVAZXhhbXBsZS5jb20K"
+    },
+    "repo/.git/description": {
+      "bytes": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg=="
+    },
+    "repo/.git/index": {
+      "bytes": "RElSQwAAAAIAAAADayUwAhJs8bVrJTACEmzxtQEAAA8jSBY5AACBpAAAAfUAAAAUAAAADN19SrDwodUH9fOx+s+Fl0hBwQp0AAouZ2l0aWdub3JlAAAAAAAAAABrJTACEm7CkGslMAISbsKQAQAADyNIFjoAAIGkAAAB9QAAABQAAAAH6TSt/RueYiHB2DGJFI+0kPfpL3AAEC53b3JrdHJlZWluY2x1ZGUAAGslMAISautMayUwAhJq60wBAAAPI0gWOAAAgaQAAAH1AAAAFAAAAAjujB7km0eZu9FwIzkVqJfBnjtV4QAQc3ViZm9sZGVyL1JFQURNRQAAVFJFRQAAADsAMyAxCgil5/DgESehe6xIDMUnaFidCmbcc3ViZm9sZGVyADEgMAro5LaAFR/BSyXf/f2dskeEI83h9RArbD8Z3o+W7FInHNami/tyZEuI"
+    },
+    "repo/.git/info/exclude": {
+      "bytes": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K"
+    },
+    "repo/.git/objects/08/a5e7f0e01127a17bac480cc52768589d0a66dc": {
+      "bytes": "eAErKUpNVTA0tGAwNDAwMzFR0EvPLMlMz8svSmW4W+u14cPCq+xfP2/8db51uofjQa4SmKry/KLsEqDWzLzknNKUVIaXJmv/Ss9LUjx4w7BTpH/LhO8v9QtMDIBAobg0KS0/JyW1iOHFk20NovIHvVXv//07d5N7i/LZh18Bt8s3QQ=="
+    },
+    "repo/.git/objects/dd/7d4ab0f0a1d507f5f3b1facf85974841c10a74": {
+      "bytes": "eAFLyslPUjA0YtBLzSvjSk5MzkjV5wIAPw0F0Q=="
+    },
+    "repo/.git/objects/e8/e4b680151fc14b25dffdfd9db2478423cde1f5": {
+      "bytes": "eAErKUpNVTA2YTA0MDAzMVEIcnV08XVleNcj92S2+8zdFwuULUVXTD84zzr0IQAbPw+o"
+    },
+    "repo/.git/objects/e9/34adfd1b9e6221c1d83189148fb490f7e92f70": {
+      "bytes": "eAFLyslPUjBnSE5MzkjV5wIAIaAEJA=="
+    },
+    "repo/.git/objects/ee/8c1ee49b4799bbd170233915a897c19e3b55e1": {
+      "bytes": "eAFLyslPUrBgSMusKCktSuUCACihBQk="
+    },
+    "repo/.git/objects/fe/7d5e0caf96c6632cc5bae3901211174b721ee0": {
+      "bytes": "eAGdjUEKAjEMRV33FNkLktRp04KIN9Ar1ExGBxw61FY8vhU8gZsP7y3el7wscwUKdlOLKmBITnlCRSLLifiaZAgo4iz74EIcMXk/ikmt3nOB80NvcGnPml89c8gdT99Zf2oneTkCcWQXo90PsEVCNN3226p/B8w0v2sraj7hbDyo"
+    },
+    "repo/.git/refs/heads/ap/selected": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/refs/heads/main": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/worktrees/selected/HEAD": {
+      "bytes": "cmVmOiByZWZzL2hlYWRzL2FwL3NlbGVjdGVkCg=="
+    },
+    "repo/.git/worktrees/selected/ORIG_HEAD": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/worktrees/selected/commondir": {
+      "bytes": "Li4vLi4K"
+    },
+    "repo/.git/worktrees/selected/gitdir": {
+      "bytes": "JFJPT1Qvd29ya3NwYWNlL3dvcmt0cmVlcy8kS0VZL3NlbGVjdGVkLy5naXQK"
+    },
+    "repo/.git/worktrees/selected/index": {
+      "bytes": "RElSQwAAAAIAAAADayUwAhvvAcxrJTACG+8BzAEAAA8jSBabAACBpAAAAfUAAAAUAAAADN19SrDwodUH9fOx+s+Fl0hBwQp0AAouZ2l0aWdub3JlAAAAAAAAAABrJTACG/Gq+WslMAIb8ar5AQAADyNIFpwAAIGkAAAB9QAAABQAAAAH6TSt/RueYiHB2DGJFI+0kPfpL3AAEC53b3JrdHJlZWluY2x1ZGUAAGslMAIb9MrNayUwAhv0ys0BAAAPI0gWngAAgaQAAAH1AAAAFAAAAAjujB7km0eZu9FwIzkVqJfBnjtV4QAQc3ViZm9sZGVyL1JFQURNRQAAVFJFRQAAADsAMyAxCgil5/DgESehe6xIDMUnaFidCmbcc3ViZm9sZGVyADEgMAro5LaAFR/BSyXf/f2dskeEI83h9dt5wqOJEPCaojoA5SIlD95xp0vZ"
+    },
+    "repo/.gitignore": {
+      "bytes": "LmVudgpjYWNoZS8K"
+    },
+    "repo/.worktreeinclude": {
+      "bytes": "Y2FjaGUvCg=="
+    },
+    "repo/cache/inside": {
+      "bytes": "aW5jbHVkZWQgZml4dHVyZQo="
+    },
+    "repo/cache/local-link": {
+      "link": "inside"
+    },
+    "repo/cache/outside-link": {
+      "link": "$ROOT/outside"
+    },
+    "repo/subfolder/README": {
+      "bytes": "Y2FycmllZCBmaXh0dXJlCg=="
+    },
+    "workspace/worktrees/$KEY/selected/.git": {
+      "bytes": "Z2l0ZGlyOiAkUk9PVC9yZXBvLy5naXQvd29ya3RyZWVzL3NlbGVjdGVkCg=="
+    },
+    "workspace/worktrees/$KEY/selected/.gitignore": {
+      "bytes": "LmVudgpjYWNoZS8K"
+    },
+    "workspace/worktrees/$KEY/selected/.worktreeinclude": {
+      "bytes": "Y2FjaGUvCg=="
+    },
+    "workspace/worktrees/$KEY/selected/subfolder/README": {
+      "bytes": "Zml4dHVyZQo="
+    }
+  },
+  "http": {
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"carry\":true,\"directory\":\"$ROOT/repo/subfolder\",\"harness\":\"codex\",\"id\":\"session-1123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"transport\":\"acp\",\"worktree\":\"new\",\"worktree_name\":\"Fixture New lane\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"starting\",\"directory\":\"\",\"ended\":false,\"id\":\"session-1123456789abcdef0123456789abcdef\",\"project_key\":\"local:worktree-start-fixture:$ROOT/repo/.git\",\"worktree_of\":\"$ROOT/repo/subfolder\"}"
+        ]
+      }
+    ],
+    "parked": [
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-0123456789abcdef0123456789abcdef/resume",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"starting\",\"directory\":\"$ROOT/workspace/worktrees/$KEY/selected/subfolder\",\"ended\":false,\"id\":\"session-0123456789abcdef0123456789abcdef\",\"project_key\":\"local:worktree-start-fixture:$ROOT/repo/.git\",\"worktree_of\":\"$ROOT/repo/subfolder\"}"
+        ]
+      }
+    ],
+    "retry": [
+      {
+        "method": "POST",
+        "path": "/api/sessions?retry_start=wrong-trace",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session ID already claimed\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions?retry_start=fixture-trace",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"starting\",\"directory\":\"\",\"ended\":false,\"id\":\"session-0123456789abcdef0123456789abcdef\",\"project_key\":\"local:worktree-start-fixture:$ROOT/repo/.git\",\"worktree_of\":\"$ROOT/repo/subfolder\"}"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions?retry_start=fixture-trace",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"id\":\"session-0123456789abcdef0123456789abcdef\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"idle\",\"directory\":\"$ROOT/workspace/worktrees/$KEY/selected/subfolder\",\"ended\":false,\"id\":\"session-0123456789abcdef0123456789abcdef\",\"project_key\":\"local:worktree-start-fixture:$ROOT/repo/.git\",\"worktree_of\":\"$ROOT/repo/subfolder\"}"
+        ]
+      }
+    ],
+    "select": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"directory\":\"$ROOT/repo/subfolder\",\"harness\":\"codex\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"resume\":\"\",\"transport\":\"acp\",\"worktree\":\"$ROOT/repo\"}",
+        "status": 422,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"error\":\"not a worktree of this project\",\"field\":\"worktree\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"directory\":\"$ROOT/repo/subfolder\",\"harness\":\"codex\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"resume\":\"native-source\",\"transport\":\"acp\",\"worktree\":\"$ROOT/workspace/worktrees/$KEY/selected\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "a resumed conversation keeps its own folder\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"directory\":\"$ROOT/repo/subfolder\",\"harness\":\"codex\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"resume\":\"\",\"transport\":\"acp\",\"worktree\":\"$ROOT/workspace/worktrees/$KEY/selected\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"starting\",\"directory\":\"\",\"ended\":false,\"id\":\"session-0123456789abcdef0123456789abcdef\",\"project_key\":\"local:worktree-start-fixture:$ROOT/repo/.git\",\"worktree_of\":\"$ROOT/repo/subfolder\"}"
+        ]
+      }
+    ]
+  },
+  "parked": [
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-0123456789abcdef0123456789abcdef',1,'{\"seq\":1,\"ts\":1797599236293,\"kind\":\"agent_configuration\",\"payload\":{}}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-0123456789abcdef0123456789abcdef',2,'{\"seq\":2,\"ts\":1797599236829,\"kind\":\"notice\",\"payload\":{\"code\":\"start_preparation_failed\",\"trace_id\":\"fixture-trace\",\"severity\":\"error\"}}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-0123456789abcdef0123456789abcdef',3,'{\"seq\":3,\"ts\":1797599237136,\"kind\":\"agent_configuration\",\"payload\":{}}')",
+    "INSERT INTO session_start_requests(session_id,fingerprint) VALUES ('session-0123456789abcdef0123456789abcdef',X'd5d5f2df15ece5129aff0603c9d201eb6a416b4db2aa5d56b9cfc5a7e3f40f4e')",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,last_seq,last_event_at,last_used,started_at,ended_at,worktree_of,definition_root,project_key,tools,code_mode,replace_shell) VALUES ('session-0123456789abcdef0123456789abcdef','worktree-start-fixture','','$ROOT/workspace/worktrees/$KEY/selected/subfolder','$FOLDER_ID','codex','default','acp','test-session','idle','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"fixture-host\"}',3,1797599237136989000,1797599237089399000,1797599236076845000,1797599237154073000,'$ROOT/repo/subfolder','$ROOT/repo/subfolder','local:worktree-start-fixture:$ROOT/repo/.git',1,1,1)"
+  ],
+  "parked_files": {
+    "outside": {
+      "bytes": "b3V0c2lkZSBmaXh0dXJlCg=="
+    },
+    "repo/.env": {
+      "bytes": "U1lOVEhFVElDPWZpeHR1cmUK"
+    },
+    "repo/.git/COMMIT_EDITMSG": {
+      "bytes": "Zml4dHVyZQo="
+    },
+    "repo/.git/HEAD": {
+      "bytes": "cmVmOiByZWZzL2hlYWRzL21haW4K"
+    },
+    "repo/.git/config": {
+      "bytes": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQpbdXNlcl0KCW5hbWUgPSBGaXh0dXJlCgllbWFpbCA9IGZpeHR1cmVAZXhhbXBsZS5jb20K"
+    },
+    "repo/.git/description": {
+      "bytes": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg=="
+    },
+    "repo/.git/index": {
+      "bytes": "RElSQwAAAAIAAAADayUwAhJs8bVrJTACEmzxtQEAAA8jSBY5AACBpAAAAfUAAAAUAAAADN19SrDwodUH9fOx+s+Fl0hBwQp0AAouZ2l0aWdub3JlAAAAAAAAAABrJTACEm7CkGslMAISbsKQAQAADyNIFjoAAIGkAAAB9QAAABQAAAAH6TSt/RueYiHB2DGJFI+0kPfpL3AAEC53b3JrdHJlZWluY2x1ZGUAAGslMAISautMayUwAhJq60wBAAAPI0gWOAAAgaQAAAH1AAAAFAAAAAjujB7km0eZu9FwIzkVqJfBnjtV4QAQc3ViZm9sZGVyL1JFQURNRQAAVFJFRQAAADsAMyAxCgil5/DgESehe6xIDMUnaFidCmbcc3ViZm9sZGVyADEgMAro5LaAFR/BSyXf/f2dskeEI83h9RArbD8Z3o+W7FInHNami/tyZEuI"
+    },
+    "repo/.git/info/exclude": {
+      "bytes": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K"
+    },
+    "repo/.git/objects/00/940482df4fdfd90a6ccfc270d634637b26f0c6": {
+      "bytes": "eAErKUpNVTA0tGAwNDAwMzFR0EvPLMlMz8svSmW4W+u14cPCq+xfP2/8db51uofjQa4SmKry/KLsEqDWzLzknNKUVIaXJmv/Ss9LUjx4w7BTpH/LhO8v9QtMDIBAobg0KS0/JyW1iOHnIY2ZD6QOfZM1W5YXfcXWtuSuLgcAr7Y05Q=="
+    },
+    "repo/.git/objects/03/3b5726bd3a3fc2384bd907c9af39716990030a": {
+      "bytes": "eAGdjlEKwjAQRP3OKfZfkN3UZBsR8QZ6hW261YJtSk2lxzeCXsCfgXkMMxPTMPQZrKs2eVYFrMUpd6hIZFmIG4n7GmN0ln3t6tCieN9GM8msY4ZOuXWKUbrgo/eVLclGtApIloh437AlVTSy5Hua4fLQG1yXZ06vMntMxZ4/Mn3RLqbhBMSBXQi28rBFQjSFlptZ/y4w/djqCmmEQfrx8PsNXb/mZVbzBqg+UfY="
+    },
+    "repo/.git/objects/03/7763d71af03cdc08e70b336d4b602b5514bee5": {
+      "bytes": "eAErKUpNVTA0tGAwNDAwMzFR0EvPLMlMz8svSmW4W+u14cPCq+xfP2/8db51uofjQa4SmKry/KLsEqDWzLzknNKUVIaXJmv/Ss9LUjx4w7BTpH/LhO8v9QtMDIBAobg0KS0/JyW1iEF8ZVbXBNbaWzHNLgrd4eomzhGmTgCPdzJT"
+    },
+    "repo/.git/objects/08/a5e7f0e01127a17bac480cc52768589d0a66dc": {
+      "bytes": "eAErKUpNVTA0tGAwNDAwMzFR0EvPLMlMz8svSmW4W+u14cPCq+xfP2/8db51uofjQa4SmKry/KLsEqDWzLzknNKUVIaXJmv/Ss9LUjx4w7BTpH/LhO8v9QtMDIBAobg0KS0/JyW1iOHFk20NovIHvVXv//07d5N7i/LZh18Bt8s3QQ=="
+    },
+    "repo/.git/objects/0d/f8c5a7d6529837a144231f3b49cc476ed3df6e": {
+      "bytes": "eAFLyslPUjAyZChKLS7JL0pVKMnILFZIy6woKS1K5QIAlQYKMA=="
+    },
+    "repo/.git/objects/17/a96a8a90057dda5c8344208b57273443583542": {
+      "bytes": "eAErKUpNVTA2YTA0MDAzMVEIcnV08XVlmG58Ydbp/XNXNuY6sc08P4Of54JGKgAasA7n"
+    },
+    "repo/.git/objects/48/57902f3d2c1ef9bb0b814b218c87ecf0a7ff3c": {
+      "bytes": "eAGdj8FKBDEQRD3PV+QuSHd6kp4Wkb16cm+ek05HB5zJMpsRP98R3B/wUlCPoqjStixzd16mu76ZOSDmSIUxVSAtCpMxZKJYxhzB5xBwzGZhuKTN1u6qcQkGmqpEjZG8asjJSAA9IvKY2aMZ3PJAlAP7mAslquppGnMRYJVUSRijCABBGtLeP9rmXj/t3Z33a29fx8yndtjTr1z+0IO25dkhCwcRT9HdAwIMBz1udft3wfD2cnZtdUua18fbS1fn775v9gOCAV3S"
+    },
+    "repo/.git/objects/97/33d09acbbf9da9816d420699cf980f0cd02865": {
+      "bytes": "eAFLyslPUjA0Y0hOLCrKTE1RSMusKCktSuUCAGPQCDI="
+    },
+    "repo/.git/objects/a3/54d724fc302bd56be7cb7d9c98cc5ef86509fa": {
+      "bytes": "eAGdjkEOwiAQRV1zCvYmOgx0kMQYb6BXoMOgxlaalnp+MfEEbn7y3+L/x2UcH1Wjc5s6i2iA4MAdMGWXU04BIjFnRg+JrCPre6QMTGqKs7yqzuJTJ8AxB2Iii8xdH8UGMGiM8a73aERAxbXey6wvg9z0dV1qebfbY2n1/I3ph3ZcxpM2PvguBLReb8EAqEabZpW/B1S8Nd0p8lPHab/IIFwlqQ8Hv0+4"
+    },
+    "repo/.git/objects/dd/7d4ab0f0a1d507f5f3b1facf85974841c10a74": {
+      "bytes": "eAFLyslPUjA0YtBLzSvjSk5MzkjV5wIAPw0F0Q=="
+    },
+    "repo/.git/objects/e8/e4b680151fc14b25dffdfd9db2478423cde1f5": {
+      "bytes": "eAErKUpNVTA2YTA0MDAzMVEIcnV08XVleNcj92S2+8zdFwuULUVXTD84zzr0IQAbPw+o"
+    },
+    "repo/.git/objects/e9/34adfd1b9e6221c1d83189148fb490f7e92f70": {
+      "bytes": "eAFLyslPUjBnSE5MzkjV5wIAIaAEJA=="
+    },
+    "repo/.git/objects/ee/8c1ee49b4799bbd170233915a897c19e3b55e1": {
+      "bytes": "eAFLyslPUrBgSMusKCktSuUCACihBQk="
+    },
+    "repo/.git/objects/f9/c22899e01ac2f61d36a66e5bd43d3d74dd2d08": {
+      "bytes": "eAErKUpNVTA3YjA0MDAzMVEIcnV08XVleNcj92S2+8zdFwuULUVXTD84zzr0IVRFQWJRdmqKXklFCQPvj6PLrwXNMF/ooixv7XnGPe/y/TwAblMesg=="
+    },
+    "repo/.git/objects/fe/7d5e0caf96c6632cc5bae3901211174b721ee0": {
+      "bytes": "eAGdjUEKAjEMRV33FNkLktRp04KIN9Ar1ExGBxw61FY8vhU8gZsP7y3el7wscwUKdlOLKmBITnlCRSLLifiaZAgo4iz74EIcMXk/ikmt3nOB80NvcGnPml89c8gdT99Zf2oneTkCcWQXo90PsEVCNN3226p/B8w0v2sraj7hbDyo"
+    },
+    "repo/.git/refs/agentpack/park/selected": {
+      "bytes": "YTM1NGQ3MjRmYzMwMmJkNTZiZTdjYjdkOWM5OGNjNWVmODY1MDlmYQo="
+    },
+    "repo/.git/refs/heads/ap/fixture-new-lane": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/refs/heads/ap/selected": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/refs/heads/main": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/worktrees/fixture-new-lane/AUTO_MERGE": {
+      "bytes": "MDM3NzYzZDcxYWYwM2NkYzA4ZTcwYjMzNmQ0YjYwMmI1NTE0YmVlNQo="
+    },
+    "repo/.git/worktrees/fixture-new-lane/HEAD": {
+      "bytes": "cmVmOiByZWZzL2hlYWRzL2FwL2ZpeHR1cmUtbmV3LWdvCg=="
+    },
+    "repo/.git/worktrees/fixture-new-lane/ORIG_HEAD": {
+      "bytes": "ZmU3ZDVlMGNhZjk2YzY2MzJjYzViYWUzOTAxMjExMTc0YjcyMWVlMAo="
+    },
+    "repo/.git/worktrees/fixture-new-lane/commondir": {
+      "bytes": "Li4vLi4K"
+    },
+    "repo/.git/worktrees/fixture-new-lane/gitdir": {
+      "bytes": "JFJPT1Qvd29ya3NwYWNlL3dvcmt0cmVlcy8kS0VZL2ZpeHR1cmUtbmV3LWdvLy5naXQK"
+    },
+    "repo/.git/worktrees/fixture-new-lane/index": {
+      "bytes": "RElSQwAAAAIAAAADayUwBBw/TeZrJTAEHD9N5gEAAA8jSBcHAACBpAAAAfUAAAAUAAAADN19SrDwodUH9fOx+s+Fl0hBwQp0AAouZ2l0aWdub3JlAAAAAAAAAABrJTAEHEIcBWslMAQcQhwFAQAADyNIFwgAAIGkAAAB9QAAABQAAAAH6TSt/RueYiHB2DGJFI+0kPfpL3AAEC53b3JrdHJlZWluY2x1ZGUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgaQAAAAAAAAAAAAAAADujB7km0eZu9FwIzkVqJfBnjtV4QAQc3ViZm9sZGVyL1JFQURNRQAAVFJFRQAAABUALTEgMQpzdWJmb2xkZXIALTEgMAoj8k+6VRxAfswQB4iTuV4ZQMo1jQ=="
+    },
+    "repo/.gitignore": {
+      "bytes": "LmVudgpjYWNoZS8K"
+    },
+    "repo/.worktreeinclude": {
+      "bytes": "Y2FjaGUvCg=="
+    },
+    "repo/cache/inside": {
+      "bytes": "aW5jbHVkZWQgZml4dHVyZQo="
+    },
+    "repo/cache/local-link": {
+      "link": "inside"
+    },
+    "repo/cache/outside-link": {
+      "link": "$ROOT/outside"
+    },
+    "repo/subfolder/README": {
+      "bytes": "Y2FycmllZCBmaXh0dXJlCg=="
+    }
+  },
+  "proofs": {
+    "create": {
+      "branch": "ap/fixture-new-lane",
+      "files": {
+        ".env": "SYNTHETIC=fixture\n",
+        "cache/local-link": "included fixture\n",
+        "subfolder/README": "carried fixture\n"
+      },
+      "session": [
+        "$ROOT/workspace/worktrees/$KEY/fixture-new-lane/subfolder",
+        "$ROOT/repo/subfolder",
+        "$ROOT/repo/subfolder",
+        "local:worktree-start-fixture:$ROOT/repo/.git"
+      ]
+    },
+    "parked": {
+      "base": "fe7d5e0caf96c6632cc5bae3901211174b721ee0",
+      "readme": "restore this fixture\n"
+    },
+    "select": [
+      "$ROOT/workspace/worktrees/$KEY/selected/subfolder",
+      "$ROOT/repo/subfolder",
+      "$ROOT/repo/subfolder",
+      "local:worktree-start-fixture:$ROOT/repo/.git"
+    ]
+  },
+  "retry": [
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-0123456789abcdef0123456789abcdef',1,'{\"seq\":1,\"ts\":1797599236293,\"kind\":\"agent_configuration\",\"payload\":{}}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-0123456789abcdef0123456789abcdef',2,'{\"seq\":2,\"ts\":1797599236829,\"kind\":\"notice\",\"payload\":{\"code\":\"start_preparation_failed\",\"trace_id\":\"fixture-trace\",\"severity\":\"error\"}}')",
+    "INSERT INTO session_start_requests(session_id,fingerprint) VALUES ('session-0123456789abcdef0123456789abcdef',X'd5d5f2df15ece5129aff0603c9d201eb6a416b4db2aa5d56b9cfc5a7e3f40f4e')",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,last_seq,last_event_at,last_used,started_at,ended_at,worktree_of,definition_root,project_key,tools,code_mode,replace_shell) VALUES ('session-0123456789abcdef0123456789abcdef','worktree-start-fixture','','','','codex','default','acp','test-session','idle','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"fixture-host\"}',2,1797599236293197000,1797599236261772000,1797599236076845000,1797599236829301000,'$ROOT/repo/subfolder','$ROOT/repo/subfolder','local:worktree-start-fixture:$ROOT/repo/.git',1,1,1)"
+  ],
+  "retry_plan": "{\"directory\":\"$ROOT/repo/subfolder\",\"harness\":\"\",\"mode\":\"\",\"worktree\":\"$ROOT/workspace/worktrees/$KEY/selected\"}",
+  "setup": [
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,last_seq,last_event_at,last_used,started_at,ended_at,worktree_of,definition_root,project_key,tools,code_mode,replace_shell) VALUES ('session-worktree-main','worktree-start-fixture','','$ROOT/repo/subfolder','$FOLDER_ID','codex','default','acp','','','{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"fixture-host\"}',0,0,1797599235005081000,0,0,'','','',0,0,0)"
+  ]
+}

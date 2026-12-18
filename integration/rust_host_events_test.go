@@ -364,6 +364,14 @@ func TestRustLibraryEventsGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rustLibrary.Close() })
+	var observations map[string]any
+	if goParityFixtureDir(t) != "" {
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "library-events.json", observations)
+			}
+		})
+	}
 	libraryFrame := func(f eventFrame) bool { return f.Topic == "library" && f.Node == "" && f.Tables == nil }
 	for _, lane := range []struct {
 		name, origin string
@@ -376,11 +384,19 @@ func TestRustLibraryEventsGoParity(t *testing.T) {
 			if response.StatusCode != 200 {
 				t.Fatalf("events status %d", response.StatusCode)
 			}
-			awaitFrame(t, frames, "initial library topic", libraryFrame)
+			initial := awaitFrame(t, frames, "initial library topic", libraryFrame)
 			if err := lane.store.ImportPackages([]registry.Package{{Module: "github.com/fixture/events", Commit: "123", Kind: "skill", CacheKey: "fixture-events"}}); err != nil {
 				t.Fatal(err)
 			}
-			awaitFrameBefore(t, frames, "library change", 15*time.Second, libraryFrame)
+			changed := awaitFrameBefore(t, frames, "library change", 15*time.Second, libraryFrame)
+			if lane.name == "Go" && goParityFixtureDir(t) != "" {
+				store := openCrewThreadStore(t, goHome)
+				seed := goParitySeedRows(t, store.DB, "registry_objects", "digest,body")
+				if len(seed) != 1 {
+					t.Fatalf("expected one fixture Library object, got %d", len(seed))
+				}
+				observations = map[string]any{"baseline": initial, "changed": changed, "sql": seed}
+			}
 		})
 	}
 }

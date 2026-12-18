@@ -1,8 +1,11 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -83,8 +86,9 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	check(err)
+	const events = "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n"
 	fixture := filepath.Join(root, "events.jsonl")
-	check(os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n"), 0600))
+	check(os.WriteFile(fixture, []byte(events), 0600))
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	repo := filepath.Join(root, "source")
 	check(os.Mkdir(repo, 0700))
@@ -146,6 +150,49 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 	}
 	_, err = seed.DB.Exec("INSERT INTO mcp_credential_approvals(credential_id,module) VALUES('approved','plugin')")
 	check(err)
+	recording := goParityFixtureDir(t) != ""
+	observations := make(map[string][]goParityHTTP)
+	proofs := make(map[string]any)
+	source, clone := make(map[string][]byte), make(map[string][]byte)
+	var input []string
+	capture := func(dir string, dest map[string][]byte) {
+		t.Helper()
+		check(filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if entry.Name() == "hooks" || entry.Name() == "logs" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !entry.Type().IsRegular() {
+				return fmt.Errorf("unexpected nonregular Git fixture file: %s", path)
+			}
+			name, err := filepath.Rel(dir, path)
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			dest[name] = bytes.ReplaceAll(data, []byte(root), []byte("$ROOT"))
+			return err
+		}))
+	}
+	if recording {
+		if pm == "" {
+			t.Fatal("record this scenario with AGENTPACK_RUST_PM to include installed packages and plugin logins")
+		}
+		capture(repo, source)
+		input = append(input, goParitySeedRows(t, seed.DB, "git_identities", "id,account,label,name,email,created_node,created_at,secret")...)
+		input = append(input, goParitySeedRows(t, seed.DB, "mcp_credentials", "id,match,kind,account,state,created_node,created_at")...)
+		input = append(input, goParitySeedRows(t, seed.DB, "mcp_credential_approvals", "credential_id,module,created_at")...)
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "github-start.json", map[string]any{"source": source, "clone": clone, "sql": input, "events": events, "http": observations, "proofs": proofs})
+			}
+		})
+	}
 	check(seed.Close())
 	goRecord, rustRecord := startCrewThreadParityBinary(t, goHome, rustHome, binary)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
@@ -153,6 +200,7 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 	var packageHash string
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
 		home := []string{goHome, rustHome}[i]
+		group := "reject"
 		state := openCrewThreadStore(t, home)
 		workspace := filepath.Join(home, "workspace")
 		check(os.Mkdir(workspace, 0700))
@@ -173,6 +221,19 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 			if res.StatusCode != want {
 				t.Fatalf("%s %s: %d %s, want %d", home, path, res.StatusCode, data, want)
 			}
+			if recording && i == 0 {
+				clean := strings.NewReplacer(goHome, "$HOME", root, "$ROOT")
+				expected := string(data)
+				if path == "/api/sessions" && want == 200 {
+					var pending session.SessionInfo
+					check(json.Unmarshal(data, &pending))
+					value, err := json.Marshal(map[string]string{"id": pending.ID, "directory": pending.Directory, "conversation_state": pending.ConversationState})
+					check(err)
+					expected = string(value)
+				}
+				observations[group] = append(observations[group], goParityHTTP{Method: method, Path: path, Input: clean.Replace(string(body)), Status: res.StatusCode,
+					Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=owner"}, Headers: []string{res.Header.Get("Content-Type")}, Body: []string{clean.Replace(expected)}})
+			}
 			return data
 		}
 		call("PUT", "/api/worktrees/settings", map[string]string{"folder": workspace, "clean_after": "never"}, 200)
@@ -191,6 +252,7 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 		ids := []string{"session-4123456789abcdef0123456789abcdef", "session-5123456789abcdef0123456789abcdef"}
 		var main string
 		for index, branch := range []string{"main", "feature"} {
+			group = branch
 			id := ids[index]
 			input := map[string]any{"id": id, "transport": "acp", "harness": "codex", "mode": "default", "github": map[string]string{"account": "github-fixture", "owner": "fixture", "name": "start", "branch": branch}}
 			if index == 0 && pm != "" {
@@ -241,12 +303,26 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 					if !maps.Equal(logins, want) {
 						t.Fatalf("%s selected plugin logins %+v, want %+v", home, logins, want)
 					}
+					if recording && i == 0 {
+						proofs["logins"] = logins
+						var entries []map[string]any
+						for _, pkg := range lock.Packages {
+							entries = append(entries, map[string]any{"kind": pkg.Kind, "module": pkg.Module, "direct": pkg.Direct, "content_hash": pkg.ContentHash})
+						}
+						proofs["packages"] = entries
+						capture(main, clone)
+					}
 				}
 				if row.WorktreeOf != "" || !strings.HasPrefix(main, filepath.Join(workspace, "projects")+string(os.PathSeparator)) {
 					t.Fatalf("clone is outside workspace: %+v", row)
 				}
 			} else if row.WorktreeOf != main || row.Directory == main || git(main, "branch", "--show-current") != "main" {
 				t.Fatalf("selected branch altered or duplicated the main checkout: %+v", row)
+			}
+			if recording && i == 0 {
+				key := sha256.Sum256([]byte(main))
+				clean := strings.NewReplacer(main, "$MAIN", goHome, "$HOME", root, "$ROOT", fmt.Sprintf("%x", key[:8]), "$KEY")
+				proofs[branch] = map[string]string{"directory": clean.Replace(row.Directory), "worktree_of": clean.Replace(row.WorktreeOf), "main": strings.ReplaceAll(main, goHome, "$HOME"), "readme": string(data)}
 			}
 		}
 	}

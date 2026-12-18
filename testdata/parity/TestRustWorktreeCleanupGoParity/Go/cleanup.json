@@ -1,0 +1,113 @@
+{
+  "clean": {
+    "method": "POST",
+    "path": "/api/worktrees/clean",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": null
+  },
+  "file_bytes": [
+    11,
+    4
+  ],
+  "manual": {
+    "Tracked": "edited",
+    "Untracked": "saved",
+    "DirtyBranch": true,
+    "Removed": [
+      true,
+      true
+    ]
+  },
+  "manual_files": {
+    "repo/.git/COMMIT_EDITMSG": "YmFzZQo=",
+    "repo/.git/HEAD": "cmVmOiByZWZzL2hlYWRzL21haW4K",
+    "repo/.git/config": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQo=",
+    "repo/.git/description": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg==",
+    "repo/.git/index": "RElSQwAAAAIAAAABayUjTgfvk1drJSNOB++TVwEAAA8jPnFHAACBpAAAAfUAAAAUAAAABIaB+LjzJhWhZwMFO8Hq/7Pl5yClAAd0cmFja2VkAAAAVFJFRQAAABkAMSAwCp0s10Xi2uo1o4Ieq3xrag+0U4+zrHlWbXw80BmicaBRp+h84thlaMU=",
+    "repo/.git/info/exclude": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K",
+    "repo/.git/objects/15/1598e422a1694e33027079c12e8b4ed1278ef8": "eAFLyslPUjBlKE4sS00BABnWBAg=",
+    "repo/.git/objects/86/81f8b8f32615a16703053bc1eaffb3e5e720a5": "eAFLyslPUjBhSEosTgUAFX4Djw==",
+    "repo/.git/objects/9d/2cd745e2daea35a3821eab7c6b6a0fb4538fb3": "eAErKUpNVTA2ZTA0MDAzMVEoKUpMzk5NYWhr/LHjs5rownRmVuuDr/5vfvpcYSkAPS4RhA==",
+    "repo/.git/objects/a1/63c1d10cbafb49db0cc212e8ddb076a43dda1c": "eAGdjktuAjEQRLP2KbxHJHZ7PHZLEcoN4ArtH0EwseXpicTtMRInYFNSvUXVi3VZLixhwg/uOcuiJ3AmeIXFTog6hBkCJeOLzR7T7AIG1MqJRj3/sUyzBR8BZp9cjGiULckGytEa8t5MmpRRBUDQxr+1y+Mtn+VpW7n+j9vvOurPM9oLfca6HKR26Cxa9CB3SislBh2anN8eEHQeuo3iVVL7Wpk6b22fLp3v4gEgnlFH",
+    "repo/.git/objects/d6/528c2268d7cc9305fd5baec53a88341a030f22": "eAGdjU0KwjAQRl3nFNkLkp+mSUDEG+gVZpKpCoYp7dTzm4IncPPBe4v3FW7tJdrGfJCFSOfqSo1DIFeBwAfwyVkCjGXEEcyEQ/BpQq9gkycv+vamh75vq/CnZ87c8brP/FOnwu2y52PIISenj8Yao7rtt0J/BxTCSuoLw+08Og==",
+    "repo/.git/objects/de/b1bc2c60dc0eed5edb7e42cea94c7cb03c0050": "eAFLyslPUjBjSE3JLElNAQAeAARl",
+    "repo/.git/objects/f1/4273b809f54991bb62bad38f5e89d67b9b9107": "eAErKUpNVTA3YjA0MDAzMVEoKUpMzk5NYbi3cY9Owh2+t3G365zOrfSp2WDDEABVUpoHUyQqOuOJ0sJMP2OmgsqDet1+F9X7fgAAhPseHQ==",
+    "repo/.git/refs/agentpack/park/startup-dirty": "YTE2M2MxZDEwY2JhZmI0OWRiMGNjMjEyZThkZGIwNzZhNDNkZGExYwo=",
+    "repo/.git/refs/heads/ap/manual-clean": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/refs/heads/ap/manual-dirty": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/refs/heads/ap/startup-dirty": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/refs/heads/main": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/worktrees/manual-clean/HEAD": "cmVmOiByZWZzL2hlYWRzL2FwL21hbnVhbC1jbGVhbgo=",
+    "repo/.git/worktrees/manual-clean/ORIG_HEAD": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/worktrees/manual-clean/commondir": "Li4vLi4K",
+    "repo/.git/worktrees/manual-clean/gitdir": "JFdPUktTUEFDRS93b3JrdHJlZXMvJFBST0pFQ1QvbWFudWFsLWNsZWFuLy5naXQK",
+    "repo/.git/worktrees/manual-clean/index": "RElSQwAAAAIAAAABayUjTwmt4mNrJSNPCa3iYwEAAA8jPnIaAACBpAAAAfUAAAAUAAAABIaB+LjzJhWhZwMFO8Hq/7Pl5yClAAd0cmFja2VkAAAAVFJFRQAAABkAMSAwCp0s10Xi2uo1o4Ieq3xrag+0U4+zhPbIGbazhnyAUlJpTVXtuED2ocA=",
+    "repo/.git/worktrees/manual-dirty/HEAD": "cmVmOiByZWZzL2hlYWRzL2FwL21hbnVhbC1kaXJ0eQo=",
+    "repo/.git/worktrees/manual-dirty/ORIG_HEAD": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/worktrees/manual-dirty/commondir": "Li4vLi4K",
+    "repo/.git/worktrees/manual-dirty/gitdir": "JFdPUktTUEFDRS93b3JrdHJlZXMvJFBST0pFQ1QvbWFudWFsLWRpcnR5Ly5naXQK",
+    "repo/.git/worktrees/manual-dirty/index": "RElSQwAAAAIAAAABayUjTwbeYGJrJSNPBt5gYgEAAA8jPnIEAACBpAAAAfUAAAAUAAAABIaB+LjzJhWhZwMFO8Hq/7Pl5yClAAd0cmFja2VkAAAAVFJFRQAAABkAMSAwCp0s10Xi2uo1o4Ieq3xrag+0U4+zBZs70UzFEeOKu9EMx1NElBLva24=",
+    "repo/tracked": "YmFzZQ==",
+    "worktrees/$PROJECT/manual-clean/.git": "Z2l0ZGlyOiAkV09SS1NQQUNFL3JlcG8vLmdpdC93b3JrdHJlZXMvbWFudWFsLWNsZWFuCg==",
+    "worktrees/$PROJECT/manual-clean/tracked": "YmFzZQ==",
+    "worktrees/$PROJECT/manual-dirty/.git": "Z2l0ZGlyOiAkV09SS1NQQUNFL3JlcG8vLmdpdC93b3JrdHJlZXMvbWFudWFsLWRpcnR5Cg==",
+    "worktrees/$PROJECT/manual-dirty/tracked": "ZWRpdGVk",
+    "worktrees/$PROJECT/manual-dirty/untracked": "c2F2ZWQ="
+  },
+  "parked": 1,
+  "removed": 1,
+  "settings": {
+    "method": "PUT",
+    "path": "/api/worktrees/settings",
+    "input": "{\"clean_after\":\"never\"}",
+    "status": 200,
+    "headers": [
+      "application/json"
+    ],
+    "body": [
+      "{\"clean_after\":\"never\",\"folder\":\"$HOME/workspace\"}\n"
+    ]
+  },
+  "startup": {
+    "Tracked": "edited",
+    "Untracked": "saved",
+    "DirtyBranch": true,
+    "Removed": [
+      true,
+      true
+    ]
+  },
+  "startup_files": {
+    "repo/.git/COMMIT_EDITMSG": "YmFzZQo=",
+    "repo/.git/HEAD": "cmVmOiByZWZzL2hlYWRzL21haW4K",
+    "repo/.git/config": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQo=",
+    "repo/.git/description": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg==",
+    "repo/.git/index": "RElSQwAAAAIAAAABayUjTgfvk1drJSNOB++TVwEAAA8jPnFHAACBpAAAAfUAAAAUAAAABIaB+LjzJhWhZwMFO8Hq/7Pl5yClAAd0cmFja2VkAAAAVFJFRQAAABkAMSAwCp0s10Xi2uo1o4Ieq3xrag+0U4+zrHlWbXw80BmicaBRp+h84thlaMU=",
+    "repo/.git/info/exclude": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K",
+    "repo/.git/objects/86/81f8b8f32615a16703053bc1eaffb3e5e720a5": "eAFLyslPUjBhSEosTgUAFX4Djw==",
+    "repo/.git/objects/9d/2cd745e2daea35a3821eab7c6b6a0fb4538fb3": "eAErKUpNVTA2ZTA0MDAzMVEoKUpMzk5NYWhr/LHjs5rownRmVuuDr/5vfvpcYSkAPS4RhA==",
+    "repo/.git/objects/d6/528c2268d7cc9305fd5baec53a88341a030f22": "eAGdjU0KwjAQRl3nFNkLkp+mSUDEG+gVZpKpCoYp7dTzm4IncPPBe4v3FW7tJdrGfJCFSOfqSo1DIFeBwAfwyVkCjGXEEcyEQ/BpQq9gkycv+vamh75vq/CnZ87c8brP/FOnwu2y52PIISenj8Yao7rtt0J/BxTCSuoLw+08Og==",
+    "repo/.git/refs/heads/ap/startup-clean": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/refs/heads/ap/startup-dirty": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/refs/heads/main": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/worktrees/startup-clean/HEAD": "cmVmOiByZWZzL2hlYWRzL2FwL3N0YXJ0dXAtY2xlYW4K",
+    "repo/.git/worktrees/startup-clean/ORIG_HEAD": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/worktrees/startup-clean/commondir": "Li4vLi4K",
+    "repo/.git/worktrees/startup-clean/gitdir": "JFdPUktTUEFDRS93b3JrdHJlZXMvJFBST0pFQ1Qvc3RhcnR1cC1jbGVhbi8uZ2l0Cg==",
+    "repo/.git/worktrees/startup-clean/index": "RElSQwAAAAIAAAABayUjThRHP1RrJSNOFEc/VAEAAA8jPnGQAACBpAAAAfUAAAAUAAAABIaB+LjzJhWhZwMFO8Hq/7Pl5yClAAd0cmFja2VkAAAAVFJFRQAAABkAMSAwCp0s10Xi2uo1o4Ieq3xrag+0U4+zQuPV5Y0qVQBfmFft8+j7rMzmb3U=",
+    "repo/.git/worktrees/startup-dirty/HEAD": "cmVmOiByZWZzL2hlYWRzL2FwL3N0YXJ0dXAtZGlydHkK",
+    "repo/.git/worktrees/startup-dirty/ORIG_HEAD": "ZDY1MjhjMjI2OGQ3Y2M5MzA1ZmQ1YmFlYzUzYTg4MzQxYTAzMGYyMgo=",
+    "repo/.git/worktrees/startup-dirty/commondir": "Li4vLi4K",
+    "repo/.git/worktrees/startup-dirty/gitdir": "JFdPUktTUEFDRS93b3JrdHJlZXMvJFBST0pFQ1Qvc3RhcnR1cC1kaXJ0eS8uZ2l0Cg==",
+    "repo/.git/worktrees/startup-dirty/index": "RElSQwAAAAIAAAABayUjThH4EbZrJSNOEfgRtgEAAA8jPnF6AACBpAAAAfUAAAAUAAAABIaB+LjzJhWhZwMFO8Hq/7Pl5yClAAd0cmFja2VkAAAAVFJFRQAAABkAMSAwCp0s10Xi2uo1o4Ieq3xrag+0U4+zG/5JuUI0OPE+v2JVHSli2XIvoG0=",
+    "repo/tracked": "YmFzZQ==",
+    "worktrees/$PROJECT/startup-clean/.git": "Z2l0ZGlyOiAkV09SS1NQQUNFL3JlcG8vLmdpdC93b3JrdHJlZXMvc3RhcnR1cC1jbGVhbgo=",
+    "worktrees/$PROJECT/startup-clean/tracked": "YmFzZQ==",
+    "worktrees/$PROJECT/startup-dirty/.git": "Z2l0ZGlyOiAkV09SS1NQQUNFL3JlcG8vLmdpdC93b3JrdHJlZXMvc3RhcnR1cC1kaXJ0eQo=",
+    "worktrees/$PROJECT/startup-dirty/tracked": "ZWRpdGVk",
+    "worktrees/$PROJECT/startup-dirty/untracked": "c2F2ZWQ="
+  }
+}

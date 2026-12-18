@@ -17,6 +17,9 @@ mod library;
 #[path = "gateway_mesh.rs"]
 mod mesh;
 #[cfg(unix)]
+#[path = "conversation_secrets.rs"]
+mod conversation_secrets;
+#[cfg(unix)]
 #[path = "gateway_moves.rs"]
 mod moves;
 #[cfg(unix)]

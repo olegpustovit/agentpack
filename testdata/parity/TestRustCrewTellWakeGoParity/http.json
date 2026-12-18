@@ -1,0 +1,33 @@
+[
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer $TOOLS_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"tell_agent\",\"arguments\":{\"agent\":\"@Remote\",\"text\":\"Check this\"}}}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"error\":false,\"text\":{\"agent\":\"Remote\",\"link\":\"/agents/t/remote-thread\",\"message\":\"The thread's gateway is unavailable. The message will be delivered when it reconnects.\",\"status\":\"queued\",\"thread_id\":\"remote-thread\"}}"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/wakes/retry/run",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Idempotency-Key": "claim-retry",
+      "Origin": "$ORIGIN"
+    },
+    "status": 202,
+    "headers": [
+      ""
+    ],
+    "body": [
+      ""
+    ]
+  }
+]

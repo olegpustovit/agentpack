@@ -1,0 +1,195 @@
+{
+  "clone": {
+    ".git/HEAD": "cmVmOiByZWZzL2hlYWRzL21haW4K",
+    ".git/config": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQpbcmVtb3RlICJvcmlnaW4iXQoJdXJsID0gaHR0cHM6Ly9naXRodWIuY29tL2ZpeHR1cmUvc3RhcnQuZ2l0CglmZXRjaCA9ICtyZWZzL2hlYWRzLyo6cmVmcy9yZW1vdGVzL29yaWdpbi8qClticmFuY2ggIm1haW4iXQoJcmVtb3RlID0gb3JpZ2luCgltZXJnZSA9IHJlZnMvaGVhZHMvbWFpbgo=",
+    ".git/description": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg==",
+    ".git/index": "RElSQwAAAAIAAAAGayUxqQg9mQtrJTGpCD2ZCwEAAA8jSOm4AACBpAAAAfUAAAAUAAAABIjQULGQgFe1PTi0JwLrxlnj1/aWAAZSRUFETUUAAAAAayUxqQhCFn5rJTGpCEIWfgEAAA8jSOm5AACBpAAAAfUAAAAUAAAAPRJ+k9ee2rK/FVnws3+Zs10QyebNAA5hZ2VudHBhY2sudG9tbAAAAABrJTGpCEYEOGslMakIRgQ4AQAADyNI6boAAIGkAAAB9QAAABQAAAA0+3SLsTL5IgqGkNxgQdOwqcubvFUACXBhY2subG9jawBrJTGpCE1U1mslMakITVTWAQAADyNI6b0AAIGkAAAB9QAAABQAAAAZkRLW3sDXhbsfp1ZnLWT9VvF0nfAAIXBsdWdpbi8uY2xhdWRlLXBsdWdpbi9wbHVnaW4uanNvbgBrJTGpCFFj7mslMakIUWPuAQAADyNI6b4AAIGkAAAB9QAAABQAAADwJJvmF2rIzICtXEWSyCdhjqwz7PkAEHBsdWdpbi8ubWNwLmpzb24AAGslMakIVjs5ayUxqQhWOzkBAAAPI0jpwAAAgaQAAAH1AAAAFAAAAEPR78Bz6C3zDmHjdjQT/0nPoPCoMgAOc2tpbGwvU0tJTEwubWQAAAAAVFJFRQAAAH0ANiAyCkvEvHdn4aRSC2nnexnmG3XN+LQFc2tpbGwAMSAwCofEkR+iIrbDop9k9d5kjAOR04KycGx1Z2luADIgMQq7PcxU4mBFr1MMk/XgVrI4lkBg6C5jbGF1ZGUtcGx1Z2luADEgMAqbh4cSXRrmYFK7pNd8OXg2OLGvGHhT50Xm7pRZt2my9WkDkDT0nW1l",
+    ".git/info/exclude": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K",
+    ".git/objects/12/7e93d79edab2bf1559f0b37f99b35d10c9e6cd": "eAFLyslPUjAzZIguSEzOTkxPjeXKS8xNVbBVUErLrCgpLUpV4ipLLSrOzM8DiRnoGegZKnFxRaekFqTmpaTmJWemFsdyAQD6dhWZ",
+    ".git/objects/1c/b29adb829c2c07617cf4f6f9752324de5847fd": "eAErKUpNVTA0t2AwNDAwMzFRCHJ1dPF1ZfDzkmR8dKI24WJZZk1csN/XO9fOvIWqSExPzSspSEzO1ivJz81hEKqbfH3erU37RSM/bK6fuTlW4OSzs1CVYEU5+cnZDL9Lujca/VTiaptwJ8Hx8oaVp2fvCTUxAAKFgpzS9Mw8ht22Z0IeJbiuD+aZ/PVB2CaLaQ4JLyAKirMzc3IY2o9MlF+ktO3wovkpX++l9DBPvNy0CQA+aE9C",
+    ".git/objects/24/9be6176ac8cc80ad5c4592c827618eac33ecf9": "eAGVzTEOwjAMhWHW9BTIc0UQYspt3CYolkJjuU4FVLk7ASr2jm/43zekPBwv1/Nh7YwBn8cZ3Ar65AAOoipDD0XSNmZn7Y0eWiScaFowkbf3kS3U/pOz0ILayt0PTYkBfZAvj0VjFnqhUp4avZFQfwwyS16C3+v8u9qZ+gaGtlMt",
+    ".git/objects/4b/c4bc7767e1a4520b69e77b19e61b75cdf8b405": "eAErKUpNVTA0t2AwNDAwMzFRCHJ1dPF1Zei4ELBxQkP4VluLLepMr49FPr7+bRpURWJ6al5JQWJytl5Jfm4Og1Dd5Ovzbm3aLxr5YXP9zM2xAiefnYWqBCvKyU/OZvhd0r3R6KcSV9uEOwmOlzesPD17T6iJARAoFOSUpmfmMey2PRPyKMF1fTDP5K8PwjZZTHNIeAFRUJydmZPD0H5kovwipW2HF81P+XovpYd54uWmTQB7hE+V",
+    ".git/objects/4e/4a1901e2c87d60d176697c5e534ef5dcd6cced": "eAFLyslPUjBnSEtNLCktSgUAIwQE4w==",
+    ".git/objects/87/c4911fa222b6c3a29f64f5de648c0391d382b2": "eAErKUpNVTA2YzA0MDAzMVEI9vb08dHLTWG4+P5A8Qvdz3yJj8tMhP97nl/wYYURAEaMEZI=",
+    ".git/objects/88/d050b1908057b53d38b42702ebc659e3d7f696": "eAFLyslPUjBhyE3MzAMAFZ8DmQ==",
+    ".git/objects/91/12d6dec0d785bb1fa756672d64fd56f1749df0": "eAFLyslPUjAyZahWykvMTVWyUkrLrCgpLUrVLcgpTc/MU6oFALTDC0U=",
+    ".git/objects/9b/8787125d1ae66052bba4d77c39783638b1af18": "eAErKUpNVTC2ZDA0MDAzMVEoyClNz8zTyyrOz2OYKHTt3oHrrbvll4el66b8DftYMvcDAIKDE4o=",
+    ".git/objects/b9/157532c9dd979e2a355730c30495eeea1260ef": "eAGdjkkKQjEQRF3nFNkLku7MIOIN9AoZulXwG4n5nt8InsBNQb1FvSptWW5Dolab0YkklIwx1RwwFizKO/CFDTuO3qJGU8kG47mKZ+r0GLIECpDB2sxExgNro1w2GDzGnJJJrCtYAJHWcW1dnu50kef1Ndp7avdt1uM3nj+0K205SPBTF6OzRm4VKCUmnTcH/T0gmNJYO4kPt1NKdQ==",
+    ".git/objects/bb/3dcc54e26045af530c93f5e056b238964060e8": "eAErKUpNVTC3YDAxAAIFveScxNKUVN2CnNL0zDyG2e3tQrFSzxKCdi+5XmNZYWaxcb2EoYGBmYmJgl5ucoFeVnF+HoPK7GfiWSfONKyNcZ10Qj2xb43xm58AB9EhIA==",
+    ".git/objects/c8/e81b155bfee471f3406b428729baa4af3d1511": "eAGdjVEKAjEMRP3uKfIvSLs0jQURb7BeoalRF6yRtev5zYInEIaBeR9vqrY2dQiUN30WgcjVQpRIQok4eE5ZiDhkSYEJ6+W65+jRlaXfdYbxITc4L++uH9Mc1OZprdcP7aq246onzDlhhK0P3jujdtvlb4FrZXq6L1rTO5Y=",
+    ".git/objects/d1/efc073e82df30e61e3763413ff49cfa0f0a832": "eAFLyslPUjAzZ9DV1eXKS8xNtVJIy6woKS1K1S3OzszJ4UpJLU4uyiwoyczPs1JwzyzxKE1SKC5JLCpRKEktLoEp5gJpBwCztRlH",
+    ".git/objects/fb/748bb132f9220a8690dc6041d3b0a9cb9bbc55": "eAFLyslPUjA1YsjJT85Oy8xJjS9LLSrOzM9TsFUw4uKKzk0tSYzlykvMTQUKqKtzIWSBHABTqBJS",
+    ".git/packed-refs": "IyBwYWNrLXJlZnMgd2l0aDogcGVlbGVkIGZ1bGx5LXBlZWxlZCBzb3J0ZWQgCmI5MTU3NTMyYzlkZDk3OWUyYTM1NTczMGMzMDQ5NWVlZWExMjYwZWYgcmVmcy9yZW1vdGVzL29yaWdpbi9mZWF0dXJlCmM4ZTgxYjE1NWJmZWU0NzFmMzQwNmI0Mjg3MjliYWE0YWYzZDE1MTEgcmVmcy9yZW1vdGVzL29yaWdpbi9tYWluCg==",
+    ".git/refs/heads/main": "YzhlODFiMTU1YmZlZTQ3MWYzNDA2YjQyODcyOWJhYTRhZjNkMTUxMQo=",
+    ".git/refs/remotes/origin/HEAD": "cmVmOiByZWZzL3JlbW90ZXMvb3JpZ2luL21haW4K",
+    "README": "bWFpbg==",
+    "agentpack.toml": "W3BhY2thZ2VdCm5hbWUgPSAiZml4dHVyZSIKdmVyc2lvbiA9ICIwLjAuMSIKCltkZXBlbmRlbmNpZXNdCnNraWxsID0geyBwYXRoID0gInNraWxsIiB9CnBsdWdpbiA9IHsgcGF0aCA9ICJwbHVnaW4iIH0K",
+    "pack.lock": "bG9ja2ZpbGVfdmVyc2lvbiA9IDMKClttZXRhXQpuYW1lID0gJ3N0YXJ0Jwp2ZXJzaW9uID0gJzAuMC4xJwoKW1twYWNrYWdlc11dCm1vZHVsZSA9ICdwbHVnaW4nCmRpcmVjdCA9IHRydWUKa2luZCA9ICdwbHVnaW4nCnVybCA9ICdmaWxlOi8vJFJPT1QvZ28vd29ya3NwYWNlL3Byb2plY3RzL3N0YXJ0L3BsdWdpbicKb3duZXIgPSAncGF0aCcKcmVwbyA9ICdwbHVnaW4nCmNvbW1pdCA9ICc0ZDc2ZjRhMmJjOWMxNDNiYTY5OGI0MDYzMmY0ZWNkOWM2MGRiMTkzJwpjYWNoZV9rZXkgPSAnMWUzNjRmNjhjYWI4MDRlNWM3NjAwMDc5YWU3NjU0YjgxMTE5ZDJkYjM4MWZlNmZlNGQ5OTQzOWZhODZhOTZiOScKY29udGVudF9oYXNoID0gJ3NoYTI1Ni10cmVlLXYyOjJjY2Q0OTA3NmY5Yzg4ZTZiYmFmOGViYjQ4NGI0OWI1ZWQzOGMxODBlNmIxMTI5MGRhNjQ1NWI3YzllNDZlODAnCgpbW3BhY2thZ2VzXV0KbW9kdWxlID0gJ3NraWxsJwpkaXJlY3QgPSB0cnVlCmtpbmQgPSAnc2tpbGwnCnVybCA9ICdmaWxlOi8vJFJPT1QvZ28vd29ya3NwYWNlL3Byb2plY3RzL3N0YXJ0L3NraWxsJwpvd25lciA9ICdwYXRoJwpyZXBvID0gJ3NraWxsJwpjb21taXQgPSAnM2IyMTU0ZTRlNjdkZDM1NGUwYWUxODQ1ZjU5YWQ2OWFlNjgzNWRlYScKY2FjaGVfa2V5ID0gJzkzNDNjOWY1YTE3OTQ2NzBkZmJmZTkzNzhhNDNhZDY1YjAyOWRkMmYyYWE4NGZlYTE0ZjFiMDY3ODk1OGZhNjInCmNvbnRlbnRfaGFzaCA9ICdzaGEyNTYtdHJlZS12MjpjNmI2OGE1NGFmMWE2ODk0MWY1ODUwYTA0NjE4OTdkZmRmOGM1ZGU2OTM0NmM3YWMyMDNjZDE5MDg0YzZhZDVlJwoKW1ttY3Bfc2VydmVyc11dCm5hbWUgPSAnYXBwcm92ZWQnCnNvdXJjZSA9ICdwbHVnaW4nCmxhdW5jaGVyID0gJ3JlbW90ZScKc3RhdHVzID0gJ3VucGlubmFibGUnCmRlZmluaXRpb24gPSAnc2hhMjU2OjFmYWIyMDk1M2NmMjhiYzM0MzAxMTZiNDY4MTMwYjdhNzIwYTBkOTc1MWU0ODk3ZDM0ZWNiNGE0NjAyZGM4ZmMnCmhvc3QgPSAnZml4dHVyZS5pbnZhbGlkJwpyZWFzb24gPSAncmVtb3RlIHNlcnZlcjogdGhlIGhvc3QgZGVjaWRlcyB3aGF0IHJ1bnMnCgpbW21jcF9zZXJ2ZXJzXV0KbmFtZSA9ICdkb2NzJwpzb3VyY2UgPSAncGx1Z2luJwpsYXVuY2hlciA9ICdyZW1vdGUnCnN0YXR1cyA9ICd1bnBpbm5hYmxlJwpkZWZpbml0aW9uID0gJ3NoYTI1NjpmMDVjNTM2MDc1ZTQwZWNiMTdmZjU1MTJkODhjNTk4YTQwZTQxYzcxOWQ4Njc4YzQ3ZWEyNTVjOTVlMTU5OWU1Jwpob3N0ID0gJ2ZpeHR1cmUuaW52YWxpZCcKcmVhc29uID0gJ3JlbW90ZSBzZXJ2ZXI6IHRoZSBob3N0IGRlY2lkZXMgd2hhdCBydW5zJwoKW1ttY3Bfc2VydmVyc11dCm5hbWUgPSAncHJpdmF0ZScKc291cmNlID0gJ3BsdWdpbicKbGF1bmNoZXIgPSAncmVtb3RlJwpzdGF0dXMgPSAndW5waW5uYWJsZScKZGVmaW5pdGlvbiA9ICdzaGEyNTY6ZmU2ZTAxYzAxOTkzMjdmNzBjNWFmOGM1ZDVkNTI1ZjdiODdlNjIyMDJkMzJmZTc5MzFiOWUxZjg2NjdiZjkyOCcKaG9zdCA9ICdmaXh0dXJlLmludmFsaWQnCnJlYXNvbiA9ICdyZW1vdGUgc2VydmVyOiB0aGUgaG9zdCBkZWNpZGVzIHdoYXQgcnVucycK",
+    "plugin/.claude-plugin/plugin.json": "eyJuYW1lIjoiZml4dHVyZS1wbHVnaW4ifQ==",
+    "plugin/.mcp.json": "ewoJCSJkb2NzIjp7InR5cGUiOiJodHRwIiwidXJsIjoiaHR0cHM6Ly9maXh0dXJlLmludmFsaWQvbWNwLyJ9LAoJCSJwcml2YXRlIjp7InR5cGUiOiJodHRwIiwidXJsIjoiaHR0cHM6Ly9maXh0dXJlLmludmFsaWQvbWNwIiwiaGVhZGVycyI6eyJhdXRob3JpemF0aW9uIjoiZml4dHVyZSJ9fSwKCQkiYXBwcm92ZWQiOnsidHlwZSI6Imh0dHAiLCJ1cmwiOiJodHRwczovL2ZpeHR1cmUuaW52YWxpZC9hcHByb3ZlZCJ9Cgl9",
+    "skill/SKILL.md": "LS0tCm5hbWU6IGZpeHR1cmUtc2tpbGwKZGVzY3JpcHRpb246IEdpdEh1YiBzdGFydCB0ZXN0IGZpeHR1cmUKLS0tCg=="
+  },
+  "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n",
+  "http": {
+    "feature": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"github\":{\"account\":\"github-fixture\",\"branch\":\"feature\",\"name\":\"start\",\"owner\":\"fixture\"},\"harness\":\"codex\",\"id\":\"session-5123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"transport\":\"acp\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"starting\",\"directory\":\"\",\"id\":\"session-5123456789abcdef0123456789abcdef\"}"
+        ]
+      }
+    ],
+    "main": [
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"github\":{\"account\":\"github-fixture\",\"branch\":\"main\",\"name\":\"start\",\"owner\":\"fixture\"},\"harness\":\"codex\",\"id\":\"session-4123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"packages\":[\"./skill\",\"./plugin\"],\"transport\":\"acp\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"conversation_state\":\"starting\",\"directory\":\"\",\"id\":\"session-4123456789abcdef0123456789abcdef\"}"
+        ]
+      }
+    ],
+    "reject": [
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"clean_after\":\"never\",\"folder\":\"$HOME/workspace\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"clean_after\":\"never\",\"folder\":\"$HOME/workspace\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"github\":{\"account\":\"github-fixture\",\"branch\":\"no-such-branch\",\"name\":\"start\",\"owner\":\"fixture\"},\"harness\":\"codex\",\"id\":\"session-6123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"transport\":\"terminal\"}",
+        "status": 422,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"error\":\"fatal: Remote branch no-such-branch not found in upstream origin\",\"field\":\"github\"}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"github\":{\"account\":\"github-fixture\",\"branch\":\"no-such-branch\",\"name\":\"start\",\"owner\":\"fixture\"},\"harness\":\"codex\",\"id\":\"session-6123456789abcdef0123456789abcdef\",\"mode\":\"default\",\"transport\":\"terminal\"}",
+        "status": 422,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"error\":\"fatal: Remote branch no-such-branch not found in upstream origin\",\"field\":\"github\"}\n"
+        ]
+      }
+    ]
+  },
+  "proofs": {
+    "feature": {
+      "directory": "$HOME/workspace/worktrees/$KEY/feature",
+      "main": "$HOME/workspace/projects/start",
+      "readme": "feature",
+      "worktree_of": "$MAIN"
+    },
+    "logins": {
+      "docs": {
+        "module": "plugin",
+        "url": "https://fixture.invalid/mcp",
+        "credential": "first"
+      }
+    },
+    "main": {
+      "directory": "$MAIN",
+      "main": "$HOME/workspace/projects/start",
+      "readme": "main",
+      "worktree_of": ""
+    },
+    "packages": [
+      {
+        "content_hash": "sha256-tree-v2:2ccd49076f9c88e6bbaf8ebb484b49b5ed38c180e6b11290da6455b7c9e46e80",
+        "direct": true,
+        "kind": "plugin",
+        "module": "plugin"
+      },
+      {
+        "content_hash": "sha256-tree-v2:c6b68a54af1a68941f5850a0461897dfdf8c5de69346c7ac203cd19084c6ad5e",
+        "direct": true,
+        "kind": "skill",
+        "module": "skill"
+      }
+    ]
+  },
+  "source": {
+    ".git/COMMIT_EDITMSG": "ZmVhdHVyZQo=",
+    ".git/HEAD": "cmVmOiByZWZzL2hlYWRzL21haW4K",
+    ".git/config": "W2NvcmVdCglyZXBvc2l0b3J5Zm9ybWF0dmVyc2lvbiA9IDAKCWZpbGVtb2RlID0gdHJ1ZQoJYmFyZSA9IGZhbHNlCglsb2dhbGxyZWZ1cGRhdGVzID0gdHJ1ZQoJaWdub3JlY2FzZSA9IHRydWUKCXByZWNvbXBvc2V1bmljb2RlID0gdHJ1ZQo=",
+    ".git/description": "VW5uYW1lZCByZXBvc2l0b3J5OyBlZGl0IHRoaXMgZmlsZSAnZGVzY3JpcHRpb24nIHRvIG5hbWUgdGhlIHJlcG9zaXRvcnkuCg==",
+    ".git/index": "RElSQwAAAAIAAAAGayUxpi/+xKhrJTGmL/7EqAEAAA8jSOiDAACBpAAAAfUAAAAUAAAABIjQULGQgFe1PTi0JwLrxlnj1/aWAAZSRUFETUUAAAAAayUxph9hi+hrJTGmH2GL6AEAAA8jSOgjAACBpAAAAfUAAAAUAAAAPRJ+k9ee2rK/FVnws3+Zs10QyebNAA5hZ2VudHBhY2sudG9tbAAAAABrJTGmIHhbQ2slMaYfaqqdAQAADyNI6CgAAIGkAAAB9QAAABQAAAA0+3SLsTL5IgqGkNxgQdOwqcubvFUACXBhY2subG9jawBrJTGmH2UlKWslMaYfZSUpAQAADyNI6CYAAIGkAAAB9QAAABQAAAAZkRLW3sDXhbsfp1ZnLWT9VvF0nfAAIXBsdWdpbi8uY2xhdWRlLXBsdWdpbi9wbHVnaW4uanNvbgBrJTGmH2ZXpWslMaYfZlelAQAADyNI6CcAAIGkAAAB9QAAABQAAADwJJvmF2rIzICtXEWSyCdhjqwz7PkAEHBsdWdpbi8ubWNwLmpzb24AAGslMaYfX/3yayUxph9f/fIBAAAPI0joIgAAgaQAAAH1AAAAFAAAAEPR78Bz6C3zDmHjdjQT/0nPoPCoMgAOc2tpbGwvU0tJTEwubWQAAAAAVFJFRQAAAH0ANiAyCkvEvHdn4aRSC2nnexnmG3XN+LQFc2tpbGwAMSAwCofEkR+iIrbDop9k9d5kjAOR04KycGx1Z2luADIgMQq7PcxU4mBFr1MMk/XgVrI4lkBg6C5jbGF1ZGUtcGx1Z2luADEgMAqbh4cSXRrmYFK7pNd8OXg2OLGvGDbnNd3Zg8SACr7kGnFcV3RQUqaN",
+    ".git/info/exclude": "IyBnaXQgbHMtZmlsZXMgLS1vdGhlcnMgLS1leGNsdWRlLWZyb209LmdpdC9pbmZvL2V4Y2x1ZGUKIyBMaW5lcyB0aGF0IHN0YXJ0IHdpdGggJyMnIGFyZSBjb21tZW50cy4KIyBGb3IgYSBwcm9qZWN0IG1vc3RseSBpbiBDLCB0aGUgZm9sbG93aW5nIHdvdWxkIGJlIGEgZ29vZCBzZXQgb2YKIyBleGNsdWRlIHBhdHRlcm5zICh1bmNvbW1lbnQgdGhlbSBpZiB5b3Ugd2FudCB0byB1c2UgdGhlbSk6CiMgKi5bb2FdCiMgKn4K",
+    ".git/objects/12/7e93d79edab2bf1559f0b37f99b35d10c9e6cd": "eAFLyslPUjAzZIguSEzOTkxPjeXKS8xNVbBVUErLrCgpLUpV4ipLLSrOzM8DiRnoGegZKnFxRaekFqTmpaTmJWemFsdyAQD6dhWZ",
+    ".git/objects/1c/b29adb829c2c07617cf4f6f9752324de5847fd": "eAErKUpNVTA0t2AwNDAwMzFRCHJ1dPF1ZfDzkmR8dKI24WJZZk1csN/XO9fOvIWqSExPzSspSEzO1ivJz81hEKqbfH3erU37RSM/bK6fuTlW4OSzs1CVYEU5+cnZDL9Lujca/VTiaptwJ8Hx8oaVp2fvCTUxAAKFgpzS9Mw8ht22Z0IeJbiuD+aZ/PVB2CaLaQ4JLyAKirMzc3IY2o9MlF+ktO3wovkpX++l9DBPvNy0CQA+aE9C",
+    ".git/objects/24/9be6176ac8cc80ad5c4592c827618eac33ecf9": "eAGVzTEOwjAMhWHW9BTIc0UQYspt3CYolkJjuU4FVLk7ASr2jm/43zekPBwv1/Nh7YwBn8cZ3Ar65AAOoipDD0XSNmZn7Y0eWiScaFowkbf3kS3U/pOz0ILayt0PTYkBfZAvj0VjFnqhUp4avZFQfwwyS16C3+v8u9qZ+gaGtlMt",
+    ".git/objects/4b/c4bc7767e1a4520b69e77b19e61b75cdf8b405": "eAErKUpNVTA0t2AwNDAwMzFRCHJ1dPF1Zei4ELBxQkP4VluLLepMr49FPr7+bRpURWJ6al5JQWJytl5Jfm4Og1Dd5Ovzbm3aLxr5YXP9zM2xAiefnYWqBCvKyU/OZvhd0r3R6KcSV9uEOwmOlzesPD17T6iJARAoFOSUpmfmMey2PRPyKMF1fTDP5K8PwjZZTHNIeAFRUJydmZPD0H5kovwipW2HF81P+XovpYd54uWmTQB7hE+V",
+    ".git/objects/4e/4a1901e2c87d60d176697c5e534ef5dcd6cced": "eAFLyslPUjBnSEtNLCktSgUAIwQE4w==",
+    ".git/objects/87/c4911fa222b6c3a29f64f5de648c0391d382b2": "eAErKUpNVTA2YzA0MDAzMVEI9vb08dHLTWG4+P5A8Qvdz3yJj8tMhP97nl/wYYURAEaMEZI=",
+    ".git/objects/88/d050b1908057b53d38b42702ebc659e3d7f696": "eAFLyslPUjBhyE3MzAMAFZ8DmQ==",
+    ".git/objects/91/12d6dec0d785bb1fa756672d64fd56f1749df0": "eAFLyslPUjAyZahWykvMTVWyUkrLrCgpLUrVLcgpTc/MU6oFALTDC0U=",
+    ".git/objects/9b/8787125d1ae66052bba4d77c39783638b1af18": "eAErKUpNVTC2ZDA0MDAzMVEoyClNz8zTyyrOz2OYKHTt3oHrrbvll4el66b8DftYMvcDAIKDE4o=",
+    ".git/objects/b9/157532c9dd979e2a355730c30495eeea1260ef": "eAGdjkkKQjEQRF3nFNkLku7MIOIN9AoZulXwG4n5nt8InsBNQb1FvSptWW5Dolab0YkklIwx1RwwFizKO/CFDTuO3qJGU8kG47mKZ+r0GLIECpDB2sxExgNro1w2GDzGnJJJrCtYAJHWcW1dnu50kef1Ndp7avdt1uM3nj+0K205SPBTF6OzRm4VKCUmnTcH/T0gmNJYO4kPt1NKdQ==",
+    ".git/objects/bb/3dcc54e26045af530c93f5e056b238964060e8": "eAErKUpNVTC3YDAxAAIFveScxNKUVN2CnNL0zDyG2e3tQrFSzxKCdi+5XmNZYWaxcb2EoYGBmYmJgl5ucoFeVnF+HoPK7GfiWSfONKyNcZ10Qj2xb43xm58AB9EhIA==",
+    ".git/objects/c8/e81b155bfee471f3406b428729baa4af3d1511": "eAGdjVEKAjEMRP3uKfIvSLs0jQURb7BeoalRF6yRtev5zYInEIaBeR9vqrY2dQiUN30WgcjVQpRIQok4eE5ZiDhkSYEJ6+W65+jRlaXfdYbxITc4L++uH9Mc1OZprdcP7aq246onzDlhhK0P3jujdtvlb4FrZXq6L1rTO5Y=",
+    ".git/objects/d1/efc073e82df30e61e3763413ff49cfa0f0a832": "eAFLyslPUjAzZ9DV1eXKS8xNtVJIy6woKS1K1S3OzszJ4UpJLU4uyiwoyczPs1JwzyzxKE1SKC5JLCpRKEktLoEp5gJpBwCztRlH",
+    ".git/objects/fb/748bb132f9220a8690dc6041d3b0a9cb9bbc55": "eAFLyslPUjA1YsjJT85Oy8xJjS9LLSrOzM9TsFUw4uKKzk0tSYzlykvMTQUKqKtzIWSBHABTqBJS",
+    ".git/refs/heads/feature": "YjkxNTc1MzJjOWRkOTc5ZTJhMzU1NzMwYzMwNDk1ZWVlYTEyNjBlZgo=",
+    ".git/refs/heads/main": "YzhlODFiMTU1YmZlZTQ3MWYzNDA2YjQyODcyOWJhYTRhZjNkMTUxMQo=",
+    "README": "bWFpbg==",
+    "agentpack.toml": "W3BhY2thZ2VdCm5hbWUgPSAiZml4dHVyZSIKdmVyc2lvbiA9ICIwLjAuMSIKCltkZXBlbmRlbmNpZXNdCg==",
+    "pack.lock": "bG9ja2ZpbGVfdmVyc2lvbiA9IDIKClttZXRhXQpuYW1lID0gJycKdmVyc2lvbiA9ICcnCg==",
+    "plugin/.claude-plugin/plugin.json": "eyJuYW1lIjoiZml4dHVyZS1wbHVnaW4ifQ==",
+    "plugin/.mcp.json": "ewoJCSJkb2NzIjp7InR5cGUiOiJodHRwIiwidXJsIjoiaHR0cHM6Ly9maXh0dXJlLmludmFsaWQvbWNwLyJ9LAoJCSJwcml2YXRlIjp7InR5cGUiOiJodHRwIiwidXJsIjoiaHR0cHM6Ly9maXh0dXJlLmludmFsaWQvbWNwIiwiaGVhZGVycyI6eyJhdXRob3JpemF0aW9uIjoiZml4dHVyZSJ9fSwKCQkiYXBwcm92ZWQiOnsidHlwZSI6Imh0dHAiLCJ1cmwiOiJodHRwczovL2ZpeHR1cmUuaW52YWxpZC9hcHByb3ZlZCJ9Cgl9",
+    "skill/SKILL.md": "LS0tCm5hbWU6IGZpeHR1cmUtc2tpbGwKZGVzY3JpcHRpb246IEdpdEh1YiBzdGFydCB0ZXN0IGZpeHR1cmUKLS0tCg=="
+  },
+  "sql": [
+    "INSERT INTO git_identities(id,account,label,name,email,created_node,created_at,secret) VALUES ('github-fixture','owner@example.com','','Fixture','fixture@example.invalid','',0,'{\"gh_token\":\"fixture-clone-token\",\"generation\":0}')",
+    "INSERT INTO mcp_credentials(id,match,kind,account,state,created_node,created_at) VALUES ('approved','https://fixture.invalid/approved','header','owner@example.com','{\"status\":\"connected\"}','github-start',5)",
+    "INSERT INTO mcp_credentials(id,match,kind,account,state,created_node,created_at) VALUES ('env','https://fixture.invalid/mcp','env','owner@example.com','{\"status\":\"connected\"}','github-start',2)",
+    "INSERT INTO mcp_credentials(id,match,kind,account,state,created_node,created_at) VALUES ('first','https://fixture.invalid/mcp','header','owner@example.com','{\"status\":\"connected\"}','github-start',3)",
+    "INSERT INTO mcp_credentials(id,match,kind,account,state,created_node,created_at) VALUES ('later','https://fixture.invalid/mcp','header','owner@example.com','{\"status\":\"connected\"}','github-start',4)",
+    "INSERT INTO mcp_credentials(id,match,kind,account,state,created_node,created_at) VALUES ('other-account','https://fixture.invalid/mcp','header','member@example.com','{\"status\":\"connected\"}','github-start',1)",
+    "INSERT INTO mcp_credential_approvals(credential_id,module,created_at) VALUES ('approved','plugin',0)"
+  ]
+}
