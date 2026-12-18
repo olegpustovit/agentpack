@@ -1,0 +1,49 @@
+[
+  5,
+  {
+    "diagnostic_refs": [
+      "version.json"
+    ],
+    "schema_version": 1,
+    "phase": "probe",
+    "receipt_id": "",
+    "source_id": "sha256-source-v1:3cdac4bb742a5d3d2c410ff22c59a8046d4d58b2d06a8ca7ef9d6f2053982b71",
+    "lock_digest": "sha256:2bdd60f5fa533252556c0026ebc957475e8d7531a58d2cf97e03ad93cfca0ba8",
+    "workspace_digest": "$WORKSPACE_DIGEST",
+    "generation_id": "$GENERATION_ID",
+    "mode": "default",
+    "policy_digest": "sha256:81efc713020619d6783b7e73c179f38cbfadb4eb43a664f773d177caa7523ded",
+    "target": {
+      "adapter": "claude",
+      "adapter_revision": "claude-observe-2026-10",
+      "executable_identity": "sha256:4ea219c6a8c019549f203ebe5e9878310c929ca18f0c0cbf0bcbfd5aa38a9a68",
+      "capability_revision": "claude-probe-v4"
+    },
+    "created_at": "0001-01-01T00:00:00Z",
+    "coverage": [],
+    "properties": [],
+    "findings": [
+      {
+        "code": "PROBE_FAILED",
+        "severity": "error",
+        "target": "claude",
+        "message": "Claude version probe returned an unexpected version format",
+        "remedy": "install claude or set CLAUDE_CODE_PATH; re-run agentpack probe --agent claude",
+        "remediation": {
+          "message": "install claude or set CLAUDE_CODE_PATH; re-run agentpack probe --agent claude"
+        },
+        "evidence": "unknown"
+      }
+    ],
+    "effects": {
+      "model_calls": false,
+      "network": "not_measured",
+      "write_scope": "managed_diagnostic_home; native_other_effects_unmeasured"
+    },
+    "termination": {
+      "status": "failed",
+      "native_exit_code": 0
+    },
+    "overall_status": "error"
+  }
+]

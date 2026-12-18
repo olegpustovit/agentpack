@@ -275,6 +275,10 @@ impl Probe<'_> {
     fn finding(&mut self, code: &str, severity: &str, message: &str, evidence: &str, fix: &str) {
         let mut item = finding(code, severity, message, evidence);
         item["target"] = self.receipt["target"]["adapter"].clone();
+        if code == "OBSERVATION_UNAVAILABLE" {
+            item["consequence"] = "The required native evidence is unavailable or changed.".into();
+            item["property"] = "evidence".into();
+        }
         if !fix.is_empty() {
             remedy(&mut item, fix);
         }

@@ -1,0 +1,59 @@
+[
+  4,
+  {
+    "diagnostic_refs": [
+      "version.json"
+    ],
+    "schema_version": 1,
+    "phase": "probe",
+    "receipt_id": "",
+    "source_id": "sha256-source-v1:3cdac4bb742a5d3d2c410ff22c59a8046d4d58b2d06a8ca7ef9d6f2053982b71",
+    "lock_digest": "sha256:2bdd60f5fa533252556c0026ebc957475e8d7531a58d2cf97e03ad93cfca0ba8",
+    "workspace_digest": "$WORKSPACE_DIGEST",
+    "generation_id": "$GENERATION_ID",
+    "mode": "default",
+    "policy_digest": "sha256:81efc713020619d6783b7e73c179f38cbfadb4eb43a664f773d177caa7523ded",
+    "target": {
+      "adapter": "claude",
+      "adapter_revision": "claude-observe-2026-10",
+      "executable_identity": "sha256:f6d7d950a1e1ffdc2caf641a822de420f7332532a0ff2c456ec0f978bab79db8",
+      "native_version": "2.2.0 (Claude Code)",
+      "capability_revision": "claude-probe-v4"
+    },
+    "created_at": "0001-01-01T00:00:00Z",
+    "coverage": [
+      {
+        "category": "plugin",
+        "scope": "controlled_projection",
+        "completeness": "none",
+        "reason": "native version is outside validated parser coverage"
+      }
+    ],
+    "properties": [],
+    "findings": [
+      {
+        "code": "OBSERVATION_UNAVAILABLE",
+        "severity": "warning",
+        "target": "claude",
+        "message": "Claude native version is not validated: 2.2.0 (Claude Code)",
+        "remedy": "use the documented validated native version or validate and update parser fixtures",
+        "consequence": "The required native evidence is unavailable or changed.",
+        "remediation": {
+          "message": "use the documented validated native version or validate and update parser fixtures"
+        },
+        "property": "evidence",
+        "evidence": "unknown"
+      }
+    ],
+    "effects": {
+      "model_calls": false,
+      "network": "not_measured",
+      "write_scope": "managed_diagnostic_home; native_other_effects_unmeasured"
+    },
+    "termination": {
+      "status": "completed",
+      "native_exit_code": 0
+    },
+    "overall_status": "unknown"
+  }
+]
