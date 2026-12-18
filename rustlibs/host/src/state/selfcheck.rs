@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPLICATION_SCHEMA: &[u8] =
-    include_bytes!("../../../../internal/state/migrations/0059_origin_log.sql");
+    include_bytes!("../../../db/migrations/0059_origin_log.sql");
 const PREPARE: u32 = 4;
 const INSTALL_CAPTURE: u32 = 33;
 const REQUIRED_CAPABILITIES: u64 = super::CAP_OPEN_MODES | super::CAP_TYPED_READS | (1 << 4);

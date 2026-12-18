@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 fn embed_bootstrap() {
     let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
-        .join("../../internal/state/migrations");
+        .join("migrations");
     println!("cargo:rerun-if-changed={}", source.display());
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut files: Vec<_> = fs::read_dir(source)

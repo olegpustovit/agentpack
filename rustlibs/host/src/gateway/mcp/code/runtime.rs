@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 
 const MAX_PENDING: usize = 1024;
 const MAX_BYTES: usize = 8 << 20;
-const PRELUDE: &str = include_str!("../../../../../../internal/gateway/mcp/code_runtime.js");
+const PRELUDE: &str = include_str!("../../../../../codemode/code_runtime.js");
 const BIND: &str = r#"((host) => {
     delete globalThis.__cell_host;
     const {parse, stringify} = JSON;

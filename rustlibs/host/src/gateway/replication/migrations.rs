@@ -2,7 +2,7 @@ use super::*;
 
 // Keep the SQL shared with Go and the db library's generated bootstrap policy.
 macro_rules! migrations {
- ($($file:literal),+ $(,)?)=>{&[$((concat!("migrations/",$file),include_str!(concat!("../../../../../internal/state/migrations/",$file)))),+]};
+ ($($file:literal),+ $(,)?)=>{&[$((concat!("migrations/",$file),include_str!(concat!("../../../../db/migrations/",$file)))),+]};
 }
 const SCRIPTS: &[(&str, &str)] = migrations![
     "0001_init.sql",

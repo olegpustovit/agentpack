@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn go_redaction_fixture() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../internal/obs/testdata/redaction.json"
+            "../../../../testdata/obs/redaction.json"
         ))
         .unwrap();
         let mut value = fixture["input"].clone();

@@ -4,7 +4,7 @@ use wasmtime::{ensure, format_err, Caller, Extern, Instance, Store};
 
 use super::{close_runtime, eval_integer, open_runtime, Candidate, Host};
 
-const PRELUDE: &str = include_str!("../../../../internal/gateway/mcp/code_runtime.js");
+const PRELUDE: &str = include_str!("../../code_runtime.js");
 const BINDINGS: &str = r#"(() => {
     const host = globalThis.__fixture_host;
     delete globalThis.__fixture_host;

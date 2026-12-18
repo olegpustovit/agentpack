@@ -177,7 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("--memory-parity", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
-    command = [args.child.resolve(), root / "internal/gateway/mcp/code_runtime.js"]
+    command = [args.child.resolve(), root / "rustlibs/codemode/code_runtime.js"]
     with tempfile.TemporaryDirectory() as scratch:
         exercise = memory_parity if args.memory_parity else main
         asyncio.run(exercise(command, scratch))

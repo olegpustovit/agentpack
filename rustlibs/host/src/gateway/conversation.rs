@@ -574,7 +574,7 @@ fn rich_html(data: Vec<u8>) -> Result<Reply, Failure> {
         html_offset(&html),
         concat!(
             "<script>",
-            include_str!("../../../../internal/gateway/rich_html.js"),
+            include_str!("rich_html.js"),
             "</script>"
         ),
     );

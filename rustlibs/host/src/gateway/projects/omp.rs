@@ -18,7 +18,7 @@ const TTL: Duration = Duration::from_secs(30);
 fn schema() -> &'static [Value] {
     SCHEMA.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../../../internal/harness/omp/settings-ui.json"
+            "../../../../harness_omp/settings-ui.json"
         ))
         .expect("OMP settings schema")
     })["settings"]

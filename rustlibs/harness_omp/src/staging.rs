@@ -7,7 +7,7 @@ pub(super) fn hook(event: &[u8]) -> &'static [u8] {
         b"SessionStart" => b"session_start",
         b"SessionEnd" => b"session_shutdown",
         b"PreCompact" => b"session.compacting",
-        b"script" => include_bytes!("../../../internal/harness/omp/hooks.js"),
+        b"script" => include_bytes!("hooks.js"),
         _ => b"",
     }
 }

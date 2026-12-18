@@ -143,7 +143,7 @@ fn recorded_state_upgrade() {
     fs::create_dir(&replay.home).unwrap();
     // Reuse the synthetic version-58 migration input used by the Go parity test.
     let input =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../internal/state/testdata/crr-v58.db.gz");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/state/crr-v58.db.gz");
     let mut source = flate2::read::GzDecoder::new(fs::File::open(input).unwrap());
     let path = replay.home.join("state.db");
     std::io::copy(&mut source, &mut fs::File::create(&path).unwrap()).unwrap();

@@ -24,7 +24,7 @@ fn fixture_logs(replay: &Replay) -> DateTime<Utc> {
     let now: DateTime<Utc> = std::time::SystemTime::now().into();
     let at = DateTime::from_timestamp(now.timestamp() - 3 * 60, 0).unwrap();
     let redaction: Value = serde_json::from_slice(include_bytes!(
-        "../../../../internal/obs/testdata/redaction.json"
+        "../../../../testdata/obs/redaction.json"
     ))
     .unwrap();
     let mut lines = String::new();

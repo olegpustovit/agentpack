@@ -1,0 +1,1 @@
+ALTER TABLE sessions ADD COLUMN project_origin TEXT NOT NULL DEFAULT '';

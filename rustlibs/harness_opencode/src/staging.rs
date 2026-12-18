@@ -64,7 +64,7 @@ Specifically, do not include:
 Write commit messages and PR descriptions as if a human author wrote them.
 "#
         }
-        b"plugin" => include_bytes!("../../../internal/harness/opencode/hooks_plugin.js"),
+        b"plugin" => include_bytes!("hooks_plugin.js"),
         _ => return None,
     })
 }

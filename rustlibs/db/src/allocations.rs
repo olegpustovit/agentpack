@@ -159,7 +159,7 @@ fn warm_statement_and_replication_allocations() {
             assert_eq!(ap_db_call(handle, 2, &input(sql), 1, null_mut(), 0), ERR_OK);
         };
         sql(include_bytes!(
-            "../../../internal/state/migrations/0059_origin_log.sql"
+            "../migrations/0059_origin_log.sql"
         ));
         let init = b"INSERT INTO sync_meta(id,site) VALUES(1,zeroblob(16));
              INSERT INTO sync_batches(origin,seq) VALUES (zeroblob(16),1);

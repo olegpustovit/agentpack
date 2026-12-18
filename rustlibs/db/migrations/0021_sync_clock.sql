@@ -1,0 +1,1 @@
+-- Reserved formerly for the legacy replication clock.

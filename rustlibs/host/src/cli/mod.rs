@@ -411,7 +411,7 @@ mod tests {
         lines.sort_unstable();
         assert_eq!(
             lines.join("\n") + "\n",
-            include_str!("../../../../internal/cli/testdata/commands.txt")
+            include_str!("../../tests/commands.txt")
         );
     }
 }

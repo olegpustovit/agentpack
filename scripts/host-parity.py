@@ -5,13 +5,16 @@
                                      without a Rust counterpart or work package, or a stale ref
     scripts/host-parity.py --write   regenerate the Go goldens and the inventory tables,
                                      keeping every existing row's status
-    scripts/host-parity.py --replays check recording and replay coverage before removing Go
+    scripts/host-parity.py --replays check recording and replay coverage
+    scripts/host-parity.py --freeze  save the reviewed Go inventory before removing Go
+    scripts/host-parity.py --cutover require complete inventory and replay coverage
 
 Items come from the Go source: Cobra commands and flags (internal/cli/testdata/commands.txt),
 gateway routes (internal/gateway/testdata/registered-routes.txt), side listeners, obs.Go
 background tasks, MCP tools (internal/gateway/mcp/testdata/tools.txt), per-harness files and
 every Go package. The two goldens are pinned by Go tests, so the Go side cannot drift either.
 """
+import json
 import os
 import re
 import subprocess
@@ -20,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs/research/rust-host-parity.md"
+FROZEN = ROOT / "testdata/parity/inventory.json"
 STATUSES = ("done", "partial", "missing", "drop")
 HEADER = "| Go item | Rust | Rust ref | Proof | WP |\n| --- | --- | --- | --- | --- |\n"
 SIDE_LISTENERS = {  # listener name -> files whose literal patterns it serves
@@ -117,11 +121,13 @@ def render(doc, items):
     return SECTION.sub(section, doc), rows
 
 
-def ref_errors(cell):
+def ref_errors(cell, historical=()):
     if cell == "—":
         return []
     errors = []
     for ref in cell.split("; "):
+        if ref in historical:
+            continue
         path, _, symbol = ref.strip("`").partition("#")
         file = ROOT / path
         if not file.exists():
@@ -131,7 +137,7 @@ def ref_errors(cell):
     return errors
 
 
-def check(doc, rows, rust_routes):
+def check(doc, rows, rust_routes, historical=()):
     packages = set(re.findall(r"^### (WP\d\d)\b", doc, re.M))
     errors = []
     for name, section in rows.items():
@@ -148,17 +154,23 @@ def check(doc, rows, rust_routes):
                 errors.append(f"{where}: partial needs a Rust ref")
             if status != "done" and wp not in packages:
                 errors.append(f"{where}: {status} needs a defined work package, got {wp!r}")
-            errors += [f"{where}: {e}" for e in ref_errors(rust) + ref_errors(proof)]
+            errors += [f"{where}: {e}" for e in ref_errors(rust, historical) + ref_errors(proof, historical)]
     return errors
 
 
 
-def replay_coverage(root):
+def go_parity_tests(root):
     go_tests = set()
     pattern = re.compile(r"^func (TestRust\w*GoParity)\(", re.MULTILINE)
     for directory in ("cmd", "integration", "internal"):
         for path in (root / directory).rglob("*_test.go"):
             go_tests.update(pattern.findall(path.read_text()))
+    return go_tests
+
+
+def replay_coverage(root):
+    frozen = root / 'testdata/parity/inventory.json'
+    go_tests = set(json.loads(frozen.read_text())['tests']) if frozen.exists() else go_parity_tests(root)
     fixtures = {p.name for p in (root / "testdata/parity").iterdir()
                 if p.is_dir() and any(p.rglob("*.json"))}
     rust_tests = set()
@@ -185,20 +197,36 @@ def main():
     if sys.argv[1:] == ["--replays"]:
         check_replay_coverage()
         return
-    if sys.argv[1:] not in ([], ["--write"]):
+    if sys.argv[1:] not in ([], ["--write"], ["--freeze"], ["--cutover"]):
         sys.exit(__doc__)
     write = sys.argv[1:] == ["--write"]
+    freeze = sys.argv[1:] == ["--freeze"]
+    cutover = sys.argv[1:] == ["--cutover"]
     if write:
         env = dict(os.environ, AGENTPACK_UPDATE_HOST_INVENTORY="1")
         subprocess.run(["go", "test", "-count=1", "-run", "^(TestCommandInventory|TestToolInventory)$",
                         "./internal/cli", "./internal/gateway/mcp"], cwd=ROOT, env=env, check=True)
     doc = DOC.read_text()
-    rendered, rows = render(doc, sources())
+    snapshot = json.loads(FROZEN.read_text()) if FROZEN.exists() and not freeze and not write else None
+    rendered, rows = render(doc, snapshot['sources'] if snapshot else sources())
     if write:
         DOC.write_text(rendered)
     elif rendered != doc:
-        sys.exit(f"{DOC.relative_to(ROOT)} is out of date with the Go source; run scripts/host-parity.py --write")
-    errors = check(rendered, rows, set(lines("rustlibs/host/tests/routes.txt")))
+        sys.exit(f"{DOC.relative_to(ROOT)} is out of date with the reference inventory")
+    historical = snapshot['go_refs'] if snapshot else ()
+    errors = check(rendered, rows, set(lines("rustlibs/host/tests/routes.txt")), historical)
+    if cutover:
+        errors += [f"{name} {item}: {row[0]}" for name, section in rows.items()
+                   for item, row in section.items() if row[0] in ('missing', 'partial')]
+        if not errors:
+            check_replay_coverage()
+    if freeze and not errors:
+        refs = {ref for section in rows.values() for _, rust, proof, _ in section.values()
+                for cell in (rust, proof) for ref in cell.split('; ')
+                if ref.strip('`').startswith(('cmd/', 'internal/', 'integration/'))}
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        FROZEN.write_text(json.dumps({'reference': revision, 'sources': sources(),
+                                      'tests': sorted(go_parity_tests(ROOT)), 'go_refs': sorted(refs)}, indent=2) + '\n')
     for error in errors:
         print(error, file=sys.stderr)
     if errors:
