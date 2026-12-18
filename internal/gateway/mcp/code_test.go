@@ -626,8 +626,8 @@ func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
 	if trailer < 0 {
 		t.Fatal("PDF has no startxref")
 	}
-	// A MiB of PDF bytes encodes to more than the shell output cap.
-	const size = 1 << 20
+	// One complete base64 group past the 1 MiB shell output cap.
+	const size = (768 << 10) + 3
 	padded := make([]byte, 0, size)
 	padded = append(padded, pdf[:trailer]...)
 	padded = append(padded, bytes.Repeat([]byte("\n"), size-len(pdf))...)
@@ -650,7 +650,8 @@ func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
 			return json.Marshal(fmt.Sprintf("%x", sha256.Sum256(data)))
 		},
 	})
-	ctx, cancel := context.WithTimeout(withChatActor(t, m, "chat-pdf"), 15*time.Second)
+	// Waiting for a yielded cell can outlive the execute request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(withChatActor(t, m, "chat-pdf")), 15*time.Second)
 	defer cancel()
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
 		const cmd = "base64 < proof.pdf | tr -d '\\n'";
