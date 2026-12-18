@@ -227,10 +227,43 @@ fn plan(
         verify(pm, &source, &package.content_hash)?;
     }
     let authored = authored::Authored::read(pm, workspace)?;
-    for output in ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output) {
+    let authored_targets = ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output);
+    let overlay_enabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
+    for target in authored_targets.clone() {
+        for (path, file) in authored.files(workspace) {
+            let Ok(output) = path.strip_prefix(target) else {
+                continue;
+            };
+            let Some(filename) = output.file_name().and_then(std::ffi::OsStr::to_str) else {
+                continue;
+            };
+            let (kind, name) = if output.starts_with("skills") && filename == "SKILL.md" && output.components().count() == 3 {
+                ("skill", output.parent().unwrap().file_name().unwrap())
+            } else if output.components().count() >= 2 && super::plugin::named_artifact(filename) {
+                let kind = match output.iter().next().and_then(std::ffi::OsStr::to_str) {
+                    Some("commands") => "command",
+                    Some("agents") => "agent",
+                    Some("rules") => "rule",
+                    _ => continue,
+                };
+                (kind, output.file_stem().unwrap())
+            } else {
+                continue;
+            };
+            let relative = path.to_str().unwrap();
+            let contents = super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
+            let record = json!({
+                "id": format!(".agents:{relative}:{target}"), "kind": kind, "name": name.to_str().unwrap(),
+                "module": ".agents", "winner": "project", "evidence": "generated", "properties": {
+                    "source_digest": digest(&contents), "source_kind": kind, "target": target,
+                },
+            });
+            let omission = (!overlay_enabled || !selected.authored(relative)).then_some("disabled by mode or lock");
+            add_artifact(&mut plan, record, output.to_str().unwrap(), &contents, omission);
+        }
+    }
+    for output in authored_targets {
         let target = output;
-        let overlay_enabled =
-            std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
         for (path, file) in authored.files(workspace) {
             let relative = path.to_str().unwrap();
             let enabled = selected.authored(relative) && overlay_enabled;

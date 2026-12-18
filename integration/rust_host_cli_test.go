@@ -1432,6 +1432,34 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 			if !source.Omitted || source.OutputPath != "" || source.Winner != "project" {
 				t.Fatalf("package source was not shadowed by the authored skill: %+v", source)
 			}
+			write(project, ".agents/claude/commands/project-check.md", "Native Claude command overridden by the common file.\n")
+			write(project, ".agents/codex/rules/team/native.mdc", "---\ndescription: Native Codex rule\n---\nNative rule body.\n")
+			write(project, ".agents/codex/skills/opt-in/SKILL.md", "---\nname: opt-in\ndescription: Native Codex skill\n---\nNative skill body.\n")
+			const base = "name = 'artifact-fixture'\n"
+			write(project, "agentpack.toml", base+`
+[modes.native]
+base = "all"
+disable = [".agents:codex/skills/opt-in/SKILL.md"]
+`)
+			t.Cleanup(func() {
+				write(project, "agentpack.toml", base)
+				for _, native := range []string{"claude", "codex"} {
+					_ = os.RemoveAll(filepath.Join(project, ".agents", native))
+				}
+			})
+			args = append(args, "--mode", "native")
+			want, goReport = read(goHost)
+			got, rustReport = read(rust)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+				t.Fatalf("native authored artifact plan Rust %+v, Go %+v", got, want)
+			}
+			nativeCommand := got[".agents:claude/commands/project-check.md:claude"]
+			nativeRule := got[".agents:codex/rules/team/native.mdc:codex"]
+			nativeSkill := got[".agents:codex/skills/opt-in/SKILL.md:codex"]
+			if !nativeCommand.Omitted || nativeCommand.Reason != "overridden by .agents:commands/project-check.md:claude" ||
+				nativeRule.OutputPath != "rules/team/native.mdc" || !nativeSkill.Omitted || nativeSkill.OutputPath != "" {
+				t.Fatalf("native authored precedence or filtering failed: %+v, %+v, %+v", nativeCommand, nativeRule, nativeSkill)
+			}
 		})
 		t.Run("ambient_skills", func(t *testing.T) {
 			fakeHome := filepath.Join(root, "ambient-home")
