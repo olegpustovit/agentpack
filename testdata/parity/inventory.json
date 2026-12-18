@@ -1,5 +1,5 @@
 {
-  "reference": "853804ebc8a67259654fe8f9213e5587b4c4457a",
+  "reference": "84e3ed14d02fb12b5a91d62864a43c3a031d858d",
   "sources": {
     "commands": [
       "ap",
@@ -847,6 +847,7 @@
     "TestRustPushGoParity",
     "TestRustReaperGoParity",
     "TestRustReplicationGoParity",
+    "TestRustRollingUpgradeGoParity",
     "TestRustSessionLifecycleGoParity",
     "TestRustSessionStartGoParity",
     "TestRustShellStartGoParity",

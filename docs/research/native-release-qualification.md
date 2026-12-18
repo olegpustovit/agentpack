@@ -547,9 +547,23 @@ The DMG SHA-256 is `2ab76a318b0b7c12c932069f3aaef5c8f062b9d0cd25bdef876635da8154
 The first attempt stopped during Developer ID timestamping. The successful attempt
 produced workflow artifacts and skipped the release publication job.
 
+## Rolling Rust host upgrade
+
+`TestRustRollingUpgradeGoParity` ran the Go peer handlers and a Cargo-built Rust gateway
+over loopback on macOS arm64 with isolated homes and a local mesh identity fixture. Both
+peers converged on synthetic sign-in revisions and payloads, owned session rows, and Library
+captures. The Rust CLI switched Main from Go. The old Main stopped acting at epoch 1 before
+it received epoch 2, and both stores saw archive ownership follow the separate readiness step
+for an empty archive. The older peer fixture returned a router 404 for the project artifacts
+read. The browser API test consumed that recorded response and mapped it to `Needs update`.
+
+The live recorder passed in 2.49 seconds. The Go-free `recorded_gateway_rolling_upgrade`
+passed in 1.08–1.69 seconds across three runs. All nine browser API tests and the UI type
+check passed. The fixture uses synthetic sign-ins and an empty archive.
+
 ## Staged cutover gate
 
-At the `853804eb` dev2 checkpoint the release gate checks 738 entries and flags 144
-missing or partial rows. The frozen inventory has 101 replays for 117 Go scenarios.
-The product-tag release path stays gated on inventory closure and full replay coverage.
-A rolling upgrade against running peers remains a cutover check.
+The release gate includes dev2 checkpoint `853804eb` and the rolling-upgrade proof
+from `84e3ed14`. It checks 738 entries and flags 144 missing or partial rows. The
+frozen inventory has 102 replays for 118 Go scenarios. The product-tag release path
+stays gated on inventory closure and full replay coverage.

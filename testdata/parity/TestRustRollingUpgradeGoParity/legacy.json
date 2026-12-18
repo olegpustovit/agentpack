@@ -1,0 +1,14 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/artifacts?directory=%2Ffixture",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "",
+    "status": 404,
+    "body": "404 page not found\n"
+  }
+]

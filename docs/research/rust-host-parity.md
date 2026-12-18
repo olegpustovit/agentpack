@@ -424,7 +424,10 @@ from `cargo test -p ap-host --bin ap-host --no-run` for the diagnostic sender, t
 local peer recordings on both sides of mixed-host exchanges. Run `recorded_gateway_` to include
 the log-forwarding case in the unit-test executable. For the linked-pack idle reload set
 `AGENTPACK_RUST_{AGY,CLAUDE,CODEX,CURSOR,GROK,OMP,OPENCODE}` to the seven harness libraries. The
-checkout cases need Git on `PATH`. The Crew Tools recorder and replay need Python 3 and the
+checkout cases need Git on `PATH`. For the rolling-upgrade proof, pin DB and PM and run
+`scripts/record-host-parity.sh '^TestRustRollingUpgradeGoParity$' ./internal/gateway`. Replay
+with `recorded_gateway_rolling_upgrade` and run `bun run test src/lib/api.test.ts` from `ui/`
+for the recorded older-peer 404. The Crew Tools recorder and replay need Python 3 and the
 pinned DB, PM, Secrets, Claude and executable Code Mode libraries. Record them with
 `scripts/record-host-parity.sh '^TestRustCrewToolsGoParity$'`, then run `recorded_crew_tools_`.
 
@@ -464,7 +467,7 @@ archives and starts the universal bundled host in a temporary home.
    or intentional retirement. Replace the three `ap deploy` forms with the local release and
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
-   `TestRust…GoParity` inventory. This branch freezes 101 replays for 117 scenarios at the staged
+   `TestRust…GoParity` inventory. This branch freezes 102 replays for 118 scenarios at the staged
    cutover checkpoint. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
