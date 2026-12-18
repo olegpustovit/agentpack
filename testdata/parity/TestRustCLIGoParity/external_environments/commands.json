@@ -1,0 +1,146 @@
+[
+  {
+    "args": [
+      "env",
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "No environments under $ROOT/portable-home/environments\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "status"
+    ],
+    "exit_code": 0,
+    "stdout": "workspace\t$ROOT/project\nagentpack_home\t$ROOT/portable-home\nbinding\t(none)\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "init",
+      "--name",
+      "Portable fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "Created external environment at $ROOT/portable-home/environments/portable-fixture\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "init",
+      "--dir",
+      "$ROOT/external-definition",
+      "--from",
+      "$ROOT/project"
+    ],
+    "exit_code": 0,
+    "stdout": "Created external environment at $ROOT/external-definition\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "use",
+      "Portable fixture",
+      "--project",
+      "$ROOT/project"
+    ],
+    "exit_code": 0,
+    "stdout": "Bound workspace $ROOT/project -\u003e $ROOT/portable-home/environments/portable-fixture\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "status"
+    ],
+    "exit_code": 0,
+    "stdout": "workspace\t$ROOT/project\nagentpack_home\t$ROOT/portable-home\nenvironment\tportable-fixture\ndefinition_root\t$ROOT/portable-home/environments/portable-fixture\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "MODULE\tKIND\tSCOPE\tSELECTOR\tCOMMIT\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "unuse"
+    ],
+    "exit_code": 0,
+    "stdout": "Cleared environment binding for $ROOT/project\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "bind",
+      "portable-fixture",
+      "--project",
+      "$ROOT/project"
+    ],
+    "exit_code": 0,
+    "stdout": "Bound workspace $ROOT/project -\u003e $ROOT/portable-home/environments/portable-fixture\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "list",
+      "--env",
+      "portable-fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "MODULE\tKIND\tSCOPE\tSELECTOR\tCOMMIT\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "export",
+      "$ROOT/portable.bundle",
+      "--from",
+      "portable-fixture"
+    ],
+    "exit_code": 0,
+    "stdout": "Exported $ROOT/portable-home/environments/portable-fixture -\u003e $ROOT/portable.bundle\nIncludes manifest, unchanged lock, optional contract and checksums; excludes cache, bindings, receipts, auth and history. Review definitions before sharing.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "import",
+      "$ROOT/portable.bundle",
+      "--name",
+      "imported"
+    ],
+    "exit_code": 0,
+    "stdout": "Imported bundle into $ROOT/portable-home/environments/imported\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "list"
+    ],
+    "exit_code": 0,
+    "stdout": "NAME\tPATH\nimported\t$ROOT/portable-home/environments/imported\nportable-fixture\t$ROOT/portable-home/environments/portable-fixture\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "env",
+      "unuse"
+    ],
+    "exit_code": 0,
+    "stdout": "Cleared environment binding for $ROOT/project\n",
+    "stderr": ""
+  }
+]

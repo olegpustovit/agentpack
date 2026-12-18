@@ -1,0 +1,11 @@
+[
+  {
+    "launch": {
+      "digest": "$DIGEST",
+      "root": "$GENERATION"
+    },
+    "materialization_keys": [
+      "digest"
+    ]
+  }
+]

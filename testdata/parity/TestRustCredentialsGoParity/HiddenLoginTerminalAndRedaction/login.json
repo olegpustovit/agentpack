@@ -1,0 +1,9 @@
+[
+  {
+    "code": "ZXCV-9876",
+    "input": "PASTE_SECRET_TOKEN_XYZ",
+    "script": "#!/bin/sh\necho 'Open: https://auth.example.invalid/device?tok=SUPER_SECRET_URL_TOKEN'\necho 'Enter code: ZXCV-9876'\nread line\necho \"fatal: url=https://auth.example.invalid/device?tok=SUPER_SECRET_URL_TOKEN code=ZXCV-9876 input=$line\"\nexit 1\n",
+    "terminal_state": "failed",
+    "url": "https://auth.example.invalid/device?tok=SUPER_SECRET_URL_TOKEN"
+  }
+]

@@ -1,0 +1,6 @@
+[
+  {
+    "agentpack.toml": "[dependencies]\n[modes.focus]\nbase = 'none'\nenable = ['package-path:github.com/fixture/skill:SKILL.md', 'mcp:local']\n[mcp.servers.local]\ncommand = 'tool-fixture'\nargs = ['--fixture']\ncwd = './fixture'\n[mcp.servers.local.env]\nTOKEN = 'hidden-fixture'\n[mcp.servers.remote]\nurl = 'https://example.test/mcp'\ntype = 'sse'\n[mcp.servers.private]\nurl = 'https://example.test/mcp?token=hidden-fixture'\n[mcp.enabled]\nremote = false\n",
+    "pack.lock": "lockfile_version = 2\n[[packages]]\nmodule = 'github.com/fixture/skill'\ncommit = '0123456789abcdef0123456789abcdef01234567'\nkind = 'skill'\ncache_key = 'fixture-cache'\nname = 'fixture'\ndirect = true\n"
+  }
+]

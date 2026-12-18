@@ -55,7 +55,7 @@ pub(super) fn certificates(replay: &Replay, directory: &Path) -> rustls::ServerC
         "[req]\ndistinguished_name=subject\nprompt=no\n[subject]\nCN=Agentpack loopback fixture\n",
         "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n",
         "[server]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n",
-        "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectAltName=DNS:api.github.com,DNS:github.com,DNS:api2.cursor.sh,DNS:fcm.googleapis.com,IP:127.0.0.1\n"
+        "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectAltName=DNS:api.github.com,DNS:github.com,DNS:codeload.github.com,DNS:api2.cursor.sh,DNS:fcm.googleapis.com,DNS:registry.modelcontextprotocol.io,IP:127.0.0.1\n"
     ),
     )
     .unwrap();

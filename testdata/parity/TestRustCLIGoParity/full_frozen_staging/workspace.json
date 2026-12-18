@@ -1,0 +1,22 @@
+[
+  {
+    "path": "full-staging/.agents/skills/authored/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: authored\ndescription: Tests staged authored skills\n---\nBody\n"
+  },
+  {
+    "path": "full-staging/agentpack.toml",
+    "mode": 448,
+    "body": "name = \"staging\"\n[modes.review]\nbase = \"all\"\n[modes.include-skill]\nbase = 'none'\nenable = ['package:local/fixture']\n[modes.exclude-skill]\nbase = 'all'\ndisable = ['package:local/fixture']\n[modes.include-authored]\nbase = 'none'\nenable = ['.agents: ./skills//authored/SKILL.md']\n[modes.exclude-authored]\nbase = 'all'\ndisable = ['.agents:skills/authored/SKILL.md']\n"
+  },
+  {
+    "path": "full-staging/opencode-stub",
+    "mode": 448,
+    "body": "#!/bin/sh\nexit 1\n"
+  },
+  {
+    "path": "full-staging/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = 'full-staging'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '590a7e7246b69b6043cdeec81c7fb11279b4691e'\ncache_key = '5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611'\ncontent_hash = 'sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b'\n\n[[packages]]\nmodule = 'local/plugin'\nkind = 'plugin'\nurl = 'file://$ROOT/plugin-source'\nowner = 'path'\nrepo = 'plugin'\ncommit = 'c08d0ec6fbc2ac68ecbcfa539d361e321ce43403'\ncache_key = '40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502'\ncontent_hash = 'sha256-tree-v2:dd2bd0a452a8bd87bee0fb1699628c7eab1a0535003413f027944f7dd76be68b'\n"
+  }
+]

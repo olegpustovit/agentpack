@@ -1,0 +1,61 @@
+[
+  {
+    ".agents:skills/authored/SKILL.md:claude": {
+      "properties": {
+        "output_path": "skills/authored/SKILL.md",
+        "rendered_digest": "sha256:5ec082fba5e842681a98123e911ffb65b3b2cf6cbca2638cbf2d07d8204635cc",
+        "source_digest": "sha256:5ec082fba5e842681a98123e911ffb65b3b2cf6cbca2638cbf2d07d8204635cc",
+        "source_kind": "skill",
+        "target": "claude"
+      },
+      "output_path": "skills/authored/SKILL.md",
+      "id": ".agents:skills/authored/SKILL.md:claude",
+      "kind": "skill",
+      "name": "authored",
+      "module": ".agents",
+      "winner": "project",
+      "evidence": "generated"
+    },
+    "local/fixture:SKILL.md": {
+      "properties": {
+        "output_path": "skills/fixture/SKILL.md",
+        "rendered_digest": "sha256:ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "source_digest": "sha256:a47fad7e8ffc0ca20d30523c16f3fd844891fe15fc726065d2969eacf97dd7a3",
+        "source_kind": "skill"
+      },
+      "output_path": "skills/fixture/SKILL.md",
+      "id": "local/fixture:SKILL.md",
+      "kind": "skill",
+      "name": "fixture",
+      "module": "local/fixture",
+      "winner": "package",
+      "evidence": "generated"
+    },
+    "local/plugin": {
+      "properties": {
+        "source_digest": "sha256-tree-v2:dd2bd0a452a8bd87bee0fb1699628c7eab1a0535003413f027944f7dd76be68b"
+      },
+      "id": "local/plugin",
+      "kind": "plugin",
+      "name": "plugin",
+      "module": "local/plugin",
+      "winner": "package",
+      "evidence": "declared"
+    },
+    "local/plugin:skills/fixture-plugin/SKILL.md": {
+      "properties": {
+        "output_path": "skills/fixture-plugin/SKILL.md",
+        "rendered_digest": "sha256:402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "source_digest": "sha256:598fe3c18301327e67735ef00e955966c1f01a50786bdfafec0934789d12e226",
+        "source_kind": "skill"
+      },
+      "output_path": "skills/fixture-plugin/SKILL.md",
+      "id": "local/plugin:skills/fixture-plugin/SKILL.md",
+      "kind": "skill",
+      "name": "fixture-plugin",
+      "module": "local/plugin",
+      "winner": "package",
+      "evidence": "generated"
+    }
+  }
+]

@@ -1,0 +1,107 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects?directory=relative",
+    "account": "owner",
+    "status": 400,
+    "body": "folder path must be absolute\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects",
+    "account": "owner",
+    "status": 200,
+    "body": [
+      {
+        "available": true,
+        "checkouts": [
+          {
+            "agentpack_worktree": false,
+            "branch": "master",
+            "directory": "$PROJECT",
+            "dirty": 0,
+            "kind": "main",
+            "main": "$PROJECT",
+            "node": "projects-node",
+            "sessions": 1
+          }
+        ],
+        "directory": "$PROJECT",
+        "error": "",
+        "folder_id": "$PROJECT_INODE",
+        "key": "github.com/test/fixture",
+        "last_used": "2026-12-18T14:09:44.117233Z",
+        "launches": [
+          {
+            "harness": "codex",
+            "last_used": "2026-12-18T14:09:44.117233Z",
+            "mode": "default"
+          }
+        ],
+        "mcp": [],
+        "modes": [],
+        "name": "fixture",
+        "pack": {
+          "added": 0,
+          "changed": 0,
+          "location": "none",
+          "removed": 0,
+          "state": "none"
+        },
+        "packages": [],
+        "project_origin": "github.com/test/fixture",
+        "unavailable_reason": ""
+      }
+    ],
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects?directory=$PROJECT",
+    "account": "owner",
+    "status": 200,
+    "body": [
+      {
+        "available": true,
+        "checkouts": [
+          {
+            "agentpack_worktree": false,
+            "branch": "master",
+            "directory": "$PROJECT",
+            "dirty": 0,
+            "kind": "main",
+            "main": "$PROJECT",
+            "node": "projects-node",
+            "sessions": 1
+          }
+        ],
+        "directory": "$PROJECT",
+        "error": "",
+        "folder_id": "$PROJECT_INODE",
+        "key": "github.com/test/fixture",
+        "last_used": "2026-12-18T14:09:44.117233Z",
+        "launches": [
+          {
+            "harness": "codex",
+            "last_used": "2026-12-18T14:09:44.117233Z",
+            "mode": "default"
+          }
+        ],
+        "mcp": [],
+        "modes": [],
+        "name": "fixture",
+        "pack": {
+          "added": 0,
+          "changed": 0,
+          "location": "none",
+          "removed": 0,
+          "state": "none"
+        },
+        "packages": [],
+        "project_origin": "github.com/test/fixture",
+        "unavailable_reason": ""
+      }
+    ],
+    "etag": true
+  }
+]

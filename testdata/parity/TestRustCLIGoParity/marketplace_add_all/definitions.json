@@ -1,0 +1,6 @@
+[
+  {
+    "agentpack.toml": "name = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n\"github.com/acme/market/one\" = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\"github.com/acme/market/two\" = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+    "pack.lock": "lockfile_version = 3\n\n[meta]\nname = 'fixture'\nversion = '1.0.0'\n\n[[packages]]\nmodule = 'github.com/acme/market/one'\ndirect = true\nkind = 'plugin'\nurl = 'https://github.com/acme/market/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/one'\nowner = 'acme'\nrepo = 'market'\npath = 'one'\ncommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\ncache_key = '7e5be36916a4e29da8e8e293d79d2ff6ac9c53664865b4a8296bcca531043acc'\ncontent_hash = 'sha256-tree-v2:d2d9fcf800885a73010991be41ea9d7af449ea715b8f644338450689de25a9ca'\n\n[[packages]]\nmodule = 'github.com/acme/market/two'\ndirect = true\nkind = 'plugin'\nurl = 'https://github.com/acme/market/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/two'\nowner = 'acme'\nrepo = 'market'\npath = 'two'\ncommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\ncache_key = '9ae94362ebf1177239117a815be2fff0782cc7fa38751277f72a111fc016231e'\ncontent_hash = 'sha256-tree-v2:a41088ca0ac002d5b60f99982698e7eeda1e11ae33411925b0c37ad1f83e114a'\n"
+  }
+]

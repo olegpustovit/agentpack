@@ -1,0 +1,26 @@
+[
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"servers\":[{\"name\":\"docs\",\"command\":\"fixture-search\",\"args\":[\"--stdio\"],\"cwd\":\"./config\"}]}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"mcp_enabled\":{\"reference\":false},\"rename_mcp\":{\"docs\":\"reference\"}}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"remove_mcp\":[\"reference\"]}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  }
+]

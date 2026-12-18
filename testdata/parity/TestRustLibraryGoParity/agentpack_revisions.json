@@ -1,0 +1,88 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks",
+    "account": "member",
+    "status": 200,
+    "body": [
+      {
+        "heads": [
+          "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+        ],
+        "id": "d3333333333333333333333333333333",
+        "name": "Delete fixture",
+        "revisions": [
+          "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+        ]
+      }
+    ],
+    "etag": true,
+    "etag_value": "\"23a59b7228a399d9\""
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks?include=revisions",
+    "account": "member",
+    "status": 200,
+    "body": [
+      {
+        "agentpack": {
+          "heads": [
+            "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+          ],
+          "id": "d3333333333333333333333333333333",
+          "name": "Delete fixture",
+          "revisions": [
+            "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+          ]
+        },
+        "revisions": [
+          {
+            "agentpack_id": "d3333333333333333333333333333333",
+            "created_at": "1970-01-01T00:00:01Z",
+            "id": "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15",
+            "lock": "lockfile_version = 2\n",
+            "manifest": "[package]\nname = 'fixture'\nversion = '0.0.1'\n",
+            "project": "/fixture/library",
+            "schema": 1,
+            "source_node": "projects-node"
+          }
+        ]
+      }
+    ],
+    "etag": true,
+    "etag_value": "\"0a9bf7be3983d030\""
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "agentpack": {
+        "heads": [
+          "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+        ],
+        "id": "d3333333333333333333333333333333",
+        "name": "Delete fixture",
+        "revisions": [
+          "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+        ]
+      },
+      "revisions": [
+        {
+          "agentpack_id": "d3333333333333333333333333333333",
+          "created_at": "1970-01-01T00:00:01Z",
+          "id": "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15",
+          "lock": "lockfile_version = 2\n",
+          "manifest": "[package]\nname = 'fixture'\nversion = '0.0.1'\n",
+          "project": "/fixture/library",
+          "schema": 1,
+          "source_node": "projects-node"
+        }
+      ]
+    },
+    "etag": true,
+    "etag_value": "\"cdd2fdf84f6e10a5\""
+  }
+]

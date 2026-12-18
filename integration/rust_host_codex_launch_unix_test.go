@@ -4,8 +4,10 @@ package integration
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +58,8 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	t.Setenv("AGENTPACK_SESSION_WORKER", "")
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	fake := filepath.Join(t.TempDir(), "codex")
-	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n", 0700)
+	const fakeScript = "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n"
+	write(fake, fakeScript, 0700)
 	t.Setenv("CODEX_PATH", fake)
 	native := filepath.Join(os.Getenv("HOME"), ".codex")
 	config := "commit_attribution = 'fixture'\nmodel = 'fixture'\n"
@@ -103,6 +106,14 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	}
 	write(paths.LockPath(project), string(lockData), 0644)
 	args := []string{"--debug", "codex", "--workspace", project, "--mode", mode, "--yolo", "exec", "--", "--mode=child"}
+	recording := goParityFixtureDir(t) != ""
+	if recording {
+		recordFrozenInputs(t, project, os.Getenv("AGENTPACK_HOME"), map[string]string{key: source}, nil)
+		recordGoParity(t, "native.json", []stagingReplayFile{
+			{Path: "HOME/.codex/config.toml", Body: config, Mode: 0644},
+			{Path: "HOME/.codex/auth.json", Body: `{"OPENAI_API_KEY":"fixture"}`, Mode: 0600},
+		})
+	}
 	var goOut, goErr bytes.Buffer
 	runner := cli.NewRunner()
 	runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(""), &goOut, &goErr
@@ -200,8 +211,50 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		}
 		return entries
 	}
-	if want, got := inventory(goStage), inventory(stageRoot); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Rust Codex inventory %v, Go inventory %v", got, want)
+	wantInventory := inventory(goStage)
+	if got := inventory(stageRoot); !reflect.DeepEqual(got, wantInventory) {
+		t.Fatalf("Rust Codex inventory %v, Go inventory %v", got, wantInventory)
+	}
+	if recording {
+		projectHash, err := paths.ProjectPathHash(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectState := filepath.Join(os.Getenv("AGENTPACK_HOME"), "projects", projectHash)
+		normalize := strings.NewReplacer(goHome, "$BUNDLE", project, "$ROOT/project", native, "$NATIVE", goStage, "$STAGE", projectState, "$PROJECT_STATE")
+		recordLaunchObservation(t, normalize, args, wantArgs, fakeScript, "CODEX_PATH", "codex", mode, wantDigest,
+			wantInventory, map[string]bool{"direct_mcp": withMCP})
+		tree := map[string]string{}
+		if err := filepath.WalkDir(goHome, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			name, err := filepath.Rel(goHome, path)
+			if err != nil {
+				return err
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				link, err := os.Readlink(path)
+				tree[name] = "link:" + normalize.Replace(link)
+				return err
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if name != "history.jsonl" {
+				body = []byte(normalize.Replace(string(body)))
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			tree[name] = fmt.Sprintf("%t:%x", info.Mode().Perm()&0111 != 0, sha256.Sum256(body))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		recordGoParity(t, "codex.json", []any{tree})
 	}
 	if withMCP {
 		const relative = "plugins/agentpack-bundle/mcp-code-servers.json"
@@ -210,6 +263,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 		if goErr != nil || rustErr != nil || !bytes.Equal(got, want) {
 			t.Fatalf("Rust code-mode MCP %s (%v), Go %s (%v)", got, rustErr, want, goErr)
 		}
+		recordGoParity(t, "code.json", []string{string(want)})
 	}
 	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, "codex")

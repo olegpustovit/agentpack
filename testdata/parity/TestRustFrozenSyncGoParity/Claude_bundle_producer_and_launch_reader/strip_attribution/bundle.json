@@ -1,0 +1,14 @@
+[
+  {
+    "argv": [
+      "/usr/bin/true",
+      "--settings",
+      "{\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },\n  \"enabledMcpjsonServers\": [],\n  \"includeCoAuthoredBy\": false\n}",
+      "--plugin-dir",
+      "$BUNDLE",
+      "fixture"
+    ],
+    "digest": "sha256-tree-v2:ea1e778d32467a1627b3d5bdc5179bdbde999c8ae5a9453f8a966b8a0426c58d",
+    "keep": ""
+  }
+]

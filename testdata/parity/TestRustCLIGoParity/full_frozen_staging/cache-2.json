@@ -1,0 +1,32 @@
+[
+  {
+    "path": "cache/acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"rule-fixture\"}"
+  },
+  {
+    "path": "cache/acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"rule-fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22/.cursor/rules/optional.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Optional guidance\n---\nCall when needed.\n"
+  },
+  {
+    "path": "cache/acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"rule-fixture\",\n  \"name\": \"rule-fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22/rules/always.mdc",
+    "mode": 420,
+    "body": "---\ndescription: All files\nalwaysApply: true\n---\n Always here. \n"
+  },
+  {
+    "path": "cache/acc442549139471a9aaa229a30eac9c59d7ca81a6a41aca3125d3fd1bec94a22/rules/scoped.mdc",
+    "mode": 420,
+    "body": "---\nname: scoped-code\ndescription: Scope by path\nglobs:\n  - '**/*.go'\n  - 'scripts/*.sh'\n---\nRun the path checks.\n"
+  }
+]

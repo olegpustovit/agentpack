@@ -327,7 +327,8 @@ jobs:
               $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
               if (!$replay) { throw 'missing parity replay executable' }
               $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'powershell.exe'
-              rustc --edition 2021 host/tests/parity_replay/windows-scheduler-shim.rs -o $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM
+              $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+              & $compiler /nologo /optimize+ ('/out:' + $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM) host/tests/parity_replay/windows_scheduler_shim.cs
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           } finally { Pop-Location }
@@ -340,18 +341,17 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             go test -count=1 -timeout=90s -v -run '^TestRustGateway(EntrypointWindows|TaskScheduler)GoParity$' ./integration
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($file in 'TestRustGatewayEntrypointWindowsGoParity/entrypoint.json','TestRustGatewayTaskSchedulerGoParity/scheduler.json') {
+            foreach ($file in 'TestRustGatewayEntrypointWindowsGoParity/entrypoint.json','TestRustGatewayTaskSchedulerGoParity/observations.json') {
               if (!(Test-Path (Join-Path $env:AGENTPACK_RECORD_PARITY $file) -PathType Leaf)) { throw "missing recording $file" }
             }
           } else {
-            $env:AGENTPACK_PARITY_PYTHON = (Get-Command python.exe).Source
             $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
             $env:PATH = $env:AGENTPACK_TEST_HOME
             if (Get-Command go.exe -ErrorAction SilentlyContinue) { throw 'Go is on the replay PATH' }
-            $cases = & $replay 'recorded_windows_gateway_' --list | ForEach-Object {
+            $cases = & $replay 'gateway::integration_windows_gateway::' --list | ForEach-Object {
               if ($_ -match '^(.+): test$') { $Matches[1] }
             }
-            if ($cases.Count -ne 9) { throw 'expected nine Windows gateway replay cases' }
+            if ($cases.Count -ne 11) { throw 'expected eleven Windows gateway replay cases' }
             $failed = $false
             foreach ($case in $cases) {
               & $replay $case --exact --nocapture

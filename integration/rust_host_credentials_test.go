@@ -270,6 +270,15 @@ func TestRustCredentialsGoParity(t *testing.T) {
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	recorders := map[string]*credentialLaneRecorder{}
+	recordLane := func(t *testing.T, base, home, remote string) {
+		if goParityFixtureDir(t) == "" {
+			return
+		}
+		lane := credentialLane(home, remote)
+		recorders[base] = lane
+		t.Cleanup(func() { recordGoParity(t, "http.json", lane.steps) })
+	}
 
 	doJSON := func(t *testing.T, base, method, path, cookie, bearer string, body any) (int, []byte) {
 		t.Helper()
@@ -304,6 +313,9 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if recorder := recorders[base]; recorder != nil {
+			recorder.observe(t, method, path, cookie, bearer != "", body, res.StatusCode, data)
+		}
 		return res.StatusCode, data
 	}
 
@@ -314,6 +326,7 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		seedLocalOwnerBinding(t, goHome)
 		seedLocalOwnerBinding(t, rustHome)
 		goURL, _ := startGoManagedGateway(t, realHome, goHome)
+		recordLane(t, goURL, goHome, "")
 		rustURL, _ := startRustManagedGateway(t, realHome, binary, rustHome, userHome)
 
 		checks := []struct {
@@ -496,6 +509,8 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		if code != 200 || !strings.Contains(string(body), `"codex"`) {
 			t.Fatalf("Go gateway did not read Rust-renewed agent_credentials row: %d %s", code, body)
 		}
+		recordGoParity(t, "renewal.json", []any{map[string]any{"status": code, "harness": "codex", "revision": renewedRev,
+			"refresh_count": refreshCount.Load(), "peer_refreshed": false, "borrower_has_refresh": false}})
 	})
 
 	t.Run("HiddenLoginTerminalAndRedaction", func(t *testing.T) {
@@ -564,6 +579,8 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		if code != 200 && code != 204 {
 			t.Fatalf("logout grok: %d", code)
 		}
+		recordGoParity(t, "login.json", []any{map[string]string{"script": script, "url": secretURL, "code": secretCode, "input": pastedSecret,
+			"terminal_state": step.State}})
 	})
 
 	t.Run("GitIdentitiesHTTPAndCLIParity", func(t *testing.T) {
@@ -573,6 +590,7 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		seedLocalOwnerBinding(t, goHome)
 		seedLocalOwnerBinding(t, rustHome)
 		goURL, goBearer := startGoManagedGateway(t, realHome, goHome)
+		recordLane(t, goURL, goHome, "")
 		rustURL, rustBearer := startRustManagedGateway(t, realHome, binary, rustHome, userHome)
 
 		type hostCtx struct {
@@ -728,13 +746,23 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		oauthServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
+			case "/mcp":
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+oauthServer.URL+`/.well-known/oauth-protected-resource/mcp"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/.well-known/oauth-protected-resource/mcp":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"resource": oauthServer.URL + "/mcp", "authorization_servers": []string{oauthServer.URL},
+				})
 			case "/.well-known/oauth-authorization-server":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                 oauthServer.URL,
-					"authorization_endpoint": oauthServer.URL + "/authorize",
-					"token_endpoint":         oauthServer.URL + "/token",
-					"revocation_endpoint":    oauthServer.URL + "/revoke",
-					"registration_endpoint":  oauthServer.URL + "/register",
+					"issuer":                           oauthServer.URL,
+					"authorization_endpoint":           oauthServer.URL + "/authorize",
+					"token_endpoint":                   oauthServer.URL + "/token",
+					"revocation_endpoint":              oauthServer.URL + "/revoke",
+					"registration_endpoint":            oauthServer.URL + "/register",
+					"response_types_supported":         []string{"code"},
+					"code_challenge_methods_supported": []string{"S256"},
+					"grant_types_supported":            []string{"authorization_code", "refresh_token"},
 				})
 			case "/register":
 				w.WriteHeader(201)
@@ -763,6 +791,7 @@ func TestRustCredentialsGoParity(t *testing.T) {
 		seedLocalOwnerBinding(t, goHome)
 		seedLocalOwnerBinding(t, rustHome)
 		goURL, goBearer := startGoManagedGateway(t, realHome, goHome)
+		recordLane(t, goURL, goHome, oauthServer.URL)
 		rustURL, rustBearer := startRustManagedGateway(t, realHome, binary, rustHome, userHome)
 
 		type hostCtx struct {
@@ -838,26 +867,31 @@ func TestRustCredentialsGoParity(t *testing.T) {
 				"label":     "fake-oauth",
 				"client_id": "test-client",
 			})
-			if code == 200 || code == 201 {
-				var loginRes struct {
-					ID  string `json:"id"`
-					URL string `json:"url"`
+			var loginRes struct {
+				ID  string `json:"login"`
+				URL string `json:"authorize_url"`
+			}
+			if code != 200 || json.Unmarshal(body, &loginRes) != nil || loginRes.ID == "" || loginRes.URL == "" {
+				t.Fatalf("%s start MCP OAuth: %d %s", h.name, code, body)
+			}
+			parsed, err := url.Parse(loginRes.URL)
+			if err != nil || parsed.Query().Get("state") == "" {
+				t.Fatalf("%s invalid authorize URL: %v", h.name, err)
+			}
+			cbCode, _ := doJSON(t, h.base, "GET", "/mcp-oauth/callback?code=authcode-1&state="+url.QueryEscape(parsed.Query().Get("state")), "", "", nil)
+			if cbCode != 200 {
+				t.Fatalf("%s mcp oauth callback: %d", h.name, cbCode)
+			}
+			deadline := time.Now().Add(time.Second)
+			for {
+				stCode, stBody := doJSON(t, h.base, "GET", "/api/mcp/logins/"+loginRes.ID, "", h.bearer, nil)
+				if stCode == 200 && strings.Contains(string(stBody), `"connected"`) {
+					break
 				}
-				_ = json.Unmarshal(body, &loginRes)
-				if loginRes.ID != "" && loginRes.URL != "" {
-					parsed, err := url.Parse(loginRes.URL)
-					if err == nil {
-						stateParam := parsed.Query().Get("state")
-						cbCode, _ := doJSON(t, h.base, "GET", "/mcp-oauth/callback?code=authcode-1&state="+url.QueryEscape(stateParam), "", "", nil)
-						if cbCode != 200 {
-							t.Fatalf("%s mcp oauth callback: %d", h.name, cbCode)
-						}
-						stCode, stBody := doJSON(t, h.base, "GET", "/api/mcp/logins/"+loginRes.ID, "", h.bearer, nil)
-						if stCode != 200 || !strings.Contains(string(stBody), `"done"`) {
-							t.Fatalf("%s mcp login status after callback: %d %s", h.name, stCode, stBody)
-						}
-					}
+				if stCode != 200 || !strings.Contains(string(stBody), `"pending"`) || time.Now().After(deadline) {
+					t.Fatalf("%s mcp login status after callback: %d %s", h.name, stCode, stBody)
 				}
+				time.Sleep(5 * time.Millisecond)
 			}
 
 			code, _ = doJSON(t, h.base, "POST", "/api/mcp/credentials/revoke-all", "", h.bearer, nil)

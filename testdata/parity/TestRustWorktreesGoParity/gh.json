@@ -1,0 +1,3 @@
+[
+  "#!/bin/sh\ncase \"$2\" in create) echo https://github.com/fixture/repo/pull/7 ;; *) echo 'no pull requests found' \u003e\u00262; exit 1 ;; esac\n"
+]
