@@ -259,9 +259,24 @@ impl Hub {
                             .tables
                             .as_ref()
                             .is_some_and(|t| t.iter().any(|t| t == "sessions"));
+                        let library = topic.name == "state"
+                            && message.tables.as_ref().is_none_or(|tables| {
+                                tables.iter().any(|table| {
+                                    matches!(
+                                        table.as_str(),
+                                        "registry_objects"
+                                            | "registry_heads"
+                                            | "registry_names"
+                                            | "registry_tombstones"
+                                    )
+                                })
+                            });
                         self.emit(message);
                         if topic.name == "state" && sessions {
                             self.emit(Message::topic("sessions"));
+                        }
+                        if library {
+                            self.emit(Message::topic("library"));
                         }
                     }
                 }
@@ -527,7 +542,6 @@ mod topics {
             digest: projects,
             detail: None,
         },
-        // shortcut: the library topic arrives with the Rust Library store (WP12).
     ];
 
     fn hash(data: &[u8]) -> String {
