@@ -663,6 +663,21 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		args = append(slices.Clone(roots), "preflight", "--target", "claude", "--json")
 		t.Run("receipt_freshness", func(t *testing.T) {
+			contract := environment.Contract{SchemaVersion: 1, Requirements: []environment.Requirement{
+				{ID: "catalog", Selector: map[string]any{"category": "plugin", "scope": "controlled_projection"}, Predicate: "coverage_complete"},
+				{ID: "fixture", Selector: map[string]any{"category": "plugin", "scope": "controlled_projection", "name": "plugin:fixture"}, Predicate: "present", MinimumEvidence: "observed"},
+				{ID: "absent", Selector: map[string]any{"category": "plugin", "scope": "controlled_projection", "name": "missing"}, Predicate: "absent", MinimumEvidence: "observed"},
+				{ID: "unknown", Selector: map[string]any{"category": "plugin", "scope": "workspace_session", "name": "missing"}, Predicate: "absent", MinimumEvidence: "observed"},
+			}}
+			data, err := json.Marshal(contract)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "contract.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := append(slices.Clone(args), "--contract", path)
 			var goReport environment.Report
 			goPreflight := run(t, goHost, args)
 			if err := json.Unmarshal([]byte(goPreflight.stdout), &goReport); err != nil {
@@ -684,11 +699,14 @@ func TestRustCLIGoParity(t *testing.T) {
 				SourceIdentity: goReport.SourceIdentity, LockDigest: goReport.LockDigest, Mode: goReport.Mode,
 				WorkspaceDigest: goReport.WorkspaceDigest, GenerationID: goReport.GenerationID, PolicyDigest: goReport.PolicyDigest,
 				Target: goReport.ExpectedTarget, OverallStatus: "ready", Termination: environment.Termination{Status: "completed"},
-				Properties: []environment.ObservedProperty{{
-					Category: "plugin", Scope: "controlled_projection", ArtifactID: "plugin:fixture", Property: "presence", Value: true,
+				Coverage: []environment.CoverageNote{{Category: "plugin", Scope: "controlled_projection", Completeness: "complete"}},
+			}
+			for property, artifact := range map[string]string{"presence": "plugin:fixture", "catalog_complete": ""} {
+				receipt.Properties = append(receipt.Properties, environment.ObservedProperty{
+					Category: "plugin", Scope: "controlled_projection", ArtifactID: artifact, Property: property, Value: true,
 					Evidence: environment.EvidenceObserved, EvidenceRef: evidencePath, Method: "fixture catalog",
 					EvidenceDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(evidence)),
-				}},
+				})
 			}
 			if _, err := environment.SaveReceipt(definition, receipt); err != nil {
 				t.Fatal(err)
@@ -704,8 +722,19 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 					if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
 						return f.Code == want && (want != "OBSERVATION_UNAVAILABLE" || f.Severity == environment.SeverityError)
-					}) || (want == "NATIVE_OBSERVED") != (len(report.Properties) == 1) {
+					}) || (want == "NATIVE_OBSERVED") != (len(report.Properties) == len(receipt.Properties)) {
 						t.Fatalf("%s wanted %s with Go receipt %+v, got %+v", filepath.Base(host), want, receipt.Target, report.Findings)
+					}
+					expected := []string{"unknown", "unknown", "unknown", "unknown"}
+					if want == "NATIVE_OBSERVED" {
+						expected = []string{"satisfied", "satisfied", "satisfied", "unknown"}
+					}
+					var outcomes []string
+					for _, outcome := range report.ContractResults {
+						outcomes = append(outcomes, outcome.Result)
+					}
+					if !slices.Equal(outcomes, expected) {
+						t.Fatalf("%s contract results %v, want %v", filepath.Base(host), outcomes, expected)
 					}
 				}
 			}

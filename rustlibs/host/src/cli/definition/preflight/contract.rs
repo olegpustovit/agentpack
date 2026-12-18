@@ -1,6 +1,6 @@
-use super::{TARGETS, finding};
+use super::{finding, TARGETS};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -146,13 +146,11 @@ impl Contract {
             outcomes.push(outcome);
         }
         for added in &mut findings {
-            added["related_refs"] = json!(
-                outcomes
-                    .iter()
-                    .filter(|outcome| added["code"] == outcome.finding_code)
-                    .map(|outcome| format!("contract:{}", outcome.requirement_id))
-                    .collect::<Vec<_>>()
-            );
+            added["related_refs"] = json!(outcomes
+                .iter()
+                .filter(|outcome| added["code"] == outcome.finding_code)
+                .map(|outcome| format!("contract:{}", outcome.requirement_id))
+                .collect::<Vec<_>>());
         }
         report["findings"]
             .as_array_mut()
@@ -320,46 +318,204 @@ impl Requirement {
                 result("not_applicable", "", "target out of scope".into())
             };
         }
-        // shortcut: assess generated workspace writes while the artifact plan and native receipts are being ported.
-        if self.select("category") != "planned_write"
-            || target.is_empty()
-            || self.minimum_evidence.eq_ignore_ascii_case("observed")
-        {
-            return unknown();
-        }
-        let writes = report["planned_writes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>();
-        let present = !writes.is_empty();
-        let satisfied = match self.predicate.as_str() {
-            "no_workspace_write" => {
-                if present {
-                    return result(
+        let category = self.select("category");
+        let name = self.select("name");
+        let property = self.select("property");
+        let property = if property.is_empty() {
+            "presence"
+        } else {
+            property
+        };
+        let scope = self.select("scope");
+        let scope = if scope.is_empty() {
+            "native_catalog"
+        } else {
+            scope
+        };
+        let predicate = self.predicate.to_ascii_lowercase();
+        let minimum = if self.minimum_evidence.is_empty() {
+            evidence_rank("generated")
+        } else {
+            evidence_rank(&self.minimum_evidence.to_ascii_lowercase())
+        };
+        let observed = minimum == 3 || predicate == "native_property";
+        if category == "planned_write" || predicate == "no_workspace_write" {
+            if target.is_empty() || observed {
+                return unknown();
+            }
+            let writes = values(report, "planned_writes")
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            let present = !writes.is_empty();
+            if predicate == "no_workspace_write" {
+                return if present {
+                    result(
                         "violated",
                         "WORKSPACE_WRITE_REQUIRED",
                         format!("planned workspace writes: {}", writes.join(", ")),
-                    );
-                }
-                true
+                    )
+                } else {
+                    result("satisfied", "", String::new())
+                };
             }
-            "present" => present,
-            "absent" => !present,
-            _ => self.expected == present,
+            return self.compare(&predicate, &json!(present));
+        }
+        if predicate == "coverage_complete" {
+            return if complete_coverage(report, category, scope) {
+                result("satisfied", "", String::new())
+            } else {
+                unknown()
+            };
+        }
+        let presence = matches!(predicate.as_str(), "present" | "absent");
+        if observed {
+            let seen = values(report, "properties").find(|item| {
+                item["evidence"] == "observed"
+                    && item["property"] == property
+                    && scope_matches(item, scope)
+                    && property_matches(item, category, name)
+            });
+            if let Some(item) = seen {
+                let value = &item["value"];
+                if value.is_null()
+                    || presence && value == false && !complete_coverage(report, category, scope)
+                {
+                    return unknown();
+                }
+                return self.compare(&predicate, value);
+            }
+            return if presence && complete_coverage(report, category, scope) {
+                self.compare(&predicate, &json!(false))
+            } else {
+                unknown()
+            };
+        }
+        if property == "presence"
+            && values(report, "findings").any(|item| {
+                matches!(
+                    item["code"].as_str(),
+                    Some("CONFIG_SHADOWED" | "AMBIENT_ARTIFACT")
+                ) && item["source"] == name
+            })
+        {
+            return self.compare(&predicate, &json!(true));
+        }
+        let Some(artifacts) = report["artifacts"].as_array() else {
+            return unknown();
         };
-        if satisfied {
-            result("satisfied", "", String::new())
+        let mut insufficient = false;
+        for artifact in artifacts.iter().filter(|item| {
+            item["omitted"] != true
+                && item["kind"] == category
+                && (name.is_empty() || item["name"] == name || item["id"] == name)
+        }) {
+            let rank = evidence_rank(artifact["evidence"].as_str().unwrap_or("unknown"));
+            if rank < minimum || rank == 0 {
+                insufficient = true;
+                continue;
+            }
+            let value = match property {
+                "presence" => json!(true),
+                "source" | "module" => json!(artifact["module"].as_str().unwrap_or_default()),
+                "winner" => json!(artifact["winner"].as_str().unwrap_or_default()),
+                _ => artifact["properties"][property].clone(),
+            };
+            return if value.is_null() {
+                unknown()
+            } else {
+                self.compare(&predicate, &value)
+            };
+        }
+        if presence && !insufficient {
+            self.compare(&predicate, &json!(false))
         } else {
-            result(
-                "violated",
-                "CONTRACT_MISMATCH",
-                format!(
-                    "requirement {:?}: property does not match {}",
-                    self.id, self.predicate
-                ),
-            )
+            unknown()
         }
     }
+
+    fn compare(&self, predicate: &str, value: &Value) -> Outcome<'_> {
+        let matches = match predicate {
+            "present" => value == true,
+            "absent" => value == false,
+            "source_allowed" => self.expected.as_array().map_or_else(
+                || &self.expected == value,
+                |allowed| allowed.contains(value),
+            ),
+            _ => &self.expected == value,
+        };
+        let mut outcome = Outcome {
+            requirement_id: &self.id,
+            result: "satisfied",
+            finding_code: "",
+            message: String::new(),
+        };
+        if !matches {
+            outcome.result = "violated";
+            outcome.finding_code = "CONTRACT_MISMATCH";
+            outcome.message = format!(
+                "requirement {:?}: property does not match {}",
+                self.id, self.predicate
+            );
+        }
+        outcome
+    }
+}
+
+fn evidence_rank(evidence: &str) -> u8 {
+    match evidence {
+        "declared" => 1,
+        "generated" => 2,
+        "observed" => 3,
+        _ => 0,
+    }
+}
+
+fn values<'a>(item: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    item[key].as_array().into_iter().flatten()
+}
+
+fn scope_matches(item: &Value, scope: &str) -> bool {
+    let actual = item["scope"].as_str().unwrap_or_default();
+    actual == scope || actual.is_empty() && scope == "native_catalog"
+}
+
+fn complete_coverage(report: &Value, category: &str, scope: &str) -> bool {
+    values(report, "coverage").any(|note| {
+        note["category"]
+            .as_str()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case(category))
+            && note["completeness"] == "complete"
+            && note["scope"] == scope
+    }) && values(report, "properties").any(|property| {
+        property["category"] == category
+            && scope_matches(property, scope)
+            && property["property"] == "catalog_complete"
+            && property["value"] == true
+            && property["evidence"] == "observed"
+            && property["method"]
+                .as_str()
+                .is_some_and(|method| !method.is_empty())
+    })
+}
+
+fn property_matches(item: &Value, category: &str, name: &str) -> bool {
+    let id = item["artifact_id"].as_str().unwrap_or_default();
+    let actual = item["category"]
+        .as_str()
+        .filter(|category| !category.is_empty())
+        .unwrap_or_else(|| {
+            if id.is_empty() {
+                "runtime"
+            } else if id.contains("/skills/") {
+                "skill"
+            } else {
+                "plugin"
+            }
+        });
+    actual == category
+        && (name.is_empty()
+            || id == name
+            || std::path::Path::new(id)
+                .file_name()
+                .is_some_and(|file| file == name))
 }
