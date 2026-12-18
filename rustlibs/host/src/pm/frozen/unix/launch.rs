@@ -412,8 +412,10 @@ fn prepare_target<T>(
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let mcp = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers);
+        let mut trees = super::mcp::Trees::new(root);
+        let mcp = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers, Some(&mut trees))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_deref())?;
+        trees.write()?;
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" {
             if let Some(authored) = &authored {

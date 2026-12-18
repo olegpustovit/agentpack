@@ -1,4 +1,4 @@
-use crate::cli::definition::{lock::Package, mcp};
+use crate::cli::definition::lock::Package;
 mod authored;
 mod claude;
 mod generation;
@@ -7,6 +7,7 @@ pub(crate) use generation::lease_published;
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
+mod mcp;
 mod plugin;
 pub(crate) mod provenance;
 mod publication;
@@ -134,25 +135,32 @@ fn direct_mcp<'a>(
     manifest: Option<&'a Manifest>,
     mode: &str,
     records: &[serde_json::Value],
-) -> Option<Cow<'a, serde_json::Value>> {
-    let manifest = manifest?;
-    let mcp = manifest.mcp.as_ref()?;
+    mut trees: Option<&mut mcp::Trees>,
+) -> Result<Option<Cow<'a, serde_json::Value>>, Error> {
+    let Some(manifest) = manifest else {
+        return Ok(None);
+    };
+    let Some(mcp) = manifest.mcp.as_ref() else {
+        return Ok(None);
+    };
     let selection = ModeSelection(manifest.modes.get(mode));
-    let servers = mcp.get("servers")?.as_object()?;
+    let Some(servers) = mcp["servers"].as_object() else {
+        return Ok(None);
+    };
     let mut mcp = Cow::Borrowed(mcp);
     if !servers.keys().all(|name| selection.allows("mcp:", name)) {
         let selected = mcp.to_mut()["servers"].as_object_mut().unwrap();
         selected.retain(|name, _| selection.allows("mcp:", name));
         if selected.is_empty() {
-            return None;
+            return Ok(None);
         }
     }
     for (name, server) in servers.iter().filter(|(name, _)| selection.allows("mcp:", name)) {
-        if let Some((index, argument)) = mcp::pinned_argument(name, server, records) {
-            mcp.to_mut()["servers"][name]["args"][index] = argument.into();
+        if let Some(server) = mcp::pin(name, server, records, trees.as_deref_mut())? {
+            mcp.to_mut()["servers"][name] = server;
         }
     }
-    Some(mcp)
+    Ok(Some(mcp))
 }
 
 struct Input<'a> {
@@ -560,8 +568,7 @@ fn staging_profile<'a>(
         !direct_mcp
             || !(matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
                 || server["status"] == "pinned"
-                    && server["launcher"] == "npm"
-                    && server["tree"].is_null())
+                    && server["launcher"] == "npm")
     }) || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
     {
         return Err(unsupported("MCP staging"));

@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{Context, SHA256};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env,
     ffi::OsString,
@@ -149,39 +149,39 @@ fn execute(path: &Path, args: Vec<&std::ffi::OsStr>) -> Result<u8, String> {
         .map_err(|error| error.to_string())
 }
 
-#[derive(Deserialize)]
-struct Spec {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Spec {
     server: String,
     package: String,
+    #[serde(default)]
+    version: String,
     registry: String,
     bin: String,
     tree_digest: String,
     tree: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Entry {
-    #[serde(alias = "Path")]
+    #[serde(rename = "Path", alias = "path")]
     path: String,
-    #[serde(alias = "Version")]
+    #[serde(rename = "Version", alias = "version")]
     version: String,
-    #[serde(alias = "Integrity")]
+    #[serde(rename = "Integrity", alias = "integrity")]
     integrity: String,
-    #[serde(default, alias = "Resolved")]
+    #[serde(default, rename = "Resolved", alias = "resolved")]
     resolved: String,
-    #[serde(default, alias = "Optional")]
+    #[serde(default, rename = "Optional", alias = "optional")]
     optional: bool,
-    #[serde(default, alias = "OS")]
+    #[serde(default, rename = "OS", alias = "os")]
     os: Option<Vec<String>>,
-    #[serde(default, alias = "CPU")]
+    #[serde(default, rename = "CPU", alias = "cpu")]
     cpu: Option<Vec<String>>,
 }
 
-fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
-    let mut entries: Vec<_> = spec.tree.iter().collect();
-    entries.sort_unstable_by_key(|entry| entry.path.as_str());
+fn validate_tree(spec: &Spec, entries: &[&Entry]) -> Result<String, String> {
     let mut digest = Context::new(&SHA256);
-    for entry in &entries {
+    for entry in entries {
         digest
             .update(format!("{}\0{}\0{}\n", entry.path, entry.version, entry.integrity).as_bytes());
     }
@@ -190,6 +190,64 @@ fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
     if computed != spec.tree_digest {
         return Err(format!("MCP server {:?}: the locked tree has digest {computed}, not {} as recorded; nothing was run", spec.server, spec.tree_digest));
     }
+    Ok(hex)
+}
+
+impl Spec {
+    fn sorted_entries(&self) -> Vec<&Entry> {
+        let mut entries: Vec<_> = self.tree.iter().collect();
+        entries.sort_by_key(|entry| entry.path.as_str());
+        entries
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn from_record(
+        record: &serde_json::Value,
+        server: &serde_json::Value,
+    ) -> Result<Option<Self>, String> {
+        use crate::cli::definition::mcp::{definition, program_name};
+        let text = |key| record[key].as_str().unwrap_or_default();
+        let Some(tree) = record["tree"].as_array().filter(|tree| !tree.is_empty()) else {
+            return Ok(None);
+        };
+        if text("status") != "pinned" || text("launcher") != "npm" || text("bin").is_empty()
+            || !server["command"].as_str().is_some_and(|command| program_name(command) == "npx")
+            || text("definition") != definition(server)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            server: text("name").into(),
+            package: text("package").into(),
+            version: text("version").into(),
+            registry: text("registry").into(),
+            bin: text("bin").into(),
+            tree_digest: text("treeDigest").into(),
+            tree: serde_json::from_value(serde_json::Value::Array(tree.clone()))
+                .map_err(|_| format!("MCP server {:?} has an invalid locked tree", text("name")))?,
+        }))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn check_digest(&self) -> Result<(), String> {
+        validate_tree(self, &self.sorted_entries()).map(|_| ())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn render(&self) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
+        self.serialize(&mut serde_json::Serializer::with_formatter(&mut bytes, formatter))
+            .map_err(|error| error.to_string())?;
+        let mut contents = crate::pm::go_json_escapes(std::str::from_utf8(&bytes).unwrap());
+        contents.push('\n');
+        Ok(contents)
+    }
+}
+
+fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
+    let entries = spec.sorted_entries();
+    let hex = validate_tree(spec, &entries)?;
     let package = format!("node_modules/{}", spec.package);
     if !safe_path(&spec.package)
         || !safe_path(&spec.bin)
@@ -212,7 +270,7 @@ fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
         .map_err(io_message)?;
     lock.lock().map_err(io_message)?;
     let program = root.join(package).join(&spec.bin);
-    if installed(&root, &computed) {
+    if installed(&root, &spec.tree_digest) {
         return Ok(program);
     }
 
@@ -242,7 +300,7 @@ fn install(cache: &Path, spec: &Spec) -> Result<PathBuf, String> {
     let checksum = files_digest(staging.path()).map_err(io_message)?;
     fs::write(
         staging.path().join(COMPLETE),
-        format!("{computed}\n{checksum}\n"),
+        format!("{}\n{checksum}\n", spec.tree_digest),
     )
     .map_err(io_message)?;
     match fs::remove_dir_all(&root) {

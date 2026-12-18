@@ -177,7 +177,7 @@ fn selected(
         }
         authored.validate(&mut pm)?;
     }
-    if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers) {
+    if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers, None)? {
         if let Some(servers) = mcp["servers"].as_object() {
             for (name, server) in servers {
                 let mut server: LocalServer = serde_json::from_value(server.clone())
@@ -202,6 +202,13 @@ fn selected(
                     },
                 )?;
                 items.insert(format!("MCP {name}"));
+                let original = &manifest.as_ref().unwrap().mcp.as_ref().unwrap()["servers"][name];
+                for record in lock.mcp_servers.iter().filter(|record| record["name"] == *name) {
+                    if let Some(spec) = crate::launch::mcp::Spec::from_record(record, original)? {
+                        spec.check_digest()?;
+                        hash_record(&mut hash, &spec)?;
+                    }
+                }
             }
         }
     }

@@ -330,7 +330,7 @@ fn present(value: &Value) -> bool {
     value.as_str().is_some_and(|str| !str.is_empty())
 }
 
-fn definition(server: &Value) -> String {
+pub(crate) fn definition(server: &Value) -> String {
     let mut hash = Sha256::new();
     for field in ["type", "command", "url"] {
         if let Some(value) = server[field].as_str() {
@@ -533,7 +533,7 @@ fn describe(name: &str, entry: &Entry) -> Value {
     record
 }
 
-fn program_name(command: &str) -> String {
+pub(crate) fn program_name(command: &str) -> String {
     let mut name = command
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -579,11 +579,11 @@ fn npm_argument(program: &str, args: &[&str]) -> Option<Option<usize>> {
     Some(positional(args).map(|i| start + i))
 }
 
-pub(crate) fn pinned_argument(
+pub(crate) fn pinned_argument<'a>(
     name: &str,
     server: &Value,
-    records: &[Value],
-) -> Option<(usize, String)> {
+    records: &'a [Value],
+) -> Option<(usize, String, &'a Value)> {
     let record = records.iter().find(|record| record["name"] == name)?;
     if record["status"] != "pinned"
         || record["launcher"] != "npm"
@@ -602,6 +602,7 @@ pub(crate) fn pinned_argument(
         (
             index,
             format!("{}@{}", string(record, "package"), string(record, "version")),
+            record,
         )
     })
 }

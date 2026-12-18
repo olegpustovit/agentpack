@@ -176,13 +176,14 @@ pub(super) fn stage_mode(
         crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
     }
     servers.retain(|name, _| selected.allows("mcp:", name));
+    let mut trees = super::mcp::Trees::new(stage.root);
     if !servers.is_empty() {
         let lock = read_lock(pm, Some(lock))?;
         for (name, entry) in &mut servers {
-            if let Some((index, argument)) =
-                super::mcp::pinned_argument(name, &entry.server, &lock.mcp_servers)
+            if let Some(server) =
+                super::mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))?
             {
-                entry.server["args"][index] = argument.into();
+                entry.server = server;
             }
         }
     }
@@ -190,6 +191,7 @@ pub(super) fn stage_mode(
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
+    trees.write()?;
     drop(scratch);
     if let Some(authored) = &authored {
         let (_, claude) = harnesses.roots.iter()
