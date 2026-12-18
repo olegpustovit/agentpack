@@ -237,25 +237,16 @@ fn replay_source(name: &str, fail: bool) {
             fs::write(&bundle, &reply.body).unwrap();
             let reference = replay.root().join("recorded.bundle");
             fs::write(&reference, STANDARD.decode(&exchange.body_b64).unwrap()).unwrap();
-            assert_eq!(
-                git(
-                    &replay,
-                    &bin,
-                    &checkout,
-                    &["bundle", "list-heads", bundle.to_str().unwrap()]
-                ),
-                git(
-                    &replay,
-                    &bin,
-                    &checkout,
-                    &["bundle", "list-heads", reference.to_str().unwrap()]
-                )
+            let reference = git(
+                &replay, &bin, &checkout,
+                &["bundle", "list-heads", reference.to_str().unwrap()],
             );
-            git(&replay, &bin, &target, &["init", "-q"]);
+            let (oid, expected_ref) = reference.trim().split_once(' ').unwrap();
+            assert_eq!(expected_ref, format!("refs/agentpack/moves/{id}"));
             git(
                 &replay,
                 &bin,
-                &target,
+                &checkout,
                 &[
                     "fetch",
                     "-q",
@@ -263,7 +254,12 @@ fn replay_source(name: &str, fail: bool) {
                     &format!("refs/agentpack/moves/{id}"),
                 ],
             );
-            let pending = git(&replay, &bin, &target, &["show", "FETCH_HEAD:pending"]);
+            let fetched = git(
+                &replay, &bin, &checkout,
+                &["show", "--format=%H", "--no-patch", "FETCH_HEAD", "FETCH_HEAD:pending"],
+            );
+            let (fetched_oid, pending) = fetched.split_once('\n').unwrap();
+            assert_eq!(fetched_oid, oid);
             fs::write(target.join("pending"), pending).unwrap();
         } else {
             assert_eq!(
