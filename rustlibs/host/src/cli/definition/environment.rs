@@ -9,8 +9,8 @@ use std::io::Write;
 
 const BINDING: &str = "environment.toml";
 
-struct Binding {
-    name: String,
+pub(super) struct Binding {
+    pub(super) name: String,
     definition: PathBuf,
     folder_id: String,
 }
@@ -51,7 +51,7 @@ fn folder_matches(workspace: &Path, id: &str) -> bool {
             )
 }
 
-fn binding(home: &Path, workspace: &Path) -> Result<Option<Binding>, String> {
+pub(super) fn binding(home: &Path, workspace: &Path) -> Result<Option<Binding>, String> {
     let path = state_dir(home, workspace).join(BINDING);
     match path.symlink_metadata() {
         Ok(info) if info.is_file() && info.len() <= 1 << 20 => {}

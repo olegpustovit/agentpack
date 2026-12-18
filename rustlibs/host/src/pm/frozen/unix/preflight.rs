@@ -16,7 +16,7 @@ pub(crate) fn planned_artifacts(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Option<Vec<Value>>, String> {
+) -> Result<Option<(Vec<Value>, bool)>, String> {
     match plan(
         pm, definition, workspace, mode, target, manifest, lock, home,
     ) {
@@ -35,7 +35,10 @@ fn plan(
     manifest: &[u8],
     lock: &[u8],
     home: &Path,
-) -> Result<Vec<Value>, Error> {
+) -> Result<(Vec<Value>, bool), Error> {
+    if target.is_empty() && workspace.join(".agents").exists() {
+        return Err(super::unsupported("targetless authored artifact planning"));
+    }
     if target == "claude" {
         let user_home =
             std::env::var_os("HOME").ok_or_else(|| super::rejected("cannot find the user home"))?;
@@ -70,21 +73,19 @@ fn plan(
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
     let cache = home.join("cache");
     let mut plan = Vec::new();
+    let mut pure = true;
     for (package, flags) in packages {
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
-        let selected_package = selected.allows("package:", &package.module);
-        let flags = if package.kind == "skill" {
-            flags & 3
-        } else {
-            flags & 1
-        };
-        let omission = if !selected_package {
-            Some("disabled by mode")
-        } else if flags != 0 {
-            Some("disabled by mode or lock")
-        } else {
-            None
+        let flags = if package.kind == "skill" { flags & 3 } else { flags & 1 };
+        let omission_for = |relative: &Path| {
+            if !selected.allows_package_path(&package.module, relative) {
+                Some("disabled by mode")
+            } else if flags != 0 {
+                Some("disabled by mode or lock")
+            } else {
+                None
+            }
         };
         let root = rustix::fs::openat(
             rustix::fs::CWD,
@@ -94,6 +95,13 @@ fn plan(
         )
         .map_err(|error| io_error(&source, error.into()))?;
         verify(pm, &source, &package.content_hash)?;
+        let files = list_files(pm, &source)?;
+        pure &= files.iter().all(|path| {
+            let rel = path.to_str().unwrap();
+            !path.starts_with("hooks") && !matches!(rel, "mcp.json" | ".mcp.json" | ".lsp.json" | "hooks.json")
+                && (!super::plugin::MANIFESTS.contains(&rel)
+                    || super::plugin::check_manifest_fields(&source.join(path), rel, &package.module, false, false).is_ok())
+        });
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
             let path = Path::new("SKILL.md");
@@ -106,8 +114,9 @@ fn plan(
                 &folder,
                 "SKILL.md",
                 &contents,
-                omission,
+                omission_for(path),
                 false,
+                !target.is_empty(),
             )?;
         } else {
             let folder = if package.name.is_empty() {
@@ -124,7 +133,6 @@ fn plan(
                 plugin["reason"] = "disabled by lock".into();
             }
             plan.push(plugin);
-            let files = list_files(pm, &source)?;
             if files.iter().any(|path| {
                 !rule_source(path)
                         && path.components().next().is_some_and(|part| {
@@ -167,6 +175,7 @@ fn plan(
                     continue;
                 };
                 let category = if path.starts_with("commands") { "command" } else { "agent" };
+                let omission = omission_for(path);
                 let kind = if omission.is_none() && projection.path.starts_with("skills") { "skill" } else { category };
                 let mut record = json!({
                     "id":format!("{}:{}", package.module, path.display()), "kind":kind,
@@ -174,14 +183,14 @@ fn plan(
                     "properties":{"source_digest":digest(&contents),"source_kind":category},
                 });
                 if let Some(native) = &projection.codex_agent {
-                    if selected_package {
+                    if selected.allows_package_path(&package.module, path) {
                         record["properties"]["additional_outputs"] = json!([native]);
                     }
                 }
                 add_artifact(
                     &mut plan,
                     record,
-                    projection.path.to_str().unwrap(),
+                    if target.is_empty() { "" } else { projection.path.to_str().unwrap() },
                     projection.rendered.as_bytes(),
                     omission,
                 );
@@ -197,7 +206,8 @@ fn plan(
                 let text = std::str::from_utf8(&contents)
                     .map_err(|_| super::unsupported("invalid rule encoding"))?;
                 let rule = project_rule(path, text, target, &mut skill_names, None).unwrap();
-                let converted = rule.path.starts_with("skills") && omission.is_none();
+                let omission = omission_for(path);
+                let converted = !target.is_empty() && rule.path.starts_with("skills") && omission.is_none();
                 let name = if converted {
                     rule.path
                         .parent()
@@ -220,7 +230,7 @@ fn plan(
                 add_artifact(
                     &mut plan,
                     record,
-                    rule.path.to_str().unwrap(),
+                    if target.is_empty() { "" } else { rule.path.to_str().unwrap() },
                     rule.rendered.as_bytes(),
                     omission,
                 );
@@ -246,8 +256,9 @@ fn plan(
                     folder,
                     path.to_str().unwrap(),
                     &contents,
-                    omission,
+                    omission_for(path),
                     false,
+                    !target.is_empty(),
                 )?;
             }
         }
@@ -295,6 +306,7 @@ fn plan(
                 &contents,
                 (!enabled).then_some("disabled by mode or lock"),
                 true,
+                true,
             )?;
         }
         authored.validate(pm)?;
@@ -339,7 +351,7 @@ fn plan(
             tree.validate(pm)?;
         }
     }
-    Ok(plan)
+    Ok((plan, pure))
 }
 
 fn rule_source(path: &Path) -> bool {
@@ -361,6 +373,7 @@ fn add_skill(
     contents: &[u8],
     omission: Option<&str>,
     authored: bool,
+    projected: bool,
 ) -> Result<(), Error> {
     let id = if authored {
         format!("{module}:{relative}:claude")
@@ -368,7 +381,7 @@ fn add_skill(
         format!("{module}:{relative}")
     };
     let winner = if authored { "project" } else { "package" };
-    let output = format!("skills/{name}/SKILL.md");
+    let output = if projected { format!("skills/{name}/SKILL.md") } else { String::new() };
     if authored
         && plan.iter().any(|prior| {
             prior["kind"] == "skill"
@@ -416,15 +429,21 @@ fn add_artifact(
     } else {
         for prior in plan
             .iter_mut()
-            .filter(|prior| prior["output_path"] == output && prior["omitted"] != true)
+            .filter(|prior| prior["omitted"] != true && if output.is_empty() {
+                prior["kind"] == record["kind"] && prior["name"] == record["name"]
+            } else {
+                prior["output_path"] == output
+            })
         {
             prior["omitted"] = true.into();
             prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
             prior["winner"] = record["winner"].clone();
         }
-        record["output_path"] = output.into();
-        record["properties"]["output_path"] = output.into();
-        record["properties"]["rendered_digest"] = digest(rendered).into();
+        if !output.is_empty() {
+            record["output_path"] = output.into();
+            record["properties"]["output_path"] = output.into();
+            record["properties"]["rendered_digest"] = digest(rendered).into();
+        }
     }
     plan.push(record);
 }

@@ -556,6 +556,11 @@ strict={}
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
         "findings": findings,
     });
+    if let Ok(Some(binding)) = super::environment::binding(&home, workspace) {
+        if !binding.name.is_empty() {
+            report["environment"] = binding.name.into();
+        }
+    }
     if !options.target.is_empty() {
         report["target"] = json!(options.target);
         if let Some(path) = target.and_then(|target| target.overlay) {
@@ -567,13 +572,16 @@ strict={}
     #[cfg(not(unix))]
     let complete = false;
     #[cfg(unix)]
-    if !options.target.is_empty()
-        && !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY")
-    {
-        if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
+    let mut pure = false;
+    #[cfg(not(unix))]
+    let pure = false;
+    #[cfg(unix)]
+    if !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY") {
+        if let Some((artifacts, complete_inputs)) = crate::pm::frozen::planned_artifacts(
             &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
         ).map_err(operational)? {
             complete = true;
+            pure = complete_inputs;
             let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
             report["skills"] = count("skill").into();
             report["plugins"] = count("plugin").into();
@@ -596,16 +604,16 @@ strict={}
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
-    let verified_empty = lock.packages.is_empty()
+    let verified_inputs = (pure || lock.packages.is_empty())
         && lock.mcp_servers.is_empty()
         && project.as_ref().is_some_and(|p| {
-            super::document::table(&p["dependencies"]).next().is_none()
-                && p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
+            p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
+                && (pure || super::document::table(&p["dependencies"]).next().is_none())
         })
         && empty_artifact_inputs(workspace);
     let findings = report["findings"].as_array_mut().unwrap();
     let status = match overall_status(findings) {
-        "ready" | "ready_with_warnings" if !verified_empty => {
+        "ready" | "ready_with_warnings" if !verified_inputs => {
             // shortcut: report readiness once all effective artifact inputs can be verified.
             findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
             "unknown"

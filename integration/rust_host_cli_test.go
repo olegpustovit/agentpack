@@ -491,6 +491,47 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatal("changing public arguments kept the same identity")
 		}
 	})
+	t.Run("targetless_packages", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires Unix artifact planning")
+		}
+		setParityAgentpackHome(t, root, "targetless-packages")
+		project := filepath.Join(root, "targetless-preflight")
+		if err := os.MkdirAll(filepath.Join(project, "fixture"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, "agentpack.toml"), []byte("name = 'offline'\n[dependencies]\nfixture = { path = './fixture' }\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		copyParityFile(t, filepath.Join(fixture, "SKILL.md"), filepath.Join(project, "fixture", "SKILL.md"), 0644)
+		if result := run(t, goHost, []string{"--workspace", project, "--no-progress", "lock"}); result.code != 0 {
+			t.Fatalf("Go lock: %+v", result)
+		}
+		if err := environment.SaveBinding(environment.Binding{
+			Environment: "offline", DefinitionRoot: project, WorkspaceRoot: project,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--workspace", project, "preflight", "--json"}
+		reports := make([]environment.Report, 0, 2)
+		for _, host := range []string{goHost, rust} {
+			result := run(t, host, args)
+			var report environment.Report
+			if err := json.Unmarshal([]byte(result.stdout), &report); err != nil || result.code != 0 || !report.OK || report.Skills != 1 || report.Environment != "offline" {
+				t.Fatalf("%s targetless preflight: %+v (%v)", filepath.Base(host), result, err)
+			}
+			reports = append(reports, report)
+		}
+		packageArtifacts := func(report environment.Report) []environment.ArtifactRecord {
+			return slices.DeleteFunc(slices.Clone(report.Artifacts), func(record environment.ArtifactRecord) bool {
+				return record.Module != "fixture"
+			})
+		}
+		want, got := packageArtifacts(reports[0]), packageArtifacts(reports[1])
+		if reports[0].OverallStatus != reports[1].OverallStatus || len(want) != 1 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("targetless preflight differs: Go %s %+v, Rust %s %+v", reports[0].OverallStatus, want, reports[1].OverallStatus, got)
+		}
+	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")
 		definition := filepath.Join(root, "preflight")
