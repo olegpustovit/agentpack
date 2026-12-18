@@ -28,6 +28,9 @@ mod state;
 mod usage;
 #[path = "parity_replay/worker.rs"]
 mod worker;
+#[cfg(unix)]
+#[path = "parity_replay/worktree_cleanup.rs"]
+mod worktree_cleanup;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
