@@ -39,6 +39,9 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("grok_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", true)
 	})
+	t.Run("cursor_direct_mcp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true)
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {

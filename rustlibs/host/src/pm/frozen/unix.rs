@@ -499,7 +499,7 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
 }
 
 fn supports_direct_mcp(target: &str) -> bool {
-    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex")
+    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
 fn staging_profile<'a>(

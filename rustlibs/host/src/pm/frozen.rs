@@ -197,7 +197,7 @@ pub(crate) fn prepare_cursor(
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }

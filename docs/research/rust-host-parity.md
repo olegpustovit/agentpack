@@ -961,7 +961,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `cursor/limits.go` | missing | — | — | WP14 |
 | `cursor/login.go` | done | `rustlibs/harness_cursor/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `cursor/manifests.go` | done | `rustlibs/harness_cursor/src/lib.rs#OP_STAGE_BUNDLE` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `cursor/mcp.go` | partial | `rustlibs/host/src/launch/cursor.rs#mcpServers` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `cursor/mcp.go` | partial | `rustlibs/harness_cursor/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `cursor/overlay.go` | partial | `rustlibs/host/src/launch/cursor.rs#fn install` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `grok/acp.go` | partial | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | WP06 |
 | `grok/auth.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#sync_local_grok_sign_in` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |

@@ -76,7 +76,7 @@ impl ModeStage<'_> {
                     root
                 }
                 "cursor" => {
-                    super::cursor::stage(&mut library, pm, &root, &home, &home.join(".cursor"))?;
+                    super::cursor::stage(&mut library, pm, &root, &home, &home.join(".cursor"), None)?;
                     root
                 }
                 "codex" => {

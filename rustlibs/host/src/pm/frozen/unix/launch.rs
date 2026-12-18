@@ -208,7 +208,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
     mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -220,7 +220,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, _, pm, _| {
+        |root, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -228,7 +228,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm)?;
+            render(root, pm, direct_mcp(manifest, mode))?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
