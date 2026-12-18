@@ -7,9 +7,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha512"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -153,11 +153,15 @@ func TestRustMCPExecGoParity(t *testing.T) {
 		}})
 	}
 	t.Run("https_registry_redirect", func(t *testing.T) {
-		t.Setenv("NO_PROXY", "127.0.0.1")
-		tlsServer := httptest.NewTLSServer(server.Config.Handler)
+		t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+		cert, _, trustedCA := rustProxyCertificate(t)
+		tlsServer := httptest.NewUnstartedServer(server.Config.Handler)
+		tlsServer.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		tlsServer.StartTLS()
 		defer tlsServer.Close()
+		tlsURL := strings.Replace(tlsServer.URL, "127.0.0.1", "localhost", 1)
 		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, tlsServer.URL+r.URL.Path, http.StatusFound)
+			http.Redirect(w, r, tlsURL+r.URL.Path, http.StatusFound)
 		}))
 		defer redirect.Close()
 		spec.Registry = redirect.URL
@@ -174,10 +178,7 @@ func TestRustMCPExecGoParity(t *testing.T) {
 		if output, err := run(t.TempDir()); err == nil || !bytes.Contains(output, []byte("UnknownIssuer")) || downloads.Load() != 3 {
 			t.Fatalf("untrusted HTTPS registry: %s (%v), downloads %d", output, err, downloads.Load())
 		}
-		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsServer.Certificate().Raw})
-		if err := os.WriteFile(caPath, ca, 0600); err != nil {
-			t.Fatal(err)
-		}
+		t.Setenv("SSL_CERT_FILE", trustedCA)
 		if output, err := run(t.TempDir()); err != nil || !bytes.Equal(output, stdout.Bytes()) || downloads.Load() != 4 {
 			t.Fatalf("trusted HTTPS registry: %q, want %q (%v), downloads %d", output, stdout.Bytes(), err, downloads.Load())
 		}
