@@ -316,6 +316,10 @@ func streamFixtureWorker(t *testing.T, home, id string) <-chan struct{} {
 	}))
 	t.Cleanup(func() {
 		defer worker.Close()
+		// This HTTP fixture has no stop endpoint. The shared teardown only stops real workers.
+		if err := os.Remove(filepath.Join(home, "network", "sessions", id, "worker.json")); err != nil && !os.IsNotExist(err) {
+			t.Error(err)
+		}
 		if !t.Failed() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
