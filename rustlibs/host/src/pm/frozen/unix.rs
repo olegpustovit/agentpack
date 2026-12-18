@@ -8,6 +8,7 @@ pub(crate) use generation::lease_published;
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
+mod lsp;
 mod mcp;
 mod mcp_stage;
 mod plugin;
@@ -318,6 +319,8 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut language_servers = lsp::LanguageServers::default();
+        let lsp_roots = scratch.path().join("lsp-roots");
         let mut guidance = plugin::rules::Guidance::default();
         use crate::launch::staging::{MODE_HOOKS, TARGETS};
         let mut hooks = Vec::new();
@@ -360,6 +363,9 @@ fn render_packages(
                     }
                 }
                 if entry.package.kind == "plugin" {
+                    if supports_mcp {
+                        language_servers.collect(pm, snapshot.path(), &lsp_roots, entry.package, effective)?;
+                    }
                     let layout = match output {
                         Output::ModeOverlay(..) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut() {
@@ -390,6 +396,21 @@ fn render_packages(
                     hooks.collect(pm, authored.path(), path, published, &origin, &sources)?;
                 }
             }
+        }
+        match output {
+            Output::ModeOverlay(_, root, _) => {
+                let targets = TARGETS.map(|(target, _)| {
+                    (target, stage.join(crate::launch::staging::MODE_ARTIFACTS).join(target))
+                });
+                language_servers.write(&lsp_roots, project, root, &targets)?;
+            }
+            _ => if let Some(target) = target {
+                let root = match target {
+                    "claude" | "agy" | "grok" | "cursor" => destination.parent().and_then(Path::parent).unwrap(),
+                    _ => destination.parent().unwrap(),
+                };
+                language_servers.write(&lsp_roots, project, root, &[(target, stage.clone())])?;
+            },
         }
         if let Some(target) = target {
             let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);

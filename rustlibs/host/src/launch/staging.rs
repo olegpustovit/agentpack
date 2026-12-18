@@ -134,7 +134,7 @@ impl ModeStage<'_> {
                         }
                         Err(_) => 0,
                     };
-                    super::opencode::Profile::read(version)?.setup(&mut library, &root, mcp)?;
+                    super::opencode::Profile::read(version)?.setup(&mut library, &root, self.workspace, mcp)?;
                     root
                 }
                 "grok" => {
@@ -175,7 +175,7 @@ impl ModeStage<'_> {
     }
 }
 
-fn overlay_entries(root: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+pub(crate) fn overlay_entries(root: &Path) -> Result<Vec<std::ffi::OsString>, String> {
     fs::read_dir(root)
         .and_then(|entries| {
             entries

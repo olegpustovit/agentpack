@@ -260,6 +260,22 @@ fn setup(library: &mut Handle, native: &Path, root: &Path, bundle: &Path) -> Res
             enabled.push_formatted(enabled_plugin.clone());
         }
     }
+    let lsp_input = bundle.join(super::LSP_INPUT);
+    if let Some(servers) = read_regular(&lsp_input)? {
+        let features = config.entry("features")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("features must be a TOML table")?;
+        match features.get("lsp_tools") {
+            Some(value) if value.as_bool() == Some(false) => {
+                eprintln!("warning: Grok user config already disables LSP tools");
+            }
+            Some(_) => (),
+            None => { features.insert("lsp_tools", toml_edit::value(true)); }
+        }
+        write_private(&root.join("lsp.json"), &servers)?;
+        fs::remove_file(&lsp_input).map_err(|error| format!("remove staged Grok LSP input: {error}"))?;
+    }
     fs::write(&config_file, config.to_string())
         .map_err(|error| format!("stage Grok configuration: {error}"))?;
     let plugins = root.join("plugins");

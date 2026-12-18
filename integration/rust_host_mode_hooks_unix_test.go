@@ -15,6 +15,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
+	"github.com/olegpustovit/agentpack/internal/harness/grok"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -63,7 +64,9 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`, 0644)
+	write(source, ".claude-plugin/plugin.json", `{"name":"fixture","lspServers":["lsp-extra.json",{"fixture":{"command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"env":{"CACHE":"${PLUGIN_DATA}"},"extensionToLanguage":{".go":"go"},"initializationOptions":{"fixture":true}}}]}`, 0644)
+	write(source, ".lsp.json", `{"fixture":{"command":"ignored","extensionToLanguage":{".go":"go"}},"incomplete":{"command":"ignored"}}`, 0644)
+	write(source, "lsp-extra.json", "{\n// Declared JSONC source\n\"extra\":{\"command\":\"extra\",\"extensionToLanguage\":{\".rs\":\"rust\"}},\n}\n", 0644)
 	write(source, "hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
 	write(source, "hooks/check.sh", "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
 	write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n", 0644)
@@ -119,6 +122,54 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 				root, err = codex.CurrentHome(project, "review")
 				if err != nil {
 					t.Fatal(err)
+				}
+			}
+			lspFile := ""
+			switch target {
+			case "claude", "omp":
+				lspFile = filepath.Join(root, ".lsp.json")
+			case "opencode":
+				lspFile = filepath.Join(root, "opencode.json")
+			case "grok":
+				home, err := grok.StagingHome(project, "review")
+				if err != nil {
+					t.Fatal(err)
+				}
+				lspFile = filepath.Join(home, "lsp.json")
+				config, err := os.ReadFile(filepath.Join(home, "config.toml"))
+				if err != nil || !bytes.Contains(config, []byte("lsp_tools = true")) {
+					t.Fatalf("%s Grok LSP tools missing from config: %v", engine, err)
+				}
+			}
+			if lspFile != "" {
+				data, err := os.ReadFile(lspFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				canonicalGeneration, err := filepath.EvalSymlinks(generation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				serverScript := filepath.Join(canonicalGeneration, "plugin-roots", key[:16], "hooks", "check.sh")
+				if info, err := os.Stat(serverScript); err != nil || info.Mode()&0111 == 0 {
+					t.Fatalf("%s language server package lost its executable: %v", engine, err)
+				}
+				data = bytes.ReplaceAll(data, []byte(canonicalGeneration), []byte("$GENERATION"))
+				data = bytes.ReplaceAll(data, []byte(generation), []byte("$GENERATION"))
+				var config map[string]any
+				if err := json.Unmarshal(data, &config); err != nil {
+					t.Fatal(err)
+				}
+				if target == "opencode" {
+					config, _ = config["lsp"].(map[string]any)
+				}
+				if len(config) != 2 || config["fixture"] == nil || config["extra"] == nil {
+					t.Fatalf("%s %s language servers: %v", engine, target, config)
+				}
+				if target == "opencode" {
+					projected[target+":lsp"] = config
+				} else {
+					projected[target+":lsp"] = string(data)
 				}
 			}
 			config := map[string]string{"agy": "hooks.json", "codex": "hooks.json", "opencode": "agentpack-hooks/config.json", "omp": "hooks/pre/agentpack.json"}[target]
