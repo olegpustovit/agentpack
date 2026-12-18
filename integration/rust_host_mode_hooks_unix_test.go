@@ -29,6 +29,9 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 
 func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	isolateRustLaunchFixture(t)
+	if nativeOpenCode {
+		t.Setenv("AGENTPACK_KEEP_ATTRIBUTION", "YeS")
+	}
 	host := rustHost(t)
 	pm := os.Getenv("AGENTPACK_RUST_PM")
 	if pm == "" {
@@ -281,6 +284,18 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 				projected[target+":"+file] = string(data)
 			}
 			if target == "claude" {
+				settings, err := os.ReadFile(filepath.Join(root, "agentpack-settings.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var overlay map[string]any
+				if err := json.Unmarshal(settings, &overlay); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(overlay["enabledMcpjsonServers"], []any{"local"}) || (overlay["attribution"] == nil) != nativeOpenCode {
+					t.Fatalf("%s Claude settings overlay: %s", engine, settings)
+				}
+				projected[target+":settings"] = string(settings)
 				guide := filepath.Join(root, "_agentpack", "guidance.md")
 				data, err := os.ReadFile(guide)
 				if err != nil || !bytes.Contains(data, []byte("Use the fixture guidance.")) || !bytes.Contains(data, []byte("Use the workspace guidance.")) {
