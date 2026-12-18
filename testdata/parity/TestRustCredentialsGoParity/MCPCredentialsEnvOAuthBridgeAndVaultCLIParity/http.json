@@ -1,0 +1,86 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/mcp/credentials",
+    "local": true,
+    "input": "{\"kind\":\"header\",\"label\":\"api-hdr\",\"url\":\"https://mcp.example.com/rpc\",\"values\":{\"Authorization\":\"Bearer hdr-secret-123\"}}",
+    "status": 200,
+    "produces": "$ID_1"
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/credentials/$ID_1/approvals",
+    "local": true,
+    "input": "{\"module\":\"mod-a\"}",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/mcp/credentials/$ID_1/secret",
+    "local": true,
+    "status": 200,
+    "contains": "hdr-secret-123"
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/credentials",
+    "local": true,
+    "input": "{\"kind\":\"env\",\"label\":\"shared-env\",\"url\":\"\",\"values\":{\"MY_APP_API_KEY\":\"super-secret-env-val\"}}",
+    "status": 200,
+    "produces": "$ID_2"
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/credentials/$ID_2/approvals",
+    "local": true,
+    "input": "{\"module\":\"agentpack:agents\"}",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/mcp/credentials/$ID_2/secret",
+    "cookie": "owner",
+    "status": 403
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/sess-cred-1/agent-env",
+    "cookie": "owner",
+    "status": 403
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/sess-cred-1/agent-env",
+    "local": true,
+    "status": 200,
+    "contains": "super-secret-env-val"
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/logins",
+    "local": true,
+    "input": "{\"client_id\":\"test-client\",\"label\":\"fake-oauth\",\"url\":\"$OAUTH/mcp\"}",
+    "status": 200,
+    "produces": "$ID_3"
+  },
+  {
+    "method": "GET",
+    "path": "/mcp-oauth/callback?code=authcode-1\u0026state=$OAUTH_STATE",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/mcp/logins/$ID_3",
+    "local": true,
+    "status": 200,
+    "fields": {
+      "status": "connected"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/credentials/revoke-all",
+    "local": true,
+    "status": 200
+  }
+]
