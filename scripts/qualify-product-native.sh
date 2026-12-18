@@ -114,7 +114,8 @@ if [[ -n $stdio || $library == harness_grok ]]; then
     done
 fi
 python3 scripts/release-native.py smoke-installed-pin "$home" "$target" "$1" | tee "$reports/installed-abi.txt"
-AGENTPACK_TEST_INSTALLED_LIBRARY="$library" AGENTPACK_TEST_INSTALLED_LIBRARY_PATH="$installed" CGO_ENABLED=0 \
+AGENTPACK_TEST_INSTALLED_LIBRARY="$library" AGENTPACK_TEST_INSTALLED_LIBRARY_PATH="$installed" \
+    AGENTPACK_TEST_INSTALLED_LIBRARY_HOME="$home" CGO_ENABLED=0 \
     go test -count=1 -json -run '^TestInstalledReleaseNativePin$' ./integration | tee "$reports/installed-discovery.jsonl"
 jq -es 'any(.[]; .Test == "TestInstalledReleaseNativePin" and .Action == "pass")' "$reports/installed-discovery.jsonl" >/dev/null
 

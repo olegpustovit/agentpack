@@ -12,9 +12,11 @@ import (
 
 func TestInstalledReleaseNativePin(t *testing.T) {
 	name, path := os.Getenv("AGENTPACK_TEST_INSTALLED_LIBRARY"), os.Getenv("AGENTPACK_TEST_INSTALLED_LIBRARY_PATH")
-	if name == "" || path == "" {
-		t.Skip("set the installed library name and verified path")
+	home := os.Getenv("AGENTPACK_TEST_INSTALLED_LIBRARY_HOME")
+	if name == "" || path == "" || home == "" {
+		t.Skip("set the installed library name, verified path and scratch home")
 	}
+	t.Setenv("AGENTPACK_HOME", home)
 	if !native.FindInstalledLibrary(name, 1, func(candidate string) bool {
 		return filepath.Clean(candidate) == filepath.Clean(path)
 	}) {
