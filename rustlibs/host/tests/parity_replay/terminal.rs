@@ -1,4 +1,7 @@
 use super::StopWorkers;
+
+#[path = "terminal_start.rs"]
+mod start;
 use crate::{
     db::sql,
     fixture, fs,
