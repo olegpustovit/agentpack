@@ -79,17 +79,19 @@ fn recorded_integration_windows_launches() {
         .unwrap();
         let project = crate::platform::staging::without_verbatim(project.canonicalize().unwrap());
         let stage = replay.root().join("AGENTPACK_STAGING_ROOT");
+        let command = if target == "cursor" { "agent" } else { target };
         let launch = || {
             let out = replay
                 .command()
                 .current_dir(&project)
                 .env("USERPROFILE", &home)
                 .env("CODEX_HOME", &native)
+                .env("PI_CONFIG_DIR", ".omp")
                 .env(key, &shim)
                 .arg("--workspace")
                 .arg(&project)
                 .arg("--no-progress")
-                .arg(target)
+                .arg(command)
                 .args(&want.args)
                 .output()
                 .unwrap();
@@ -178,6 +180,7 @@ fn recorded_integration_windows_frozen_sync() {
         let output = replay
             .command()
             .current_dir(&project)
+            .env("PI_CONFIG_DIR", ".omp")
             .arg("--workspace")
             .arg(&project)
             .args(args)

@@ -52,10 +52,14 @@ func TestRustLaunchGoParity(t *testing.T) {
 	reference := CompiledGoCLI(t)
 	for _, target := range windowsLaunchTargets {
 		t.Run("windows/"+target[0], func(t *testing.T) {
+			command := target[0]
+			if command == "cursor" {
+				command = "agent"
+			}
 			var results [2]windowsLaunchReceipt
 			for i, binary := range []string{reference, rust} {
 				// Match named and empty arguments exactly, including their Win32 quoting.
-				isolateRustLaunchFixture(t)
+				isolateWindowsLaunchFixture(t)
 				t.Setenv("AGENTPACK_LIB_PM", pm)
 				t.Setenv(target[1], shim)
 				project, err := filepath.EvalSymlinks(t.TempDir())
@@ -70,7 +74,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 				windowsPut(t, filepath.Join(os.Getenv("CODEX_HOME"), "auth.json"), `{"OPENAI_API_KEY":"synthetic-windows-fixture"}`)
 				args := []string{"fixture arg \", quoted", "", "résumé"}
 				launch := func() ([]string, string, string) {
-					output := windowsRun(t, binary, project, append([]string{target[0]}, args...)...)
+					output := windowsRun(t, binary, project, append([]string{command}, args...)...)
 					argv := strings.Split(strings.TrimSuffix(output, "\x00"), "\x00")
 					if len(argv) < len(args)+1 || !reflect.DeepEqual(argv[len(argv)-len(args):], args) {
 						t.Fatalf("%s child argv = %q, want trailing %q", binary, argv, args)
@@ -100,6 +104,13 @@ func TestRustLaunchGoParity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func isolateWindowsLaunchFixture(t *testing.T) {
+	t.Helper()
+	isolateRustLaunchFixture(t)
+	// Go joins this setting to the user home on Windows.
+	t.Setenv("PI_CONFIG_DIR", ".omp")
 }
 
 func windowsPut(t *testing.T, path, text string) {
@@ -171,7 +182,7 @@ type windowsSyncReceipt struct {
 }
 
 func TestRustFrozenSyncGoParity(t *testing.T) {
-	isolateRustLaunchFixture(t)
+	isolateWindowsLaunchFixture(t)
 	host := rustHost(t)
 	pm := os.Getenv("AGENTPACK_RUST_PM")
 	if pm == "" {
@@ -207,7 +218,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		reference := CompiledGoCLI(t)
 		var results [2]windowsSyncReceipt
 		for i, binary := range []string{reference, rust} {
-			isolateRustLaunchFixture(t)
+			isolateWindowsLaunchFixture(t)
 			project := t.TempDir()
 			if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 				t.Fatal(err)
