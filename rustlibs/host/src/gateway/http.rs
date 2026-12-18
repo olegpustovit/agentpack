@@ -284,16 +284,22 @@ impl Call<'_> {
     }
 
     pub(super) fn finish(&self, request: Request, result: Result<Reply, Failure>) {
-        let mut reply = result.unwrap_or_else(|(status, msg)| error(status, msg));
-        if self.route.etag()
-            && matches!(request.method(), Method::Get | Method::Head)
-            && self.arg("stream") != Some("1")
-            && !header(&request, "Accept").contains("text/event-stream")
-            && reply.data_length().is_some_and(|n| n <= 8 << 20)
-        {
-            reply = conditional(&request, reply);
+        self.responder()(request, result);
+    }
+
+    pub(super) fn responder(&self) -> impl FnOnce(Request, Result<Reply, Failure>) + use<> {
+        let etag = self.route.etag() && self.arg("stream") != Some("1");
+        move |request, result| {
+            let mut reply = result.unwrap_or_else(|(status, msg)| error(status, msg));
+            if etag
+                && matches!(request.method(), Method::Get | Method::Head)
+                && !header(&request, "Accept").contains("text/event-stream")
+                && reply.data_length().is_some_and(|n| n <= 8 << 20)
+            {
+                reply = conditional(&request, reply);
+            }
+            respond(request, reply);
         }
-        respond(request, reply);
     }
 }
 

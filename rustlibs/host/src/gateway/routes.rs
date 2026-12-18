@@ -125,7 +125,7 @@ static ROUTES: &[Route] = &[
     route!("DELETE /api/projects/checkouts", Serve(projects::remove_checkouts), policy: Owner, peer: Write, timeout: Long),
     route!("GET /api/projects", Stream(projects::projects), peer: Read),
     route!("POST /api/projects/pack", Serve(projects::move_pack), policy: Owner, peer: Write, timeout: Long),
-    route!("GET /api/projects/files", Serve(projects::tracked_files), peer: Read),
+    route!("GET /api/projects/files", Stream(projects::tracked_files), peer: Read),
     route!("GET /api/projects/artifacts", Serve(projects::artifacts::list), peer: Write, timeout: Timeout::Slow),
     route!("POST /api/projects/artifacts/extract", Serve(projects::artifacts::moves::extract), peer: Write, timeout: Long),
     route!("POST /api/projects/artifacts/put-back", Serve(projects::artifacts::moves::put_back), peer: Write, timeout: Long),

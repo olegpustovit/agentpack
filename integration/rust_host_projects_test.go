@@ -244,6 +244,50 @@ esac
 		check(t, "GET", "/api/projects/files?directory=relative", "", "owner", 400)
 		check(t, "GET", "/api/projects/files?directory="+url.QueryEscape(filepath.Join(root, "absent")), "", "owner", 400)
 		check(t, "GET", "/api/projects/files?directory="+url.QueryEscape(root), "", "owner", 200)
+		large := t.TempDir()
+		command := exec.CommandContext(t.Context(), git, "init", "-q", large)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, output)
+		}
+		command = exec.CommandContext(t.Context(), git, "-C", large, "hash-object", "-w", "--stdin")
+		command.Stdin = strings.NewReader("fixture")
+		hash, err := command.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var index strings.Builder
+		// Short paths hit the count cap before the byte cap.
+		for i := range 2001 {
+			fmt.Fprintf(&index, "100644 %s\t%04d-%s\n", strings.TrimSpace(string(hash)), i, strings.Repeat("x", 245))
+		}
+		command = exec.CommandContext(t.Context(), git, "-C", large, "update-index", "--index-info")
+		command.Stdin = strings.NewReader(index.String())
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("update fixture index: %v: %s", err, output)
+		}
+		largeRoute := "/api/projects/files?directory=" + url.QueryEscape(large)
+		reply := check(t, "GET", largeRoute, "", "owner", 200).body.(map[string]any)
+		if reply["truncated"] != true || len(reply["files"].([]any)) != 2000 {
+			t.Fatal("tracked file count cap differs")
+		}
+		// Deeper paths hit the byte cap first.
+		command = exec.CommandContext(t.Context(), git, "-C", large, "read-tree", "--empty")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("clear fixture index: %v: %s", err, output)
+		}
+		index.Reset()
+		for i := range 1800 {
+			fmt.Fprintf(&index, "100644 %s\tdeep/%04d-%s/%s\n", strings.TrimSpace(string(hash)), i, strings.Repeat("x", 245), strings.Repeat("y", 245))
+		}
+		command = exec.CommandContext(t.Context(), git, "-C", large, "update-index", "--index-info")
+		command.Stdin = strings.NewReader(index.String())
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("update fixture index: %v: %s", err, output)
+		}
+		reply = check(t, "GET", largeRoute, "", "owner", 200).body.(map[string]any)
+		if reply["truncated"] != true || len(reply["files"].([]any)) >= 2000 {
+			t.Fatal("tracked file byte cap differs")
+		}
 	})
 	t.Run("project_packages", func(t *testing.T) {
 		check(t, "GET", "/api/packages?directory="+url.QueryEscape(root), "", "owner", 400)
