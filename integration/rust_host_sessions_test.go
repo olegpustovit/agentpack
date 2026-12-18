@@ -320,18 +320,11 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	compare("POST", chat+"/stop", "", "member", "", 403)
 	compare("POST", chat+"/stop", "", "owner", "", 200)
 	const live = "session-lifecycle-live"
-	lanes := []struct {
-		home string
-		db   *sql.DB
-	}{{goHome, goStore.DB}, {rustHome, rustStore.DB}}
 	startWorkers := func(id string) []func() {
 		t.Helper()
-		waits := make([]func(), 0, len(lanes))
-		for _, lane := range lanes {
-			seedLiveChat(t, lane.db, id)
-			waits = append(waits, startReplayWorker(t, lane.home, id))
-		}
-		return waits
+		seedLiveChat(t, goStore.DB, id)
+		seedLiveChat(t, rustStore.DB, id)
+		return startReplayWorkers(t, id, goHome, rustHome)
 	}
 	stopped := startWorkers(live)
 	const stopKey = "fixture-stop-request-001"

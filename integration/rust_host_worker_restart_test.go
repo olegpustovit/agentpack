@@ -42,8 +42,7 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	const id = "session-restart-fixture"
 	const base = "/api/sessions/" + id
-	startReplayWorker(t, goHome, id)
-	startReplayWorker(t, rustHome, id)
+	startReplayWorkers(t, id, goHome, rustHome)
 
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
@@ -189,49 +188,60 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	prompt("after recovery", 2)
 }
 
-func startReplayWorker(t *testing.T, home, id string) (wait func()) {
+func startReplayWorkers(t *testing.T, id string, homes ...string) []func() {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	ready := make(chan struct{})
-	finished := make(chan struct{})
-	var workerErr error
-	directory := t.TempDir()
-	owner := session.BrowserActor("owner@example.com")
-	owner.Incarnation = "owner-fixture"
-	launch := network.WorkerLaunch{
-		Session:   session.SessionInfo{ID: id, Directory: directory, Harness: "codex", Mode: "default", StartedBy: &owner, ConversationState: "starting"},
-		Program:   os.Args[0],
-		Directory: directory,
-		Transport: "acp",
-	}
-	go func() {
-		_, workerErr = network.RunWorker(ctx, home, "test", launch, func(string) error {
-			close(ready)
-			return nil
-		})
-		close(finished)
-	}()
-	wait = func() {
-		t.Helper()
-		select {
-		case <-finished:
-			if workerErr != nil && !errors.Is(workerErr, context.Canceled) {
-				t.Errorf("worker shutdown: %v", workerErr)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("worker did not shut down")
+	readyChecks := make([]func(), 0, len(homes))
+	waits := make([]func(), 0, len(homes))
+	for _, home := range homes {
+		ctx, cancel := context.WithCancel(t.Context())
+		ready := make(chan struct{})
+		finished := make(chan struct{})
+		var workerErr error
+		directory := t.TempDir()
+		owner := session.BrowserActor("owner@example.com")
+		owner.Incarnation = "owner-fixture"
+		launch := network.WorkerLaunch{
+			Session:   session.SessionInfo{ID: id, Directory: directory, Harness: "codex", Mode: "default", StartedBy: &owner, ConversationState: "starting"},
+			Program:   os.Args[0],
+			Directory: directory,
+			Transport: "acp",
 		}
+		go func() {
+			_, workerErr = network.RunWorker(ctx, home, "test", launch, func(string) error {
+				close(ready)
+				return nil
+			})
+			close(finished)
+		}()
+		wait := func() {
+			t.Helper()
+			select {
+			case <-finished:
+				if workerErr != nil && !errors.Is(workerErr, context.Canceled) {
+					t.Errorf("worker shutdown: %v", workerErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker did not shut down")
+			}
+		}
+		t.Cleanup(func() {
+			cancel()
+			wait()
+		})
+		waits = append(waits, wait)
+		readyChecks = append(readyChecks, func() {
+			t.Helper()
+			select {
+			case <-ready:
+			case <-finished:
+				t.Fatalf("worker exited before announcing: %v", workerErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker did not announce")
+			}
+		})
 	}
-	t.Cleanup(func() {
-		cancel()
-		wait()
-	})
-	select {
-	case <-ready:
-	case <-finished:
-		t.Fatalf("worker exited before announcing: %v", workerErr)
-	case <-time.After(5 * time.Second):
-		t.Fatal("worker did not announce")
+	for _, check := range readyChecks {
+		check()
 	}
-	return wait
+	return waits
 }

@@ -290,20 +290,36 @@ pub(in crate::gateway) struct LinkedWorktree {
 }
 
 // worktreeMain: resolve the main folder and root of a trusted worktree.
-pub(in crate::gateway) fn worktree_main(
-    folder: &str,
-    dir: &str,
-) -> Result<LinkedWorktree, String> {
+pub(in crate::gateway) fn worktree_main(folder: &str, dir: &str) -> Result<LinkedWorktree, String> {
     const NOT: &str = "not a worktree of this project";
     if !inside_worktrees(folder, dir) || !available() {
         return Err(NOT.into());
     }
-    let root = line(Path::new(dir), &["rev-parse", "--show-toplevel"]).map_err(|_| NOT)?;
-    let common = line(
-        Path::new(dir),
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    let dir_path = Path::new(dir);
+    let paths = run(
+        dir_path,
+        TIMEOUT,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
     )
     .map_err(|_| NOT)?;
+    let mut lines = paths.lines();
+    let (root, common) = match (lines.next(), lines.next(), lines.next()) {
+        (Some(root), Some(common), None) => (root.trim().to_owned(), common.trim().to_owned()),
+        // An embedded newline is ambiguous in combined output. Ask for each path separately.
+        _ => (
+            line(dir_path, &["rev-parse", "--show-toplevel"]).map_err(|_| NOT)?,
+            line(
+                dir_path,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .map_err(|_| NOT)?,
+        ),
+    };
     let common = paths::clean(&common);
     if Path::new(&common).file_name().is_none_or(|n| n != ".git") {
         return Err(NOT.into());
@@ -362,7 +378,9 @@ pub(in crate::gateway) fn remove(folder: &str, root: &str, discard: bool) -> Res
                 }
             })
         }
-        Ok(LinkedWorktree { main, root: top, .. }) => {
+        Ok(LinkedWorktree {
+            main, root: top, ..
+        }) => {
             let mut args = vec!["worktree", "remove"];
             if discard {
                 args.push("--force");

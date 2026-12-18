@@ -4,9 +4,9 @@ use super::*;
 use crate::state::obs;
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BUFFER: usize = 64;
@@ -327,16 +327,8 @@ pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
         .name("events-stream".into())
         .spawn(move || {
             let _slot = slot;
-            let mut db = match sessions::connection() {
-                Ok(db) => db,
-                Err(e) => {
-                    let mut event =
-                        obs::Event::new(&logs.node, "gateway", "background", "gateway.events", "");
-                    event.fail(&e);
-                    return logs.record(event);
-                }
-            };
-            stream(request, &subscription, || check.allowed(&mut db));
+            let mut db = None;
+            stream(request, &subscription, || check.allowed(&mut db, &logs));
         });
     if spawned.is_err() {
         eprintln!("ap-host: could not start an event stream");
@@ -350,12 +342,26 @@ struct Access {
 }
 
 impl Access {
-    fn allowed(&self, db: &mut Handle) -> bool {
+    fn allowed(&self, cached: &mut Option<Handle>, logs: &obs::runtime::Runtime) -> bool {
+        if self.local && self.peer.is_none() {
+            return true;
+        }
+        // Admission already checked access. Open a handle when a stream needs its first recheck.
+        let db = match cached {
+            Some(db) => db,
+            None => match sessions::connection() {
+                Ok(db) => cached.insert(db),
+                Err(error) => {
+                    let mut event =
+                        obs::Event::new(&logs.node, "gateway", "background", "gateway.events", "");
+                    event.fail(&error);
+                    logs.record(event);
+                    return false;
+                }
+            },
+        };
         if let Some(peer) = &self.peer {
             return mesh::enrolled(db, peer) == Ok(true);
-        }
-        if self.local {
-            return true;
         }
         let Some(hash) = &self.hash else { return false };
         let Ok(now) = now_ms() else { return false };

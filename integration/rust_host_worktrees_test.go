@@ -158,7 +158,7 @@ func TestRustWorktreesGoParity(t *testing.T) {
 			return reply{status, body}
 		}
 		var goReply, rustReply reply
-		if method == "GET" {
+		if method == "GET" || status >= 400 {
 			goReply, rustReply = parityReplies(
 				func() reply { return fetch(goRecord) },
 				func() reply { return fetch(rustRecord) },
