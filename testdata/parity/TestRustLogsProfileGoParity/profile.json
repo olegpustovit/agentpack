@@ -1,0 +1,16 @@
+{
+  "paths": [
+    "/api/debug/timings",
+    "/api/debug/pprof/profile"
+  ],
+  "stop_body": {
+    "stopping": true
+  },
+  "trace": {
+    "kind": "http",
+    "name": "POST /api/node/stop",
+    "node_id": "profile",
+    "response_bytes": 18,
+    "status": 200
+  }
+}

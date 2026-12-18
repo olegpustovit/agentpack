@@ -189,10 +189,12 @@ func wp14Request(ctx context.Context, host, method, path, user, body string, sta
 }
 
 func TestRustUsageGoParity(t *testing.T) {
-	at := time.Now().Truncate(time.Hour)
+	at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	record := goParityFixtureDir(t) != ""
+	var seed []string
 	hosts := wp14GatewayPair(t, false, func(db *state.Store) {
 		actor := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner"}
-		for _, seed := range []struct {
+		for index, seed := range []struct {
 			id, dir, folder, main string
 			private               bool
 		}{
@@ -201,7 +203,7 @@ func TestRustUsageGoParity(t *testing.T) {
 			{"private", "/private", "private", "", true},
 		} {
 			info := session.SessionInfo{ID: seed.id, Directory: seed.dir, FolderID: seed.folder, WorktreeOf: seed.main,
-				Harness: "codex", Mode: "dev", Transport: "acp", LastUsed: at.Add(time.Minute), StartedAt: at.Add(time.Minute),
+				Harness: "codex", Mode: "dev", Transport: "acp", LastUsed: at.Add(time.Minute), StartedAt: at.Add(time.Minute + time.Duration(index)*time.Millisecond),
 				StartedBy: actor, AccountPrivate: seed.private, Title: seed.id}
 			if err := session.UpsertSession(t.Context(), db.DB, info); err != nil {
 				t.Fatal(err)
@@ -214,8 +216,32 @@ func TestRustUsageGoParity(t *testing.T) {
 			wp14Exec(t, db, "INSERT INTO limits(node_id,harness,snapshot,collected_at) VALUES(?,'codex',?,?)", node,
 				fmt.Sprintf("{\"harness\":\"codex\",\"state\":\"available\",\"observed_at\":%q,\"windows\":[{\"id\":\"primary\",\"label\":\"Primary\",\"used_percent\":12.5}]}", at.UTC().Format(time.RFC3339)), time.Now().UnixMilli())
 		}
+		if record {
+			seed = []string{"UPDATE local_node SET node_id='wp14-node' WHERE id=1"}
+			for _, table := range []struct{ name, fields string }{
+				{"users", "email,role,incarnation"},
+				{"sessions", "id,node_id,name,title,directory,folder_id,worktree_of,harness,mode,transport,last_used,started_at,started_by,owner_email,account_private,turns,input_tokens,cost_micros,last_event_at"},
+				{"usage_hourly", "hour,node_id,harness,folder_id,model,turns,input_tokens"},
+				{"limit_samples", "hour,node_id,harness,window_id,used_percent,reset_at"},
+				{"limits", "node_id,harness,snapshot"},
+			} {
+				seed = append(seed, goParitySeedRows(t, db.Reader, table.name, table.fields)...)
+			}
+			for _, user := range []string{"owner", "member"} {
+				hash := sha256.Sum256([]byte(user))
+				seed = append(seed, fmt.Sprintf("INSERT INTO auth_sessions(token_hash,email,created_at,expires_at) VALUES(x'%x','%s@example.com',1,9000000000000)", hash, user))
+			}
+			seed = append(seed, "UPDATE limits SET collected_at=unixepoch('now')*1000")
+		}
 	})
 	usage := fmt.Sprintf("/api/usage?from=%d&to=%d", at.Unix(), at.Add(time.Hour).Unix())
+	type observation struct {
+		Path   string         `json:"path"`
+		User   string         `json:"user"`
+		Status int            `json:"status"`
+		Value  map[string]any `json:"value"`
+	}
+	var observations []observation
 	for _, request := range []struct {
 		path, user string
 		status     int
@@ -231,12 +257,16 @@ func TestRustUsageGoParity(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s as %s\nGo: %#v\nRust: %#v", request.path, request.user, want, got)
 		}
+		if record {
+			observations = append(observations, observation{request.path, request.user, request.status, want})
+		}
 		if request.path == usage && request.user == "member" {
 			if len(got["sessions"].([]any)) != 2 || got["hourly"].([]any)[0].(map[string]any)["folder_id"] != "project" {
 				t.Fatalf("member's usage scopes sessions and attributes the worktree: %#v", got)
 			}
 		}
 	}
+	recordGoParity(t, "usage.json", map[string]any{"sql": seed, "requests": observations})
 }
 
 func TestRustPushGoParity(t *testing.T) {

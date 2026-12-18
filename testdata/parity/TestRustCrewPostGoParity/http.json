@@ -1,0 +1,184 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=member",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"original\",\"text\":\"Look at \u003cthis\u003e \u0026 follow up\"}",
+    "status": 404,
+    "headers": [],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"invalid:namespace\",\"text\":\"text\"}",
+    "status": 400,
+    "headers": [],
+    "body": [
+      "{\"error\":\"invalid_request\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"bad-target\",\"text\":\"text\",\"to\":[\"other-account\"]}",
+    "status": 404,
+    "headers": [],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"bad-reply\",\"text\":\"text\",\"reply_to\":99}",
+    "status": 404,
+    "headers": [],
+    "body": [
+      "{\"error\":\"not_found\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"rollback\",\"text\":\"text\"}",
+    "status": 500,
+    "headers": [],
+    "body": [
+      "{\"error\":\"crew_failed\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"original\",\"text\":\"Look at \u003cthis\u003e \u0026 follow up\"}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":7,\"id\":\"id-1\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"Look at \\u003cthis\\u003e \\u0026 follow up\"},\"to\":[],\"reply_to\":0,\"op_id\":\"original\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-1\",\"agent_id\":\"peer\",\"trigger_seq\":7,\"status\":\"queued\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"original\",\"text\":\"Look at \u003cthis\u003e \u0026 follow up\"}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":7,\"id\":\"id-1\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"Look at \\u003cthis\\u003e \\u0026 follow up\"},\"to\":[],\"reply_to\":0,\"op_id\":\"original\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-1\",\"agent_id\":\"peer\",\"trigger_seq\":7,\"status\":\"queued\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"explicit\",\"text\":\"text\",\"to\":[\"lead\"],\"reply_to\":6}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":8,\"id\":\"id-2\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"text\"},\"to\":[\"lead\"],\"reply_to\":6,\"op_id\":\"explicit\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-2\",\"agent_id\":\"lead\",\"trigger_seq\":8,\"status\":\"queued\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"explicit\",\"text\":\"text\",\"to\":[\"lead\"],\"reply_to\":6}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":8,\"id\":\"id-2\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"text\"},\"to\":[\"lead\"],\"reply_to\":6,\"op_id\":\"explicit\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-2\",\"agent_id\":\"lead\",\"trigger_seq\":8,\"status\":\"queued\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"reply\",\"text\":\"text\",\"reply_to\":6}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":9,\"id\":\"id-3\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"text\"},\"to\":[],\"reply_to\":6,\"op_id\":\"reply\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-3\",\"agent_id\":\"peer\",\"trigger_seq\":9,\"status\":\"queued\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"reply\",\"text\":\"text\",\"reply_to\":6}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":9,\"id\":\"id-3\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"text\"},\"to\":[],\"reply_to\":6,\"op_id\":\"reply\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-3\",\"agent_id\":\"peer\",\"trigger_seq\":9,\"status\":\"queued\"}}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"original\",\"text\":\"Changed \u003cthis\u003e \u0026 follow up\"}",
+    "status": 409,
+    "headers": [],
+    "body": [
+      "{\"error\":\"conflict\"}\n"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/crew/threads/legacy/items",
+    "request": {
+      "Cookie": "agentpack_session=owner",
+      "Origin": "$ORIGIN"
+    },
+    "input": "{\"op_id\":\"busy\",\"text\":\"text\"}",
+    "status": 200,
+    "headers": [],
+    "body": [
+      "{\"item\":{\"thread_id\":\"legacy\",\"seq\":10,\"id\":\"id-4\",\"author_kind\":\"owner\",\"author_id\":\"\",\"kind\":\"message\",\"body\":{\"text\":\"text\"},\"to\":[],\"reply_to\":0,\"op_id\":\"busy\",\"at\":\"AT\"},\"turn\":{\"id\":\"route:id-4\",\"agent_id\":\"peer\",\"trigger_seq\":10,\"status\":\"queued\"}}\n"
+    ]
+  }
+]

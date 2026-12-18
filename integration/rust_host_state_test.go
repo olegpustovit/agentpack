@@ -3,10 +3,12 @@ package integration
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,6 +115,19 @@ func TestRustStateInspectionGoParity(t *testing.T) {
 	for _, position := range positions {
 		want.Positions = append(want.Positions, inspectionPosition{fmt.Sprintf("%x", position.Origin), position.Seq})
 	}
+	if goParityFixtureDir(t) != "" {
+		// Use a stable synthetic ID while keeping the observed order and sequence numbers.
+		const syntheticSite = "01010101010101010101010101010101"
+		fixture := want
+		fixture.Positions = append([]inspectionPosition(nil), want.Positions...)
+		for i := range fixture.Positions {
+			if fixture.Positions[i].Origin == want.Site {
+				fixture.Positions[i].Origin = syntheticSite
+			}
+		}
+		fixture.Site = syntheticSite
+		recordGoParity(t, "state.json", fixture)
+	}
 	assertSnapshot := func(args ...string) {
 		t.Helper()
 		output, err := run(args...)
@@ -180,6 +195,7 @@ func TestRustStateSelfcheckGoParity(t *testing.T) {
 	if library == "" {
 		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
 	}
+	isolateParityHomes(t, t.TempDir())
 	home := t.TempDir()
 	scratch := t.TempDir()
 	t.Setenv("AGENTPACK_HOME", home)
@@ -228,6 +244,9 @@ func TestRustStateSelfcheckGoParity(t *testing.T) {
 	if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
 		t.Fatalf("scratch directory was not cleaned: %v, %v", files, err)
 	}
+	recordGoParity(t, "commands.json", []goParityCommand{
+		{Args: []string{"state-selfcheck"}, Stdout: goOutput.String()},
+	})
 }
 
 func TestRustStateCutoverStatusGoParity(t *testing.T) {
@@ -236,6 +255,7 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	if library == "" {
 		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
 	}
+	isolateParityHomes(t, t.TempDir())
 	root := t.TempDir()
 	home := filepath.Join(root, "state é")
 	binary := filepath.Join(root, filepath.Base(host))
@@ -260,22 +280,24 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 		}
 		return stdout.String(), 0
 	}
-	compare := func(want string, wantCode int, args ...string) {
+	var observations []goParityCommand
+	compare := func(snapshot, want string, wantCode int, args ...string) {
 		t.Helper()
 		var stdout bytes.Buffer
 		runner := cli.Runner{Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: io.Discard}
 		code, err := runner.Execute(t.Context(), append([]string{"state-cutover-status"}, args...))
+		observations = append(observations, goParityCommand{Args: append([]string{"state-cutover-status"}, args...), ExitCode: code, Stdout: stdout.String(), State: snapshot})
 		got, gotCode := runRust(args...)
 		if (err != nil) != (wantCode != 0) || stdout.String() != want || code != wantCode || got != want || gotCode != wantCode {
 			t.Fatalf("want stdout=%q exit=%d, Go stdout=%q exit=%d err=%v, Rust stdout=%q exit=%d", want, wantCode, stdout.String(), code, err, got, gotCode)
 		}
 	}
-	compare("current\n", 0)
-	compare("current\n", 0, "--")
+	compare("empty", "current\n", 0)
+	compare("empty", "current\n", 0, "--")
 	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing-state check created a home: %v", err)
 	}
-	compare("", 2, "unexpected")
+	compare("empty", "", 2, "unexpected")
 	store, err := state.Open(home)
 	if err != nil {
 		t.Fatal(err)
@@ -293,11 +315,11 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(pin), 0600); err != nil {
 		t.Fatal(err)
 	}
-	compare("current\n", 0)
+	compare("current", "current\n", 0)
 	if _, err := store.DB.Exec("CREATE VIEW crsql_site_id AS SELECT 1"); err != nil {
 		t.Fatal(err)
 	}
-	compare("current\n", 0)
+	compare("view", "current\n", 0)
 	if _, err := store.DB.Exec("DROP VIEW crsql_site_id"); err != nil {
 		t.Fatal(err)
 	}
@@ -309,11 +331,11 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	if _, err := tx.Exec("CREATE TABLE crsql_site_id(site_id BLOB); UPDATE schema_meta SET version=1"); err != nil {
 		t.Fatal(err)
 	}
-	compare("current\n", 0)
+	compare("uncommitted", "current\n", 0)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	compare("legacy\n", 0)
+	compare("legacy_live", "legacy\n", 0)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -321,19 +343,33 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compare("legacy\n", 0)
+	compare("legacy", "legacy\n", 0)
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("status check changed the database: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("not a database"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	compare("", 2)
+	compare("malformed", "", 2)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	compare("", 2)
+	compare("directory", "", 2)
+	if dir := goParityFixtureDir(t); dir != "" {
+		// Keep only the schema the command reads, with no machine-specific state.
+		path := filepath.Join(t.TempDir(), "input.sqlite")
+		db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec("PRAGMA page_size=512; CREATE TABLE schema_meta(version); INSERT INTO schema_meta VALUES (75)")
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+		copyParityFile(t, path, filepath.Join(dir, "current.sqlite"), 0o600)
+		recordGoParity(t, "commands.json", observations)
+	}
 }

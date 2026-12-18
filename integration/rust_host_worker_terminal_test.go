@@ -67,14 +67,17 @@ func TestRustWorkerSignalGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	runner := cli.NewRunner()
 	runner.Stdout, runner.Stderr = io.Discard, io.Discard
+	var observations []goParityCommand
 	for _, pid := range []string{"0", "+1", "4294967296", "4294967294"} {
 		args := []string{"session-signal", pid}
 		want, _ := runner.Execute(t.Context(), args)
+		observations = append(observations, goParityCommand{Args: args, ExitCode: want})
 		cmd := exec.CommandContext(t.Context(), host, args...)
 		if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want || want == 0 {
 			t.Fatalf("pid %s: Rust %v, Go status %d", pid, err, want)
 		}
 	}
+	recordGoParity(t, "commands.json", observations)
 }
 
 func TestRustWorkerTerminalGoParity(t *testing.T) {
@@ -344,7 +347,7 @@ func TestRustWorkerAppGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := network.AppLaunch{RunID: network.NewSessionID(), Checkout: t.TempDir(), Spec: manifest.AppSpec{Run: "echo app-started; exec cat"}}
+		app := network.AppLaunch{RunID: network.NewSessionID(), Checkout: t.TempDir(), Spec: manifest.AppSpec{Run: "echo app-started; exec /bin/cat"}}
 		if runtime.GOOS == "windows" {
 			app.Spec.Run = "echo app-started; Start-Sleep 30"
 		}
@@ -373,6 +376,7 @@ func TestRustWorkerAppGoParity(t *testing.T) {
 		}()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
+		var observations []goParityHTTP
 		call := func(method, path string, status int) io.ReadCloser {
 			t.Helper()
 			resp, err := network.WorkerRequest(ctx, rec, method, path, "")
@@ -385,6 +389,7 @@ func TestRustWorkerAppGoParity(t *testing.T) {
 				resp.Body.Close()
 				t.Fatal(resp.StatusCode)
 			}
+			observations = append(observations, goParityHTTP{Method: method, Path: path, Status: resp.StatusCode})
 			return resp.Body
 		}
 		call("GET", "/state", 204).Close()
@@ -412,6 +417,11 @@ func TestRustWorkerAppGoParity(t *testing.T) {
 		saved, err := network.ReadAppLog(home, id, 12)
 		if err != nil || saved.Text != tail.Text {
 			t.Fatal(saved, err)
+		}
+		if worker == "" {
+			tail.RunID = ""
+			recordGoParity(t, "app.json", map[string]any{"command": app.Spec.Run, "steps": observations,
+				"stream_marker": "app-started", "tail": tail, "saved_text": saved.Text, "state": run.State})
 		}
 	}
 }

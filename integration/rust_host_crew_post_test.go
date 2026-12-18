@@ -28,16 +28,18 @@ func TestRustCrewPostGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	seedCrewThreadWrites(t, goHome, "fixture-post-node")
+	const node = "fixture-post-node"
+	seedCrewThreadWrites(t, goHome, node)
 	goStore := openCrewThreadStore(t, goHome)
-	for _, query := range []string{
+	seed := []string{
 		// Keep the Rust dispatcher at its catch-up gate while Go uses route-only fixtures.
 		"INSERT INTO registry_peers(node_id,mesh) VALUES('offline-post-fixture',1)",
 		"INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{\"active\":true,\"joined_seq\":2}')",
 		"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{\"text\":\"question\"}','question:waiting')",
 		"INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{\"status\":\"needs_you\",\"rev\":1}')",
 		"CREATE TRIGGER reject_post_turn BEFORE INSERT ON crew_turns WHEN EXISTS (SELECT 1 FROM crew_items i WHERE i.thread_id=NEW.thread_id AND i.seq=NEW.trigger_seq AND i.op_id='rollback') BEGIN SELECT RAISE(ABORT,'fixture rollback'); END",
-	} {
+	}
+	for _, query := range seed {
 		if _, err := goStore.DB.Exec(query); err != nil {
 			t.Fatal(err)
 		}
@@ -57,6 +59,8 @@ func TestRustCrewPostGoParity(t *testing.T) {
 	crew.New(goStore, nil, nil).WithHome(goHome).Register(mux, &crew.WakeScheduler{Store: goStore})
 
 	const path = "/api/crew/threads/legacy/items"
+	p := &crewParity{t: t, goHome: goHome, ids: map[string]map[string]string{goHome: {}}}
+	p.recordSetup(crewReplayInput{Node: node, SQL: append(append([]string(nil), crewThreadFixtureSQL...), seed...), Preview: true})
 	type reply struct {
 		status int
 		body   string
@@ -89,12 +93,24 @@ func TestRustCrewPostGoParity(t *testing.T) {
 		}
 		return reply{response.StatusCode, string(data)}
 	}
+	record := func(input, who string, want reply) {
+		if p.input == nil {
+			return
+		}
+		canonical := p.canonical(goHome, crewReply{body: want.body})
+		p.observations = append(p.observations, goParityHTTP{
+			Method: "POST", Path: path, Input: input, Status: want.status, Headers: []string{}, Body: []string{canonical.body},
+			Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + who},
+		})
+	}
+	checkpoint := func(query string) { p.recordStateAfter(goStore, query, len(p.observations)) }
 	check := func(body, who string, status int) {
 		t.Helper()
 		want, got := call(false, path, body, who), call(true, path, body, who)
 		if got != want || got.status != status {
 			t.Fatalf("post expected %d, Go %+v, Rust %+v", status, want, got)
 		}
+		record(body, who, want)
 	}
 	const post = "{\"op_id\":\"original\",\"text\":\"Look at <this> & follow up\"}"
 	check(post, "member", 404)
@@ -119,6 +135,7 @@ func TestRustCrewPostGoParity(t *testing.T) {
 			t.Fatalf("%s failed post wrote an item: %d, %v", store.label, high, err)
 		}
 	}
+	checkpoint("SELECT json_array((SELECT node_id FROM crew_threads WHERE id='legacy'), (SELECT max(seq) FROM crew_items WHERE thread_id='legacy'))")
 	before, err := rustStore.DBVersion(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +169,10 @@ func TestRustCrewPostGoParity(t *testing.T) {
 		if replay := call(true, path, step.body, "owner"); replay != got {
 			t.Fatalf("duplicate produced a different post: %+v, first %+v", replay, got)
 		}
+		record(step.body, "owner", want)
+		record(step.body, "owner", want)
+		checkpoint(`SELECT json_group_array("table") FROM (SELECT DISTINCT "table" FROM sync_log
+			WHERE batch=(SELECT max(batch) FROM sync_log WHERE "table"='crew_items') ORDER BY "table")`)
 		changes, _, next := crewBatch(t, rustStore, before)
 		var item, turn, thread bool
 		for _, change := range changes {
@@ -198,7 +219,14 @@ func TestRustCrewPostGoParity(t *testing.T) {
 		t.Fatalf("receipt lost its original binding: %+v, %v", turn, err)
 	}
 	const follow = `{"op_id":"busy","text":"text"}`
-	if goPost, rustPost := normalize(call(false, path, follow, "owner"), "peer"), normalize(call(true, path, follow, "owner"), "peer"); goPost != rustPost {
+	goFollow, rustFollow := call(false, path, follow, "owner"), call(true, path, follow, "owner")
+	if goPost, rustPost := normalize(goFollow, "peer"), normalize(rustFollow, "peer"); goPost != rustPost {
 		t.Fatalf("queued follow-up differs\nGo   %s\nRust %s", goPost, rustPost)
 	}
+	record(follow, "owner", goFollow)
+	checkpoint(`SELECT json_group_array(json(row)) FROM (
+		SELECT json_array(i.op_id,i.seq,t.agent_id,t.trigger_seq,t.chain_root=t.id,t.chain_depth,
+			json_extract(t.execution,'$.status')) AS row
+		FROM crew_items i JOIN crew_turns t ON t.id='route:'||i.id AND t.account=i.account
+		WHERE i.thread_id='legacy' ORDER BY i.seq)`)
 }

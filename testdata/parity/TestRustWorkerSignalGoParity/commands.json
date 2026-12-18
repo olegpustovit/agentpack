@@ -1,0 +1,34 @@
+[
+  {
+    "args": [
+      "session-signal",
+      "0"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "session-signal",
+      "+1"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "session-signal",
+      "4294967296"
+    ],
+    "exit_code": 2,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "session-signal",
+      "4294967294"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  }
+]

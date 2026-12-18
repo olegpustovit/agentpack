@@ -22,16 +22,23 @@ func TestRustCrewWakeOutcomesGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Name, Outcome, Want            string
-		Reply, Once, Expires, Replaced bool
-		Failures, Silent               int
-		WantEnabled                    bool `json:"want_enabled"`
-		WantFailures                   int  `json:"want_failures"`
-		WantSilent                     int  `json:"want_silent"`
+		Name         string `json:"name"`
+		Outcome      string `json:"outcome"`
+		Want         string `json:"want"`
+		Reply        bool   `json:"reply,omitempty"`
+		Once         bool   `json:"once,omitempty"`
+		Expires      bool   `json:"expires,omitempty"`
+		Replaced     bool   `json:"replaced,omitempty"`
+		Failures     int    `json:"failures"`
+		Silent       int    `json:"silent"`
+		WantEnabled  bool   `json:"want_enabled"`
+		WantFailures int    `json:"want_failures"`
+		WantSilent   int    `json:"want_silent"`
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
+	recorded := cases[:0:0]
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			must := func(err error) {
@@ -122,6 +129,15 @@ func TestRustCrewWakeOutcomesGoParity(t *testing.T) {
 			if len(runs) != 1 || runs[0].Status != tc.Outcome || runs[0].Slot != slot || runs[0].TurnID != turn {
 				t.Fatalf("wake runs = %+v", runs)
 			}
+			tc.Outcome = runs[0].Status
+			tc.Want = out.LastStatus
+			tc.WantEnabled = out.Enabled
+			tc.WantFailures = out.Failures
+			tc.WantSilent = out.SilentRuns
+			recorded = append(recorded, tc)
 		})
+	}
+	if len(recorded) != 0 && len(recorded) == len(cases) {
+		recordGoParity(t, "outcomes.json", recorded)
 	}
 }

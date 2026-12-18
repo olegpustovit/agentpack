@@ -1,0 +1,15 @@
+{
+  "schema_version": 75,
+  "site_id": "01010101010101010101010101010101",
+  "ingestion_version": 1,
+  "origin_positions": [
+    {
+      "origin": "abababababababababababababababab",
+      "seq": 7
+    },
+    {
+      "origin": "01010101010101010101010101010101",
+      "seq": 1
+    }
+  ]
+}
