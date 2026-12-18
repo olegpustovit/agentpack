@@ -1,0 +1,12 @@
+[
+  {
+    "contents": "verified",
+    "hash": "sha256-tree-v2:0a9b5812cc40afcf2652343e76d8d016eea1f23e3a74d8fc30546419e8d39370",
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "locations": 1,
+    "statuses": [
+      200,
+      409
+    ]
+  }
+]

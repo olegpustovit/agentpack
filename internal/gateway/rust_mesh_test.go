@@ -30,6 +30,11 @@ import (
 // Exercise the real Go peer dispatcher and proxy. Only the daemon and workers are fixtures.
 func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
 	t.Helper()
+	return rustMeshPairObserved(t, workers, nil, prepare...)
+}
+
+func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.ResponseWriter, *http.Request, http.Handler), prepare ...func(*Gateway)) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
+	t.Helper()
 	host, db := os.Getenv("AGENTPACK_RUST_HOST"), os.Getenv("AGENTPACK_RUST_DB")
 	if host == "" || db == "" {
 		t.Skip("set AGENTPACK_RUST_HOST (debug) and AGENTPACK_RUST_DB")
@@ -130,7 +135,11 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 			http.Error(w, "offline", 503)
 			return
 		}
-		handler.ServeHTTP(w, r)
+		if observe == nil {
+			handler.ServeHTTP(w, r)
+		} else {
+			observe(w, r, handler)
+		}
 		if r.URL.Path == "/peer" {
 			select {
 			case probe <- struct{}{}:

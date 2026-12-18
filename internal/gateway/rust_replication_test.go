@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -251,8 +253,8 @@ func TestRustContentLocationsGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, rustNode, _, _, addr := rustMeshPair(t, false, func(g *Gateway) {
-		root = filepath.Join(g.options.Home, "cache", key)
+	seed := func(g *Gateway) string {
+		root := filepath.Join(g.options.Home, "cache", key)
 		check(os.MkdirAll(root, 0700))
 		write(t, filepath.Join(root, "script"), "verified")
 		var err error
@@ -260,8 +262,12 @@ func TestRustContentLocationsGoParity(t *testing.T) {
 		check(err)
 		stamps := filepath.Join(g.options.Home, "verified")
 		check(os.MkdirAll(stamps, 0700))
-		write(t, filepath.Join(stamps, key+".json"), fmt.Sprintf(`{"content_hash":%q,"metadata":"stamp"}`, hash))
-	})
+		metadata, _, err := paths.TreeMetadata(root)
+		check(err)
+		write(t, filepath.Join(stamps, key+".json"), fmt.Sprintf(`{"content_hash":%q,"metadata":%q}`, hash, metadata))
+		return root
+	}
+	goNode, rustNode, _, _, addr := rustMeshPair(t, false, func(g *Gateway) { root = seed(g) })
 	var count int
 	deadline := time.Now().Add(time.Second)
 	for count == 0 {
@@ -288,6 +294,31 @@ func TestRustContentLocationsGoParity(t *testing.T) {
 	if resp.StatusCode != 409 {
 		t.Fatalf("corruption: %d", resp.StatusCode)
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		goRoot := seed(goNode)
+		check(goNode.cacheTransfer().AdvertiseLocations(t.Context()))
+		check(goNode.options.Library.Store.EnrollPeer("rust-node"))
+		var location int
+		check(goNode.store.Reader.QueryRow("SELECT count(*) FROM cache_locations WHERE cache_key=? AND content_hash=?", key, hash).Scan(&location))
+		var statuses []int
+		var contents string
+		for range 2 {
+			r := httptest.NewRequest("GET", "/api/cache/"+key+"?hash="+url.QueryEscape(hash), nil)
+			r.SetPathValue("cache_key", key)
+			w := httptest.NewRecorder()
+			goNode.serveCache(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "rust-node")))
+			statuses = append(statuses, w.Code)
+			if w.Code == 200 {
+				out := t.TempDir()
+				check(cache.ExtractPeerTar(w.Body, out))
+				bytes, err := os.ReadFile(filepath.Join(out, "script"))
+				check(err)
+				contents = string(bytes)
+			}
+			write(t, filepath.Join(goRoot, "script"), "corrupt")
+		}
+		recordGoParity(t, "cache.json", []any{map[string]any{"key": key, "hash": hash, "locations": location, "statuses": statuses, "contents": contents}})
+	}
 }
 func TestRustLegacyHistoryGoParity(t *testing.T) {
 	seed := func(g *Gateway) {
@@ -311,6 +342,9 @@ func TestRustLegacyHistoryGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			if hidden == 0 && closed == 51 {
+				if g == goNode {
+					recordGoParity(t, "state.json", []int{hidden, closed})
+				}
 				break
 			}
 			if time.Now().After(deadline) {
@@ -322,7 +356,7 @@ func TestRustLegacyHistoryGoParity(t *testing.T) {
 }
 
 func TestRustArchiveGoParity(t *testing.T) {
-	now := time.Now()
+	now := time.Unix(1_750_000_000, 0)
 	old := now.Add(-8 * 24 * time.Hour)
 	seed := func(g *Gateway, node string) {
 		if err := g.store.BindNode(t.Context(), node); err != nil {
@@ -365,6 +399,13 @@ func TestRustArchiveGoParity(t *testing.T) {
 		var body string
 		if err := archive.QueryRow("SELECT body FROM conversation_events WHERE session_id='session-complete' AND seq=3").Scan(&body); err != nil || !strings.Contains(body, "saved history") {
 			t.Fatal("archive read", err)
+		}
+		if g == goNode {
+			var stateJSON string
+			if err := g.store.Reader.QueryRow(`SELECT json_object('complete',count(*),'held',(SELECT count(*) FROM conversation_events),'clocks',(SELECT count(*) FROM archive_event_clocks)) FROM sessions WHERE id='session-complete' AND archived_seq=3 AND archived_at>0`).Scan(&stateJSON); err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "archive.json", []json.RawMessage{json.RawMessage(stateJSON), json.RawMessage(body)})
 		}
 	}
 }

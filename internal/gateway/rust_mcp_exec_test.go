@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,13 +20,23 @@ import (
 )
 
 func TestRustMCPPeerExecGoParity(t *testing.T) {
-	goNode, _, owner, local, peer := rustMeshPair(t, false)
+	const route = "/api/exec"
 	dir := t.TempDir()
+	captured := make(chan goPeerExchange, 1)
+	goNode, _, owner, local, peer := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path != route || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		x.Input = strings.ReplaceAll(x.Input, dir, "$CHECKOUT")
+		captured <- x
+	})
 	client := &http.Client{Timeout: time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	request := func(path string) *http.Request {
 		t.Helper()
-		data, err := json.Marshal(map[string]any{"cmd": "printf mesh-exec > proof; cat proof", "cwd": dir, "timeout_ms": 1000})
+		data, err := json.Marshal(map[string]any{"cmd": "printf mesh-exec > proof; /bin/cat proof", "cwd": dir, "timeout_ms": 1000})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,8 +88,18 @@ func TestRustMCPPeerExecGoParity(t *testing.T) {
 		}
 		if want == nil {
 			want = value
+			recordGoParity(t, "file.json", []string{string(data)})
 		} else if !reflect.DeepEqual(want, value) {
 			t.Fatalf("Go %+v, Rust %+v", want, value)
 		}
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		select {
+		case exchange := <-captured:
+			recordGoParity(t, "peer.json", []goPeerExchange{exchange})
+		default:
+			t.Fatal("Go peer exchange was not observed")
+		}
+	}
+
 }
