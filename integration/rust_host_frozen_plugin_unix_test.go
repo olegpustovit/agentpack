@@ -263,6 +263,11 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		write(filepath.Join(source, "tasks", "inspect.md"), frontmatter, 0600)
 		write(filepath.Join(source, "team", "review.md"), frontmatter, 0600)
 		write(filepath.Join(source, "policy", "scope.mdc"), frontmatter, 0600)
+		write(filepath.Join(source, ".claude", "skills", "native", "SKILL.md"), frontmatter+" from a native prefix", 0600)
+		write(filepath.Join(source, ".claude", "skills", "native", "helper.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		write(filepath.Join(source, ".cursor", "commands", "native.md"), frontmatter, 0600)
+		write(filepath.Join(source, ".opencode", "agents", "native.md"), frontmatter, 0600)
+		write(filepath.Join(source, "commands", "native.md"), frontmatter+" top-level command wins", 0600)
 		entry := seed(t, source, "declared", lockfile.PackagePlugin, false)
 		t.Setenv("AGENTPACK_HOME", rustHome)
 		declared := lock

@@ -211,8 +211,10 @@ Manifest-declared skill, command, agent, and rule paths and globs resolve within
 package. The frozen plugin fixture compares the rendered trees and executable skill
 assets. Verified cached packages can contribute in-package file and directory links
 under artifact roots. The fixture checks the resulting files and execute bits against
-Go. Preflight and worker selection apply mode selectors to each reference’s actual
-package path. Package path selectors apply to the staged files, hook and server sources, and preflight
+Go. Harness-prefixed skill, command and agent directories in a package feed the same
+artifact pipeline in full-mode staging and targeted launches. The artifact contract fixture
+checks the original native-prefixed source paths alongside rendered outputs.
+Preflight and worker selection apply mode selectors to each reference’s actual package path. Package path selectors apply to the staged files, hook and server sources, and preflight
 contracts. A selected file can override a broader package exclusion. The MCP catalogue
 fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP commands
 resolve relative working directories and plugin root and data variables from verified

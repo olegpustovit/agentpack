@@ -87,8 +87,8 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	}
 	write(project, "agentpack.toml", strings.Replace(string(definitionBytes), "[modes.review]\nbase = \"all\"", "[modes.review]\nbase = \"all\"\ndisable = [\".agents:mcp.json\"]", 1), 0600)
 	write(project, ".agents/mcp.json", "{\"excluded\":{\"url\":\"http://127.0.0.1:1/mcp\"}}", 0600)
-	write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n", 0644)
-	write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)
+	write(source, ".cursor/commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n", 0644)
+	write(source, ".claude/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
 	write(project, ".agents/hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"AuthoredFixture","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/project.sh"]}]}]}}`, 0644)
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)

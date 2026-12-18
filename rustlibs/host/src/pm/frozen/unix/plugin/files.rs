@@ -1,4 +1,4 @@
-use super::super::{Error, Handle, io_error, list_files, rejected, required_document};
+use super::super::{io_error, list_files, rejected, required_document, Error, Handle};
 use super::MANIFESTS;
 use globset::GlobBuilder;
 use serde_json::Value;
@@ -198,10 +198,27 @@ pub(in crate::pm::frozen::unix) fn stage_overlay(
     plugin: bool,
 ) -> Result<(Vec<PathBuf>, BTreeSet<PathBuf>), Error> {
     let (files, raw_rules) = project(pm, root, module, plugin, true)?;
-    let outputs = files
-        .into_iter()
-        .map(|file| file.output)
-        .collect::<BTreeSet<_>>();
+    let mut outputs = BTreeSet::new();
+    let mut native = Vec::new();
+    for file in files {
+        let canonical = component_path(&file.output);
+        if canonical != file.output
+            && ["skills", "commands", "agents"]
+                .iter()
+                .any(|kind| canonical.starts_with(kind))
+        {
+            native.push(File {
+                output: canonical.to_owned(),
+                source: file.output,
+            });
+        } else {
+            outputs.insert(file.output);
+        }
+    }
+    // Go visits native prefixes before the corresponding top-level components.
+    native.retain(|file| !outputs.contains(&file.output));
+    materialize(root, &native, &BTreeSet::new())?;
+    outputs.extend(native.into_iter().map(|file| file.output));
     let mut outputs: Vec<_> = outputs.into_iter().collect();
     outputs.sort_by(|left, right| {
         left.as_os_str()
@@ -271,16 +288,17 @@ fn project(
     Ok((regular, raw_rules))
 }
 
+pub(in crate::pm::frozen::unix) fn component_path(path: &Path) -> &Path {
+    match path.iter().next().and_then(|part| part.to_str()) {
+        Some(first @ (".agents" | ".claude" | ".cursor" | ".opencode" | ".grok" | ".omp")) => {
+            path.strip_prefix(first).unwrap()
+        }
+        _ => path,
+    }
+}
+
 fn in_component(path: &Path) -> bool {
-    let first = path.iter().next().unwrap();
-    let path = if matches!(
-        first.to_str(),
-        Some(".agents" | ".claude" | ".cursor" | ".opencode" | ".grok" | ".omp")
-    ) {
-        path.strip_prefix(first).unwrap()
-    } else {
-        path
-    };
+    let path = component_path(path);
     path.components().count() > 1
         && path
             .iter()

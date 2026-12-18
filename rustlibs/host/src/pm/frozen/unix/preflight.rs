@@ -110,37 +110,18 @@ fn plan(
             }
             plan.push(plugin);
             let files = super::plugin::files::package_files(pm, &source, &package.module, true)?;
-            if files.iter().any(|file| {
-                let path = &file.output;
-                !rule_source(path)
-                        && path.components().next().is_some_and(|part| {
-                            matches!(
-                                part.as_os_str().to_str(),
-                                Some(
-                                    ".agents"
-                                        | ".claude"
-                                        | ".cursor"
-                                        | ".grok"
-                                        | ".omp"
-                                        | ".opencode"
-                                )
-                            )
-                        })
-            }) {
-                return Err(super::unsupported("plugin artifact projection"));
-            }
-            let mut skill_names: BTreeSet<_> = files
-                .iter()
-                .filter_map(|file| {
-                    let path = file.output.strip_prefix("skills").ok()?;
+            let components = files.iter().map(|file| (super::plugin::files::component_path(&file.output), file));
+            let mut skill_names: BTreeSet<_> = components
+                .clone()
+                .filter_map(|(path, file)| {
+                    let path = path.strip_prefix("skills").ok()?;
                     (path.components().count() == 2 && path.ends_with("SKILL.md")
                         && selected.package(&package.module, file.source.to_str().unwrap()))
                         .then(|| path.parent().unwrap().to_str().unwrap().to_owned())
                 })
                 .collect();
             let mut flattened = BTreeSet::new();
-            for file in files.iter().filter(|file| file.output.starts_with("commands") || file.output.starts_with("agents")) {
-                let path = &file.output;
+            for (path, file) in components.clone().filter(|(path, _)| path.starts_with("commands") || path.starts_with("agents")) {
                 let filename = path.file_name().unwrap().to_str().unwrap();
                 if !super::plugin::named_artifact(filename) {
                     continue;
@@ -154,7 +135,7 @@ fn plan(
                     .map_err(super::unsupported)?;
                 let mut output = projection.files.into_iter().next().unwrap();
                 if output.path.starts_with("agents") && output.path != *path && omission.is_none() && !flattened.insert(output.path.clone()) {
-                    output.path = path.clone();
+                    output.path = path.to_owned();
                 }
                 let category = if path.starts_with("commands") { "command" } else { "agent" };
                 let kind = if omission.is_none() && output.path.starts_with("skills") { "skill" } else { category };
@@ -215,12 +196,9 @@ fn plan(
                     omitted(&file.source),
                 );
             }
-            for file in files.iter().filter(|file| {
-                file.output.starts_with("skills")
-                    && file.output.ends_with("SKILL.md")
-                    && file.output.components().count() == 3
+            for (path, file) in components.filter(|(path, _)| {
+                path.starts_with("skills") && path.ends_with("SKILL.md") && path.components().count() == 3
             }) {
-                let path = &file.output;
                 let mut input = super::open_package_file(&root, &file.source)
                     .map_err(|error| io_error(&source.join(&file.source), error))?;
                 let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
@@ -368,14 +346,8 @@ fn plan(
 }
 
 fn rule_source(path: &Path) -> bool {
-    let mut parts = path.iter();
-    match parts.next().and_then(|part| part.to_str()) {
-        Some("rules") => parts.next().is_some(),
-        Some(".agents" | ".claude" | ".cursor" | ".grok" | ".omp" | ".opencode") => {
-            parts.next().is_some_and(|part| part == "rules") && parts.next().is_some()
-        }
-        _ => false,
-    }
+    let path = super::plugin::files::component_path(path);
+    path.starts_with("rules") && path.components().count() > 1
 }
 
 fn add_skill(

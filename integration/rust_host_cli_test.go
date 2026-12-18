@@ -1222,7 +1222,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		write(project, ".agents/mcp.json", "{\n// Workspace MCP source\n\"authored\":{\"url\":\"http://127.0.0.1:1/sse\",\"type\":\"sse\",\"credential\":\"fixture-login-reference\"},\n}\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","commands":"command-variants/*.md"}`)
 		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
-		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
+		write(source, ".opencode/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
+		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
@@ -1249,7 +1250,8 @@ func TestRustCLIGoParity(t *testing.T) {
 				write(project, "contract.json", fmt.Sprintf(`{"schema_version":1,"requirements":[
 					{"id":"command","selector":{"category":%q,"name":"inspect"},"predicate":"present"},
 					{"id":"agent","selector":{"category":%q,"name":"review"},"predicate":"present"},
-					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"}
+					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"},
+					{"id":"native-skill","selector":{"category":"skill","name":"native-skill"},"predicate":"present"}
 					]}`, command, agent, rule))
 				args := []string{"--workspace", project, "preflight", "--target", target, "--contract", filepath.Join(project, "contract.json"), "--json"}
 				inspect := func(binary string) (map[string]environment.ArtifactRecord, environment.Report) {
@@ -1272,7 +1274,7 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 				want, goReport := inspect(goHost)
 				got, rustReport := inspect(rust)
-				count := 4
+				count := 5
 				if target == "claude" || target == "codex" {
 					count += 3
 				}
@@ -1282,7 +1284,7 @@ func TestRustCLIGoParity(t *testing.T) {
 				if len(want) != count || !reflect.DeepEqual(got, want) {
 					t.Fatalf("Rust artifact plan %+v differs from Go %+v. Rust findings: %+v. Go findings: %+v", got, want, rustReport.Findings, goReport.Findings)
 				}
-				if len(goReport.ContractResults) != 3 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+				if len(goReport.ContractResults) != 4 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 					t.Fatalf("Rust contract %+v differs from Go %+v", rustReport.ContractResults, goReport.ContractResults)
 				}
 				for _, outcome := range rustReport.ContractResults {
@@ -1305,7 +1307,7 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 					if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 						t.Fatalf("selected path plan Rust %+v, Go %+v", got, want)
 					}
-					if got["local/fixture:command-variants/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
+					if got["local/fixture:command-variants/inspect.md"].Omitted || !got["local/fixture:.opencode/agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
 						t.Fatalf("artifact selectors did not apply: %+v", got)
 					}
 					if _, present := got["mcp:authored:claude"]; present {

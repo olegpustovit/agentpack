@@ -364,21 +364,8 @@ impl<'a> SelectedFile<'a> {
     }
 
     fn item(&self) -> Option<String> {
-        let mut path = self.path;
-        for prefix in [
-            ".claude/",
-            ".cursor/",
-            ".opencode/",
-            ".agents/",
-            ".grok/",
-            ".omp/",
-        ] {
-            if let Some(relative) = path.strip_prefix(prefix) {
-                path = relative;
-                break;
-            }
-        }
-        let parts: Vec<_> = path.split('/').collect();
+        let path = plugin::files::component_path(Path::new(self.path));
+        let parts: Vec<_> = path.to_str().unwrap().split('/').collect();
         match parts.as_slice() {
             ["SKILL.md"] => {
                 let name = if self.name.is_empty() {

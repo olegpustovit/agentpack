@@ -2,75 +2,125 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/declared'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e'\nowner = 'path'\nrepo = 'declared'\ncommit = 'a451c6ca4e326755d1ee1ce3db0a193080b1de3e'\ncache_key = '9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e'\ncontent_hash = 'sha256-tree-v2:e2c76617c9c9db7ab9d01e5a3819ff81278f1a48a28b3948c56d836de7c5fba3'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/declared'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa'\nowner = 'path'\nrepo = 'declared'\ncommit = '3dd5c6617b399acff45dcb0bd3bcedeb2ed6d74d'\ncache_key = '055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa'\ncontent_hash = 'sha256-tree-v2:4f67b1190b54659cb69991d24daa0f2ea5977ca0a890a85904bab5ee29348c76'\n"
   },
   {
-    "path": "sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/.claude-plugin/plugin.json",
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.claude/skills/native/SKILL.md",
     "mode": 384,
-    "body": "{\"name\":\"declared\",\"skills\":\"alternate/n*\",\"commands\":\"tasks/*.md\",\"agents\":\"team\",\"rules\":\"policy/*.mdc\"}"
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody from a native prefix"
   },
   {
-    "path": "sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/alternate/new/SKILL.md",
-    "mode": 384,
-    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
-  },
-  {
-    "path": "sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/alternate/new/script.sh",
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.claude/skills/native/helper.sh",
     "mode": 493,
     "body": "#!/bin/sh\nexit 0\n"
   },
   {
-    "path": "sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/policy/scope.mdc",
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"declared\",\"skills\":\"alternate/n*\",\"commands\":\"tasks/*.md\",\"agents\":\"team\",\"rules\":\"policy/*.mdc\"}"
+  },
+  {
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.cursor/commands/native.md",
     "mode": 384,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   },
   {
-    "path": "sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/tasks/inspect.md",
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.opencode/agents/native.md",
     "mode": 384,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   },
   {
-    "path": "sources/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/team/review.md",
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/alternate/new/SKILL.md",
     "mode": 384,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/.claude-plugin/plugin.json",
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/alternate/new/script.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/commands/native.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top-level command wins"
+  },
+  {
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/policy/scope.mdc",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/tasks/inspect.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/team/review.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.claude/skills/native/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody from a native prefix"
+  },
+  {
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.claude/skills/native/helper.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.claude-plugin/plugin.json",
     "mode": 420,
     "body": "{\"name\":\"declared\",\"skills\":\"alternate/n*\",\"commands\":\"tasks/*.md\",\"agents\":\"team\",\"rules\":\"policy/*.mdc\"}"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/.codex-plugin/plugin.json",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.codex-plugin/plugin.json",
     "mode": 420,
     "body": "{\n  \"description\": \"\",\n  \"name\": \"declared\",\n  \"version\": \"1.0.0\"\n}"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/.cursor-plugin/plugin.json",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.cursor/commands/native.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.cursor-plugin/plugin.json",
     "mode": 420,
     "body": "{\n  \"description\": \"\",\n  \"displayName\": \"declared\",\n  \"name\": \"declared\",\n  \"version\": \"1.0.0\"\n}"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/alternate/new/SKILL.md",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/.opencode/agents/native.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/alternate/new/script.sh",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/alternate/new/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/alternate/new/script.sh",
     "mode": 493,
     "body": "#!/bin/sh\nexit 0\n"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/policy/scope.mdc",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/commands/native.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top-level command wins"
+  },
+  {
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/policy/scope.mdc",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/tasks/inspect.md",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/tasks/inspect.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   },
   {
-    "path": "home/cache/9d1cd566b3e0685b2b7b06114e6f73d62f2ecd52d473f8a27dc005534502667e/team/review.md",
+    "path": "home/cache/055a937236e1ff71e2ce0f946fc7c064e272a5e179dac9fb4b1a0a552da36eaa/team/review.md",
     "mode": 420,
     "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
   }
