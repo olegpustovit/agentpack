@@ -1,0 +1,13 @@
+[
+  {
+    ".agentpack/eject/manifest.json": "{\"version\":1,\"files\":[\".claude/skills/demo/SKILL.md\"],\"json_entries\":[{\"file\":\".claude/settings.json\",\"path\":[\"enabledMcpjsonServers\"],\"value\":\"demo\"}],\"json_keys\":[{\"file\":\".mcp.json\",\"path\":[\"mcpServers\",\"demo\"]}],\"toml_keys\":[{\"file\":\".codex/config.toml\",\"path\":[\"mcp_servers\",\"demo\"]}],\"blocks\":[\"AGENTS.md\"],\"created\":[\".mcp.json\"]}",
+    ".agentpack/eject/stage/fixture": "copied staging\n",
+    ".claude/settings.json": "{\n  // personal\n  \"model\": \"fixture\",\n  \"enabledMcpjsonServers\": [\"personal\", \"demo\"],\n}\n",
+    ".claude/skills/demo/SKILL.md": "ejected skill\n",
+    ".codex/config.toml": "# personal\nmodel = \"fixture\"\n\n[mcp_servers.demo]\ncommand = \"cat\"\n",
+    ".mcp.json": "{\"mcpServers\":{\"demo\":{\"command\":\"cat\"}}}",
+    "AGENTS.md": "# Mine\n\n\u003c!-- agentpack:eject:begin --\u003e\nbundle\n\u003c!-- agentpack:eject:end --\u003e\n",
+    "agentpack.toml": "name = \"fixture\"\n",
+    "pack.lock": "lockfile_version = 2\n"
+  }
+]

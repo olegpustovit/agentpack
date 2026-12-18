@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,6 +162,22 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		return result{code, stdout.String(), stderr.String()}
 	}
+	type cliRecording struct {
+		Args     []string `json:"args"`
+		ExitCode int      `json:"exit_code"`
+		Stdout   string   `json:"stdout"`
+		Stderr   string   `json:"stderr"`
+		Manifest string   `json:"manifest,omitempty"`
+		Lock     string   `json:"lock,omitempty"`
+	}
+	observe := func(args []string, result result, aliases ...string) cliRecording {
+		replace := strings.NewReplacer(append(aliases, root, "$ROOT")...)
+		normalized := make([]string, len(args))
+		for i, arg := range args {
+			normalized[i] = replace.Replace(arg)
+		}
+		return cliRecording{Args: normalized, ExitCode: result.code, Stdout: replace.Replace(result.stdout), Stderr: replace.Replace(result.stderr)}
+	}
 	compare := func(t *testing.T, args []string, got, want result) {
 		t.Helper()
 		if got != want {
@@ -185,6 +203,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			matrix = append(matrix, []string{"completion", shell, "--help"})
 			matrix = append(matrix, []string{"completion", shell}, []string{"completion", shell, "--no-descriptions"})
 		}
+		var replay []cliRecording
+		var replayMu sync.Mutex
+		recording := goParityFixtureDir(t) != ""
+		t.Cleanup(func() {
+			slices.SortFunc(replay, func(a, b cliRecording) int { return slices.Compare(a.Args, b.Args) })
+			recordGoParity(t, "front-end.json", replay)
+		})
 		for _, args := range matrix {
 			name := strings.Join(args, " ")
 			if name == "" {
@@ -200,6 +225,15 @@ func TestRustCLIGoParity(t *testing.T) {
 					want.stdout = string(version)
 				}
 				compare(t, args, got, want)
+				if recording {
+					recorded := observe(args, want)
+					if len(args) == 1 && (args[0] == "--version" || args[0] == "-V") {
+						recorded.Stdout = "$VERSION"
+					}
+					replayMu.Lock()
+					replay = append(replay, recorded)
+					replayMu.Unlock()
+				}
 			})
 		}
 	})
@@ -1001,6 +1035,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			".codex/config.toml":             "# personal\nmodel = \"fixture\"\n\n[mcp_servers.demo]\ncommand = \"cat\"\n",
 			"AGENTS.md":                      "# Mine\n\n<!-- agentpack:eject:begin -->\nbundle\n<!-- agentpack:eject:end -->\n",
 		}
+		recordGoParity(t, "files.json", []map[string]string{files})
 		results := map[string]result{}
 		for engine, executable := range map[string]string{"go": goHost, "rust": rust} {
 			dir := filepath.Join(root, "eject-"+engine)
@@ -1042,6 +1077,7 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Error("Rust removed a personal TOML comment")
 			}
 		}
+		recordGoParity(t, "commands.json", []cliRecording{observe([]string{"--workspace", "$ROOT/eject", "eject", "--remove"}, results["go"])})
 		compare(t, []string{"eject", "--remove"}, results["rust"], results["go"])
 	})
 
@@ -1116,6 +1152,17 @@ func TestRustCLIGoParity(t *testing.T) {
 		for _, args := range matrix {
 			want = append(want, snapshotAt(run(t, goHost, append([]string{"--no-progress"}, args...))))
 		}
+		if goParityFixtureDir(t) != "" {
+			var steps []cliRecording
+			replace := strings.NewReplacer(root, "$ROOT", registry.URL, "$NPM")
+			for i, out := range want {
+				step := observe(append([]string{"--no-progress"}, matrix[i]...), out.result, registry.URL, "$NPM")
+				step.Manifest = replace.Replace(out.manifest)
+				step.Lock = replace.Replace(out.lock)
+				steps = append(steps, step)
+			}
+			recordGoParity(t, "commands.json", steps)
+		}
 		for _, file := range []string{"agentpack.toml", "pack.lock"} {
 			if err := os.Remove(filepath.Join(workspace, file)); err != nil {
 				t.Fatal(err)
@@ -1170,6 +1217,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		if want.code == 0 || !strings.Contains(want.stderr, "modified  "+path) {
 			t.Fatalf("Go did not detect the staged change: %+v", want)
 		}
+		observations := []cliRecording{observe(args, want, path, "$STAGED_FILE")}
+		recordGoParity(t, "inventory.json", []string{record})
 		compare(t, args, run(t, rust, args), want)
 		generation, err := paths.BeginStagingGeneration(projectRoot, "default")
 		if err != nil {
@@ -1190,6 +1239,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		if want.code == 0 || !strings.Contains(want.stderr, "modified  "+filepath.Join(generation.Root(), "grok", "agentpack-bundle", "skills", "fixture", "SKILL.md")) {
 			t.Fatalf("Go did not detect the change in the published generation: %+v", want)
 		}
+		observations = append(observations, observe(args, want, filepath.Join(generation.Root(), "grok", "agentpack-bundle", "skills", "fixture", "SKILL.md"), "$STAGED_FILE"))
+		recordGoParity(t, "commands.json", observations)
 		compare(t, args, run(t, rust, args), want)
 	})
 	t.Run("full_frozen_staging", func(t *testing.T) {
@@ -1755,10 +1806,17 @@ func TestRustCLIGoParity(t *testing.T) {
 			{"env", "list"},
 			{"env", "unuse"},
 		}
-		var want []result
-		for _, args := range matrix {
-			want = append(want, run(t, goHost, args))
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "files.json", captureStagingReplayTree(t, workspace, "project", strings.NewReplacer(root, "$ROOT")))
 		}
+		var want []result
+		var observations []cliRecording
+		for _, args := range matrix {
+			outcome := run(t, goHost, args)
+			want = append(want, outcome)
+			observations = append(observations, observe(args, outcome))
+		}
+		recordGoParity(t, "commands.json", observations)
 		read := func(name string) []byte {
 			data, err := os.ReadFile(filepath.Join(home, "environments", "imported", name))
 			if err != nil {
@@ -1767,6 +1825,13 @@ func TestRustCLIGoParity(t *testing.T) {
 			return data
 		}
 		manifest, lock := read("agentpack.toml"), read("pack.lock")
+		if goParityFixtureDir(t) != "" {
+			bytes, err := os.ReadFile(bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "bundle.json", []string{base64.StdEncoding.EncodeToString(bytes), string(manifest), string(lock)})
+		}
 		assertExternal := func(t *testing.T) {
 			t.Helper()
 			for _, name := range []string{"agentpack.toml", "pack.lock"} {
@@ -1817,7 +1882,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		dst := filepath.Join(workspace, ".claude", "skills", "fixture", "SKILL.md")
 		dry := []string{"extra", "sync-claude", "--dry-run"}
-		compare(t, dry, run(t, rust, dry), run(t, goHost, dry))
+		dryGo := run(t, goHost, dry)
+		compare(t, dry, run(t, rust, dry), dryGo)
 		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
 			t.Fatalf("dry run wrote %s: %v", dst, err)
 		}
@@ -1835,7 +1901,10 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err != nil || !bytes.Equal(gotFile, wantFile) {
 			t.Fatalf("Rust skill copy differs: %v", err)
 		}
-		compare(t, args, run(t, rust, args), run(t, goHost, args))
+		again := run(t, goHost, args)
+		compare(t, args, run(t, rust, args), again)
+		recordGoParity(t, "commands.json", []cliRecording{observe(dry, dryGo), observe(args, want), observe(args, again)})
+		recordGoParity(t, "skill.json", []string{string(wantFile)})
 	})
 	t.Run("receipts", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "receipt-home")
@@ -1846,8 +1915,23 @@ func TestRustCLIGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		var observations []cliRecording
 		for _, args := range [][]string{{"config", "compare", left, right}, {"config", "compare", "--json", left, right}, {"config", "compare", "latest", right}, {"support", "export", left}} {
-			compare(t, args, run(t, rust, args), run(t, goHost, args))
+			want := run(t, goHost, args)
+			observations = append(observations, observe(args, want))
+			compare(t, args, run(t, rust, args), want)
+		}
+		recordGoParity(t, "commands.json", observations)
+		if goParityFixtureDir(t) != "" {
+			var inputs [][]byte
+			for _, p := range []string{left, right} {
+				data, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inputs = append(inputs, data)
+			}
+			recordGoParity(t, "inputs.json", []string{string(inputs[0]), string(inputs[1])})
 		}
 		output := filepath.Join(root, "capsule.json")
 		args := []string{"support", "export", left, "--output", output, "--json"}
@@ -1876,8 +1960,10 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			return string(canonical)
 		}
-		if want, got := capsule(run(t, goHost, args)), capsule(run(t, rust, args)); want != got {
+		want, got := capsule(run(t, goHost, args)), capsule(run(t, rust, args))
+		if want != got {
 			t.Errorf("support capsule differs\nGo: %s\nRust: %s", want, got)
 		}
+		recordGoParity(t, "capsule.json", []json.RawMessage{json.RawMessage(want)})
 	})
 }

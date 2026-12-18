@@ -47,6 +47,9 @@ mod integration_mcp_start;
 #[path = "integration_mcp_worker.rs"]
 mod integration_mcp_worker;
 #[cfg(unix)]
+#[path = "integration_cli.rs"]
+mod integration_cli;
+#[cfg(unix)]
 #[path = "integration_checkout.rs"]
 mod integration_checkout;
 #[cfg(unix)]

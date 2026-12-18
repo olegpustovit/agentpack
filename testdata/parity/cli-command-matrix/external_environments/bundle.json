@@ -1,0 +1,5 @@
+[
+  "H4sIAAAAAAAA/+yWPW7bMBTHPesUBDN4cWR+SJRsIENvUHQNgoYfj5YSiTQoKm1hGOghesKepJBTqam3tojTQb+FD38CjyLEn0S5Axf3Uj+m0bfN4lUghBBByII8cz4SToqpPs1TRlixQGRs8Jr0XZRhQf55renhf45j/p9zhd6NJwDtg38AHVErXW2hi+j712/I1GHIDOzBGXC6hg5513xJ0Yfeofvp/KDG68d7FD0KYAN0FRp6pkOaJomTLaAbhN/7EKVqANn6c+wD4OQJQld7N0ySlKQUJ8nty8XukiuEd3WsepVq3679JwdhHWDv13sZK4xu0OGYjNuZ+UOmlzQGb+A/pXSqTwpRUuRi9v8S/g9+2rqBj788ZEly20KUd6O1y3Nrly+sXZ6sXc4G/q2Bb4vqnWkgfei8G6OL+8+5mOpn/ynP+Oz/Jfw/4E5X0MrRf7ylKyybnQ91rFq8xV0lWS6uh2/E9RPFKzxUHd4e8O9XR7zFGaOME2Ays8bagmTKck4zoLZQkhsqMsV5YY0VVlu7UbTgxrIiz5UCblWJV3j6HQ3tjCk3phRGsMKQTc4lUaXgBEBaS0WpRMYybqwAUJrqDPKcm6yQ3DCdl0rj43Hc5czMzMzMOT8GAGh7X3IAEAAA",
+  "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"Portable fixture\"\nversion = \"0.0.1\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+  "lockfile_version = 2\n\n[meta]\nname = 'Portable fixture'\nversion = '0.0.1'\n"
+]
