@@ -189,6 +189,7 @@ pub(super) fn stage_mode(
                 entry.server = server;
             }
         }
+        super::mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, selected, stage.definition, stage.root)?;
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), codex, |root, companions| {

@@ -191,7 +191,10 @@ also checks that a project-native server takes precedence over a package declara
 Full-mode staging keeps executable package scripts in the layouts that support them.
 Package path selectors apply to the staged files, hook and server sources, and preflight
 contracts. A selected file can override a broader package exclusion. The MCP catalogue
-fixture checks OMP declarations, JSONC files, and inline precedence.
+fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP commands
+resolve relative working directories and plugin root and data variables from verified
+inputs. The launch and full-mode fixtures check the resulting catalogue and its executable
+assets.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

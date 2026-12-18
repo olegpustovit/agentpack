@@ -18,6 +18,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/harness/grok"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
+	"github.com/olegpustovit/agentpack/internal/mcp"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -75,6 +76,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(source, "hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
 	write(source, "hooks/check.sh", "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
 	write(source, "scripts/lsp.sh", "#!/bin/sh\nexit 0\n", 0755)
+	write(source, ".mcp.json", `{"local":{"command":"sh","args":["${PLUGIN_ROOT}/scripts/lsp.sh"],"cwd":"."}}`, 0600)
 	write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n", 0644)
 	write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
@@ -284,6 +286,28 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 				}
 			}
 		}
+		servers, err := os.ReadFile(filepath.Join(generation, "plugins", "agentpack-bundle", mcp.CodeServersFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalGeneration, err := filepath.EvalSymlinks(generation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = bytes.ReplaceAll(servers, []byte(canonicalGeneration), []byte("$GENERATION"))
+		servers = bytes.ReplaceAll(servers, []byte(generation), []byte("$GENERATION"))
+		var catalogue map[string]map[string]mcp.CodeServer
+		if err := json.Unmarshal(servers, &catalogue); err != nil {
+			t.Fatal(err)
+		}
+		wantRoot := filepath.Join("$GENERATION", "plugin-roots", key[:16])
+		for target := range roots {
+			server := catalogue[target]["local"]
+			if server.Cwd != wantRoot || !reflect.DeepEqual(server.Args, []string{filepath.Join(wantRoot, "scripts", "lsp.sh")}) {
+				t.Fatalf("%s %s MCP package roots: %+v", engine, target, server)
+			}
+		}
+		projected["code-mode catalogue"] = catalogue
 		if expected == nil {
 			expected = projected
 		} else {

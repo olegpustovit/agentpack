@@ -571,7 +571,8 @@ hidden = false
 	write(filepath.Join(project, ".agents", "mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/authored"}}`, 0600)
 	plugin := filepath.Join(root, "plugin")
 	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"fixture","mcpServers":["servers.json",{"inline":{"url":"http://127.0.0.1:8080/inline"}}]}`, 0600)
-	write(filepath.Join(plugin, ".omp-plugin", "plugin.json"), `{"name":"fixture","mcpServers":[{"local":{"command":"fixture-program"}},"omp-servers.json"]}`, 0600)
+	write(filepath.Join(plugin, ".omp-plugin", "plugin.json"), `{"name":"fixture","mcpServers":[{"local":{"command":"fixture-program","args":["${PLUGIN_ROOT}/scripts/service.sh"],"cwd":"scripts/..","env":{"CACHE":"${PLUGIN_DATA}"}}},"omp-servers.json"]}`, 0600)
+	write(filepath.Join(plugin, "scripts", "service.sh"), "#!/bin/sh\nexit 0\n", 0755)
 	write(filepath.Join(plugin, "omp-servers.json"), "{\n// Vendor file before inline settings\n\"local\":{\"command\":\"file-only\"},\n\"inline\":{\"url\":\"http://127.0.0.1:8080/omp\"},\n}\n", 0600)
 	write(filepath.Join(plugin, "servers.json"), `{"plugin":{"url":"http://127.0.0.1:8080/plugin"},"hidden":{"url":"http://127.0.0.1:8080/hidden"}}`, 0600)
 	write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"}}`, 0600)
@@ -617,6 +618,28 @@ hidden = false
 		if len(catalogue) != 5 || catalogue["override"].URL != "http://127.0.0.1:8080/authored" || !catalogue["direct"].SSE || catalogue["local"].Command != "fixture-program" || catalogue["inline"].URL != "http://127.0.0.1:8080/inline" {
 			t.Fatalf("%s staging yielded %+v", lane, catalogue)
 		}
+		service := catalogue["local"]
+		pluginRoot, err := paths.StagingPluginRootsDirForMode(project, "default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pluginRoot = filepath.Join(pluginRoot, key[:16])
+		dataDir, err := paths.PluginDataDir(project, "local-plugin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, statErr := os.Stat(filepath.Join(pluginRoot, "scripts", "service.sh"))
+		if len(service.Args) != 1 || statErr != nil || expected.Mode()&0111 == 0 {
+			t.Fatalf("%s did not stage the executable MCP package asset: %v", lane, statErr)
+		}
+		staged, err := os.Stat(service.Args[0])
+		cwd, cwdErr := filepath.EvalSymlinks(service.Cwd)
+		root, rootErr := filepath.EvalSymlinks(pluginRoot)
+		if err != nil || !os.SameFile(staged, expected) || cwdErr != nil || rootErr != nil || cwd != root || service.Env["CACHE"] != dataDir {
+			t.Fatalf("%s MCP package paths: %+v (%v, %v, %v)", lane, service, err, cwdErr, rootErr)
+		}
+		service.Args[0], service.Cwd = "plugin-root/scripts/service.sh", "plugin-root"
+		catalogue["local"] = service
 		if lane == "go" {
 			want = catalogue
 		} else if !reflect.DeepEqual(want, catalogue) {

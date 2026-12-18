@@ -41,6 +41,8 @@ use std::{
 };
 
 const MAX_WIRE: usize = 16 * 1024 * 1024;
+const PLUGIN_ROOT_VARS: [&str; 3] = ["${CLAUDE_PLUGIN_ROOT}", "${CURSOR_PLUGIN_ROOT}", "${PLUGIN_ROOT}"];
+const PLUGIN_DATA_VARS: [&str; 2] = ["${CLAUDE_PLUGIN_DATA}", "${PLUGIN_DATA}"];
 const PREPARE_MISMATCH: i32 = 3;
 const PREPARE_NEEDS_MANIFEST: i32 = 5;
 
@@ -196,6 +198,16 @@ fn direct_mcp(
         }
     }
     Ok((!servers.is_empty()).then(|| serde_json::json!({"servers":servers})))
+}
+
+fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
+    let (_, state, _) = generation::locations(project)?;
+    let directory: String = module.chars().map(|ch| {
+        if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }
+    }).collect();
+    let data = state.join("plugin-data").join(directory.trim_matches('-'));
+    fs::create_dir_all(&data).map_err(|error| io_error(&data, error))?;
+    Ok(data)
 }
 
 struct Input<'a> {
@@ -422,11 +434,11 @@ fn render_packages(
                     if target.is_some() && effective.allows_package_path(&entry.package.module, Path::new("mcp.json")) {
                         crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
-                    select_package_files(pm, snapshot.path(), entry.package, effective)?;
+                    select_package_files(pm, snapshot.path(), entry.package, effective, true)?;
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
-                    select_package_files(pm, snapshot.path(), entry.package, effective)?;
+                    select_package_files(pm, snapshot.path(), entry.package, effective, true)?;
                     staged += usize::from(stage_skill(snapshot.path(), &stage, entry.package)?);
                 }
             }
@@ -440,6 +452,10 @@ fn render_packages(
                 }
             }
         }
+        let launch_root = target.map(|target| match target {
+            "claude" | "agy" | "grok" | "cursor" => destination.parent().and_then(Path::parent).unwrap(),
+            _ => destination.parent().unwrap(),
+        });
         match output {
             Output::ModeOverlay(_, root, _) => {
                 let targets = TARGETS.map(|(target, _)| {
@@ -447,17 +463,21 @@ fn render_packages(
                 });
                 language_servers.write(&lsp_roots, project, root, &targets)?;
             }
-            _ => if let Some(target) = target {
-                let root = match target {
-                    "claude" | "agy" | "grok" | "cursor" => destination.parent().and_then(Path::parent).unwrap(),
-                    _ => destination.parent().unwrap(),
-                };
+            _ => if let (Some(target), Some(root)) = (target, launch_root) {
                 language_servers.write(&lsp_roots, project, root, &[(target, stage.clone())])?;
             },
         }
-        if let Some(target) = target {
+        if let (Some(target), Some(root)) = (target, launch_root) {
             let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);
             servers.retain(|_, entry| !mcp_stage::native_server(entry));
+            let mut trees = mcp::Trees::new(root);
+            for (name, entry) in &mut servers {
+                if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
+                    entry.server = server;
+                }
+            }
+            mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, effective, project, root)?;
+            trees.write()?;
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
@@ -1170,12 +1190,12 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
     Ok(())
 }
 
-fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, mode: ModeSelection<'_>) -> Result<(), Error> {
-    if mode.package_paths(&package.module).next().is_none() {
+fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, mode: ModeSelection<'_>, preserve_manifest: bool) -> Result<(), Error> {
+    if mode.allows("package:", &package.module) && mode.package_paths(&package.module).next().is_none() {
         return Ok(());
     }
     for path in list_files(pm, snapshot)? {
-        if !plugin::MANIFESTS.iter().any(|marker| path == Path::new(marker))
+        if !(preserve_manifest && plugin::MANIFESTS.iter().any(|marker| path == Path::new(marker)))
             && !mode.allows_package_path(&package.module, &path)
         {
             let path = snapshot.join(path);

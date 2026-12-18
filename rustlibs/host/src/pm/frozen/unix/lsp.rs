@@ -11,12 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const ROOT_VARS: [&str; 3] = [
-    "${CLAUDE_PLUGIN_ROOT}",
-    "${CURSOR_PLUGIN_ROOT}",
-    "${PLUGIN_ROOT}",
-];
-const DATA_VARS: [&str; 2] = ["${CLAUDE_PLUGIN_DATA}", "${PLUGIN_DATA}"];
 
 #[derive(Default)]
 pub(super) struct LanguageServers {
@@ -139,7 +133,7 @@ impl LanguageServers {
                     eprintln!("warning: {}: skipping invalid language server {name}: command and extensionToLanguage are required", package.module);
                     continue;
                 }
-                needs_tree |= ROOT_VARS.iter().any(|variable| value.contains(variable));
+                needs_tree |= super::PLUGIN_ROOT_VARS.iter().any(|variable| value.contains(variable));
                 self.servers.insert(
                     name,
                     Entry {
@@ -155,6 +149,7 @@ impl LanguageServers {
             fs::create_dir_all(&tree).map_err(|error| io_error(&tree, error))?;
             let entries = crate::launch::staging::overlay_entries(&root)?;
             crate::launch::copy_seed_using(pm, &root, &tree, &entries)?;
+            super::select_package_files(pm, &tree, package, mode, false)?;
         }
         Ok(())
     }
@@ -202,29 +197,17 @@ impl LanguageServers {
             },
         ) in self.servers
         {
-            if ROOT_VARS.iter().any(|variable| value.contains(variable)) {
+            if super::PLUGIN_ROOT_VARS.iter().any(|variable| value.contains(variable)) {
                 let path = roots.join(&key[..key.len().min(16)]);
                 if moved.insert(key.clone()) {
                     fs::create_dir_all(&roots).map_err(|error| io_error(&roots, error))?;
                     super::stage_member(&scratch.join(&key), &path)?;
                 }
-                replace_path(&mut value, &ROOT_VARS, &path)?;
+                replace_path(&mut value, &super::PLUGIN_ROOT_VARS, &path)?;
             }
-            if DATA_VARS.iter().any(|variable| value.contains(variable)) {
-                let (_, state, _) = super::generation::locations(project)?;
-                let slug: String = module
-                    .chars()
-                    .map(|ch| {
-                        if ch.is_ascii_alphanumeric() {
-                            ch.to_ascii_lowercase()
-                        } else {
-                            '-'
-                        }
-                    })
-                    .collect();
-                let path = state.join("plugin-data").join(slug.trim_matches('-'));
-                fs::create_dir_all(&path).map_err(|error| io_error(&path, error))?;
-                replace_path(&mut value, &DATA_VARS, &path)?;
+            if super::PLUGIN_DATA_VARS.iter().any(|variable| value.contains(variable)) {
+                let path = super::plugin_data_dir(project, &module)?;
+                replace_path(&mut value, &super::PLUGIN_DATA_VARS, &path)?;
             }
             let server = parse_json(&value).ok_or_else(|| {
                 super::rejected("invalid substituted language server configuration")
