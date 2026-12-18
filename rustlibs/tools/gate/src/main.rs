@@ -68,6 +68,8 @@ fn dependency_table(name: &str) -> bool {
 const SECRETS_AEAD: &str =
     r#"{ version = "=0.11.0", default-features = false, features = ["zeroize"] }"#;
 
+const SECRETS_REGEX: &str = r#"{ version = "=0.4.19", default-features = false, features = ["std", "syntax", "hybrid", "nfa-pikevm"] }"#;
+
 // Wasmtime AOT exception, confined to the locked runtime. See codemode/README.md.
 const CODEMODE_RUNTIME: &[&str] = &[
     r#"wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "runtime"] }"#,
@@ -81,10 +83,12 @@ fn check_dependency(root: &Path, directory: &Path, table: &str, line: &str) -> R
         .split_once('=')
         .ok_or("expected a dependency assignment")?;
     let name = key(name);
-    if name == "chacha20poly1305"
-        && directory == root.join("secrets")
+    if directory == root.join("secrets")
         && table == "[dependencies]"
-        && spec.trim() == SECRETS_AEAD
+        && matches!(
+            (name, spec.trim()),
+            ("chacha20poly1305", SECRETS_AEAD) | ("regex-automata", SECRETS_REGEX)
+        )
     {
         return Ok(());
     }

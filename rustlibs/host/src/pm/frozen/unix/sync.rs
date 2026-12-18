@@ -1,11 +1,11 @@
 use super::{
     check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
-    launch::write_inventory, launch_state, publication, read_lock, rejected, required_document,
-    staging_profile, sync_with_pm, unsupported, Error,
+    launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
+    required_document, staging_profile, Error,
 };
 use crate::cli::definition::github;
 use crate::{
-    launch::staging::ModeStage,
+    launch::staging::{ModeStage, StagedHarnesses},
     libraries::Handle,
     pm::frozen::{Output, SyncOptions},
 };
@@ -45,6 +45,7 @@ pub(in crate::pm::frozen) fn synchronize(
             definition,
             manifest_bytes.as_deref().unwrap(),
             options.refresh,
+            options.repair,
         )?;
         let written = required_document(&lock_path)?;
         lock = read_lock(pm, Some(&written))?;
@@ -61,9 +62,6 @@ pub(in crate::pm::frozen) fn synchronize(
         .filter(|package| package.kind == "skill")
         .count();
     let plugins = lock.packages.len() - skills;
-    if plugins != 0 {
-        return Err(unsupported("target-specific frozen plugin projection"));
-    }
     let cache = builder.home.join("cache");
     if !lock.packages.is_empty() {
         fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
@@ -90,30 +88,18 @@ pub(in crate::pm::frozen) fn synchronize(
                 })
     };
     let result = (|| {
-        let stage = ModeStage {
-            definition,
-            workspace,
-            mode,
-            state: &builder.state,
-            root,
-            agentpack: &builder.home,
-        };
-        let scratch = tempfile::tempdir_in(root).map_err(|error| super::io_error(root, error))?;
-        let overlay = scratch.path().join("skills-overlay");
-        sync_with_pm(definition, workspace, mode, Output::Overlay(&overlay), pm)?;
-        let mut harnesses = stage.write(pm, &overlay, |root, companions| {
-            super::claude::write_companions(root, Some(companions))
-                .map_err(super::super::launch_error)
-        })?;
-        drop(scratch);
-        write_inventory(
+        let mut harnesses = stage_mode(
             pm,
-            workspace,
-            root,
-            harnesses
-                .roots
-                .iter()
-                .map(|(target, path)| (*target, path.as_path())),
+            &ModeStage {
+                definition,
+                workspace,
+                mode,
+                state: &builder.state,
+                root,
+                agentpack: &builder.home,
+            },
+            manifest_bytes.as_deref(),
+            lock_bytes.as_deref().unwrap(),
         )?;
         if document(&manifest_path)? != manifest_bytes
             || document(&lock_path)? != lock_bytes
@@ -140,6 +126,56 @@ pub(in crate::pm::frozen) fn synchronize(
         return Err(error);
     }
     Ok((skills, plugins))
+}
+
+pub(super) fn stage_mode(
+    pm: &mut Handle,
+    stage: &ModeStage<'_>,
+    manifest: Option<&[u8]>,
+    lock: &[u8],
+) -> Result<StagedHarnesses, Error> {
+    let authored = super::authored::Skills::read(pm, stage.workspace)?;
+    let scratch =
+        tempfile::tempdir_in(stage.root).map_err(|error| super::io_error(stage.root, error))?;
+    let overlay = scratch.path().join("skills-overlay");
+    render_packages(
+        stage.definition,
+        stage.workspace,
+        stage.mode,
+        Output::ModeOverlay(&overlay),
+        pm,
+        None,
+        manifest,
+        Some(lock),
+        || Ok(()),
+    )?;
+    let harnesses = stage.write(pm, &overlay, |root, companions| {
+        super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
+    })?;
+    drop(scratch);
+    if let Some(authored) = &authored {
+        let project = manifest
+            .map(|bytes| decode_manifest(pm, bytes, stage.definition))
+            .transpose()?;
+        let selected = super::ModeSelection(project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)));
+        if selected.all() {
+            let (_, claude) = harnesses.roots.iter()
+                .find(|(target, _)| *target == "claude")
+                .unwrap();
+            authored.write(claude)?;
+        }
+    }
+    write_inventory(
+        pm,
+        stage.definition,
+        stage.root,
+        harnesses
+            .roots
+            .iter()
+            .map(|(target, path)| (*target, path.as_path())),
+    )?;
+    super::authored::validate(authored.as_ref(), pm, stage.workspace)?;
+    Ok(harnesses)
 }
 
 fn restore_package(
@@ -221,18 +257,12 @@ fn restore_package(
             }
             super::verify(pm, &slot, &package.content_hash)?;
         }
+        if let Some(previous) = previous {
+            return github::record_repair(home, package, &previous).map_err(Into::into);
+        }
     } else {
         github::restore_pinned(pm, home, package, replace)?;
     }
     github::record_restored(home, package)?;
-    if let Some(previous) = previous {
-        eprintln!(
-            "repaired {}: re-fetched commit {} into {} and verified {} (the entry was {previous})",
-            package.module,
-            package.commit,
-            slot.display(),
-            package.content_hash
-        );
-    }
     Ok(())
 }

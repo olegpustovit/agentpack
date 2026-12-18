@@ -138,6 +138,7 @@ printf '%s\n' "$*" >> "$AGENTPACK_SERVICE_TEST_LOG"
 }
 
 func TestGatewayServiceFallbackWhenUserManagerIsUnavailable(t *testing.T) {
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	directory := t.TempDir()
 	t.Setenv("PATH", directory)
 	if err := os.WriteFile(filepath.Join(directory, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {

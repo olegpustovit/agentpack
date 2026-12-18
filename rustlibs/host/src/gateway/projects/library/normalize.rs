@@ -12,7 +12,51 @@ pub(super) fn document(
     let count = bindings.len();
     redact(&mut tree, prefix, true, bindings);
     if bindings.len() == count {
-        return std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| INVALID);
+        return std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| INVALID);
+    }
+    toml_edit::ser::to_string(&tree).map_err(|_| INVALID)
+}
+
+pub(super) fn restore(
+    bytes: &str,
+    prefix: &str,
+    bindings: &BTreeMap<String, String>,
+) -> Result<String, Failure> {
+    const INVALID: Failure = (400, "revision needs local configuration on this machine");
+    let mut expected = BTreeMap::new();
+    let mut original: Value = toml_edit::de::from_str(bytes).map_err(|_| INVALID)?;
+    redact(&mut original, prefix, true, &mut expected);
+    let mut tree: Value = toml_edit::de::from_str(bytes).map_err(|_| INVALID)?;
+    let mut changed = false;
+    for (key, value) in bindings {
+        let Some(path) = key.strip_prefix(prefix) else {
+            continue;
+        };
+        if !expected.contains_key(key) {
+            return Err(INVALID);
+        }
+        let target = tree
+            .pointer_mut(path)
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or(INVALID)?;
+        if !matches!(target.as_str(), "" | "<local>") {
+            return Err(INVALID);
+        }
+        *tree.pointer_mut(path).ok_or(INVALID)? = Value::String(value.clone());
+        changed = true;
+    }
+    if expected.keys().any(|key| !bindings.contains_key(key)) {
+        return Err(INVALID);
+    }
+    if !changed {
+        return Ok(bytes.into());
+    }
+    let mut check = tree.clone();
+    redact(&mut check, prefix, true, &mut BTreeMap::new());
+    if check != original {
+        return Err(INVALID);
     }
     toml_edit::ser::to_string(&tree).map_err(|_| INVALID)
 }
@@ -72,7 +116,9 @@ fn redact(value: &mut Value, path: &str, root: bool, bindings: &mut BTreeMap<Str
                     }
                 }
                 if child.as_str().is_some_and(|text| {
-                    shaped(text) || (!text.is_empty() && crate::state::obs::credential_key(key))
+                    shaped(text)
+                        || text == "<local>"
+                        || (!text.is_empty() && crate::state::obs::credential_key(key))
                 }) {
                     inline_value(child, path, "<local>", bindings);
                 } else {
@@ -85,7 +131,7 @@ fn redact(value: &mut Value, path: &str, root: bool, bindings: &mut BTreeMap<Str
             for (i, child) in values.iter_mut().enumerate() {
                 let path = format!("{path}/{i}");
                 if let Some(raw) = child.as_str() {
-                    if (secret_arg && !raw.starts_with('-')) || shaped(raw) {
+                    if (secret_arg && !raw.starts_with('-')) || raw == "<local>" || shaped(raw) {
                         inline_value(child, path, "<local>", bindings);
                         secret_arg = false;
                     } else {

@@ -24,6 +24,7 @@ pub(crate) const OP_GITHUB_REDACTION: u32 = 7;
 pub(crate) const OP_MCP_ENVIRONMENT: u32 = 8;
 pub(crate) const OP_MCP_HEADERS: u32 = 9;
 pub(crate) const OP_MCP_VAULT_SCREEN: u32 = 10;
+const OP_CREDENTIAL_SCREEN: u32 = 15;
 pub(crate) const OP_AGENT_SIGN_IN_DECODE: u32 = 11;
 pub(crate) const OP_GIT_DELIVERY: u32 = 12;
 pub(crate) const OP_OAUTH_DELIVERY: u32 = 13;
@@ -163,6 +164,9 @@ impl SecretsCodec {
         }
         if lib.info.caps & (1 << 10) != 0 && lib.info.abi_minor < 2 {
             return Err("incompatible libap_secrets static MCP delivery ABI".into());
+        }
+        if lib.info.caps & (1 << 11) != 0 && lib.info.abi_minor < 3 {
+            return Err("incompatible libap_secrets credential screening ABI".into());
         }
         let handle = lib.allocate()?;
         Ok(Self {
@@ -328,6 +332,19 @@ impl SecretsCodec {
             return Err("libap_secrets MCP header operation failed".into());
         }
         Ok(Zeroizing::new(out))
+    }
+
+    /// Op 15: screen a fragment using the pinned credential rules.
+    pub(crate) fn screen_credential_text(&mut self, value: &str) -> Result<bool, String> {
+        if self.caps & (1 << 11) == 0 {
+            return Err("libap_secrets lacks credential screening capability".into());
+        }
+        let (status, [out]) = self.handle.invoke(OP_CREDENTIAL_SCREEN, &[value.as_bytes()], 1)?;
+        match (status, out.as_slice()) {
+            (ERR_OK, [0]) => Ok(false),
+            (ERR_OK, [1]) => Ok(true),
+            _ => Err("libap_secrets credential screening failed".into()),
+        }
     }
 
     /// Op 10: screen UTF-8 text against authorized secret literals.

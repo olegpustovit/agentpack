@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) enum Pending {
     Permission(Vec<String>),
+    Exec(std::sync::mpsc::SyncSender<bool>),
     Form(String),
     Url,
     Plan,
@@ -191,10 +192,25 @@ impl Chat<'_> {
             },
         );
         let (id, kind) = self.pending.get(key).ok_or(stale)?;
-        if matches!(kind, Pending::Permission(_)) != permission {
+        if matches!(kind, Pending::Permission(_) | Pending::Exec(_)) != permission {
             return Err(stale);
         }
         let result = match kind {
+            Pending::Exec(decision) => {
+                let selected = match value {
+                    "allow" | "reject" => value,
+                    _ => "",
+                };
+                self.log
+                    .append(
+                        "permission_result",
+                        json!({"requestId":key,"optionId":selected}),
+                    )
+                    .map_err(|_| FAILED)?;
+                decision.try_send(selected == "allow").map_err(|_| stale)?;
+                self.pending.remove(key);
+                return Ok(());
+            }
             Pending::Permission(choices) => {
                 let selected = choices.iter().any(|s| s == value);
                 let answer = if selected {

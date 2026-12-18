@@ -70,8 +70,25 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
                 .collect();
             Ok(with_cursor(json!({"sessions": views}), next))
         }
+        "start_session" | "run_helper" | "fork_session" => chats::call(ctx, name, input),
         "list_secrets" => list_secrets(ctx),
         "show" => show(ctx, &input),
+        "list_apps" | "define_app" | "set_project_env" | "start_app" | "stop_app"
+        | "read_app_logs" => apps::call(ctx, name, input),
+        "get_attention" => attention(ctx),
+        "send_message" => tasks::send_message(ctx, &input),
+        "reply" => tasks::reply(ctx, &input),
+        "tasks" => {
+            let ids: Vec<String> = input["task_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            Ok(json!({"tasks": tasks::list(ctx, &field("context_id"), &ids)?}))
+        }
+        "wait" => tasks::wait(ctx, &input),
         "respond_permission" => {
             refuse_agent(ctx)?;
             let (node, id, request_id) = (field("node"), field("session_id"), field("request_id"));
@@ -135,7 +152,7 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
                 return Err("pass task_id or session_id".into());
             }
             if !field("task_id").is_empty() {
-                return Err(unserved("cancel with task_id")); // agent tasks are not in the Rust gateway yet
+                return tasks::cancel(ctx, &field("task_id"));
             }
             agent_may_change(ctx, &field("node"), &field("session_id"))?;
             let body = if field("subagent").is_empty() {
@@ -339,8 +356,11 @@ fn list_secrets(ctx: &Ctx) -> Result<Value, String> {
             let mut github = Vec::new();
             bound_rows(g.db, DB_PREPARE, sql.as_bytes(), &[&text_param(&email)], 4, |row| {
                 let mut info = json!({"id": db_string(row)?, "label": db_string(row)?, "login": db_string(row)?});
+                // Go decodes them into []string: null or a list of strings.
                 let scopes: Value = serde_json::from_str(&db_string(row)?)
-                    .map_err(|_| "unreadable GitHub identity scopes")?;
+                    .ok()
+                    .filter(|v: &Value| v.is_null() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+                    .ok_or("unreadable GitHub identity scopes")?;
                 if scopes.as_array().is_some_and(|s| !s.is_empty()) {
                     info["scopes"] = scopes;
                 }
@@ -550,10 +570,93 @@ fn answer_once(
     Ok(out)
 }
 
-const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";
+// get_attention: the sessions that need you, with the requests the first reachable ones wait on.
+fn attention(ctx: &Ctx) -> Result<Value, String> {
+    let all = get(ctx, "/api/sessions")?;
+    let mut sessions: Vec<Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(session_view)
+        .filter(|view| view["state"] == "needs_you")
+        .collect();
+    // Detail for the first few reachable ones keeps the call quick; the rest are listed with their state.
+    for view in sessions.iter_mut().take(10) {
+        if view["reachable"] == true {
+            let waiting = waiting(ctx, view["id"].as_str().unwrap_or_default());
+            if !waiting.is_empty() {
+                view["waiting"] = waiting.into();
+            }
+        }
+    }
+    let line = |session: &Value| {
+        let mut who = crate::gateway::worker::conversation::display_name(
+            session["agent"].as_str().unwrap_or_default(),
+        )
+        .to_owned();
+        let directory = session["directory"].as_str().unwrap_or_default();
+        if !directory.is_empty() {
+            let folder = std::path::Path::new(directory)
+                .file_name()
+                .map_or(directory.to_owned(), |f| f.to_string_lossy().into_owned());
+            who += &format!(" in {folder}");
+        }
+        match session["waiting"].as_array().and_then(|w| w.first()) {
+            None => format!("{who} is waiting for you."),
+            Some(request) if request["kind"] == "question" => format!(
+                "{who} asks: {}",
+                tasks::clip(request["text"].as_str().unwrap_or_default(), 120)
+            ),
+            Some(request) => format!(
+                "{who} asks permission: {}.",
+                tasks::clip(request["text"].as_str().unwrap_or_default(), 120)
+            ),
+        }
+    };
+    let summary = match sessions.len() {
+        0 => "Nothing needs you.".to_owned(),
+        1 => format!("One session needs you. {}", line(&sessions[0])),
+        count => {
+            let mut lines = vec![format!("{count} sessions need you.")];
+            lines.extend(sessions.iter().take(3).map(line));
+            if count > 3 {
+                lines.push(format!("And {} more.", count - 3));
+            }
+            lines.join(" ")
+        }
+    };
+    Ok(json!({"summary": summary, "sessions": sessions}))
+}
+
+// waiting lists the permission requests and questions a chat waits on.
+fn waiting(ctx: &Ctx, id: &str) -> Vec<Value> {
+    let Ok((entries, _)) = conversation(ctx, "", id, 0) else {
+        return Vec::new(); // the session item still says it needs you
+    };
+    let mut thread = crate::gateway::worker::conversation::reduce::Thread::default();
+    for entry in &entries {
+        thread.apply(entry);
+    }
+    thread
+        .state
+        .items
+        .iter()
+        .filter_map(|request| {
+            let kind = match request["kind"].as_str()? {
+                "permission" => "permission_request",
+                "elicitation" => "elicitation",
+                _ => return None,
+            };
+            transcript::item(&json!({"kind": kind, "payload": request["data"]}))
+                .map(|item| item.json())
+        })
+        .collect()
+}
+
+pub(super) const AGENT_SCOPE: &str = "a chat's agent can change only itself and the helper chats it started, and cannot use terminals";
 
 // The stored session as /api/sessions/{id} shows it, or None.
-fn stored(ctx: &Ctx, id: &str) -> Result<Option<Value>, String> {
+pub(super) fn stored(ctx: &Ctx, id: &str) -> Result<Option<Value>, String> {
     let id = id.to_owned();
     ctx.gateway(move |g| {
         let local = mesh::node_id(g.db).ok()?;
@@ -588,12 +691,12 @@ fn unserved(name: &str) -> String {
     format!("{name} is not served by this gateway yet")
 }
 
-fn get(ctx: &Ctx, path: &str) -> Result<Value, String> {
+pub(super) fn get(ctx: &Ctx, path: &str) -> Result<Value, String> {
     decode(ctx.api(Method::Get, path, Vec::new()).map_err(|e| e.1)?)
 }
 
 // ServeAPI routes a call to another machine with ?node=, as the browser does.
-fn on_node(path: &str, node: &str) -> String {
+pub(super) fn on_node(path: &str, node: &str) -> String {
     if node.is_empty() {
         return path.to_owned();
     }
@@ -601,7 +704,7 @@ fn on_node(path: &str, node: &str) -> String {
     format!("{path}{separator}node={}", query(node))
 }
 
-fn decode(data: Vec<u8>) -> Result<Value, String> {
+pub(super) fn decode(data: Vec<u8>) -> Result<Value, String> {
     serde_json::from_slice(&data).map_err(|e| format!("unexpected gateway answer: {e}"))
 }
 
@@ -640,7 +743,7 @@ fn page(items: Value, cursor: &str) -> Result<(Value, String), String> {
     Ok((Value::Array(items[start..end].to_vec()), next))
 }
 
-fn query(text: &str) -> String {
+pub(super) fn query(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes())
         .collect::<String>()
         .replace('*', "%2A")
@@ -648,7 +751,7 @@ fn query(text: &str) -> String {
 }
 
 // url.PathEscape.
-fn segment(text: &str) -> String {
+pub(super) fn segment(text: &str) -> String {
     let mut out = String::new();
     for b in text.bytes() {
         match b {
@@ -674,7 +777,7 @@ fn segment(text: &str) -> String {
 }
 
 // viewState: a session's chat state.
-fn view_state(info: &Value) -> &str {
+pub(super) fn view_state(info: &Value) -> &str {
     let conversation = info["conversation_state"].as_str().unwrap_or_default();
     if conversation == "starting" {
         "starting"
@@ -688,7 +791,7 @@ fn view_state(info: &Value) -> &str {
 }
 
 // sessionView: the compact session every session tool returns.
-fn session_view(info: &Value) -> Value {
+pub(super) fn session_view(info: &Value) -> Value {
     let text = |key: &str| info[key].as_str().unwrap_or_default();
     let name = if text("name").is_empty() {
         text("title")

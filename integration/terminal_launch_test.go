@@ -46,6 +46,7 @@ func TestCompiledCLILaunchersKeepNestedWorkingDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture; context resolution is tested on Windows")
 	}
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

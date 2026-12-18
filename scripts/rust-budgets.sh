@@ -4,13 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")/../rustlibs"
 export LC_ALL=C
 clean_limit=10
+# Regex compilation is included in the Secrets dependency exception ceiling.
+secrets_clean_limit=10
 warm_limit=1
 packages=(ap_pm ap_db ap_secrets ap_codemode)
 for dir in harness_*/; do
     packages+=("ap_${dir%/}")
 done
 
-for package in "${packages[@]}" ap-host; do
+case "$#:${1:-}" in
+    1:ap_secrets) packages=(ap_secrets); checked=(ap_secrets) ;;
+    0:|1:--deps-only) checked=("${packages[@]}" ap-host) ;;
+    *) echo 'Usage: scripts/rust-budgets.sh [--deps-only | ap_secrets]' >&2; exit 2 ;;
+esac
+
+for package in "${checked[@]}"; do
     tree=$(cargo tree --locked --offline -p "$package" --target all --all-features --prefix none --format '{p}')
     while read -r dependency _ source; do
         [[ "$dependency" == "$package" ]] && continue
@@ -25,15 +33,11 @@ for package in "${packages[@]}" ap-host; do
             echo "ap-host has an unexpected path dependency: $dependency $source" >&2
             exit 1
         fi
-    done <<< "$tree"
+    done < <(printf '%s\n' "$tree")
 done
 
 if [[ ${1:-} == --deps-only ]]; then
     exit 0
-fi
-if [[ $# != 0 ]]; then
-    echo 'Usage: scripts/rust-budgets.sh [--deps-only]' >&2
-    exit 2
 fi
 
 scratch=$(mktemp -d)
@@ -64,9 +68,13 @@ for package in "${packages[@]}"; do
     clean_median=$(median "${clean[@]}")
     warm_median=$(median "${warm[@]}")
     printf '%-25s %9.3f %9.3f\n' "$package" "$clean_median" "$warm_median"
-    if ! awk -v clean="$clean_median" -v warm="$warm_median" -v c="$clean_limit" -v w="$warm_limit" \
+    limit=$clean_limit
+    if [[ "$package" == ap_secrets ]]; then
+        limit=$secrets_clean_limit
+    fi
+    if ! awk -v clean="$clean_median" -v warm="$warm_median" -v c="$limit" -v w="$warm_limit" \
         'BEGIN { exit !(clean < c && warm < w) }'; then
-        echo "$package exceeded its build budget (clean < ${clean_limit}s, warm < ${warm_limit}s)" >&2
+        echo "$package exceeded its build budget (clean < ${limit}s, warm < ${warm_limit}s)" >&2
         failed=1
     fi
 done

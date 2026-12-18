@@ -17,6 +17,7 @@ const OP_LAUNCH: u32 = 7;
 const OP_LOGIN: u32 = 8;
 const OP_ACCOUNT: u32 = 9;
 const OP_STAGE_COMPANION: u32 = 10;
+const OP_STAGE_MCP: u32 = 11;
 const CAP_LAUNCH: u64 = 1;
 const CAP_LOGIN: u64 = 1 << 1;
 const CAP_ACCOUNT: u64 = 1 << 2;
@@ -37,8 +38,9 @@ pub unsafe extern "C" fn libap_harness_omp_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
-    info.caps = CAP_LAUNCH | CAP_LOGIN | CAP_ACCOUNT | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
+    info.abi_minor = 5;
+    info.caps = CAP_LAUNCH | CAP_LOGIN | CAP_ACCOUNT
+        | (1 << (OP_STAGE_COMPANION - OP_LAUNCH)) | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -149,6 +151,15 @@ pub unsafe extern "C" fn libap_harness_omp_call(
         unsafe { out.write(plan) };
         return ERR_OK;
     }
+    if op == OP_STAGE_MCP {
+        let mut config = PLAN.with(Output::take);
+        if staging::mcp(input, &mut config).is_none() {
+            PLAN.with(|slot| slot.recycle(config));
+            return ERR_UNSUPPORTED;
+        }
+        unsafe { out.write(publish(config)) };
+        return ERR_OK;
+    }
     let output: &[u8] = match (op, input) {
         (1, []) => b"--plugin-dir\0--config\0--yolo",
         (2, [provider]) => {
@@ -211,7 +222,7 @@ pub unsafe extern "C" fn libap_harness_omp_call(
 }
 
 /// # Safety
-/// buf must be an unmodified output from this library. Only tagged launch plans are owned.
+/// buf must be an unmodified output from this library. Only tagged responses are owned.
 #[no_mangle]
 pub unsafe extern "C" fn libap_harness_omp_free(buf: ApBuf) {
     if buf.len >= PLAN_TAG.len()
@@ -270,6 +281,7 @@ fn warm_calls_do_not_allocate() {
         (OP_ACCOUNT, &[]),
         (OP_STAGE_COMPANION, &[input(b"manifest")]),
         (OP_STAGE_COMPANION, &[input(b"attribution")]),
+        (OP_STAGE_MCP, &[input(br#""fixture""#), input(b""), input(br#""tool""#), input(br#""/fixture""#), input(b"false"), input(b""), input(br#""stdio""#)]),
         (OP_LAUNCH, &[input(b"code-acp-with-task"), input(b"/bundle"), input(b"/overlay"), input(b"true")]),
     ] {
         let call = || {

@@ -1,4 +1,5 @@
 mod npm;
+pub(crate) mod settings;
 
 use super::{
     atomic, base, decode_manifest, document, env, fs, lock::Lock, no_args, quoted, Failure, Handle,
@@ -206,6 +207,7 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
 
 pub(super) struct Entry {
     source: &'static str,
+    module: Option<String>,
     server: Value,
 }
 
@@ -239,7 +241,7 @@ pub(super) fn entries(
         };
         for leaf in ["mcp.json", ".mcp.json"] {
             if let Some(value) = read_json(Path::new(leaf)) {
-                merge_file(&mut output, &value, "plugin");
+                merge_file(&mut output, &value, "plugin", Some(&plugin.module));
             }
         }
         for leaf in [
@@ -260,10 +262,10 @@ pub(super) fn entries(
                     .filter(|p| !p.contains("://") && p.to_ascii_lowercase().ends_with(".json"))
                 {
                     if let Some(value) = read_json(Path::new(p)) {
-                        merge_file(&mut output, &value, "plugin");
+                        merge_file(&mut output, &value, "plugin", Some(&plugin.module));
                     }
                 } else {
-                    merge_file(&mut output, item, "plugin");
+                    merge_file(&mut output, item, "plugin", Some(&plugin.module));
                 }
             }
         }
@@ -273,6 +275,7 @@ pub(super) fn entries(
             name.to_owned(),
             Entry {
                 source: "manifest",
+                module: None,
                 server: server.clone(),
             },
         );
@@ -282,7 +285,7 @@ pub(super) fn entries(
         if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
             serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
         }) {
-            merge_file(&mut output, &value, ".agents");
+            merge_file(&mut output, &value, ".agents", None);
         }
     }
     for (name, enabled) in document::table(&project["mcp"]["enabled"]) {
@@ -293,7 +296,12 @@ pub(super) fn entries(
     output
 }
 
-fn merge_file(entries: &mut BTreeMap<String, Entry>, file: &Value, source: &'static str) {
+fn merge_file(
+    entries: &mut BTreeMap<String, Entry>,
+    file: &Value,
+    source: &'static str,
+    module: Option<&str>,
+) {
     let servers = file.get("mcpServers").unwrap_or(file);
     for (name, server) in document::table(servers).filter(|(_, s)| s.is_object()) {
         let kinds = [
@@ -307,6 +315,7 @@ fn merge_file(entries: &mut BTreeMap<String, Entry>, file: &Value, source: &'sta
             name.into(),
             Entry {
                 source,
+                module: module.map(str::to_owned),
                 server: server.clone(),
             },
         );

@@ -15,6 +15,59 @@ const COMPLETE: &str = ".agentpack-tree-complete";
 const PREFIX: &str = "sha256-npm-tree-v1:";
 const MAX_TARBALL: u64 = 512 << 20;
 
+#[cfg(unix)]
+#[derive(Deserialize, serde::Serialize)]
+pub(super) struct LocalServer {
+    pub(super) command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) env: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cwd: Option<String>,
+}
+
+#[cfg(unix)]
+pub(super) fn disabled(mcp: &serde_json::Value, name: &str, server: &serde_json::Value) -> Option<bool> {
+    mcp["enabled"].get(name).and_then(serde_json::Value::as_bool)
+        .map(|enabled| !enabled).or_else(|| server["disabled"].as_bool())
+}
+
+#[cfg(unix)]
+pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<LocalServer, String> {
+    if server.get("url").is_some()
+        || server.get("oauth").is_some()
+        || server["credential"].as_str().is_some_and(|credential| !credential.is_empty())
+        || server.get("type").is_some_and(|kind| kind != "stdio")
+    {
+        return Err(format!("MCP server {name:?} requires an unsupported connection or transport"));
+    }
+    let config: LocalServer = serde_json::from_value(server.clone())
+        .map_err(|_| format!("invalid MCP command configuration for {name:?}"))?;
+    if config.command.is_empty() {
+        return Err(format!("MCP server {name:?} requires a command"));
+    }
+    Ok(config)
+}
+
+#[cfg(unix)]
+pub(super) fn write_code_servers(
+    bundle: &Path,
+    target: &str,
+    servers: std::collections::BTreeMap<&String, LocalServer>,
+) -> Result<(), String> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let contents = serde_json::to_string(&std::collections::BTreeMap::from([(target, servers)]))
+        .map_err(|_| "encode code-mode MCP config")?;
+    fs::create_dir_all(bundle).map_err(|error| format!("create MCP bundle: {error}"))?;
+    super::files::write_private(
+        &bundle.join("mcp-code-servers.json"),
+        crate::pm::go_json_escapes(&contents).as_bytes(),
+    )
+}
+
 pub(crate) fn run(args: &[OsString]) -> ExitCode {
     let (path, args) = match parse(args) {
         Ok(args) => args,

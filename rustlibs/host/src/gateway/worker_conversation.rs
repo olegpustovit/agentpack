@@ -441,7 +441,6 @@ impl WorkerRecord {
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn proves_crew_delivery(
         &self,
         home: &Path,
@@ -528,7 +527,7 @@ pub(super) fn read_private_session_file(
 
 #[cfg(target_os = "linux")]
 fn open_private_session_file(home: &Path, id: &str, name: &str) -> Result<File, Failure> {
-    use rustix::fs::{open, openat, Mode, OFlags};
+    use rustix::fs::{Mode, OFlags, open, openat};
     use std::os::unix::fs::MetadataExt;
 
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;

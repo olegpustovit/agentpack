@@ -1,4 +1,5 @@
 use crate::cli::definition::lock::Package;
+mod authored;
 mod claude;
 mod generation;
 pub(crate) use generation::lease_published;
@@ -9,6 +10,7 @@ mod launch_state;
 mod plugin;
 pub(crate) mod provenance;
 mod publication;
+pub(crate) mod transaction;
 pub(super) mod records;
 pub(super) mod sync;
 pub(super) mod worker;
@@ -95,6 +97,27 @@ struct ModeDefinition {
     disable: Vec<String>,
 }
 
+struct ModeSelection<'a>(Option<&'a ModeDefinition>);
+
+impl ModeSelection<'_> {
+    fn all(&self) -> bool {
+        self.0.is_none_or(|definition| definition.base == "all")
+    }
+
+    fn allows_package(&self, module: &str) -> bool {
+        let Some(definition) = self.0 else {
+            return true;
+        };
+        let matches = |selector: &String| package_selector(selector) == Some(module);
+        !definition.disable.iter().any(matches)
+            && (self.all() || definition.enable.iter().any(matches))
+    }
+}
+
+fn package_selector(selector: &str) -> Option<&str> {
+    selector.trim().strip_prefix("package:").map(str::trim).filter(|module| !module.is_empty())
+}
+
 struct Input<'a> {
     package: &'a Package,
     source: PathBuf,
@@ -133,59 +156,75 @@ fn sync_with_pm(
     output: super::Output<'_>,
     pm: &mut Handle,
 ) -> Result<serde_json::Value, Error> {
-    use super::Output;
     let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
-    let destination = match output {
-        Output::Overlay(path)
-        | Output::ClaudeBundle(path)
-        | Output::ClaudeLaunch(path, _)
-        | Output::LaunchOverlay(path, _) => Some(path),
-        Output::CheckGeneration => None,
-    };
-    let builder = if matches!(output, Output::CheckGeneration) {
-        Some(generation::Builder::open(&project)?)
-    } else {
-        None
-    };
     let lock_path = project.join("pack.lock");
     let manifest_path = project.join("agentpack.toml");
     let launching = matches!(
         output,
-        Output::ClaudeLaunch(_, _) | Output::LaunchOverlay(_, _)
+        super::Output::ClaudeLaunch(_, _) | super::Output::LaunchOverlay(_, _)
     );
+    let builder = if matches!(output, super::Output::CheckGeneration) {
+        Some(generation::Builder::open(&project)?)
+    } else {
+        None
+    };
     let raw_lock = if launching {
         document(&lock_path)?
     } else {
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    let lock = read_lock(pm, raw_lock.as_deref())?;
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), || {
+        if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
+            return Err(rejected("project definition changed during frozen sync"));
+        }
+        Ok(())
+    })
+}
+
+fn render_packages(
+    project: &Path,
+    workspace: &Path,
+    mode: &str,
+    output: super::Output<'_>,
+    pm: &mut Handle,
+    builder: Option<&generation::Builder>,
+    raw_manifest: Option<&[u8]>,
+    raw_lock: Option<&[u8]>,
+    validate: impl FnOnce() -> Result<(), Error>,
+) -> Result<serde_json::Value, Error> {
+    use super::Output;
+    let destination = match output {
+        Output::Overlay(path)
+        | Output::ClaudeBundle(path)
+        | Output::ClaudeLaunch(path, _)
+        | Output::ModeOverlay(path)
+        | Output::LaunchOverlay(path, _) => Some(path),
+        Output::CheckGeneration => None,
+    };
+    let lock = read_lock(pm, raw_lock)?;
     check_pins(pm, &lock.packages)?;
     let manifest = raw_manifest
-        .as_deref()
-        .map(|bytes| decode_manifest(pm, bytes, &project))
+        .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
-    let mode_all = staging_profile(
+    let supports_mcp = match output {
+        Output::ClaudeLaunch(_, _) => true,
+        Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
+        _ => false,
+    };
+    let effective = staging_profile(
         workspace,
         manifest.as_ref(),
         &lock,
         mode,
-        matches!(output, Output::ClaudeLaunch(_, _)),
+        supports_mcp,
     )?;
-    let cursor = matches!(output, Output::LaunchOverlay(_, "cursor"));
-    if matches!(output, Output::LaunchOverlay(_, _))
-        && !cursor
-        && mode_all
-        && lock.packages.iter().any(|entry| entry.kind == "plugin")
-    {
-        return Err(unsupported("target-specific frozen plugin projection"));
-    }
     let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
         .ok_or_else(|| rejected("cannot find the Agentpack home"))?
         .join("cache");
-    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, mode_all)?;
-    let parent = match (destination, &builder) {
+    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, effective)?;
+    let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -196,17 +235,14 @@ fn sync_with_pm(
     let parent = fs::canonicalize(parent).map_err(|error| io_error(parent, error))?;
     if fs::canonicalize(&cache).is_ok_and(|cache| parent.starts_with(cache))
         || inputs.iter().any(|entry| parent.starts_with(&entry.source))
-        || builder.is_some() && parent.starts_with(&project)
+        || builder.is_some() && parent.starts_with(project)
     {
         return Err(rejected(
             "output directory lies within a package input or the cache",
         ));
     }
 
-    let reservation = builder
-        .as_ref()
-        .map(generation::Builder::reserve)
-        .transpose()?;
+    let reservation = builder.map(generation::Builder::reserve).transpose()?;
     let result = (|| {
         let destination = if let Some(reservation) = &reservation {
             let plugins = reservation.root.join("plugins");
@@ -251,8 +287,12 @@ fn sync_with_pm(
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
-                    staged +=
-                        plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, cursor)?;
+                    let layout = match output {
+                        Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
+                        Output::LaunchOverlay(_, _) | Output::ModeOverlay(_) => plugin::Layout::Skills,
+                        _ => plugin::Layout::Claude,
+                    };
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -260,11 +300,9 @@ fn sync_with_pm(
                 }
             }
         }
-        if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
-            return Err(rejected("project definition changed during frozen sync"));
-        }
+        validate()?;
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
-        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _)) {
+        let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None
         } else {
             let companions = match output {
@@ -276,7 +314,7 @@ fn sync_with_pm(
         };
         renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
             .map_err(|error| io_error(&destination, error.into()))?;
-        let lock_hex: String = Sha256::digest(raw_lock.as_deref().unwrap_or_default())
+        let lock_hex: String = Sha256::digest(raw_lock.unwrap_or_default())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -460,13 +498,17 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
     }
 }
 
-fn staging_profile(
+fn supports_direct_mcp(target: &str) -> bool {
+    matches!(target, "claude" | "agy" | "omp" | "opencode")
+}
+
+fn staging_profile<'a>(
     project: &Path,
-    manifest: Option<&Manifest>,
+    manifest: Option<&'a Manifest>,
     lock: &Lock,
     mode: &str,
     direct_mcp: bool,
-) -> Result<bool, Error> {
+) -> Result<ModeSelection<'a>, Error> {
     check_dot_agents(project)?;
     if !lock.mcp_servers.is_empty()
         || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
@@ -484,16 +526,24 @@ fn staging_profile(
         ));
     }
     let Some(definition) = manifest.and_then(|manifest| manifest.modes.get(mode)) else {
-        return if mode == "default" { Ok(true) } else { Err(rejected(format!("unknown mode: {mode}"))) };
+        return if mode == "default" {
+            Ok(ModeSelection(None))
+        } else {
+            Err(rejected(format!("unknown mode: {mode}")))
+        };
     };
-    if !definition.enable.is_empty() || !definition.disable.is_empty() {
-        return Err(unsupported("mode selectors"));
+    if !matches!(definition.base.as_str(), "all" | "none") {
+        return Err(rejected("invalid mode base"));
     }
-    match definition.base.as_str() {
-        "all" => Ok(true),
-        "none" => Ok(false),
-        _ => Err(rejected("invalid mode base")),
+    for selector in definition.enable.iter().chain(&definition.disable) {
+        let module = package_selector(selector).ok_or_else(|| unsupported("mode selector outside package selection"))?;
+        if !lock.packages.iter().any(|entry| entry.module == module)
+            && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
+        {
+            return Err(rejected(format!("mode: unknown package selector target: {module}")));
+        }
     }
+    Ok(ModeSelection(Some(definition)))
 }
 
 fn check_dot_agents(project: &Path) -> Result<(), Error> {
@@ -508,6 +558,11 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
+            if directory == &agents && entry.file_name() == "skills"
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
+            {
+                continue;
+            }
             if entry.file_name() != allowed {
                 return Err(unsupported("workspace .agents inputs"));
             }
@@ -556,12 +611,12 @@ fn plan_inputs<'a>(
     cache: &Path,
     packages: &'a [Package],
     selections: &[u8],
-    mode_all: bool,
+    mode: ModeSelection<'_>,
 ) -> Result<Vec<Input<'a>>, Error> {
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let stage = mode_all && *flags == 0;
+        let stage = mode.allows_package(&entry.module) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {
