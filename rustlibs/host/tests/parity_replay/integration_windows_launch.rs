@@ -98,7 +98,7 @@ fn recorded_integration_windows_launches() {
             let mut child = replay.command();
             child
                 .current_dir(&project)
-                .env("USERPROFILE", &home)
+                .env("USERPROFILE", replay.root().join("home"))
                 .env("CODEX_HOME", &native)
                 .env("PI_CONFIG_DIR", ".omp")
                 .env("TMP", temp.path())

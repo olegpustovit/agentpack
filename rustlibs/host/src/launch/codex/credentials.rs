@@ -69,8 +69,8 @@ impl Credentials {
         let candidates = [self.native.as_path(), self.shared.as_path()];
         #[cfg(windows)]
         let auth_matches = match target.symlink_metadata() {
-            Ok(info) if info.is_symlink() => fs::read_link(&target).is_ok_and(|link| candidates.into_iter()
-                .any(|path| link == path || link == canonical_target(path))),
+            Ok(info) if info.is_symlink() => fs::read_link(&target)
+                .is_ok_and(|link| auth_link_matches(&link, candidates)),
             Ok(info) if info.is_file() => candidates.into_iter().any(|source| same_file(&target, source)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => candidates.into_iter().all(|source| !source.exists()),
             _ => false,
@@ -283,13 +283,21 @@ fn link_auth(source: &Path, destination: &Path) -> Result<(), String> {
     result.map_err(|error| format!("link Codex auth: {error}"))
 }
 
+#[cfg(windows)]
+fn auth_link_matches(link: &Path, candidates: [&Path; 2]) -> bool {
+    if !link.is_absolute() {
+        return false;
+    }
+    // Canonicalize both parents so a dangling auth link still has a comparable target.
+    let target = canonical_target(link);
+    candidates.into_iter().any(|path| target == canonical_target(path))
+}
+
 fn canonical_target(path: &Path) -> PathBuf {
     path.parent()
-        .and_then(|parent| parent.canonicalize().ok())
-        .map_or_else(
-            || path.to_owned(),
-            |base| base.join(path.file_name().unwrap()),
-        )
+        .zip(path.file_name())
+        .and_then(|(parent, name)| parent.canonicalize().ok().map(|base| base.join(name)))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 fn store(data: &[u8]) -> Result<Map<String, Value>, String> {
@@ -306,4 +314,29 @@ fn encode_store(data: &Map<String, Value>) -> Result<Vec<u8>, String> {
 
 fn write_store(path: &Path, data: &Map<String, Value>) -> Result<(), String> {
     write_private(path, &encode_store(data)?)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_link_matches_canonical_parent_without_a_credential_file() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = crate::platform::staging::without_verbatim(scratch.path().canonicalize().unwrap());
+        let native = root.join("Native");
+        let shared = root.join("Shared");
+        fs::create_dir(&native).unwrap();
+        fs::create_dir(&shared).unwrap();
+        let path = native.join("auth.json");
+        let alias = root.join("NATIVE/auth.json");
+        let shared_auth = shared.join("auth.json");
+        let candidates = [path.as_path(), shared_auth.as_path()];
+        assert_ne!(alias, path);
+        assert!(auth_link_matches(&alias, candidates));
+        assert!(auth_link_matches(&canonical_target(&shared_auth), candidates));
+        assert!(!auth_link_matches(&root.join("auth.json"), candidates));
+        assert!(!auth_link_matches(&native.join("other.json"), candidates));
+        assert!(!auth_link_matches(Path::new("Native/auth.json"), candidates));
+    }
 }
