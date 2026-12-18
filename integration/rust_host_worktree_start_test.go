@@ -1,7 +1,10 @@
 package integration
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -67,8 +71,9 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 	check(os.WriteFile(filepath.Join(root, "outside"), []byte("outside fixture\n"), 0600))
 	check(os.Symlink("inside", filepath.Join(main, "cache", "local-link")))
 	check(os.Symlink(filepath.Join(root, "outside"), filepath.Join(main, "cache", "outside-link")))
+	const events = "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n"
 	fixture := filepath.Join(root, "replay.jsonl")
-	check(os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n"), 0600))
+	check(os.WriteFile(fixture, []byte(events), 0600))
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
@@ -87,6 +92,98 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 	}))
 	_, err = store.DB.Exec("INSERT INTO node_settings(node_id,key,value) VALUES(?,'sharing','{\"enabled\":false}'),(?,'workspace_folder',?)", node, node, workspaces)
 	check(err)
+	recording := goParityFixtureDir(t) != ""
+	group := "select"
+	observations := make(map[string][]goParityHTTP)
+	proofs := make(map[string]any)
+	type inputFile struct {
+		Bytes []byte `json:"bytes,omitempty"`
+		Link  string `json:"link,omitempty"`
+	}
+	baseFiles, parkedFiles := map[string]inputFile{}, map[string]inputFile{}
+	var setup, retry, parkedSeed []string
+	var retryPlan string
+	hostname, _ := os.Hostname()
+	normalize := strings.NewReplacer(`"node":"`+hostname+`"`, `"node":"fixture-host"`, root, "$ROOT", fmt.Sprintf("%x", hash[:8]), "$KEY", "Fixture New go", "Fixture New lane", "fixture-new-go", "fixture-new-lane")
+	captureFiles := func(files map[string]inputFile) {
+		t.Helper()
+		for _, top := range []string{main, checkout, filepath.Join(root, "outside")} {
+			if _, err := os.Stat(top); os.IsNotExist(err) {
+				continue
+			}
+			check(filepath.WalkDir(top, func(path string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if entry.IsDir() {
+					if entry.Name() == "logs" || entry.Name() == "hooks" {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				name, err := filepath.Rel(root, path)
+				if err != nil {
+					return err
+				}
+				name = normalize.Replace(name)
+				if entry.Type()&os.ModeSymlink != 0 {
+					link, err := os.Readlink(path)
+					files[name] = inputFile{Link: normalize.Replace(link)}
+					return err
+				}
+				data, err := os.ReadFile(path)
+				data = bytes.ReplaceAll(data, []byte(root), []byte("$ROOT"))
+				data = bytes.ReplaceAll(data, []byte(fmt.Sprintf("%x", hash[:8])), []byte("$KEY"))
+				files[name] = inputFile{Bytes: data}
+				return err
+			}))
+		}
+	}
+	captureSeed := func(db *sql.DB, target, folder string) []string {
+		t.Helper()
+		var all []string
+		for table, fields := range map[string]string{
+			"sessions":               "id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,last_seq,last_event_at,last_used,started_at,ended_at,worktree_of,definition_root,project_key,tools,code_mode,replace_shell",
+			"session_start_requests": "session_id,fingerprint",
+			"conversation_events":    "session_id,seq,body",
+		} {
+			for _, row := range goParitySeedRows(t, db, table, fields) {
+				if strings.Contains(row, "VALUES ('"+target+"',") {
+					if table == "session_start_requests" {
+						before, quoted, ok := strings.Cut(row, ",X'")
+						if !ok {
+							t.Fatalf("expected a start claim blob: %s", row)
+						}
+						data, err := hex.DecodeString(strings.TrimSuffix(quoted, "')"))
+						check(err)
+						if len(data) < sha256.Size {
+							t.Fatal("short start claim")
+						}
+						if group == "retry" {
+							retryPlan = normalize.Replace(string(data[sha256.Size:]))
+						}
+						row = before + ",X'" + hex.EncodeToString(data[:sha256.Size]) + "')"
+					}
+					row = normalize.Replace(row)
+					if folder != "" {
+						row = strings.ReplaceAll(row, "'"+folder+"'", "'$FOLDER_ID'")
+					}
+					all = append(all, row)
+				}
+			}
+		}
+		sort.Strings(all)
+		return all
+	}
+	if recording {
+		captureFiles(baseFiles)
+		setup = captureSeed(store.DB, "session-worktree-main", mainID)
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "worktree-start.json", map[string]any{"files": baseFiles, "parked_files": parkedFiles, "setup": setup, "retry": retry, "retry_plan": retryPlan, "parked": parkedSeed, "http": observations, "proofs": proofs, "events": events})
+			}
+		})
+	}
 	check(store.Close())
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, db)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
@@ -98,6 +195,7 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		return string(body)
 	}
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
+		group = "select"
 		home := []string{goHome, rustHome}[i]
 		startChat := func(query, body string, status int) string {
 			t.Helper()
@@ -113,6 +211,19 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 			check(err)
 			if res.StatusCode != status {
 				t.Fatalf("%s start: %d %s, want %d", filepath.Base(home), res.StatusCode, data, status)
+			}
+			if recording && i == 0 {
+				response := string(data)
+				if status == 200 {
+					var row session.SessionInfo
+					check(json.Unmarshal(data, &row))
+					project := row.ProjectKey
+					content, err := json.Marshal(map[string]any{"id": row.ID, "directory": row.Directory, "worktree_of": row.WorktreeOf, "conversation_state": row.ConversationState, "project_key": project, "ended": !row.EndedAt.IsZero()})
+					check(err)
+					response = string(content)
+				}
+				observations[group] = append(observations[group], goParityHTTP{Method: "POST", Path: "/api/sessions" + query, Input: normalize.Replace(body), Status: status,
+					Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=owner"}, Headers: []string{res.Header.Get("Content-Type")}, Body: []string{normalize.Replace(response)}})
 			}
 			return string(data)
 		}
@@ -137,6 +248,10 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		if saved.Directory != expected || saved.FolderID != identity || saved.WorktreeOf != sub || saved.DefinitionRoot != sub || saved.ProjectKey != info.ProjectKey {
 			t.Fatalf("%s did not publish the selected checkout: %+v", filepath.Base(home), saved)
 		}
+		if recording && i == 0 {
+			proofs["select"] = []string{normalize.Replace(saved.Directory), normalize.Replace(saved.DefinitionRoot), normalize.Replace(saved.WorktreeOf), normalize.Replace(saved.ProjectKey)}
+		}
+		group = "create"
 		const newID = "session-1123456789abcdef0123456789abcdef"
 		newName := "Fixture New " + filepath.Base(home)
 		newRequest, err := json.Marshal(map[string]any{"id": newID, "directory": sub, "harness": "codex", "mode": "default", "transport": "acp", "worktree": "new", "worktree_name": newName, "carry": true})
@@ -162,12 +277,14 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		if created.Directory != filepath.Join(newRoot, "subfolder") || created.DefinitionRoot != sub || created.ProjectKey != info.ProjectKey {
 			t.Fatalf("start selected the wrong new checkout: %+v", created)
 		}
+		files := map[string]string{}
 		for file, want := range map[string]string{"subfolder/README": "carried fixture\n", ".env": "SYNTHETIC=fixture\n", "cache/local-link": "included fixture\n"} {
 			data, err := os.ReadFile(filepath.Join(newRoot, file))
 			check(err)
 			if string(data) != want {
 				t.Fatalf("%s is %q, want %q", file, data, want)
 			}
+			files[file] = string(data)
 		}
 		if _, err := os.Lstat(filepath.Join(newRoot, "cache", "outside-link")); !os.IsNotExist(err) {
 			t.Fatalf("included a link outside the checkout: %v", err)
@@ -179,6 +296,10 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 			t.Fatalf("new worktree branch: %v %q", err, out)
 		}
 
+		if recording && i == 0 {
+			proofs["create"] = map[string]any{"session": []string{normalize.Replace(created.Directory), normalize.Replace(created.DefinitionRoot), normalize.Replace(created.WorktreeOf), normalize.Replace(created.ProjectKey)}, "files": files, "branch": normalize.Replace("ap/" + filepath.Base(newRoot))}
+		}
+		group = "retry"
 		// Model an interrupted preparation as the reaper records it, with its original claim and notice.
 		check(network.StopWorker(t.Context(), home, id))
 		waitWorkerGone(t, home, id)
@@ -192,6 +313,9 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		_, err = tx.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", id, seq, notice)
 		check(err)
 		check(tx.Commit())
+		if recording && i == 0 {
+			retry = captureSeed(store.DB, id, "")
+		}
 		retryBody := fmt.Sprintf("{\"id\":%q}", id)
 		startChat("?retry_start=wrong-trace", retryBody, 409)
 		pending = session.SessionInfo{}
@@ -218,6 +342,7 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 			t.Fatal("retry replay started a second worker")
 		}
 
+		group = "parked"
 		// Model Go's parked state using an ordinary snapshot commit and the same ref name and parent.
 		check(network.StopWorker(t.Context(), home, id))
 		waitWorkerGone(t, home, id)
@@ -230,6 +355,10 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		git("update-ref", "refs/agentpack/park/selected", snapshot)
 		gitAt(checkout, "reset", "--hard", base)
 		git("worktree", "remove", "--force", checkout)
+		if recording && i == 0 {
+			captureFiles(parkedFiles)
+			parkedSeed = captureSeed(store.DB, id, identity)
+		}
 		resumed := startChat("/"+id+"/resume", "{}", 200)
 		var resumedInfo session.SessionInfo
 		check(json.Unmarshal([]byte(resumed), &resumedInfo))
@@ -255,6 +384,9 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		}
 		if ref := gitAt(main, "for-each-ref", "--format=%(refname)", "refs/agentpack/park/selected"); ref != "" {
 			t.Fatalf("park ref remained after successful restore: %s", ref)
+		}
+		if recording && i == 0 {
+			proofs["parked"] = map[string]string{"readme": string(data), "base": base}
 		}
 		check(os.Remove(parked))
 		check(store.Close())
