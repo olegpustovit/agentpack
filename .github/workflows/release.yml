@@ -344,7 +344,9 @@ jobs:
           foreach ($file in $files) {
             $recorded = Join-Path $env:AGENTPACK_RECORD_PARITY $file
             $committed = Join-Path 'testdata/parity' $file
-            if ((Get-FileHash $recorded).Hash -ne (Get-FileHash $committed).Hash) {
+            $observed = (Get-Content -Raw -Encoding utf8 -LiteralPath $recorded).Replace([string][char]13, '')
+            $expected = (Get-Content -Raw -Encoding utf8 -LiteralPath $committed).Replace([string][char]13, '')
+            if ($observed -cne $expected) {
               throw "Go observation differs from the committed replay recording $file"
             }
           }
