@@ -2507,8 +2507,12 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					if candidate.name == "go" {
 						observations = append(observations, observe(append(slices.Clone(args), "sync"), refused, source, "$ROOT/source"))
 					}
-					if refused.code == 0 {
-						t.Fatalf("%s sync accepted tampered cached bytes", candidate.name)
+					actual, err := cache.TreeDigest(cacheEntry)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if refused.code != 1 || !strings.Contains(refused.stderr, "  expected  "+content+"\n") || !strings.Contains(refused.stderr, "  actual    "+actual+"\n") || !strings.Contains(refused.stderr, "  cache     "+cacheEntry+"\n") {
+						t.Fatalf("%s sync did not report intact cache digests and path: %+v", candidate.name, refused)
 					}
 				case "env restore":
 					if err := os.RemoveAll(cacheEntry); err != nil {

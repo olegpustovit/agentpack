@@ -839,7 +839,7 @@ pub(super) fn prepare(
     Ok(data)
 }
 
-pub(super) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
+pub(crate) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
     let Some(actual) = cache_mismatch(pm, home, pkg)? else {
         return Ok(());
     };

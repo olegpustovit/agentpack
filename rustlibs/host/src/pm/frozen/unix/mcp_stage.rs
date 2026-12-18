@@ -68,10 +68,11 @@ pub(super) fn resolve_plugin_paths(
                 let (home, _, _) = super::generation::locations(project)?;
                 let [input]: [super::Input<'_>; 1] = super::plan_inputs(
                     pm,
-                    &home.join("cache"),
+                    &home,
                     std::slice::from_ref(package),
                     &[0],
                     &Selection::new(None).map_err(rejected)?,
+                    false,
                 )?
                 .try_into()
                 .map_err(|_| rejected("missing MCP package input"))?;
