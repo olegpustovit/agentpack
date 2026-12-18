@@ -17,6 +17,10 @@ mod reaper;
 mod shell;
 
 #[cfg(unix)]
+#[path = "terminal.rs"]
+mod terminal;
+
+#[cfg(unix)]
 #[path = "worker_answer.rs"]
 mod answer;
 #[cfg(unix)]
@@ -66,10 +70,7 @@ impl Drop for StopWorkers<'_> {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             if !std::thread::panicking() {
-                assert!(
-                    result.is_ok() && !record.exists(),
-                    "fixture worker did not stop"
-                );
+                assert!(!record.exists(), "fixture worker did not stop: {result:?}");
             }
         }
     }

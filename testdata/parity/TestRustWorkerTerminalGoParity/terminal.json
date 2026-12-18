@@ -1,0 +1,209 @@
+{
+  "arguments": [
+    "-c",
+    "printf 'ready\n'; exec cat"
+  ],
+  "auth": [
+    {
+      "method": "GET",
+      "path": "/state",
+      "status": 401,
+      "headers": [],
+      "body": []
+    },
+    {
+      "method": "GET",
+      "path": "/state",
+      "request": {
+        "Authorization": "Bearer $WORKER_TOKEN",
+        "Origin": "$GATEWAY_ORIGIN"
+      },
+      "status": 403,
+      "headers": [],
+      "body": []
+    }
+  ],
+  "http": [
+    {
+      "method": "GET",
+      "path": "/api/sessions/session-cancel-fixture/shells",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/$SESSION/output",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/$SESSION/input",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "input": "xx",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/$SESSION/input",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "marker\n",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":7}\n"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/$SESSION/output?tail=32768",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/$SESSION/output?limit=32769",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "invalid terminal output range\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/$SESSION/detach-shell",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/session-cancel-fixture/shells",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": null
+    }
+  ],
+  "output_markers": [
+    "ready",
+    "key-press",
+    "marker"
+  ],
+  "program": "/bin/sh",
+  "sql": [
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,1)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)"
+  ],
+  "states": {
+    "ended": {
+      "interactive": true,
+      "running": false,
+      "restarting": false,
+      "shared_input": true,
+      "rows": 40,
+      "columns": 90,
+      "exit_code": -1
+    },
+    "initial": {
+      "interactive": true,
+      "running": true,
+      "restarting": false,
+      "shell_command": "idle",
+      "shared_input": true,
+      "rows": 24,
+      "columns": 80,
+      "exit_code": -1
+    },
+    "resized": {
+      "interactive": true,
+      "running": true,
+      "restarting": false,
+      "shell_command": "idle",
+      "shared_input": true,
+      "responder": 1,
+      "rows": 40,
+      "columns": 90,
+      "exit_code": -1
+    },
+    "restarted": {
+      "interactive": true,
+      "running": true,
+      "restarting": false,
+      "shell_command": "idle",
+      "shared_input": true,
+      "rows": 40,
+      "columns": 90,
+      "exit_code": -1
+    },
+    "restarting": {
+      "interactive": true,
+      "running": false,
+      "restarting": true,
+      "shared_input": true,
+      "rows": 40,
+      "columns": 90,
+      "exit_code": -1
+    }
+  }
+}
