@@ -194,7 +194,8 @@ pub(crate) fn run(command: &OsStr, args: &[std::ffi::OsString]) -> ExitCode {
     };
     match start(launch, &mut announced) {
         Ok(code) => ExitCode::from(code as u8),
-        Err(_) => {
+        Err(err) => {
+            if std::env::var_os("AGENTPACK_TEST_HOME").is_some() { eprintln!("Windows fixture startup: {err:?}"); }
             failure("session-worker", 1, "");
             if !announced {
                 println!("error \"worker startup failed\"");
@@ -309,6 +310,7 @@ fn start(mut launch: Launch, announced: &mut bool) -> Result<i32> {
     let home = libraries::agentpack_home().ok_or("missing home")?;
     let library = libraries::load_pinned("db")?;
     let mut db = state::bootstrap::open(&home, &library)?;
+    eprintln!("WINPROBE opened worker database");
     if let Some(app) = launch.app {
         return app.run(&home, &mut db, announced);
     }

@@ -367,7 +367,9 @@ impl Agent {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        eprintln!("WINPROBE starting agent job");
         let (group, mut child) = terminal::Group::spawn(&mut cmd)?;
+        eprintln!("WINPROBE assigned agent job");
         let group = Arc::new(group);
         let watched = Arc::downgrade(&group);
         let mut input = child.stdin.take().unwrap();

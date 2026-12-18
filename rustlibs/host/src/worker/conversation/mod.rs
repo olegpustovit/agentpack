@@ -97,6 +97,7 @@ pub(super) fn run(
         format!("session-{}", &token()?[..26])
     };
     let endpoint = Endpoint::create(db, home, "acp", id)?;
+    eprintln!("WINPROBE created ACP endpoint");
     launch.session["transport"] = json!("acp");
     if field(&launch.session, "directory").is_empty() {
         launch.session["directory"] = json!(launch.directory);
@@ -124,6 +125,7 @@ pub(super) fn run(
         let fixture = std::env::var("AGENTPACK_TEST_ACP").unwrap_or_default();
         // The gateway serves agent-env and may itself be waiting for prompt.lock.
         let env = prepare_agent(&mut launch, &endpoint, home, &fixture)?;
+        eprintln!("WINPROBE prepared ACP agent");
         let handoff =
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
@@ -213,6 +215,7 @@ pub(super) fn run(
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
         chat.start(env, false)?;
+        eprintln!("WINPROBE started ACP chat");
         if interrupted && resume && chat.log.queue.is_empty() {
             chat.log.append("turn_end", json!({"stopReason":"error"}))?;
             chat.continue_interrupted()?;
