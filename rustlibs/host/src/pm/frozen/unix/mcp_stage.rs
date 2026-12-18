@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 pub(super) fn finish(
@@ -23,15 +23,19 @@ pub(super) fn finish(
     entries
 }
 
-pub(super) fn resolve_plugin_paths(
-    pm: &mut Handle,
+pub(super) struct PluginPaths<'a> {
+    pub(super) roots: Vec<(&'a super::Package, PathBuf)>,
+    pub(super) data: Vec<PathBuf>,
+}
+
+pub(super) fn project_plugin_paths<'a>(
     entries: &mut BTreeMap<String, Entry>,
-    lock: &Lock,
-    mode: &Selection,
+    lock: &'a Lock,
     project: &Path,
     generation: &Path,
-) -> Result<(), Error> {
+) -> Result<PluginPaths<'a>, Error> {
     let roots = generation.join("plugin-roots");
+    let mut planned = PluginPaths { roots: Vec::new(), data: Vec::new() };
     let mut staged = BTreeSet::new();
     for entry in entries.values_mut() {
         let Some(module) = entry.module.as_deref() else {
@@ -63,42 +67,54 @@ pub(super) fn resolve_plugin_paths(
                 .iter()
                 .find(|package| package.module == module)
                 .ok_or_else(|| rejected("MCP server package disappeared from pack.lock"))?;
-            let root = roots.join(&package.cache_key[..16]);
-            if staged.insert(&package.cache_key) {
-                let (home, _, _) = super::generation::locations(project)?;
-                let [input]: [super::Input<'_>; 1] = super::plan_inputs(
-                    pm,
-                    &home.join("cache"),
-                    std::slice::from_ref(package),
-                    &[0],
-                    &Selection::new(None).map_err(rejected)?,
-                )?
-                .try_into()
-                .map_err(|_| rejected("missing MCP package input"))?;
-                fs::create_dir_all(&roots).map_err(|error| super::io_error(&roots, error))?;
-                let scratch =
-                    tempfile::tempdir_in(&roots).map_err(|error| super::io_error(&roots, error))?;
-                super::copy_input(&input, scratch.path())?;
-                if input.restore {
-                    super::prepare_local(pm, scratch.path(), package)?;
-                } else {
-                    super::verify(pm, scratch.path(), &package.content_hash)?;
-                }
-                super::select_package_files(pm, scratch.path(), package, mode, false)?;
-                if super::exists(&root)? {
-                    fs::remove_dir_all(&root).map_err(|error| super::io_error(&root, error))?;
-                }
-                super::stage_member(scratch.path(), &root)?;
-            }
+            let key = package.cache_key.get(..16).ok_or_else(|| rejected("invalid MCP package cache key"))?;
+            let root = roots.join(key);
             substitute(server, &PLUGIN_ROOT_VARS, &root)?;
+            if staged.insert(&package.cache_key) {
+                planned.roots.push((package, root));
+            }
         }
         if uses_data {
-            substitute(
-                server,
-                &PLUGIN_DATA_VARS,
-                &super::plugin_data_dir(project, module)?,
-            )?;
+            let data = super::plugin_data_path(project, module)?;
+            substitute(server, &PLUGIN_DATA_VARS, &data)?;
+            planned.data.push(data);
         }
+    }
+    Ok(planned)
+}
+
+pub(super) fn resolve_plugin_paths(
+    pm: &mut Handle,
+    entries: &mut BTreeMap<String, Entry>,
+    lock: &Lock,
+    mode: &Selection,
+    project: &Path,
+    generation: &Path,
+) -> Result<(), Error> {
+    let planned = project_plugin_paths(entries, lock, project, generation)?;
+    for (package, root) in planned.roots {
+        let (home, _, _) = super::generation::locations(project)?;
+        let [input]: [super::Input<'_>; 1] = super::plan_inputs(
+            pm,
+            &home.join("cache"),
+            std::slice::from_ref(package),
+            &[0],
+            &Selection::new(None).map_err(rejected)?,
+        )?
+        .try_into()
+        .map_err(|_| rejected("missing MCP package input"))?;
+        let roots = root.parent().unwrap();
+        fs::create_dir_all(roots).map_err(|error| super::io_error(roots, error))?;
+        let scratch = tempfile::tempdir_in(roots).map_err(|error| super::io_error(roots, error))?;
+        super::prepare_snapshot(pm, &input, scratch.path())?;
+        super::select_package_files(pm, scratch.path(), package, mode, false)?;
+        if super::exists(&root)? {
+            fs::remove_dir_all(&root).map_err(|error| super::io_error(&root, error))?;
+        }
+        super::stage_member(scratch.path(), &root)?;
+    }
+    for directory in planned.data {
+        fs::create_dir_all(&directory).map_err(|error| super::io_error(&directory, error))?;
     }
     Ok(())
 }

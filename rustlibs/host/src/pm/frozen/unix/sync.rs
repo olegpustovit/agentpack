@@ -64,6 +64,7 @@ pub(in crate::pm::frozen) fn synchronize(
     let plugins = lock.packages.len() - skills;
     let cache = builder.home.join("cache");
     restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen)?;
+    super::check_unverified(definition, &lock, true)?;
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let reservation = builder.reserve()?;
     let root = &reservation.root;

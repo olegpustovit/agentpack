@@ -109,7 +109,7 @@ fn selected(
         &lock,
         mode,
         true,
-        false,
+        true,
     )?;
     super::validate_selectors(
         &effective,
@@ -131,7 +131,9 @@ fn selected(
         let root = home.join("cache").join(&package.cache_key);
         let fd = openat(CWD, &root, super::directory_flags(), Mode::empty())
             .map_err(|error| io_error(&root, error.into()))?;
-        verify(&mut pm, &root, &package.content_hash)?;
+        if !package.content_hash.is_empty() {
+            verify(&mut pm, &root, &package.content_hash)?;
+        }
         let is_plugin = package.kind == "plugin";
         if flags & 2 == 0 && effective.any_package(&package.module) {
             let mut sources = super::hooks::package_sources(&root, &package.module)?;

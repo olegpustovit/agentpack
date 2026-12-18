@@ -6,6 +6,7 @@ use super::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+mod mcp_plan;
 
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
@@ -38,7 +39,7 @@ fn plan(
 ) -> Result<Vec<Value>, Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
-    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, false)?;
+    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, true)?;
     let flags = overlay(pm, &lock)?;
     let mut packages: Vec<_> = lock.packages.iter().zip(flags).collect();
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
@@ -72,7 +73,9 @@ fn plan(
             rustix::fs::Mode::empty(),
         )
         .map_err(|error| io_error(&source, error.into()))?;
-        verify(pm, &source, &package.content_hash)?;
+        if !package.content_hash.is_empty() {
+            verify(pm, &source, &package.content_hash)?;
+        }
         if hooks_selected {
             let mut sources = hooks::package_sources(&source, &package.module)?;
             sources.retain(|input| {
@@ -367,32 +370,8 @@ fn plan(
         }
     }
     if target == "claude" {
-        use crate::launch::claude::{mcp_warning, project_mcp};
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
-        let definitions: BTreeMap<_, _> = mcp.iter().map(|(name, entry)| {
-            let mut server = entry.server.clone();
-            if let Some(fields) = server.as_object_mut() {
-                fields.remove("credential");
-            }
-            (name, server)
-        }).collect();
-        let config = json!({"servers": definitions});
-        let projection = project_mcp(&config)?;
-        for (name, entry) in mcp {
-            let mut properties = json!({"target": target, "source": entry.source});
-            if let Some(field) = projection.as_ref().and_then(|projection| projection.omissions.get(name.as_str())) {
-                properties["dropped_fields"] = json!([field]);
-                properties["warnings"] = json!([mcp_warning(&name, field)]);
-            }
-            let mut record = json!({
-                "id": format!("mcp:{name}:{target}"), "kind": "mcp_server", "name": name,
-                "winner": entry.source, "evidence": "generated", "properties": properties,
-            });
-            if let Some(module) = entry.module {
-                record["module"] = module.into();
-            }
-            plan.push(record);
-        }
+        mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, mode)?;
     }
     authored.validate(pm, workspace)?;
     Ok(plan)
