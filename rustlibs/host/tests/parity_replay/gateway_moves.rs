@@ -183,7 +183,12 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
         let config = replay.root().join("gitconfig");
         let recorded = recording::<String>(name, &input("lfs-config.json"));
         fs::write(&config, recorded[0].replace("$UPSTREAM", upstream)).unwrap();
-        command.env("GIT_CONFIG_GLOBAL", config);
+        // The recorded files are unlocked. Avoid starting the LFS lock hook after restore.
+        command
+            .env("GIT_CONFIG_GLOBAL", config)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", "/dev/null");
     }
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, _) = serve(command);

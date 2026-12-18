@@ -597,9 +597,6 @@ fn lfs(top: &Path, head: &str, snap: &str) -> Result<HashMap<String, u64>, Failu
         files: Option<Vec<Object>>,
     }
     let mut objects = HashMap::new();
-    if git(top, None, &["lfs", "version"]).is_err() {
-        return Ok(objects);
-    }
     for reference in [head, snap] {
         let output = git(
             top,
@@ -923,18 +920,23 @@ fn checkout(
             import()?;
         }
         run(&["cat-file", "-e", &format!("{}^{{commit}}", offer.head)])?;
-        let objects = lfs(top, &offer.head, &snap)?;
+        let (store, objects) = std::thread::scope(|scope| {
+            let storage = scope.spawn(|| lfs_storage(top));
+            let objects = lfs(top, &offer.head, &snap);
+            (storage.join().unwrap_or(Err(GIT)), objects)
+        });
+        let objects = match objects {
+            Err(_) if store.is_err() && run(&["lfs", "version"]).is_err() => HashMap::new(),
+            result => result?,
+        };
         let has_lfs = !objects.is_empty();
         if has_lfs {
-            let store = lfs_storage(top)?;
+            let store = store?;
             fs::create_dir_all(&store).map_err(|_| GIT)?;
             unpack(fetch("lfs")?, &store, Some(objects))?;
         }
         if !reused {
             run(&["reset", "--hard", if cloned { "HEAD" } else { &offer.head }])?;
-            if has_lfs {
-                run(&["lfs", "checkout"])?;
-            }
             if !cloned && safe_origin(&offer.origin) {
                 run(&["remote", "add", "origin", &offer.origin])?;
             }
@@ -944,8 +946,16 @@ fn checkout(
             .join("worktrees")
             .join(worktrees::git::project_hash(&real.to_string_lossy()));
         worktrees::files::private_dir(&worktrees).map_err(|_| GIT)?;
-        let (root, branch, new_branch) = add_worktree(top, &worktrees, offer)?;
+        // Each checkout has its own worktree and index. The LFS objects are already verified.
+        let (worktree, primary_lfs) = std::thread::scope(|scope| {
+            let primary = (!reused && has_lfs).then(|| scope.spawn(|| run(&["lfs", "checkout"])));
+            let worktree = add_worktree(top, &worktrees, offer);
+            let primary = primary.map(|job| job.join().unwrap_or(Err(GIT))).transpose();
+            (worktree, primary)
+        });
+        let (root, branch, new_branch) = worktree?;
         let prepared = (|| {
+            primary_lfs?;
             if has_lfs {
                 git(&root, None, &["lfs", "checkout"])?;
             }
