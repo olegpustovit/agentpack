@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -51,6 +52,64 @@ func TestRustMCPGoParity(t *testing.T) {
 	now := time.Now()
 	issue := obs.Event{TS: now.UTC().Add(-time.Minute), TraceID: obs.NewTrace().ID, SpanID: "0000000000000001", NodeID: "mcp-node", Proc: "gateway", Kind: "ui.error", Name: "Fixture", Level: "error", Attrs: map[string]any{"message": "fixture failure", "version": "v1.0.0"}}
 	fingerprint := obs.Fingerprint(issue)
+	seed, err := state.Open(goHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = seed.Close() })
+	seedSavedSessions(t, seed, now)
+	for _, identity := range []string{
+		`('gh-1','owner@example.com','Work',1,'{"gh_token":"fixture-token","gh_login":"octo","gh_scopes":["repo"]}')`,
+		`('gh-2','owner@example.com','No token',2,'{"gh_login":"none"}')`,
+		`('gh-3','member@example.com','Other account',3,'{"gh_token":"fixture-token","gh_login":"other"}')`,
+	} {
+		if _, err := seed.DB.Exec("INSERT INTO git_identities(id,account,label,created_at,secret) VALUES " + identity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chatOwner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
+	for _, chat := range []struct {
+		id, parent string
+		tools      bool
+	}{{"session-chat", "", true}, {"session-helper", "session-chat", true}, {"session-off", "", false}, {"session-foreign", "", false}} {
+		info := session.SessionInfo{ID: chat.id, Directory: "/fixture", Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: chatOwner, ParentID: chat.parent, Tools: chat.tools, State: session.TerminalState{Running: true}}
+		if chat.id == "session-foreign" {
+			info.StartedBy = &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "previous"}
+		}
+		if err := session.UpsertSession(t.Context(), seed.DB, info); err != nil {
+			t.Fatal(err)
+		}
+		for _, home := range []string{goHome, rustHome} {
+			dir := filepath.Join(home, "network", "sessions", chat.id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "tools.token"), []byte(chat.id+".secret"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	events := []string{
+		`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"hello"}}}`,
+		`{"seq":2,"ts":2,"kind":"agent_message_chunk","payload":{"text":{"text":"Hi, "}}}`,
+		`{"seq":3,"ts":3,"kind":"agent_message_chunk","payload":{"text":{"text":"there"}}}`,
+		`{"seq":4,"ts":4,"kind":"tool_call","payload":{"toolCallId":"t1","title":"Read","status":"pending"}}`,
+		`{"seq":5,"ts":5,"kind":"tool_call_update","payload":{"toolCallId":"t1","status":"completed"}}`,
+		`{"seq":6,"ts":6,"kind":"permission_request","payload":{"requestId":"p1","summary":"Write","options":[{"id":"ok","label":"Allow","kind":"allow_once"},{"id":"odd","label":"Odd","kind":"strange"}]}}`,
+		`{"seq":7,"ts":7,"kind":"turn_end","payload":{"stopReason":"end_turn"}}`,
+	}
+	for i, body := range events {
+		if _, err := seed.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES('session-chat',?,?)", i+1, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := seed.DB.Exec("UPDATE sessions SET last_seq=?,conversation_state='needs_you' WHERE id='session-chat'", len(events)); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 	stores := make(map[string]*state.Store, 2)
 	for _, home := range []string{goHome, rustHome} {
 		store, err := state.Open(home)
@@ -67,53 +126,6 @@ func TestRustMCPGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := logs.Close(); err != nil {
-			t.Fatal(err)
-		}
-		seedSavedSessions(t, store, now)
-		for _, identity := range []string{
-			`('gh-1','owner@example.com','Work',1,'{"gh_token":"fixture-token","gh_login":"octo","gh_scopes":["repo"]}')`,
-			`('gh-2','owner@example.com','No token',2,'{"gh_login":"none"}')`,
-			`('gh-3','member@example.com','Other account',3,'{"gh_token":"fixture-token","gh_login":"other"}')`,
-		} {
-			if _, err := store.DB.Exec("INSERT INTO git_identities(id,account,label,created_at,secret) VALUES " + identity); err != nil {
-				t.Fatal(err)
-			}
-		}
-		owner := &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-		for _, chat := range []struct {
-			id, parent string
-			tools      bool
-		}{{"session-chat", "", true}, {"session-helper", "session-chat", true}, {"session-off", "", false}, {"session-foreign", "", false}} {
-			info := session.SessionInfo{ID: chat.id, Directory: "/fixture", Harness: "claude", Mode: "dev", Transport: "acp", LastUsed: now, StartedAt: now, StartedBy: owner, ParentID: chat.parent, Tools: chat.tools, State: session.TerminalState{Running: true}}
-			if chat.id == "session-foreign" {
-				info.StartedBy = &session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "previous"}
-			}
-			if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
-				t.Fatal(err)
-			}
-			dir := filepath.Join(home, "network", "sessions", chat.id)
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "tools.token"), []byte(chat.id+".secret"), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		events := []string{
-			`{"seq":1,"ts":1,"kind":"prompt","payload":{"text":{"text":"hello"}}}`,
-			`{"seq":2,"ts":2,"kind":"agent_message_chunk","payload":{"text":{"text":"Hi, "}}}`,
-			`{"seq":3,"ts":3,"kind":"agent_message_chunk","payload":{"text":{"text":"there"}}}`,
-			`{"seq":4,"ts":4,"kind":"tool_call","payload":{"toolCallId":"t1","title":"Read","status":"pending"}}`,
-			`{"seq":5,"ts":5,"kind":"tool_call_update","payload":{"toolCallId":"t1","status":"completed"}}`,
-			`{"seq":6,"ts":6,"kind":"permission_request","payload":{"requestId":"p1","summary":"Write","options":[{"id":"ok","label":"Allow","kind":"allow_once"},{"id":"odd","label":"Odd","kind":"strange"}]}}`,
-			`{"seq":7,"ts":7,"kind":"turn_end","payload":{"stopReason":"end_turn"}}`,
-		}
-		for i, body := range events {
-			if _, err := store.DB.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES('session-chat',?,?)", i+1, body); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=?,conversation_state='needs_you' WHERE id='session-chat'", len(events)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -779,8 +791,24 @@ func TestRustMCPGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: 100\r\n\r\n{", strings.TrimPrefix(base, "http://"), third[index(base)].Access)
-		time.Sleep(100 * time.Millisecond) // let the gateway take the stalled request first
+		if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nExpect: 100-continue\r\nContent-Length: 100\r\n\r\n", strings.TrimPrefix(base, "http://"), third[index(base)].Access); err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusContinue {
+			_ = conn.Close()
+			t.Fatalf("%s: expected 100 Continue before stalling body, got %s", base, response.Status)
+		}
 		if got, _ := send(base, "GET", "/healthz", nil, ""); got.Status != 200 {
 			t.Errorf("%s: a stalled MCP request blocked the gateway: %+v", base, got)
 		}
@@ -1293,11 +1321,11 @@ while IFS= read -r line; do
  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
 `)
-	for _, lane := range []struct{ name, host string }{{"go", ""}, {"rust", binary}} {
+	goHome, rustHome := gatewayParityHomes(t, root, "fixture-cancel-node")
+	for _, lane := range []struct{ name, host, home string }{{"go", "", goHome}, {"rust", binary, rustHome}} {
 		t.Run(lane.name, func(t *testing.T) {
-			home := filepath.Join(root, lane.name)
+			home := lane.home
 			t.Setenv("AGENTPACK_HOME", home)
-			seedWorkerCancellation(t, home)
 			seedTestAdapters(t, home)
 			workspace := filepath.Join(root, "work-"+lane.name)
 			if err := os.Mkdir(workspace, 0700); err != nil {
@@ -1633,8 +1661,7 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 						}
 					}
 					if test.name == "start_session" || test.name == "run_helper" {
-						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
-						defer store.Close()
+						store := stores[lane]
 						for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 							var count int
 							err := store.Reader.QueryRow("SELECT count(*) FROM agent_tasks WHERE role='in' AND from_session=? AND to_session=?", base.ID, id).Scan(&count)

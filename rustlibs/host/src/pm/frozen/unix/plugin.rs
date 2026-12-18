@@ -32,6 +32,7 @@ pub(super) fn stage(
     output: &Path,
     module: &str,
     layout: Layout,
+    code_mcp: bool,
     default_hooks: bool,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
@@ -43,10 +44,7 @@ pub(super) fn stage(
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
-            check_manifest_fields(&snapshot.join(path), relative, module, matches!(layout, Layout::Mode))?;
-            continue;
-        }
-        if matches!(layout, Layout::Mode) && matches!(relative, ".mcp.json" | "mcp.json") {
+            check_manifest_fields(&snapshot.join(path), relative, module, code_mcp)?;
             continue;
         }
         let mut parts = relative.split('/');
@@ -88,6 +86,7 @@ pub(super) fn stage(
                     agents.push(path.as_path());
                 }
             }
+            (".mcp.json" | "mcp.json", None) if code_mcp => (),
             ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
@@ -163,11 +162,7 @@ fn render_agents(
     Ok(())
 }
 
-pub(super) fn check_manifest(path: &Path, relative: &str, module: &str) -> Result<(), Error> {
-    check_manifest_fields(path, relative, module, false)
-}
-
-fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool) -> Result<(), Error> {
+pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {

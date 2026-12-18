@@ -90,7 +90,7 @@ fn selected(
     definition: &Path,
     workspace: &Path,
     mode: &str,
-    target: &str,
+    _target: &str,
 ) -> Result<SelectedEnvironment, Error> {
     let mut pm = staging_pm()?;
     let (home, _, _) = generation::locations(definition)?;
@@ -102,18 +102,13 @@ fn selected(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, definition))
         .transpose()?;
-    let effective = staging_profile(
-        workspace,
-        manifest.as_ref(),
-        &lock,
-        mode,
-        super::supports_direct_mcp(target),
-    )?;
+    let effective = staging_profile(workspace, manifest.as_ref(), &lock, mode, true)?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
     lock.packages
         .sort_by(|left, right| left.module.cmp(&right.module));
     let disabled = &lock.config.disabled_plugins;
+    let mut servers = BTreeMap::new();
     for package in &lock.packages {
         validate_cache_key(package)?;
         let root = home.join("cache").join(&package.cache_key);
@@ -129,6 +124,10 @@ fn selected(
         {
             continue;
         }
+        if is_plugin {
+            let entries = servers.entry(&package.cache_key).or_default();
+            crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
+        }
         let mut files = list_files(&mut pm, &root)?;
         files.sort_by(|a, b| {
             a.as_os_str()
@@ -138,13 +137,10 @@ fn selected(
         for path in files {
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest(&root.join(&path), virtual_path, &package.module)?;
+                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true)?;
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
-                if is_plugin {
-                    return Err(unsupported("plugin MCP identity"));
-                }
                 continue;
             }
             if is_plugin
@@ -177,39 +173,28 @@ fn selected(
         }
         authored.validate(&mut pm)?;
     }
-    if let Some(mcp) = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers, None)? {
-        if let Some(servers) = mcp["servers"].as_object() {
-            for (name, server) in servers {
-                let mut server: SelectedServer = serde_json::from_value(server.clone())
-                    .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
-                if let Some(enabled) = mcp["enabled"][name].as_bool() {
-                    server.disabled = Some(!enabled);
-                }
-                #[derive(Serialize)]
-                #[serde(rename_all = "PascalCase")]
-                struct Record<'a> {
-                    name: &'a str,
-                        server: SelectedServer,
-                        #[serde(rename = "OAuth")]
-                        oauth: Option<crate::launch::mcp::OAuth>,
-                    }
-                    let oauth = server.oauth.take();
-                hash_record(
-                    &mut hash,
-                    &Record {
-                        name,
-                        server,
-                        oauth,
-                    },
-                )?;
-                items.insert(format!("MCP {name}"));
-                let original = &manifest.as_ref().unwrap().mcp.as_ref().unwrap()["servers"][name];
-                for record in lock.mcp_servers.iter().filter(|record| record["name"] == *name) {
-                    if let Some(spec) = crate::launch::mcp::Spec::from_record(record, original)? {
-                        spec.check_digest()?;
-                        hash_record(&mut hash, &spec)?;
-                    }
-                }
+    let entries = servers.into_values().flatten().collect();
+    let servers = super::mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective);
+    #[derive(Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Record<'a> {
+        name: &'a str,
+        server: SelectedServer,
+        #[serde(rename = "OAuth")]
+        oauth: Option<crate::launch::mcp::OAuth>,
+    }
+    for (name, entry) in servers {
+        let pinned = super::mcp::pin(&name, &entry.server, &lock.mcp_servers, None)?;
+        let value = pinned.unwrap_or_else(|| entry.server.clone());
+        let mut server: SelectedServer = serde_json::from_value(value)
+            .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
+        let oauth = server.oauth.take();
+        hash_record(&mut hash, &Record { name: &name, server, oauth })?;
+        items.insert(format!("MCP {name}"));
+        for record in lock.mcp_servers.iter().filter(|record| record["name"] == name) {
+            if let Some(spec) = crate::launch::mcp::Spec::from_record(record, &entry.server)? {
+                spec.check_digest()?;
+                hash_record(&mut hash, &spec)?;
             }
         }
     }

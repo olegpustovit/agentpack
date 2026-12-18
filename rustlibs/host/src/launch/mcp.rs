@@ -58,7 +58,7 @@ pub(super) fn local_server(name: &str, server: &serde_json::Value) -> Result<Loc
 #[cfg(unix)]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-pub(super) struct CodeServer {
+pub(crate) struct CodeServer {
     #[serde(skip_serializing_if = "String::is_empty")]
     credential: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -75,6 +75,10 @@ pub(super) struct CodeServer {
     env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    oauth: bool,
 }
 
 #[cfg(unix)]

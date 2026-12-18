@@ -172,9 +172,7 @@ pub(super) fn stage_mode(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
     );
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    if let Some(mcp) = project_mcp {
-        crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
-    }
+    crate::cli::definition::mcp::merge_project(&mut servers, authored_workspace, project_mcp.unwrap_or(&serde_json::Value::Null));
     servers.retain(|name, _| selected.allows("mcp:", name));
     let mut trees = super::mcp::Trees::new(stage.root);
     if !servers.is_empty() {

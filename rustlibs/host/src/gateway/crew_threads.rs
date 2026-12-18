@@ -6,7 +6,7 @@ mod pick;
 mod prompt;
 mod relay;
 mod steer;
-mod tell;
+pub(super) mod tell;
 mod tools;
 mod turns;
 mod wakes;

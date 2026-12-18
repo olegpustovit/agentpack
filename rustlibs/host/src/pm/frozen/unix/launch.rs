@@ -385,7 +385,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    let supports_mcp = super::supports_direct_mcp(target);
+    let supports_mcp = true;
     super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     if manifest
         .as_ref()
@@ -413,9 +413,11 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let mut trees = super::mcp::Trees::new(root);
-        let mcp = super::direct_mcp(manifest.as_ref(), mode, &lock.mcp_servers, Some(&mut trees))?;
-        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_deref())?;
+        let mcp = super::direct_mcp(manifest.as_ref(), workspace, mode, target, &lock.mcp_servers, Some(&mut trees))?;
+        let connected = bundle.join(super::mcp_stage::PENDING);
+        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_ref())?;
         trees.write()?;
+        super::mcp_stage::publish(&connected, &root.join(BUNDLE), target)?;
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" {
             if let Some(authored) = &authored {

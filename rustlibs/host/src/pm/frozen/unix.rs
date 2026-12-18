@@ -8,6 +8,7 @@ pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
 mod mcp;
+mod mcp_stage;
 mod plugin;
 pub(super) mod preflight;
 pub(crate) mod provenance;
@@ -28,7 +29,6 @@ use rustix::fs::{CWD, Mode, OFlags, RenameFlags, openat, renameat_with};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    borrow::Cow,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::{
@@ -100,6 +100,7 @@ struct ModeDefinition {
     disable: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
 struct ModeSelection<'a>(Option<&'a ModeDefinition>);
 
 impl ModeSelection<'_> {
@@ -132,36 +133,24 @@ fn selection_name<'a>(selector: &'a str, prefix: &str) -> Option<&'a str> {
     selector.trim().strip_prefix(prefix).map(str::trim).filter(|name| !name.is_empty())
 }
 
-fn direct_mcp<'a>(
-    manifest: Option<&'a Manifest>,
+fn direct_mcp(
+    manifest: Option<&Manifest>,
+    workspace: &Path,
     mode: &str,
+    target: &str,
     records: &[serde_json::Value],
     mut trees: Option<&mut mcp::Trees>,
-) -> Result<Option<Cow<'a, serde_json::Value>>, Error> {
-    let Some(manifest) = manifest else {
-        return Ok(None);
-    };
-    let Some(mcp) = manifest.mcp.as_ref() else {
-        return Ok(None);
-    };
-    let selection = ModeSelection(manifest.modes.get(mode));
-    let Some(servers) = mcp["servers"].as_object() else {
-        return Ok(None);
-    };
-    let mut mcp = Cow::Borrowed(mcp);
-    if !servers.keys().all(|name| selection.allows("mcp:", name)) {
-        let selected = mcp.to_mut()["servers"].as_object_mut().unwrap();
-        selected.retain(|name, _| selection.allows("mcp:", name));
-        if selected.is_empty() {
-            return Ok(None);
+) -> Result<Option<serde_json::Value>, Error> {
+    let selected = ModeSelection(manifest.and_then(|manifest| manifest.modes.get(mode)));
+    let entries = mcp_stage::finish(std::collections::BTreeMap::new(), workspace, manifest, &selected);
+    let mut servers = serde_json::Map::new();
+    for (name, entry) in entries {
+        if mcp_stage::native_server(target, &entry) {
+            let server = mcp::pin(&name, &entry.server, records, trees.as_deref_mut())?.unwrap_or(entry.server);
+            servers.insert(name, server);
         }
     }
-    for (name, server) in servers.iter().filter(|(name, _)| selection.allows("mcp:", name)) {
-        if let Some(server) = mcp::pin(name, server, records, trees.as_deref_mut())? {
-            mcp.to_mut()["servers"][name] = server;
-        }
-    }
-    Ok(Some(mcp))
+    Ok((!servers.is_empty()).then(|| serde_json::json!({"servers":servers})))
 }
 
 struct Input<'a> {
@@ -254,11 +243,12 @@ fn render_packages(
     let manifest = raw_manifest
         .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
-    let supports_mcp = match output {
-        Output::ClaudeLaunch(_, _) | Output::ModeOverlay(_) => true,
-        Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
-        _ => false,
+    let target = match output {
+        Output::ClaudeLaunch(_, _) => Some("claude"),
+        Output::LaunchOverlay(_, target) => Some(target),
+        _ => None,
     };
+    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(_));
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -319,6 +309,7 @@ fn render_packages(
         let mut staged_plugins = 0;
         let mut restored = 0;
         let mut hooks = claude::hooks::Hooks::default();
+        let mut servers = std::collections::BTreeMap::new();
         let mut inputs = inputs;
         inputs.sort_by_key(|entry| &entry.package.cache_key);
         for entry in inputs {
@@ -349,13 +340,21 @@ fn render_packages(
                         Output::LaunchOverlay(_, target) => plugin::Layout::Target(target),
                         _ => plugin::Layout::Claude,
                     };
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, default_hooks)?;
+                    if target.is_some() {
+                        crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
+                    }
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
                     staged += 1;
                 }
             }
+        }
+        if let Some(target) = target {
+            let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);
+            servers.retain(|_, entry| !mcp_stage::native_server(target, entry));
+            mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
         hooks.write(&stage)?;
@@ -614,7 +613,7 @@ fn staging_profile<'a>(
             || !(matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
                 || server["status"] == "pinned"
                     && server["launcher"] == "npm")
-    }) || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
+    }) || !direct_mcp && (manifest.is_some_and(|manifest| manifest.mcp.is_some()) || project.join(".agents/mcp.json").exists())
     {
         return Err(unsupported("MCP staging"));
     }
@@ -645,13 +644,8 @@ fn staging_profile<'a>(
             {
                 return Err(rejected(format!("mode: unknown package selector target: {module}")));
             }
-        } else if let Some(name) = selection_name(selector, "mcp:") {
-            if manifest.and_then(|manifest| manifest.mcp.as_ref())
-                .and_then(|mcp| mcp.get("servers"))
-                .and_then(|servers| servers.get(name)).is_none()
-            {
-                return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
-            }
+        } else if direct_mcp && selection_name(selector, "mcp:").is_some() {
+            // Package and authored MCP definitions are collected from verified inputs.
         } else if let Some(path) = selection_name(selector, ".agents:") {
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
@@ -681,6 +675,11 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             let name = entry.file_name();
+            if directory == &agents && name == "mcp.json"
+                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
+            {
+                continue;
+            }
             if directory == &agents
                 && (name == "skills" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()

@@ -626,7 +626,8 @@ func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
 	if trailer < 0 {
 		t.Fatal("PDF has no startxref")
 	}
-	const size = 5 << 20
+	// One complete base64 group past the 1 MiB shell output cap.
+	const size = (768 << 10) + 3
 	padded := make([]byte, 0, size)
 	padded = append(padded, pdf[:trailer]...)
 	padded = append(padded, bytes.Repeat([]byte("\n"), size-len(pdf))...)
@@ -649,7 +650,9 @@ func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
 			return json.Marshal(fmt.Sprintf("%x", sha256.Sum256(data)))
 		},
 	})
-	ctx := withChatActor(t, m, "chat-pdf")
+	// Waiting for a yielded cell can outlive the execute request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(withChatActor(t, m, "chat-pdf")), 15*time.Second)
+	defer cancel()
 	_, out, err := m.codeMode.handleExecute(ctx, m.codeCat, codeExecuteIn{Code: `
 		const cmd = "base64 < proof.pdf | tr -d '\\n'";
 		const tail = await tools.sh(cmd);
@@ -660,8 +663,9 @@ func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
 		} catch (e) {
 			if (!e.message.includes("1048576 bytes")) throw e;
 		}
+		yield_control();
 		const parts = [];
-		for (let i = 0; i < 9; i++) {
+		for (let i = 0; i < 2; i++) {
 			const chunk = await tools.sh({
 				cmd: "dd if=proof.pdf bs=600000 skip=" + i + " count=1 2>/dev/null | base64 | tr -d '\\n'",
 				require_complete_output: true,
@@ -671,6 +675,9 @@ func TestToolsShPDFUploadNeedsCompleteOutput(t *testing.T) {
 		}
 		return await tools.upload({content_base64: parts.join("")});
 	`})
+	for err == nil && out.Running {
+		_, out, err = m.codeMode.handleWait(ctx, codeWaitIn{CellID: out.CellID})
+	}
 	if want := fmt.Sprintf("%x", sha256.Sum256(padded)); err != nil || out.Error != "" || out.Result != want {
 		t.Fatalf("result=%v error=%q err=%v, want hash %s", out.Result, out.Error, err, want)
 	}
