@@ -533,7 +533,7 @@ Run `50322862492` lost the macOS ARM runner before that archive lane started. Ru
 `50326649668` exposed UI data in the app code directory. The successful layout keeps UI
 data in Resources and universal libraries in Frameworks. It also checks the served UI
 against the pinned archive on the read-only mount. Runs `50328610977` and `50330078080`
-were canceled after their replacements were queued.
+were canceled while queued.
 
 The staged release gate checks 738 inventory entries. It reports 146 missing or partial
 rows and 100 replays for 117 Go scenarios at this checkpoint. The product-tag release
