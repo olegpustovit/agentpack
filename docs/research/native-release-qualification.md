@@ -277,6 +277,22 @@ it in a fresh home. Its installed Rust and forced-Go lanes both passed `sync`
 and `sync --verify-only`. Both lanes rejected an executable-bit edit and a
 file-content edit with the same expected and actual cache digests.
 
+The complete local `qualify-product-native.sh` run passed with the clean
+product from `c80b2984`, SHA-256
+`3d23bc8a0dbcec770df8a3a1f5df379b44fd2f1124f2ec26ea5f3ac71a277a64`.
+The product installed the signed release, discovered the verified top-level
+PM pin, passed the installed checksum and ABI smoke, and passed the project,
+cache, marketplace, Git, and staging fixtures. The binary, pin, and dylib
+hashes matched before and after the suite. A private Go build cache avoided
+missing objects observed in the shared cache.
+
+Tree hashing and package verification now require the native PM. The Go
+filesystem digest, its read-ahead test, and the forced-Go product digest lane
+were removed. The installed-product test still checks the exact mismatch hashes
+against an independent in-memory digest. The Go build, `go vet ./...`, seven PM
+consumer suites, the PM ABI test, and installed-product regression passed after
+the cutover on macOS arm64.
+
 The local macOS arm64 Rust PM release suite and all eleven build budgets
 passed. PM's clean and warm medians were 1.586 s and 0.142 s. The Linux ARM64
 host startup budgets also passed in the
@@ -395,4 +411,4 @@ bootstrap and transaction checks passed. The ACP deferred-row regression passed
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- Phase 7 requires published-product evidence for retirement. The local Go product builds above cover the installed-pin path and selected Go fallback removals. PM release qualification still requires the Windows filesystem operations to meet the existing zero-allocation checks.
+- Phase 7's local Go product evidence covers the installed-pin path and the fallback removals above. PM still uses Go for inputs and platforms the released ABI declines, including Windows staged manifests and stage seeds and staging snapshots outside Linux. Keep those paths until a released library covers the same inputs.

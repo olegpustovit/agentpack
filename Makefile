@@ -67,13 +67,13 @@ lint:
 	$(GO) vet ./...
 
 test:
-	$(GO) test ./...
+	GO="$(GO)" ./scripts/run-with-pm.sh $(GO) test ./...
 
 # internal/gateway runs serially and needs ~35 min under -race, past the default 10 min timeout; it is the long
 # pole, so two packages at a time costs little and keeps race-slowed packages from starving each other's
 # wall-clock bounds. shortcut: drop both flags once internal/gateway runs its tests in parallel.
 race:
-	CGO_ENABLED=1 $(GO) test -race -p 2 -timeout 60m ./...
+	CGO_ENABLED=1 GO="$(GO)" ./scripts/run-with-pm.sh $(GO) test -race -p 2 -timeout 60m ./...
 
 deadcode:
 	@findings=$$($(GO) run golang.org/x/tools/cmd/deadcode@v0.53.0 -filter '/internal/(harness(/.*)?|network|gateway(/.*)?|session|cache)$$' ./cmd/...) || exit $$?; \
@@ -213,6 +213,6 @@ _ship:
 db-qualification:
 	GO="$(GO)" ./scripts/check-db-backends.sh
 
-# Shared libraries. Off the ci path: host tests stay green when the dylibs are absent.
+# Build all shared libraries. The test targets provision PM on demand.
 libs:
 	PATH="$(HOME)/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin:$(PATH)" cargo build --manifest-path rustlibs/Cargo.toml --release

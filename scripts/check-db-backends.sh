@@ -3,6 +3,9 @@ set -eu
 
 cd "$(dirname "$0")/.."
 repo=$(pwd)
+if [ -z "${AGENTPACK_LIB_PM:-}" ]; then
+    exec "$repo/scripts/run-with-pm.sh" "$repo/scripts/check-db-backends.sh" "$@"
+fi
 go=${GO:-go}
 case $("$go" env GOHOSTOS) in
     linux) library=libap_db.so ;;

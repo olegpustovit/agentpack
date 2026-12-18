@@ -94,11 +94,11 @@ func enabledPM() *pmLibrary {
 	return processPM()
 }
 
-// TreeDigest returns an empty digest and nil error when Go should hash the tree.
+// TreeDigest hashes a package using the installed PM library.
 func TreeDigest(root string) (string, error) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil || runtime.GOOS == "windows" && pm.info.caps&pmWindowsExecutableStream == 0 {
-		return "", nil
+		return "", fmt.Errorf("hash package tree %s: a compatible libap_pm is required", root)
 	}
 	return pm.digest(root)
 }
@@ -347,7 +347,7 @@ func manifestStubs(op uint32, inputs ...[]byte) (plain, cursor []byte, ok bool) 
 
 // VerifyPackage reports whether the library reached a match or mismatch.
 func VerifyPackage(root, expected string) (checked, matched bool) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil || runtime.GOOS == "windows" && pm.info.caps&pmWindowsExecutableStream == 0 {
 		return false, false
 	}
@@ -698,8 +698,6 @@ func (pm *pmLibrary) digest(root string) (string, error) {
 		defer pm.free(output)
 	}
 	switch status {
-	case pmUnsupported:
-		return "", nil
 	case pmOK:
 		if output.ptr != nil && output.len == uintptr(len(pmDigestPrefix)+64) {
 			digest := string(unsafe.Slice(output.ptr, output.len))

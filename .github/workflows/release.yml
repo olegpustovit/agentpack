@@ -793,7 +793,7 @@ jobs:
           name: packaged-pm-evidence-${{ matrix.goos }}-${{ matrix.goarch }}
           path: smoke/pm-qualification/
           if-no-files-found: error
-      - name: Compare packaged PM with the Go fallback
+      - name: Verify installed PM reports expected cache mismatches
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: AGENTPACK_RELEASE_AP="$PWD/smoke/ap" AGENTPACK_TRACE_PM_LOADER=1 go test -count=1 -v ./integration -run '^TestInstalledReleasePMParity$'
       - name: Check that the pinned host excludes the embedded UI

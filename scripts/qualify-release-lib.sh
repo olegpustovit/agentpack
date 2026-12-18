@@ -59,7 +59,7 @@ case "$library" in
         fi
         if [[ $host_os != windows && ${AGENTPACK_TEST_PACKAGED_PM:-} == '' ]]; then
             require_tests pm-abi ./internal/native TestPMCargoLibrary
-            require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
+            AGENTPACK_LIB_PM="$built_library" require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
         fi
         export AGENTPACK_LIB_PM="$built_library"
         if [[ ${AGENTPACK_TEST_PM_REQUIRE_CURRENT:-0} == 1 ]]; then
