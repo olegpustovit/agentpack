@@ -409,6 +409,7 @@ func (pipeline Pipeline) PlanHooks() ([]hooks.TargetPlan, error) {
 }
 
 func (pipeline Pipeline) collectHooks(harnesses []registry.Entry) (hooks.Bundle, error) {
+	effective := pipeline.Mode.WithoutEjectedFiles(pipeline.EjectedFiles)
 	var seeds []HookSeed
 	for _, candidate := range harnesses {
 		if candidate.SeededHooks == "" {
@@ -419,8 +420,18 @@ func (pipeline Pipeline) collectHooks(harnesses []registry.Entry) (hooks.Bundle,
 			return hooks.Bundle{}, err
 		}
 		seeds = append(seeds, HookSeed{Target: candidate.Target, Path: filepath.Join(home, filepath.FromSlash(candidate.SeededHooks))})
+		if candidate.Target == base.Codex && os.Getenv("AGENTPACK_DOT_AGENTS") != "0" {
+			allowed, err := effective.AllowsDotAgentsPath(codexAuthoredHooks)
+			if err != nil {
+				return hooks.Bundle{}, err
+			}
+			if allowed {
+				path := filepath.Join(paths.ProjectDotAgentsDir(pipeline.workspace()), filepath.FromSlash(codexAuthoredHooks))
+				seeds = append(seeds, HookSeed{Target: candidate.Target, Path: path, Authored: true})
+			}
+		}
 	}
-	return CollectHooks(pipeline.workspace(), pipeline.Lock, seeds, pipeline.Mode)
+	return CollectHooks(pipeline.workspace(), pipeline.Lock, seeds, effective)
 }
 
 func planHookTargets(bundle hooks.Bundle, ctx base.StageContext, harnesses []registry.Entry) ([]hooks.TargetPlan, error) {

@@ -154,7 +154,7 @@ type Gateway struct {
 	worktreeHistoryMu sync.Mutex
 	worktreeHistory   map[string]worktreeDivergence
 
-	moveOut    sync.Map                                        // chat ID → *moveOut: moves this machine is handing over
+	moveOut    sync.Map                                        // chat ID → *moveOut or cleanup reservation
 	moveIn     sync.Map                                        // chat ID → moves this machine is receiving
 	moveTarget func(context.Context, string) (*url.URL, error) // nil: the tailnet; tests stand a peer's listener in
 }

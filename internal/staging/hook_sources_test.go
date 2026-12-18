@@ -26,7 +26,7 @@ func TestCollectOrdersLayersAndShadowsSkills(t *testing.T) {
 	skillRoot, _ := cache.EntryDir(skill.CacheKey)
 	writeHookFile(t, filepath.Join(skillRoot, "hooks", "hooks.json"), nestedCommand("shadowed"))
 	writeHookFile(t, filepath.Join(project, ".agents", "hooks", "hooks.json"), nestedCommand("dot"))
-	bundle, err := CollectHooks(project, lockfile.PackLock{Packages: []lockfile.Package{skill, plugin}}, []HookSeed{{harness.Codex, seed}}, mode.ImplicitEffective())
+	bundle, err := CollectHooks(project, lockfile.PackLock{Packages: []lockfile.Package{skill, plugin}}, []HookSeed{{Target: harness.Codex, Path: seed}}, mode.ImplicitEffective())
 	if err != nil {
 		t.Fatal(err)
 	}
