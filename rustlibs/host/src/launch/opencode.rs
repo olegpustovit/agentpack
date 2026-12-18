@@ -163,9 +163,8 @@ fn write_mcp(
     if entries.is_empty() {
         return Ok(());
     }
-    let mut config = read_optional_config(seed)?.unwrap_or_else(|| {
-        Map::from_iter([("$schema".into(), "https://opencode.ai/config.json".into())])
-    });
+    let mut config = read_optional_config(seed)?.unwrap_or_default();
+    config.entry("$schema").or_insert_with(|| "https://opencode.ai/config.json".into());
     let servers = config
         .entry("mcp")
         .or_insert_with(|| json!({}))
@@ -533,8 +532,15 @@ fn read_config(file: &Path) -> Result<Map<String, Value>, String> {
 fn read_optional_config(file: &Path) -> Result<Option<Map<String, Value>>, String> {
     read_regular(file)?
         .map(|bytes| {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| format!("parse OpenCode config: {}", file.display()))
+            let invalid = || format!("parse OpenCode config: {}", file.display());
+            let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+            let value = jsonc_parser::cst::CstRootNode::parse(text, &Default::default())
+                .map_err(|_| invalid())?
+                .to_serde_value();
+            match value {
+                Some(Value::Object(config)) => Ok(config),
+                _ => Err(invalid()),
+            }
         })
         .transpose()
 }

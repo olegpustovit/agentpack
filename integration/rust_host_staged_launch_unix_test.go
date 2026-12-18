@@ -78,6 +78,10 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		}
 		mcp := "\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
 			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n"
+		if target == "opencode" {
+			mcp += "[mcp.servers.shadowed]\ncommand = 'ignored'\n"
+			write(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "opencode", "opencode.json"), "{\n // native name wins in the seed\n \"mcp\": {\"shadowed\": {\"type\": \"local\", \"command\": [\"native-tool\"],},},\n}\n", 0644)
+		}
 		if target == "cursor" {
 			mcp += "[mcp.servers.shadowed]\ncommand = 'ignored'\ntype = 'stdio'\n"
 			write(filepath.Join(os.Getenv("HOME"), ".cursor", "mcp.json"), "{\n // native name wins in the fake home\n \"mcpServers\": {\"shadowed\": {\"command\": \"native-tool\"},},\n}\n", 0644)

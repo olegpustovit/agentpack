@@ -24,6 +24,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/staging"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/tailscale/hujson"
 )
 
 // RedactCredentialArgs removes flag credentials and private path prefixes.
@@ -499,7 +500,11 @@ func redactedSeedShape(path string, data []byte) (any, error) {
 			return nil, err
 		}
 	} else if len(data) != 0 {
-		if err := json.Unmarshal(data, &value); err != nil {
+		standard, err := hujson.Standardize(append(data, '\n'))
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(standard, &value); err != nil {
 			return nil, err
 		}
 	}
