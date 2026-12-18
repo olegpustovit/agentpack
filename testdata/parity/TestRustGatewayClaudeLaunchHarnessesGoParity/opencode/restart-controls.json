@@ -1,0 +1,32 @@
+[
+  {
+    "method": "POST",
+    "path": "/conversation/config",
+    "input": "{\"key\":\"model\",\"value\":\"one\"}",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"crash this adapter\"}",
+    "status": 200
+  },
+  {
+    "event": "agent_exit"
+  },
+  {
+    "event": "agent_configuration",
+    "fields": {
+      "model": "one"
+    }
+  },
+  {
+    "event": "queued_prompt"
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  }
+]

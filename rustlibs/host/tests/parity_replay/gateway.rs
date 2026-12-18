@@ -89,6 +89,9 @@ mod integration_staging;
 #[path = "integration_frozen_sync.rs"]
 mod integration_frozen_sync;
 #[cfg(unix)]
+#[path = "integration_harness_controls.rs"]
+mod integration_harness_controls;
+#[cfg(unix)]
 #[path = "gateway_replication.rs"]
 mod replication;
 

@@ -467,6 +467,8 @@ done
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), ".codex"))
+	t.Setenv("GROK_HOME", filepath.Join(os.Getenv("HOME"), ".grok"))
 	writeACPFile(t, filepath.Join(os.Getenv("HOME"), ".grok", "auth.json"), "{}")
 	t.Setenv("CODEX_CONFIG", fmt.Sprintf(`{"sqlite_home":%q}`, root))
 	for _, key := range []string{"OPENCODE_PATH", "OMP_PATH", "CURSOR_AGENT_PATH", "GROK_PATH", "AGY_PATH", "CODEX_PATH", "CLAUDE_CODE_PATH"} {
@@ -534,6 +536,15 @@ done
 	seedWorkerCancellation(t, home)
 	seedTestAdapters(t, home)
 	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
+	recording := goParityFixtureDir(t) != ""
+	if recording {
+		adapter, err := os.ReadFile(fake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordGoParity(t, "adapter.json", []string{string(adapter)})
+		recordGoParity(t, "adapters.json", captureStagingReplayTree(t, filepath.Join(home, "adapters"), "adapters", strings.NewReplacer()))
+	}
 	installProjectParityLibrary(t, root, "pm", filepath.Join(filepath.Dir(lib), rustParityLibraryName("pm")))
 	harnesses := []string{"claude", "codex", "opencode", "cursor", "agy", "grok", "omp"}
 	for _, harness := range harnesses {
@@ -545,12 +556,13 @@ done
 		t.Run(harness, func(t *testing.T) {
 			t.Setenv("AGENTPACK_TEST_ACP", "2")
 			want := run(t, conversationWorker(t, goHome, "", root, harness), "")
+			recordGoParity(t, "turn.json", want)
 			if harness == "opencode" {
 				asks := filepath.Join(root, "requests.jsonl")
 				writeACPFile(t, asks, `{"seq":1,"ts":10,"kind":"permission_request","payload":{"requestId":"tool-A","tool":"read","summary":"check","options":[{"id":"allow","label":"Allow"}]}}
 {"seq":2,"ts":11,"kind":"elicitation","payload":{"elicitationId":"color","prompt":"choose","choices":["blue","green"]}}`)
 				t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", asks)
-				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true)
+				checkLiveAgent(t, conversationWorker(t, goHome, "", root, harness), harness, true, "go-controls")
 			}
 			t.Setenv("AGENTPACK_TEST_ACP", "")
 			t.Setenv("WP06_HARNESS", harness)
@@ -596,14 +608,14 @@ done
 				t.Setenv("AGENTPACK_HOME", goHome)
 				realGo := conversationWorker(t, goHome, "", root, harness)
 				run(t, realGo, "")
-				checkLiveAgent(t, realGo, harness, false)
-				checkLiveAgent(t, rec, harness, false)
+				checkLiveAgent(t, realGo, harness, false, "go-controls")
+				checkLiveAgent(t, rec, harness, false, "")
 			}
 			if harness == "opencode" || harness == "claude" {
-				checkLiveAgent(t, rec, harness, false)
+				checkLiveAgent(t, rec, harness, false, "rust-controls")
 			}
 			if harness == "cursor" {
-				checkLiveAgent(t, rec, harness, false)
+				checkLiveAgent(t, rec, harness, false, "rust-controls")
 				checkDeadWorker(t, home, binary, root, rec)
 			}
 		})
@@ -863,8 +875,12 @@ func checkCodexRecovery(t *testing.T, root string, worker network.WorkerRecord) 
 	}
 }
 
-func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, replay bool) {
+func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, replay bool, label string) {
 	t.Helper()
+	var controls *harnessControlRecorder
+	if harness != "opencode" || replay {
+		controls = recordHarnessControls(t, label)
+	}
 	send := func(method, path, data string, want int) map[string]any {
 		t.Helper()
 		status, result := conversationCall(t, rec, method, "/conversation/"+path, []byte(data))
@@ -877,6 +893,7 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 		if status != want {
 			t.Fatalf("%s: %d want %d", path, status, want)
 		}
+		controls.http(t, method, "/conversation/"+path, data, status, result)
 		var payload map[string]any
 		if status == 200 {
 			if err := json.Unmarshal(result, &payload); err != nil {
@@ -903,6 +920,7 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 				}
 				through = e.Seq
 				if e.Kind == kind {
+					controls.event(t, kind, e.Payload)
 					return e.Payload
 				}
 			}
@@ -943,9 +961,11 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 			t.Fatal("missing actionable sign-in notice")
 		}
 		wait("turn_end")
-		if status, _ := conversationCall(t, rec, "POST", "/restart", nil); status != 200 {
+		status, body := conversationCall(t, rec, "POST", "/restart", nil)
+		if status != 200 {
 			t.Fatalf("restart: %d", status)
 		}
+		controls.http(t, "POST", "/restart", "", status, body)
 		if text := wait("prompt")["text"].(map[string]any)["text"]; text != "Your sign-in stopped working during your last turn and has been renewed. Continue where you left off." {
 			t.Fatal("renewed sign-in did not continue the failed turn")
 		}
@@ -958,10 +978,11 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 		wait("agent_configuration")
 		send("POST", "prompt", `{"text":"hold this prompt"}`, 200)
 		wait("prompt")
-		status, body := conversationCall(t, rec, "POST", "/restart?when=idle", nil)
+		status, body = conversationCall(t, rec, "POST", "/restart?when=idle", nil)
 		if status != 200 || !bytes.Contains(body, []byte(`"deferred":true`)) {
 			t.Fatalf("restart cut off an active turn: %d", status)
 		}
+		controls.http(t, "POST", "/restart?when=idle", "", status, body)
 		send("POST", "cancel", "", 200)
 		if wait("turn_end")["stopReason"] != "cancelled" {
 			t.Fatal("turn lost before deferred restart")
@@ -1033,6 +1054,7 @@ func checkLiveAgent(t *testing.T, rec network.WorkerRecord, harness string, repl
 	if replay {
 		return
 	}
+	controls = recordHarnessControls(t, "restart-controls")
 	send("POST", "config", `{"key":"model","value":"one"}`, 200)
 	send("POST", "prompt", `{"text":"crash this adapter"}`, 200)
 	wait("agent_exit")
