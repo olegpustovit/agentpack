@@ -45,7 +45,7 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(mcp) = direct_mcp(manifest, mode) {
+            if let Some(mcp) = direct_mcp(manifest, mode).as_ref() {
                 render_mcp(bundle, mcp)?;
             }
             Ok((bundle.to_owned(), ()))
@@ -80,7 +80,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, mode))?;
+            render(root, direct_mcp(manifest, mode).as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -115,18 +115,23 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode).as_ref())?))
         },
         finish,
     )
 }
 
-fn direct_mcp<'a>(manifest: Option<&'a super::Manifest>, mode: &str) -> Option<&'a serde_json::Value> {
+fn direct_mcp(manifest: Option<&super::Manifest>, mode: &str) -> Option<serde_json::Value> {
     let manifest = manifest?;
     if !super::ModeSelection(manifest.modes.get(mode)).all() {
         return None;
     }
-    manifest.mcp.as_ref()
+    let mut mcp = manifest.mcp.clone()?;
+    mcp["servers"].as_object_mut()?.retain(|_, server| {
+        server["command"].as_str().is_some() && server["url"].is_null()
+            && server["oauth"].is_null() && server["credential"].as_str().is_none_or(str::is_empty)
+    });
+    Some(mcp)
 }
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
@@ -162,7 +167,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm, direct_mcp(manifest, mode))?)
+            Ok(render(root, state, pm, direct_mcp(manifest, mode).as_ref())?)
         },
         finish,
     )
@@ -196,7 +201,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode).as_ref())?))
         },
         finish,
     )
@@ -228,7 +233,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm, direct_mcp(manifest, mode))?;
+            render(root, pm, direct_mcp(manifest, mode).as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -262,7 +267,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, mode))?;
+            render(root, direct_mcp(manifest, mode).as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -393,7 +398,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    let supports_mcp = super::supports_direct_mcp(target);
+    let supports_mcp = true;
     super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     if manifest
         .as_ref()
@@ -420,7 +425,13 @@ fn prepare_target<T>(
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let connected = bundle.join(super::mcp_stage::PENDING);
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
+        let code_servers = root.join(BUNDLE).join(super::mcp_stage::FILE);
+        if connected.is_file() {
+            fs::create_dir_all(code_servers.parent().unwrap()).map_err(|e| io_error(&code_servers, e))?;
+            fs::rename(&connected, &code_servers).map_err(|e| io_error(&code_servers, e))?;
+        }
         let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
         if target == "claude" && selected.all() {
             if let Some(authored) = &authored {

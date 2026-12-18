@@ -1,3 +1,4 @@
+mod bindings;
 mod transport;
 
 use super::*;
@@ -25,6 +26,8 @@ type Secrets = BTreeMap<String, Zeroizing<String>>;
 #[serde(default)]
 struct Binding {
     credential: String,
+    module: String,
+    oauth: bool,
     url: String,
     sse: bool,
     headers: BTreeMap<String, String>,
@@ -138,6 +141,7 @@ fn bindings(ctx: &Ctx) -> Result<BTreeMap<String, Binding>, String> {
                     .into_owned();
             }
         }
+        bindings::resolve(g, &actor, &row, &mut bindings)?;
         if let Some(agent) = row.crew_agent() {
             if actor.owner && owner(g.db, &actor.email, &actor.incarnation)? {
                 crew_bindings(g, &actor, agent, &mut bindings)?;
@@ -217,13 +221,50 @@ fn secret(
     let id = binding.credential.clone();
     let command = !binding.command.is_empty();
     let actor = ctx.actor.clone();
-    ctx.gateway(move |g| -> Result<_, Failure> {
-        if active_chat(g, &actor)?.is_none() {
-            return Err((404, "session not found"));
+    let credential_id = id.clone();
+    let plan = ctx
+        .gateway(move |g| -> Result<_, Failure> {
+            if active_chat(g, &actor)?.is_none() {
+                return Err((404, "session not found"));
+            }
+            vault::code_delivery(g, &actor.email, &credential_id, command, rejected)
+        })?
+        .map_err(|_| UNAVAILABLE_MCP)?;
+    match plan {
+        vault::CodeDelivery::Ready(secret) => Ok(Some(secret)),
+        vault::CodeDelivery::Refresh { node, generation } => {
+            let endpoint = format!("/api/mcp/credentials/{}/refresh", tools::segment(&id));
+            let path = tools::on_node(&endpoint, &node);
+            let data = Zeroizing::new(
+                ctx.api(
+                    Method::Post,
+                    &path,
+                    json!({"generation": generation}).to_string().into_bytes(),
+                )
+                .map_err(|_| UNAVAILABLE_MCP)?,
+            );
+            let fresh = vault::Delivery::from_peer(&data, generation).ok_or(UNAVAILABLE_MCP)?;
+            let actor = ctx.actor.clone();
+            ctx.gateway(move |g| {
+                if active_chat(g, &actor)?.is_none() {
+                    return Err((404, "session not found"));
+                }
+                let key = (actor.email.clone(), id.clone());
+                let cache = &mut g.credentials.mcp.fresh;
+                if cache.len() >= MAX_CLIENTS {
+                    cache.clear();
+                }
+                if cache.get(&key).is_none_or(|old| old.generation < fresh.generation) {
+                    cache.insert(key, fresh);
+                }
+                match vault::code_delivery(g, &actor.email, &id, command, rejected)? {
+                    vault::CodeDelivery::Ready(secret) => Ok(Some(secret)),
+                    vault::CodeDelivery::Refresh { .. } => Err((502, "MCP token refresh failed")),
+                }
+            })?
+            .map_err(|_| UNAVAILABLE_MCP.into())
         }
-        vault::code_delivery(g, &actor.email, &id, command, rejected).map(Some)
-    })?
-    .map_err(|_| UNAVAILABLE_MCP.into())
+    }
 }
 
 fn failure(ctx: &Ctx, message: &'static str) {

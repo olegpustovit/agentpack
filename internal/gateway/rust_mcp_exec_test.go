@@ -5,6 +5,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,10 +13,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
 )
 
@@ -100,6 +103,134 @@ func TestRustMCPPeerExecGoParity(t *testing.T) {
 		default:
 			t.Fatal("Go peer exchange was not observed")
 		}
+	}
+
+}
+
+func TestRustMCPPeerOAuthGoParity(t *testing.T) {
+	var renewed atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/token" {
+			if err := r.ParseForm(); err != nil || r.Form.Get("refresh_token") != "fixture-refresh" {
+				t.Error("provider received the wrong refresh request")
+				http.Error(w, "invalid token", 400)
+				return
+			}
+			renewed.Add(1)
+			fmt.Fprint(w, `{"access_token":"fixture-new-access","refresh_token":"fixture-new-refresh","token_type":"Bearer","expires_in":3600}`)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer fixture-new-access" {
+			http.Error(w, "expired", 401)
+			return
+		}
+		var rpc struct {
+			ID     json.RawMessage
+			Method string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		switch rpc.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}`, rpc.ID)
+		case "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}`, rpc.ID)
+		default:
+			w.WriteHeader(202)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	const delegated = "delegated"
+	const takeover = "takeover"
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := func(g *Gateway) {
+		_, err := g.store.DB.Exec(`INSERT INTO mesh_settings(key,value) VALUES ('main_node','go-node') ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+		must(err)
+		for _, spec := range []struct {
+			id   string
+			late time.Duration
+		}{{delegated, time.Second}, {takeover, time.Hour}} {
+			expires := time.Now().Add(-spec.late).UTC()
+			initial := fmt.Sprintf(`{"status":"connected","generation":1,"renewer":"go-node","token":{"access_token":"fixture-old-access","refresh_token":"fixture-refresh","issued_at":%q,"expiry":%q}}`, expires.Add(-time.Minute).Format(time.RFC3339), expires.Format(time.RFC3339))
+			_, err = g.store.DB.Exec(`INSERT INTO mcp_credentials(id,match,kind,account,client,state,created_node) VALUES(?,?,'oauth',?,?,?,'go-node')`,
+				spec.id, upstream.URL+"/mcp", testBrowserEmail, fmt.Sprintf(`{"client_id":"fixture","token_url":%q}`, upstream.URL+"/token"), initial)
+			must(err)
+		}
+	}
+	goNode, rustNode, _, base, _ := rustMeshPair(t, false, func(g *Gateway) {
+		seed(g)
+		owner := session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
+		directory := t.TempDir()
+		for _, id := range []string{delegated, takeover} {
+			chat := "session-oauth-" + id
+			must(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{
+				ID: chat, NodeID: "rust-node", Transport: "acp", Directory: directory, Harness: "claude", Mode: "default",
+				StartedBy: &owner, Tools: true, CodeMode: true,
+			}))
+			token := network.ChatToolsTokenPath(g.options.Home, chat)
+			must(os.MkdirAll(filepath.Dir(token), 0700))
+			must(os.WriteFile(token, []byte(chat+".fixture"), 0600))
+			must(os.WriteFile(filepath.Join(filepath.Dir(token), "mcp-code-servers.json"), []byte(fmt.Sprintf(`{"remote":{"url":%q,"credential":%q}}`, upstream.URL+"/mcp", id)), 0600))
+		}
+	})
+	seed(goNode)
+	client := &http.Client{Timeout: 4 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	list := func(id string) {
+		t.Helper()
+		chat := "session-oauth-" + id
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+		must(err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+chat+".fixture")
+		res, err := client.Do(req)
+		must(err)
+		var response struct {
+			Result struct {
+				Tools []struct{ Name, Description string }
+			}
+		}
+		err = json.NewDecoder(res.Body).Decode(&response)
+		res.Body.Close()
+		must(err)
+		listed := false
+		for _, tool := range response.Result.Tools {
+			listed = listed || tool.Name == "execute" && strings.Contains(tool.Description, "mcp__remote__ping")
+		}
+		if res.StatusCode != 200 || !listed {
+			t.Fatalf("delegated server unavailable, status %d, renewals %d", res.StatusCode, renewed.Load())
+		}
+	}
+	list(delegated)
+	list(delegated)
+	row, err := goNode.loadMCPCredential(t.Context(), delegated)
+	must(err)
+	if row.State.Generation != 2 || row.State.Renewer != "go-node" {
+		t.Fatalf("Go Main did not record the rotation")
+	}
+	list(takeover)
+	row, err = rustNode.loadMCPCredential(t.Context(), takeover)
+	must(err)
+	if row.State.Generation != 2 || row.State.Renewer != "rust-node" {
+		t.Fatal("Rust did not take over the overdue renewal")
+	}
+	row, err = goNode.loadMCPCredential(t.Context(), takeover)
+	must(err)
+	if row.State.Generation > 1 && row.State.Renewer != "rust-node" {
+		t.Fatal("Go Main also rotated the overdue credential")
+	}
+	if got := renewed.Load(); got != 2 {
+		t.Fatalf("expected one rotation per credential, got %d", got)
 	}
 
 }
