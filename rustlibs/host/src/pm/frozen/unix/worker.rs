@@ -108,6 +108,7 @@ fn selected(
         &lock,
         mode,
         super::supports_direct_mcp(target),
+        false,
     )?;
     super::validate_selectors(&effective, workspace, &home.join("cache"), manifest.as_ref(), &lock)?;
     let mut hash = Sha256::new();

@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 151 | 55 | 3 | 0 |
-| routes | 238 | 205 | 28 | 4 | 1 |
+| routes | 238 | 208 | 25 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
 | tasks | 63 | 51 | 9 | 3 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -599,7 +599,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/library/agentpacks` | done | `rustlibs/host/src/gateway/projects/library/details.rs#fn agentpacks` | `integration/rust_host_library_bootstrap_test.go#TestRustLibraryBootstrapGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/agentpacks/{id}` | done | `rustlibs/host/src/gateway/projects/library/details.rs#fn agentpack` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `GET /api/library/agentpacks/{id}/conflict` | partial | `rustlibs/host/src/gateway/projects/library/merge.rs#fn conflict` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
-| `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | partial | `rustlibs/host/src/gateway/projects/library/preview.rs#fn restore_preview` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
+| `GET /api/library/agentpacks/{id}/revisions/{revision}/restore-preview` | done | `rustlibs/host/src/gateway/projects/library/preview.rs#fn restore_preview` | `integration/rust_host_library_restore_test.go#TestRustLibraryRestoreGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/catalog` | done | `rustlibs/host/src/gateway/projects/library/catalog.rs#fn catalog` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `GET /api/library/packages` | done | `rustlibs/host/src/gateway/projects/library/packages.rs#fn library_packages` | `integration/rust_host_library_bootstrap_test.go#TestRustLibraryBootstrapGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
@@ -685,9 +685,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/git-identities/import` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_import_git_identities` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/git-identities/{id}/github/keys` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_upload_git_identity_keys` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/git-identities/{id}/key` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_replace_git_identity_key` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
-| `POST /api/library/agentpacks` | partial | `rustlibs/host/src/gateway/projects/library/capture.rs#fn save_agentpack` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
+| `POST /api/library/agentpacks` | done | `rustlibs/host/src/gateway/projects/library/capture.rs#fn save_agentpack` | `integration/rust_host_library_restore_test.go#TestRustLibraryRestoreGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/library/agentpacks/{id}/resolve` | partial | `rustlibs/host/src/gateway/projects/library/merge.rs#fn resolve` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
-| `POST /api/library/agentpacks/{id}/revisions/{revision}/restore` | partial | `rustlibs/host/src/gateway/projects/library/restore.rs#fn restore` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
+| `POST /api/library/agentpacks/{id}/revisions/{revision}/restore` | done | `rustlibs/host/src/gateway/projects/library/restore.rs#fn restore` | `integration/rust_host_library_restore_test.go#TestRustLibraryRestoreGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/library/draft-state` | partial | `rustlibs/host/src/gateway/projects/library/draft_review.rs#fn draft_state` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/library/drafts` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/library/drafts`; `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/library/drafts/{id}/review` | partial | `rustlibs/host/src/gateway/projects/library/draft_review.rs#fn review` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |

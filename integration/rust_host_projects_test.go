@@ -1308,7 +1308,11 @@ func TestRustLibraryGoParity(t *testing.T) {
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{Library: projectartifacts.LibraryOptions{
 		Store: library,
 		Save: func(ctx context.Context, input projectartifacts.SaveAgentpackInput) (projectartifacts.SavedAgentpack, error) {
-			capture, err := registry.ProjectCapture(input.Directory, input.Directory, "projects-node", input.Mode)
+			hostname, err := os.Hostname()
+			if err != nil {
+				return projectartifacts.SavedAgentpack{}, err
+			}
+			capture, err := registry.ProjectCapture(input.Directory, input.Directory, hostname, input.Mode)
 			if err != nil {
 				return projectartifacts.SavedAgentpack{}, err
 			}

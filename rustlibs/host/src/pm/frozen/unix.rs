@@ -191,6 +191,7 @@ fn render_packages(
         &lock,
         mode,
         supports_mcp,
+        matches!(output, Output::ModeOverlay(_)),
     )?;
     let selections = overlay(pm, &lock)?;
     let cache = libraries::agentpack_home()
@@ -252,13 +253,19 @@ fn render_packages(
             }
             let snapshot = tempfile::tempdir_in(scratch.path())
                 .map_err(|error| io_error(scratch.path(), error))?;
+            // Legacy pins still stage from a coherent private copy of the cache entry.
+            let observed = if !entry.restore && entry.package.content_hash.is_empty() {
+                Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
+            } else {
+                None
+            };
             copy_input(&entry, snapshot.path())?;
             if entry.restore {
                 prepare_local(pm, snapshot.path(), entry.package)?;
                 restored += 1;
             } else {
                 // Verify the exact private bytes the projection will consume.
-                verify(pm, snapshot.path(), &entry.package.content_hash)?;
+                verify(pm, snapshot.path(), observed.as_deref().unwrap_or(&entry.package.content_hash))?;
             }
             if entry.stage {
                 if entry.package.kind == "plugin" {
@@ -560,6 +567,7 @@ fn staging_profile(
     lock: &Lock,
     mode: &str,
     direct_mcp: bool,
+    allow_legacy: bool,
 ) -> Result<Selection, Error> {
     check_dot_agents(project)?;
     if lock.mcp_servers.iter().any(|server| {
@@ -570,15 +578,15 @@ fn staging_profile(
     {
         return Err(unsupported("MCP staging"));
     }
-    if lock.legacy_content_hashes != 0 {
-        return Err(unsupported("pack.lock contains legacy content hashes"));
+    let unverified = lock.packages.iter().filter(|entry| entry.content_hash.is_empty()).count();
+    let require_verified = std::env::var("AGENTPACK_REQUIRE_VERIFIED").is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if (!allow_legacy || require_verified) && (unverified != 0 || lock.legacy_content_hashes != 0) {
+        return Err(unsupported("frozen staging requires content-hashed skill or plugin packages"));
     }
     if lock.packages.iter().any(|entry| {
-        !matches!(entry.kind.as_str(), "skill" | "plugin") || !valid_digest(&entry.content_hash)
+        !matches!(entry.kind.as_str(), "skill" | "plugin") || !entry.content_hash.is_empty() && !valid_digest(&entry.content_hash)
     }) {
-        return Err(unsupported(
-            "frozen staging requires content-hashed skill or plugin packages",
-        ));
+        return Err(unsupported("invalid frozen package kind or content hash"));
     }
     let definition = manifest.and_then(|manifest| manifest.modes.get(mode));
     if definition.is_none() && mode != "default" {
@@ -653,7 +661,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
             {
                 continue;
             }
-            if directory == &agents && entry.file_name() == "mcp.json"
+            if directory == &agents && authored::DOCUMENTS.iter().any(|name| entry.file_name() == *name)
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
             {
                 continue;
@@ -722,7 +730,7 @@ fn plan_inputs<'a>(
                 {
                     (local_source(entry)?, true)
                 } else {
-                    verify(pm, &cached, &entry.content_hash)?;
+                    if !entry.content_hash.is_empty() { verify(pm, &cached, &entry.content_hash)?; }
                     (cached, false)
                 }
             }
@@ -982,7 +990,7 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
             package.module, package.kind
         )));
     }
-    if data.get(1..) != Some(package.content_hash.as_bytes()) {
+    if !package.content_hash.is_empty() && data.get(1..) != Some(package.content_hash.as_bytes()) {
         return Err(rejected("invalid prepared digest"));
     }
     Ok(())

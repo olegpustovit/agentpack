@@ -67,7 +67,7 @@ pub(in crate::pm::frozen) fn stage(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, &project))
         .transpose()?;
-    let effective = staging_profile(&workspace, manifest.as_ref(), &lock, "default", false)?;
+    let effective = staging_profile(&workspace, manifest.as_ref(), &lock, "default", false, false)?;
     let flags = overlay(&mut pm, &lock)?;
     let cache = builder.home.join("cache");
     let launch_inputs = |executable: &Path| -> Result<_, Error> {

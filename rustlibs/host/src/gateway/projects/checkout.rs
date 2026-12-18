@@ -405,7 +405,7 @@ pub(super) fn lock_definition(
     let restore = (!recover_pack).then_some(restore);
     for path in restore
         .into_iter()
-        .chain([state.join("staging-default.publish")])
+        .chain([state.join("staging-default.publish"), state.join("staging-definition.publish")])
     {
         if !path
             .symlink_metadata()

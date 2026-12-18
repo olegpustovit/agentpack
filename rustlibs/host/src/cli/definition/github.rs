@@ -213,7 +213,7 @@ pub(crate) fn restore_pinned(
         return Err(format!("invalid locked source for {}", pin.module));
     }
     let resolved = Client::new(home).package(pm, source, &pin.commit, Some(pin), false, replace).map_err(String::from)?;
-    if resolved.cache_key != pin.cache_key || resolved.content_hash != pin.content_hash {
+    if resolved.cache_key != pin.cache_key || !pin.content_hash.is_empty() && resolved.content_hash != pin.content_hash {
         return Err(format!("restored package disagrees with the lock for {}", pin.module));
     }
     Ok(())

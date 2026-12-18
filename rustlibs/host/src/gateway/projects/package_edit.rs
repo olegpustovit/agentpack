@@ -277,6 +277,12 @@ fn edit(
         )?;
         pack::bind_project(g.db, home, &root, checkout, &node, &key)?;
     }
+    if pack::path_base(home, &definition, &workspace) == definition {
+        capture::capture_enabled(g.db, home, &definition, &workspace).map_err(|(_, message)| {
+            g.logs.hook.fail_msg(message);
+            FAILED
+        })?;
+    }
     let changed = definition_changed || !bindings.is_empty();
     if changed {
         g.events.emit(events::Message::topic("projects"));

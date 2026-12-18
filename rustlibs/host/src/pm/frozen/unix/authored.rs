@@ -1,8 +1,9 @@
 use super::{
-    digest, directory_flags, input_flags, io_error, list_files, open_package_file, rejected, Error, Selection,
+    Error, Selection, digest, directory_flags, input_flags, io_error, list_files,
+    open_package_file, rejected,
 };
 use crate::libraries::Handle;
-use rustix::fs::{openat, Mode, CWD};
+use rustix::fs::{CWD, Mode, openat};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -14,21 +15,23 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const COMPONENTS: [&str; 3] = ["skills", "commands", "agents"];
+const COMPONENTS: [&str; 5] = ["skills", "commands", "agents", "claude", "codex"];
 
 pub(super) fn component(name: &std::ffi::OsStr) -> bool {
     COMPONENTS.iter().any(|component| name == *component)
 }
 
 const MCP: &str = "mcp.json";
+pub(super) const DOCUMENTS: [&str; 3] = [MCP, "CLAUDE.md", "AGENTS.md"];
 
 pub(super) fn mcp(workspace: &Path) -> Result<Option<serde_json::Value>, Error> {
-    Ok(super::document(&workspace.join(".agents").join(MCP))?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+    Ok(super::document(&workspace.join(".agents").join(MCP))?
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
 pub(super) struct Authored {
     trees: Vec<(&'static str, Tree)>,
-    mcp: Option<Vec<u8>>,
+    documents: BTreeMap<&'static str, Vec<u8>>,
 }
 
 impl Authored {
@@ -40,24 +43,35 @@ impl Authored {
                 trees.push((component, tree));
             }
         }
-        let mcp = super::document(&workspace.join(".agents").join(MCP))?;
-        Ok(Self { trees, mcp })
+        let mut documents = BTreeMap::new();
+        for name in DOCUMENTS {
+            if let Some(bytes) = super::document(&workspace.join(".agents").join(name))? {
+                documents.insert(name, bytes);
+            }
+        }
+        Ok(Self { trees, documents })
     }
 
     pub(super) fn files(&self) -> impl Iterator<Item = (PathBuf, Result<File, Error>)> + '_ {
         self.trees.iter().flat_map(|(component, tree)| {
-            tree.files.iter().map(|relative| (Path::new(component).join(relative), tree.open(relative)))
+            tree.files
+                .iter()
+                .map(|relative| (Path::new(component).join(relative), tree.open(relative)))
         })
     }
 
     pub(super) fn mcp(&self) -> Option<serde_json::Value> {
-        serde_json::from_slice(self.mcp.as_deref()?).ok()
+        serde_json::from_slice(self.documents.get(MCP)?).ok()
     }
 
     pub(super) fn validate(&self, pm: &mut Handle, workspace: &Path) -> Result<(), Error> {
         super::check_dot_agents(workspace)?;
-        if super::document(&workspace.join(".agents").join(MCP))? != self.mcp {
-            return Err(rejected("authored MCP configuration changed during staging"));
+        for name in DOCUMENTS {
+            if super::document(&workspace.join(".agents").join(name))?.as_ref()
+                != self.documents.get(name)
+            {
+                return Err(rejected("authored configuration changed during staging"));
+            }
         }
         for component in COMPONENTS {
             match self.trees.iter().find(|(name, _)| *name == component) {
@@ -71,18 +85,39 @@ impl Authored {
         Ok(())
     }
 
-    pub(super) fn write(&self, target: &str, bundle: &Path, require_links: bool, selection: &Selection) -> Result<(), Error> {
+    pub(super) fn write(
+        &self,
+        workspace: &Path,
+        target: &str,
+        bundle: &Path,
+        require_links: bool,
+        selection: &Selection,
+    ) -> Result<(), Error> {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
         }
+        if let Some((_, tree)) = self
+            .trees
+            .iter()
+            .find(|(component, _)| *component == target)
+        {
+            tree.link(bundle, require_links, |relative| {
+                selection.authored(Path::new(target).join(relative).to_str().unwrap())
+            })?;
+        }
         for (component, tree) in &self.trees {
+            if matches!(*component, "claude" | "codex") {
+                continue;
+            }
             if target == "claude" {
                 tree.link(&bundle.join(component), require_links, |relative| {
                     selection.authored(Path::new(component).join(relative).to_str().unwrap())
                 })?;
             } else if target == "codex" && *component != "skills" {
                 for relative in &tree.files {
-                    if !super::plugin::named_artifact(relative.file_name().unwrap().to_str().unwrap()) {
+                    if !super::plugin::named_artifact(
+                        relative.file_name().unwrap().to_str().unwrap(),
+                    ) {
                         continue;
                     }
                     let path = Path::new(component).join(relative);
@@ -91,20 +126,38 @@ impl Authored {
                     }
                     let source = tree.root.join(relative);
                     let mut bytes = Vec::new();
-                    tree.open(relative)?.take(super::MAX_WIRE as u64 + 1).read_to_end(&mut bytes)
+                    tree.open(relative)?
+                        .take(super::MAX_WIRE as u64 + 1)
+                        .read_to_end(&mut bytes)
                         .map_err(|error| io_error(&source, error))?;
                     if bytes.len() > super::MAX_WIRE {
                         return Err(rejected("authored artifact exceeds staging limit"));
                     }
-                    for output in super::plugin::named::render(target, &path, &bytes, false, false, None)?.files {
+                    for output in
+                        super::plugin::named::render(target, &path, &bytes, false, false, None)?
+                            .files
+                    {
                         let destination = bundle.join(&output.path);
                         if super::exists(&destination)? {
-                            fs::remove_file(&destination).map_err(|error| io_error(&destination, error))?;
+                            fs::remove_file(&destination)
+                                .map_err(|error| io_error(&destination, error))?;
                         }
                         super::plugin::named::write(bundle, output)?;
                     }
                 }
             }
+        }
+        let name = match target {
+            "claude" => "CLAUDE.md",
+            "codex" => "AGENTS.md",
+            _ => return Ok(()),
+        };
+        if self.documents.contains_key(name) && selection.authored(name) {
+            let source = workspace.join(".agents").join(name);
+            let input = openat(CWD, &source, input_flags(), Mode::empty())
+                .map(File::from)
+                .map_err(|error| io_error(&source, error.into()))?;
+            link(&source, input, &bundle.join(name), require_links)?;
         }
         Ok(())
     }
@@ -148,50 +201,62 @@ impl Tree {
         Ok(())
     }
 
-    fn link(&self, staged: &Path, require_links: bool, selected: impl Fn(&Path) -> bool) -> Result<(), Error> {
+    fn link(
+        &self,
+        staged: &Path,
+        require_links: bool,
+        selected: impl Fn(&Path) -> bool,
+    ) -> Result<(), Error> {
         for relative in self.files.iter().filter(|path| selected(path)) {
-            let mut input = self.open(relative)?;
             let source = self.root.join(relative);
-            let info = input.metadata().map_err(|error| io_error(&source, error))?;
-            if !info.is_file() {
-                return Err(rejected(format!(
-                    "nonregular authored artifact file {}",
-                    source.display()
-                )));
-            }
-            let output = staged.join(relative);
-            let parent = output.parent().unwrap();
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-            let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
-            let file = scratch.path().join("skill");
-            match fs::hard_link(&source, &file) {
-                Ok(()) => {
-                    let linked = file
-                        .symlink_metadata()
-                        .map_err(|error| io_error(&file, error))?;
-                    if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino())
-                    {
-                        return Err(rejected(format!(
-                            "authored artifact changed while linking {}",
-                            source.display()
-                        )));
-                    }
-                }
-                Err(error) if require_links => return Err(io_error(&source, error)),
-                Err(_) => {
-                    let mut writer = OpenOptions::new()
-                        .create_new(true)
-                        .write(true)
-                        .mode(info.mode() & 0o777)
-                        .open(&file)
-                        .map_err(|error| io_error(&file, error))?;
-                    io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
-                }
-            }
-            fs::rename(&file, &output).map_err(|error| io_error(&output, error))?;
+            link(
+                &source,
+                self.open(relative)?,
+                &staged.join(relative),
+                require_links,
+            )?;
         }
         Ok(())
     }
+}
+
+fn link(source: &Path, mut input: File, output: &Path, require_links: bool) -> Result<(), Error> {
+    let info = input.metadata().map_err(|error| io_error(source, error))?;
+    if !info.is_file() {
+        return Err(rejected(format!(
+            "nonregular authored artifact file {}",
+            source.display()
+        )));
+    }
+    let parent = output.parent().unwrap();
+    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
+    let file = scratch.path().join("skill");
+    match fs::hard_link(source, &file) {
+        Ok(()) => {
+            let linked = file
+                .symlink_metadata()
+                .map_err(|error| io_error(&file, error))?;
+            if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino()) {
+                return Err(rejected(format!(
+                    "authored artifact changed while linking {}",
+                    source.display()
+                )));
+            }
+        }
+        Err(error) if require_links => return Err(io_error(source, error)),
+        Err(_) => {
+            let mut writer = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(info.mode() & 0o777)
+                .open(&file)
+                .map_err(|error| io_error(&file, error))?;
+            io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
+        }
+    }
+    fs::rename(&file, output).map_err(|error| io_error(output, error))?;
+    Ok(())
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -208,13 +273,18 @@ impl Identity {
             let source = workspace.join(".agents").join(&path);
             identity.files.insert(path, regular_inode(&file?, &source)?);
         }
-        if let Some(bytes) = &authored.mcp {
+        for (&name, bytes) in &authored.documents {
             use sha2::{Digest, Sha256};
-            let path = workspace.join(".agents").join(MCP);
-            let file = openat(CWD, &path, input_flags(), Mode::empty()).map(File::from)
+            let path = workspace.join(".agents").join(name);
+            let file = openat(CWD, &path, input_flags(), Mode::empty())
+                .map(File::from)
                 .map_err(|error| io_error(&path, error.into()))?;
-            identity.files.insert(MCP.into(), regular_inode(&file, &path)?);
-            identity.digests.insert(MCP, super::provenance::hex(&Sha256::digest(bytes)));
+            identity
+                .files
+                .insert(name.into(), regular_inode(&file, &path)?);
+            identity
+                .digests
+                .insert(name, super::provenance::hex(&Sha256::digest(bytes)));
         }
         authored.validate(pm, workspace)?;
         for (component, tree) in authored.trees {
@@ -258,7 +328,9 @@ impl FutureAuthored {
             let relative = authored_edit(path)?;
             if let Some(source) = source {
                 if !source.is_absolute() {
-                    return Err(rejected("authored artifact candidate path must be absolute"));
+                    return Err(rejected(
+                        "authored artifact candidate path must be absolute",
+                    ));
                 }
                 let file = openat(CWD, source, input_flags(), Mode::empty())
                     .map(File::from)
@@ -335,8 +407,12 @@ fn authored_edit(path: &Path) -> Result<&Path, Error> {
         && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
         && path.to_str().is_some();
     relative
-        .filter(|relative| normal && relative.iter().next().is_some_and(component)
-            && relative.components().count() >= if relative.starts_with("skills") { 3 } else { 2 })
+        .filter(|relative| {
+            normal
+                && relative.iter().next().is_some_and(component)
+                && relative.components().count()
+                    >= if relative.starts_with("skills") { 3 } else { 2 }
+        })
         .ok_or_else(|| {
             rejected(format!(
                 "invalid authored artifact edit path: {}",
