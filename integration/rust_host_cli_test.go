@@ -3274,11 +3274,11 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 			return string(canonical)
 		}
-		want, got := capsule(run(t, goHost, args)), capsule(run(t, rust, args))
-		if want != got {
-			t.Errorf("support capsule differs\nGo: %s\nRust: %s", want, got)
+		wantCapsule, gotCapsule := capsule(run(t, goHost, args)), capsule(run(t, rust, args))
+		if wantCapsule != gotCapsule {
+			t.Errorf("support capsule differs\nGo: %s\nRust: %s", wantCapsule, gotCapsule)
 		}
-		recordGoParity(t, "capsule.json", []json.RawMessage{json.RawMessage(want)})
+		recordGoParity(t, "capsule.json", []json.RawMessage{json.RawMessage(wantCapsule)})
 	})
 }
 
