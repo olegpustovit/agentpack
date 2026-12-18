@@ -1,6 +1,7 @@
 using System;
 using System.IO;
-using System.IO.Pipes;
+using System.Net.Sockets;
+using System.Text;
 
 public static class SchedulerShim
 {
@@ -13,18 +14,18 @@ public static class SchedulerShim
             return offline ? 1 : 0;
         if (offline || args[2] != "-EncodedCommand")
             return 2;
-        string name = Environment.GetEnvironmentVariable("AGENTPACK_TEST_SCHEDULER_PIPE");
-        using (var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut))
+        int port = Int32.Parse(Environment.GetEnvironmentVariable("AGENTPACK_TEST_SCHEDULER_PORT"));
+        using (var socket = new TcpClient("127.0.0.1", port))
         {
-            pipe.Connect(900);
-            var request = new BinaryWriter(pipe);
-            request.Write(args[3]);
-            request.Write(Environment.GetEnvironmentVariable("AGENTPACK_HOME"));
-            request.Write(Console.In.ReadToEnd());
-            request.Flush();
-            var response = new BinaryReader(pipe);
-            int code = response.ReadInt32();
-            (code == 0 ? Console.Out : Console.Error).Write(response.ReadString());
+            socket.NoDelay = true;
+            var stream = socket.GetStream();
+            var writer = new StreamWriter(stream, new UTF8Encoding(false));
+            writer.WriteLine(args[3]);
+            writer.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("AGENTPACK_HOME"))));
+            writer.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(Console.In.ReadToEnd())));
+            writer.Flush();
+            int code = stream.ReadByte() == '0' ? 0 : 1;
+            (code == 0 ? Console.Out : Console.Error).Write(new StreamReader(stream).ReadToEnd());
             return code;
         }
     }

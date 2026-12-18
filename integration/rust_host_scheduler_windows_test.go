@@ -71,7 +71,7 @@ func fakeTaskScheduler(t *testing.T, root string) {
 	}
 }
 
-const fakeSchedulerScript = `param([string]$encoded, [switch]$Setup)
+const fakeSchedulerScript = `param([string]$encoded)
 $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility
 $PSModuleAutoLoadingPreference = 'None'
@@ -162,7 +162,7 @@ function Unregister-ScheduledTask {
     Remove-Item -LiteralPath $definition
     Add-Content -LiteralPath $calls -Value 'unregister'
 }
-if (!$Setup) { & ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded)))) }
+& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))))
 `
 
 func recordSchedulerTask(t *testing.T, name string, data []byte, home, binaryPath string) {
@@ -379,7 +379,6 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	}
 	calls := strings.Fields(strings.TrimPrefix(string(read(filepath.Join(root, "calls"))), "\ufeff"))
 	want := "register start launch disable register start launch disable register start launch unregister"
-	recordGoParity(t, "scheduler-script.json", []string{fakeSchedulerScript})
 	recordGoParity(t, "observations.json", replay)
 	recordGoParity(t, "calls.json", calls)
 	if strings.Join(calls, " ") != want {
