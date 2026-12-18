@@ -73,6 +73,7 @@ func testRustFullModeHooksGoParity(t *testing.T) {
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
+	write(project, ".agents/codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"WorkspaceFixture","hooks":[{"type":"command","command":"echo workspace-codex-hook"}]}]}}`, 0644)
 	write(os.Getenv("HOME"), ".codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"NativeFixture","hooks":[{"type":"command","command":"true"}]}]}}`, 0600)
 	fake := filepath.Join(project, "opencode-stub")
 	write(project, "opencode-stub", "#!/bin/sh\nexit 1\n", 0700)

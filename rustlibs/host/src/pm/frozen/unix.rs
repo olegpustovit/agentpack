@@ -368,13 +368,18 @@ fn render_packages(
                 }
             }
         }
-        if target == Some("codex") {
+        let codex_hooks = if target == Some("codex") {
             let authored = authored::Authored::read(pm, workspace)?;
-            if let Some(config) = authored.codex_config(&effective, &Default::default())? {
+            let ejected = &Default::default();
+            if let Some(config) = authored.codex_input("config.toml", &effective, ejected)? {
                 crate::launch::files::write_private(&stage.join("config.toml"), &config)?;
             }
+            let hooks = authored.codex_input("hooks.json", &effective, ejected)?;
             authored.validate(pm, workspace)?;
-        }
+            hooks
+        } else {
+            None
+        };
         if let Some(target) = target {
             let authored = authored::mcp(workspace)?;
             let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
@@ -384,6 +389,9 @@ fn render_packages(
         validate()?;
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
+        }
+        if let Some(seed) = codex_hooks {
+            crate::launch::codex::merge_seeded_hooks(&stage.join("hooks.json"), &seed)?;
         }
         match output {
             Output::ClaudeLaunch(..) => guidance.write(&stage, &destination)?,

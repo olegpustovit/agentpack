@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 154 | 52 | 0 | 3 |
-| routes | 238 | 222 | 15 | 0 | 1 |
+| routes | 238 | 223 | 14 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -320,9 +320,10 @@ projected by a plugin's declared paths. Both hosts report an incomplete inventor
 when a competing installed pin lacks a verified digest. The move fixture also verifies authored
 Claude and Codex instructions and rules survive publication. The move fixture also checks the
 authored hook tree, Claude output styles, and selected native settings on both sides of the move,
-including managed MCP fields and the unchanged authored configuration. Moves remain partial for
-authored native resources that need a publisher projection, such as a Codex hook seed alongside
-managed project hooks. Extract also refuses a source projection when a harness
+including managed MCP fields and the unchanged authored configuration. Full-mode publication
+merges the authored Codex hook seed with managed hooks in selected modes. The launch fixture
+compares the workspace and user hooks on cold and warm targeted launches. Extract also refuses a
+source projection when a harness
 reports that it would lose tool or model settings. The Rust gateway opens the Library registry
 through the required state database. The transitional Go gateway registers Library routes when it
 has a Library store.
@@ -885,7 +886,7 @@ recorded and has a replay.
 | `POST /api/packages` | done | `rustlibs/host/src/gateway/projects/package_edit.rs#fn install` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | — |
 | `POST /api/projects/apps/{name}/start` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/projects/apps/{name}/start`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `POST /api/projects/apps/{name}/stop` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/projects/apps/{name}/stop`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
-| `POST /api/projects/artifacts/extract` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn extract` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
+| `POST /api/projects/artifacts/extract` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn extract` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/projects/artifacts/put-back` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs#fn put_back` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `POST /api/projects/pack` | done | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn serve` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `POST /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/tests/parity_replay/integration_push.rs#fn recorded_integration_push` | — |

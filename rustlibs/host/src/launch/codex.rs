@@ -287,18 +287,34 @@ fn prepare_home(
     credentials.stage(root)
 }
 
-fn merge_seeded_hooks(path: &Path, seed: &[u8]) -> Result<(), String> {
-    let seed: serde_json::Value = serde_json::from_slice(seed).map_err(|_| "invalid native Codex hooks")?;
-    let seed = seed.get("hooks").unwrap_or(&seed).as_object().ok_or("invalid native Codex hook events")?;
-    let file = super::files::read_regular(path)?.ok_or("missing staged Codex hooks")?;
-    let mut staged: serde_json::Value = serde_json::from_slice(&file).map_err(|_| "invalid staged Codex hooks")?;
-    let events = staged["hooks"].as_object_mut().ok_or("invalid staged Codex hook events")?;
+pub(crate) fn merge_seeded_hooks(path: &Path, seed: &[u8]) -> Result<(), String> {
+    let seed: serde_json::Value =
+        serde_json::from_slice(seed).map_err(|_| "invalid native Codex hooks")?;
+    let seed = seed
+        .get("hooks")
+        .unwrap_or(&seed)
+        .as_object()
+        .ok_or("invalid native Codex hook events")?;
+    let mut staged: serde_json::Value = match super::files::read_regular(path)? {
+        Some(file) => serde_json::from_slice(&file).map_err(|_| "invalid staged Codex hooks")?,
+        None if seed.is_empty() => return Ok(()),
+        None => serde_json::json!({"hooks": {}}),
+    };
+    let events = staged["hooks"]
+        .as_object_mut()
+        .ok_or("invalid staged Codex hook events")?;
     for (event, seeded) in seed {
-        let mut groups = seeded.as_array().cloned().ok_or("invalid native Codex hook groups")?;
+        let mut groups = seeded
+            .as_array()
+            .cloned()
+            .ok_or("invalid native Codex hook groups")?;
         for group in &mut groups {
             if group.get("hooks").is_none() {
                 let mut handler = group.take();
-                let matcher = handler.as_object_mut().ok_or("invalid native Codex hook")?.remove("matcher");
+                let matcher = handler
+                    .as_object_mut()
+                    .ok_or("invalid native Codex hook")?
+                    .remove("matcher");
                 *group = serde_json::json!({"hooks":[handler]});
                 if let Some(matcher) = matcher {
                     group["matcher"] = matcher;
@@ -306,11 +322,19 @@ fn merge_seeded_hooks(path: &Path, seed: &[u8]) -> Result<(), String> {
             }
         }
         if let Some(packaged) = events.remove(event) {
-            groups.extend(packaged.as_array().ok_or("invalid staged Codex hook groups")?.iter().cloned());
+            groups.extend(
+                packaged
+                    .as_array()
+                    .ok_or("invalid staged Codex hook groups")?
+                    .iter()
+                    .cloned(),
+            );
         }
         events.insert(event.to_owned(), groups.into());
     }
     let output = crate::pm::go_json_escapes(&serde_json::to_string_pretty(&staged).unwrap()) + "\n";
+    fs::create_dir_all(path.parent().unwrap())
+        .map_err(|error| format!("prepare Codex hooks: {error}"))?;
     super::files::write_private(path, output.as_bytes())
 }
 

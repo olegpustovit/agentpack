@@ -175,10 +175,14 @@ pub(super) fn stage_mode(
         }
     }
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
-    if let Some(config) = authored.codex_config(&selected, ejected_files)? {
+    if let Some(config) = authored.codex_input("config.toml", &selected, ejected_files)? {
         let root = overlay.join(crate::launch::staging::MODE_ARTIFACTS).join("codex");
         fs::create_dir_all(&root).map_err(|error| super::io_error(&root, error))?;
         crate::launch::files::write_private(&root.join("config.toml"), &config)?;
+    }
+    if let Some(seed) = authored.codex_input("hooks.json", &selected, ejected_files)? {
+        let path = overlay.join(crate::launch::staging::MODE_HOOKS).join("codex/hooks.json");
+        crate::launch::codex::merge_seeded_hooks(&path, &seed)?;
     }
     let named = super::list_files(pm, &overlay)?.into_iter()
         .filter(|path| path.starts_with("commands") || path.starts_with("agents")
