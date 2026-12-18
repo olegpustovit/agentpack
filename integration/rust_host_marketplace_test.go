@@ -19,9 +19,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/github"
+	"github.com/olegpustovit/agentpack/internal/lockfile"
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
@@ -40,10 +43,19 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 		files[".claude-plugin/marketplace.json"] = "{\"name\":\"fixture\",\"plugins\":" + plugins + "}"
 		archives["/acme/market/tar.gz/"+commit] = makeMarketplaceArchive(t, files)
 	}
-	backend, transport := marketplaceUpstream(t, root, archives)
+	var refQueries atomic.Int32
+	backend, transport := marketplaceUpstream(t, root, archives, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/market/commits/from-go", "/repos/acme/market/commits/from-rust":
+			refQueries.Add(1)
+			fmt.Fprintf(w, `{"sha":%q}`, good)
+		default:
+			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
+		}
+	})
 	// The Rust CLI uses production GitHub URLs and trusts only the fixture certificate.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "codeload.github.com:443" {
+		if r.Method != http.MethodConnect || r.Host != "codeload.github.com:443" && r.Host != "api.github.com:443" {
 			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
 			return
 		}
@@ -125,6 +137,61 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			t.Errorf("%s mismatch\nGo (%v):\n%s\nRust (%v):\n%s", name, goErr, goData, rustErr, rustData)
 		}
 	}
+	t.Run("named_plugin_and_shared_refs", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_DB") == "" {
+			t.Skip("requires pinned DB for shared index")
+		}
+		setParityAgentpackHome(t, root, "shared-ref-home")
+		client := &http.Client{Transport: transport}
+		for _, ref := range []string{"from-go", "from-rust"} {
+			if ref == "from-go" {
+				if got, err := github.ResolveRef(t.Context(), client, "acme", "market", ref, false); err != nil || got != good {
+					t.Fatalf("Go warm ref %s: %q, %v", ref, got, err)
+				}
+			}
+			dir := filepath.Join(root, "market-"+ref)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte("name = \"fixture\"\n[dependencies]\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			spec := "acme/market@" + ref
+			code, out, stderr := run(t, []string{"--definition-root", dir, "--no-progress", "add", "--plugin", "one", spec})
+			want := "Adding: plugin one of marketplace " + spec + "\nRecorded github.com/acme/market/one in agentpack.toml and refreshed pack.lock.\n"
+			if code != 0 || out != want || stderr != "" {
+				t.Fatalf("Rust add %s: exit=%d, stdout=%q, stderr=%q", spec, code, out, stderr)
+			}
+			if got, err := github.ResolveRef(t.Context(), client, "acme", "market", ref, false); err != nil || got != good {
+				t.Fatalf("Go read ref %s: %q, %v", ref, got, err)
+			}
+			locked, err := lockfile.Load(dir)
+			if err != nil || len(locked.Packages) != 1 || locked.Packages[0].Module != "github.com/acme/market/one" || locked.Packages[0].Commit != good {
+				t.Fatalf("selected plugin lock: %+v, %v", locked, err)
+			}
+			before := map[string][]byte{}
+			for _, name := range []string{"agentpack.toml", "pack.lock"} {
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[name] = data
+			}
+			service := packSync.Service{Client: client}
+			if _, err := service.AddPlugin(t.Context(), dir, spec, "one"); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range before {
+				got, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("Go changed the Rust-written %s: %v\nGo: %s\nRust: %s", name, err, got, want)
+				}
+			}
+		}
+		if got := refQueries.Load(); got != 2 {
+			t.Fatalf("expected one ref request from each host, got %d", got)
+		}
+	})
 }
 
 func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {
@@ -149,13 +216,13 @@ func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {
 	return result.Bytes()
 }
 
-func marketplaceUpstream(t *testing.T, root string, archives map[string][]byte) (string, *http.Transport) {
+func marketplaceUpstream(t *testing.T, root string, archives map[string][]byte, api http.HandlerFunc) (string, *http.Transport) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"codeload.github.com"},
+	template := x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"codeload.github.com", "api.github.com"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
@@ -174,6 +241,10 @@ func marketplaceUpstream(t *testing.T, root string, archives map[string][]byte) 
 		t.Fatal("load fixture trust root")
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "api.github.com" && r.Method == http.MethodGet {
+			api(w, r)
+			return
+		}
 		if r.Host != "codeload.github.com" || r.Method != http.MethodGet || len(archives[r.URL.Path]) == 0 {
 			http.Error(w, "unexpected fixture request", http.StatusGone)
 			return
@@ -188,7 +259,7 @@ func marketplaceUpstream(t *testing.T, root string, archives map[string][]byte) 
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: pool},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if addr != "codeload.github.com:443" {
+			if addr != "codeload.github.com:443" && addr != "api.github.com:443" {
 				return nil, fmt.Errorf("unexpected fixture request to %s", addr)
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, backend)

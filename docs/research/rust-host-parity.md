@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 154 | 52 | 0 | 3 |
+| commands | 209 | 155 | 51 | 0 | 3 |
 | routes | 238 | 195 | 42 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 55 | 8 | 0 | 0 |
@@ -465,7 +465,7 @@ recorded and has a replay.
 | `ap --workspace` | partial | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap --yolo` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP03 |
 | `ap add` | partial | `rustlibs/host/src/cli/definition/package.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap add --plugin` | partial | `rustlibs/host/src/cli/definition/github.rs#fn catalog_plugin` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
+| `ap add --plugin` | done | `rustlibs/host/src/cli/definition/github.rs#fn catalog_plugin` | `integration/rust_host_marketplace_test.go#named_plugin_and_shared_refs` | WP03 |
 | `ap agent` | partial | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap agy` | partial | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `ap ap` | partial | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
