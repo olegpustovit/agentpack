@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,9 +13,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/manifest"
 	"github.com/olegpustovit/agentpack/internal/mcp"
@@ -33,7 +36,9 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })
 	t.Run("strict_contract", testRustStrictContractLaunchGoParity)
+	t.Run("legacy_lock", testRustLegacyLockLaunchGoParity)
 	t.Run("claude_worker_state", testRustClaudeWorkerStateLaunchGoParity)
+	t.Run("claude_extra_bundle", testRustClaudeExtraBundleLaunchGoParity)
 	t.Run("agy_hooks", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
 	})
@@ -64,6 +69,148 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
+}
+
+func testRustClaudeExtraBundleLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	fake := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+while [ "$#" -ge 2 ]; do
+  if [ "$1" = --plugin-dir ]; then printf '%s' "$2"; exit; fi
+  shift
+done
+exit 1
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	for _, engine := range []struct{ name, binary string }{{"go", CompiledGoCLI(t)}, {"rust", binary}} {
+		t.Run(engine.name, func(t *testing.T) {
+			project := t.TempDir()
+			if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+				t.Fatal(err)
+			}
+			launch := func(warm bool) string {
+				t.Helper()
+				var diagnostics bytes.Buffer
+				cmd := exec.CommandContext(t.Context(), engine.binary, "--workspace", project, "--debug", "claude")
+				cmd.Stderr = &diagnostics
+				out, err := cmd.Output()
+				if err != nil || !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
+					t.Fatalf("launch warm=%t: %v: %s", warm, err, &diagnostics)
+				}
+				return string(out)
+			}
+			bundle := launch(false)
+			if reused := launch(true); reused != bundle {
+				t.Fatalf("warm launch moved from %q to %q", bundle, reused)
+			}
+			injected := filepath.Join(filepath.Dir(bundle), "extra", ".claude-plugin")
+			if err := os.MkdirAll(injected, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(injected, "plugin.json"), []byte(`{"name":"extra"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if rebuilt := launch(false); rebuilt == bundle {
+				t.Fatalf("launch reused generation with an extra plugin bundle: %q", rebuilt)
+			}
+		})
+	}
+}
+
+func testRustLegacyLockLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	goHost := CompiledGoCLI(t)
+	write := func(path, contents string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := filepath.Join(t.TempDir(), "claude")
+	write(fake, `#!/bin/sh
+while [ "$#" -ge 2 ]; do
+  if [ "$1" = --plugin-dir ]; then exec cat "$2/skills/fixture/SKILL.md"; fi
+  shift
+done
+exit 1
+`, 0700)
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	source := t.TempDir()
+	const skill = "---\nname: fixture\ndescription: Tests legacy cache staging\n---\nfixture body\n"
+	write(filepath.Join(source, "SKILL.md"), skill, 0644)
+	key, revision, _, digest, err := cache.CopyPackageDirToCache(source, "fixture:legacy-launch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []struct{ name, digest, warning string }{
+		{"absent", "", "1 package(s) in pack.lock have no content hash and are not verified"},
+		{"v1", strings.Replace(digest, "sha256-tree-v2:", "sha256-tree-v1:", 1), "pack.lock has v1 content hashes"},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			for _, engine := range []struct{ name, binary string }{{"go", goHost}, {"rust", binary}} {
+				t.Run(engine.name, func(t *testing.T) {
+					project := t.TempDir()
+					if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+						t.Fatal(err)
+					}
+					lock := lockfile.EmptyForProject(project)
+					lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: revision, CacheKey: key, ContentHash: digest}}
+					if record.digest == "" {
+						lock.Packages[0].ContentHash = ""
+					}
+					data, err := lock.SaveBytes(project)
+					if err != nil {
+						t.Fatal(err)
+					}
+					lockText := strings.Replace(string(data), digest, record.digest, 1)
+					lockPath := paths.LockPath(project)
+					write(lockPath, lockText, 0644)
+					t.Setenv("AGENTPACK_REQUIRE_VERIFIED", "")
+					t.Setenv("AGENTPACK_FULL_VERIFY", "")
+					invoke := func() (string, string, error) {
+						var diagnostics bytes.Buffer
+						cmd := exec.CommandContext(t.Context(), engine.binary, "--debug", "--workspace", project, "claude")
+						cmd.Stderr = &diagnostics
+						out, err := cmd.Output()
+						return string(out), diagnostics.String(), err
+					}
+					for _, stage := range []string{"cold", "warm", "full verification"} {
+						if stage == "full verification" {
+							t.Setenv("AGENTPACK_FULL_VERIFY", "1")
+						}
+						out, diagnostics, err := invoke()
+						if err != nil || !strings.HasSuffix(out, "fixture body\n") || strings.Count(diagnostics, record.warning) != 1 || !strings.Contains(diagnostics, fmt.Sprintf("fast-sync=%t", stage != "cold")) {
+							t.Fatalf("%s launch: %v, output %q, stderr %s", stage, err, out, diagnostics)
+						}
+					}
+					t.Setenv("AGENTPACK_REQUIRE_VERIFIED", "YeS")
+					out, diagnostics, err := invoke()
+					if err == nil || out != "" || !strings.Contains(diagnostics, "without a content hash (local/fixture) and AGENTPACK_REQUIRE_VERIFIED is set") {
+						t.Fatalf("require verified after warm launch: %v, output %q, stderr %s", err, out, diagnostics)
+					}
+					if after, err := os.ReadFile(lockPath); err != nil || string(after) != lockText {
+						t.Fatalf("launch changed pack.lock: %q, %v", after, err)
+					}
+				})
+			}
+		})
+	}
 }
 
 func testRustClaudeWorkerStateLaunchGoParity(t *testing.T) {
@@ -179,6 +326,77 @@ func testRustStrictContractLaunchGoParity(t *testing.T) {
 			}
 		})
 	}
+	t.Run("observed", func(t *testing.T) {
+		write("contract.json", `{"schema_version":1,"requirements":[{"id":"fixture","selector":{"category":"skill","name":"fixture","scope":"native_catalog"},"predicate":"present","minimum_evidence":"observed"}]}`)
+		for i, engine := range []string{goHost, binary} {
+			t.Run([]string{"go", "rust"}[i], func(t *testing.T) {
+				t.Setenv("AGENTPACK_HOME", t.TempDir())
+				t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
+				run := func(code int, args ...string) []byte {
+					t.Helper()
+					command := exec.CommandContext(t.Context(), engine, append([]string{"--workspace", project, "--strict-external"}, args...)...)
+					out, err := command.Output()
+					if code == 0 && err == nil {
+						return out
+					}
+					if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != code {
+						t.Fatalf("expected exit %d: %v: %s", code, err, out)
+					}
+					if bytes.Contains(out, []byte("launched-fixture")) {
+						t.Fatalf("the refused agent ran: %s", out)
+					}
+					return out
+				}
+				run(4, "claude")
+				var preflight environment.Report
+				if err := json.Unmarshal(run(4, "preflight", "--target", "claude", "--json"), &preflight); err != nil {
+					t.Fatal(err)
+				}
+				evidencePath := filepath.Join(t.TempDir(), "catalog.json")
+				evidence := []byte("fixture observation\n")
+				if err := os.WriteFile(evidencePath, evidence, 0600); err != nil {
+					t.Fatal(err)
+				}
+				receipt := environment.Receipt{
+					SchemaVersion: 1, Phase: "probe", ReceiptID: "fixture-receipt", CreatedAt: time.Now().UTC(),
+					SourceIdentity: preflight.SourceIdentity, LockDigest: preflight.LockDigest, Mode: preflight.Mode,
+					WorkspaceDigest: preflight.WorkspaceDigest, GenerationID: preflight.GenerationID, PolicyDigest: preflight.PolicyDigest,
+					Target: preflight.ExpectedTarget, OverallStatus: "ready", Termination: environment.Termination{Status: "completed"},
+					Coverage: []environment.CoverageNote{{Category: "skill", Scope: "native_catalog", Completeness: "complete"}},
+					Properties: []environment.ObservedProperty{{Category: "skill", Scope: "native_catalog", ArtifactID: "fixture", Property: "presence", Value: true,
+						Evidence: environment.EvidenceObserved, EvidenceRef: evidencePath, Method: "fixture catalog", EvidenceDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(evidence))}},
+				}
+				if _, err := environment.SaveReceipt(project, receipt); err != nil {
+					t.Fatal(err)
+				}
+				if out := run(0, "claude"); !bytes.Contains(out, []byte("launched-fixture")) {
+					t.Fatalf("fresh observation did not allow the launch: %s", out)
+				}
+				if err := os.WriteFile(evidencePath, []byte("changed fixture observation\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				run(5, "claude")
+			})
+		}
+	})
+	t.Run("overlay_refusal", func(t *testing.T) {
+		library := os.Getenv("AGENTPACK_RUST_AGY")
+		if library == "" {
+			t.Skip("set candidate Antigravity library")
+		}
+		appendLaunchLibrary(t, binary, "harness_agy", library)
+		t.Setenv("AGY_PATH", filepath.Join(project, "claude"))
+		for _, engine := range []string{goHost, binary} {
+			command := exec.CommandContext(t.Context(), engine, "--workspace", project, "--strict-external", "agy")
+			out, err := command.CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !bytes.Contains(out, []byte("overlay")) || bytes.Contains(out, []byte("launched-fixture")) {
+				t.Fatalf("%s strict Antigravity launch: %v: %s", filepath.Base(engine), err, out)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(project, ".agents", "plugins")); !os.IsNotExist(err) {
+			t.Fatalf("strict Antigravity launch wrote a workspace overlay: %v", err)
+		}
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
@@ -781,6 +999,32 @@ hidden = false
 		t.Fatal(err)
 	}
 	write(paths.LockPath(project), string(data), 0600)
+	if scoped {
+		inspect := func(binary string) map[string]environment.ArtifactRecord {
+			t.Helper()
+			command := exec.CommandContext(t.Context(), binary, "preflight", "--workspace", project, "--target", "claude", "--json")
+			out, err := command.Output()
+			if err != nil {
+				t.Fatalf("%s MCP preflight: %v: %s", filepath.Base(binary), err, out)
+			}
+			var report environment.Report
+			if err := json.Unmarshal(out, &report); err != nil {
+				t.Fatal(err)
+			}
+			records := map[string]environment.ArtifactRecord{}
+			for _, record := range report.Artifacts {
+				if strings.HasPrefix(record.Kind, "mcp_") || record.Kind == "settings_file" {
+					records[record.ID] = record
+				}
+			}
+			return records
+		}
+		want, got := inspect(CompiledGoCLI(t)), inspect(binary)
+		service := "mcp-plugin-file:local/plugin:plugin-roots/" + key[:16] + "/scripts/service.sh"
+		if want[service].Properties["mode"] != float64(0755) || want["mcp-file:claude:.mcp.json"].Properties["scope_digest"] == nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Claude MCP plan Rust %+v, Go %+v", got, want)
+		}
+	}
 	args := []string{"claude", "--workspace", project}
 	var want map[string]mcp.CodeServer
 	var wantNative map[string]any

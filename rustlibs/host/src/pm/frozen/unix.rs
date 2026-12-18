@@ -96,12 +96,16 @@ struct Manifest {
     modes: std::collections::BTreeMap<String, ModeDefinition>,
 }
 
-fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
+fn plugin_data_path(project: &Path, module: &str) -> Result<PathBuf, Error> {
     let (_, state, _) = generation::locations(project)?;
     let directory: String = module.chars().map(|ch| {
         if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }
     }).collect();
-    let data = state.join("plugin-data").join(directory.trim_matches('-'));
+    Ok(state.join("plugin-data").join(directory.trim_matches('-')))
+}
+
+fn plugin_data_dir(project: &Path, module: &str) -> Result<PathBuf, Error> {
+    let data = plugin_data_path(project, module)?;
     fs::create_dir_all(&data).map_err(|error| io_error(&data, error))?;
     Ok(data)
 }
@@ -212,7 +216,7 @@ fn render_packages(
         &lock,
         mode,
         supports_mcp,
-        publish_mode,
+        supports_mcp,
     )?;
     let selections = overlay(pm, &lock)?;
     let home = libraries::agentpack_home()
@@ -294,19 +298,9 @@ fn render_packages(
             }
             let snapshot = tempfile::tempdir_in(scratch.path())
                 .map_err(|error| io_error(scratch.path(), error))?;
-            // Legacy pins still stage from a coherent private copy of the cache entry.
-            let observed = if !entry.restore && entry.package.content_hash.is_empty() {
-                Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
-            } else {
-                None
-            };
-            copy_input(&entry, snapshot.path())?;
+            prepare_snapshot(pm, &entry, snapshot.path())?;
             if entry.restore {
-                prepare_local(pm, snapshot.path(), entry.package)?;
                 restored += 1;
-            } else {
-                // Verify the exact private bytes the projection will consume.
-                verify(pm, snapshot.path(), observed.as_deref().unwrap_or(&entry.package.content_hash))?;
             }
             if entry.stage {
                 let module = &entry.package.module;
@@ -357,7 +351,7 @@ fn render_packages(
             }
         }
         if !hooks.is_empty() {
-            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), &effective)? {
+            if let Some((authored, source)) = hooks::authored_snapshot(workspace, scratch.path(), &effective)? {
                 let root = workspace.join(".agents");
                 let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &root };
                 for (hooks, path, published) in &mut hooks {
@@ -652,6 +646,33 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
     }
 }
 
+const REQUIRE_VERIFIED: &str = "AGENTPACK_REQUIRE_VERIFIED";
+
+fn check_unverified(project: &Path, lock: &Lock, warn: bool) -> Result<(), Error> {
+    let unverified = || lock.packages.iter().filter(|entry| {
+        !entry.cache_key.is_empty() && entry.content_hash.is_empty()
+    });
+    let count = unverified().count();
+    if count == 0 {
+        return Ok(());
+    }
+    if launch::enabled(REQUIRE_VERIFIED) {
+        let modules = unverified().map(|entry| entry.module.as_str()).collect::<Vec<_>>().join(", ");
+        return Err(rejected(format!(
+            "{} has {count} package(s) without a content hash ({modules}) and {REQUIRE_VERIFIED} is set; run `agentpack lock` to record them",
+            project.join("pack.lock").display(),
+        )));
+    }
+    if warn {
+        if lock.legacy_content_hashes != 0 {
+            eprintln!("warning: pack.lock has v1 content hashes; run `agentpack lock` to record v2 ({count} package(s) are not verified)");
+        } else {
+            eprintln!("warning: {count} package(s) in pack.lock have no content hash and are not verified; run `agentpack lock` to record them");
+        }
+    }
+    Ok(())
+}
+
 fn staging_profile(
     project: &Path,
     manifest: Option<&Manifest>,
@@ -748,15 +769,21 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             let name = entry.file_name();
-            if directory == &agents && (authored::component(&name) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
-            {
-                continue;
-            }
-            if directory == &agents && authored::DOCUMENTS.iter().any(|name| entry.file_name() == *name)
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
-            {
-                continue;
+            if directory == &agents && name != allowed {
+                let kind = entry.file_type().map_err(|error| io_error(&entry.path(), error))?;
+                let accepted = if authored::component(&name)
+                    || name.as_encoded_bytes().starts_with(b".agentpack-bundle-")
+                {
+                    kind.is_dir()
+                } else if authored::DOCUMENTS.iter().any(|document| name == *document) {
+                    kind.is_file()
+                } else {
+                    (kind.is_file() || kind.is_dir())
+                        && agents.join("hooks/hooks.json").symlink_metadata().is_ok_and(|info| info.is_file())
+                };
+                if accepted {
+                    continue;
+                }
             }
             if name != allowed {
                 return Err(unsupported("workspace .agents inputs"));
@@ -995,12 +1022,27 @@ fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
         .collect()
 }
 
-fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
+fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result<(), Error> {
+    // Legacy pins still stage from a coherent private copy of the cache entry.
+    let observed = if !entry.restore && entry.package.content_hash.is_empty() {
+        Some(digest(pm, entry.source.as_os_str().as_encoded_bytes())?)
+    } else {
+        None
+    };
+    copy_package_files(&entry.source, &entry.files, output)?;
+    if entry.restore {
+        prepare_local(pm, output, entry.package)?;
+    } else {
+        verify(pm, output, observed.as_deref().unwrap_or(&entry.package.content_hash))?;
+    }
+    Ok(())
+}
+
+fn copy_package_files(source_root: &Path, files: &[PathBuf], output: &Path) -> Result<(), Error> {
     use std::{ffi::OsStr, os::unix::{ffi::OsStrExt, fs::symlink}};
-    let root = openat(CWD, &entry.source, directory_flags(), Mode::empty())
-        .map_err(|error| io_error(&entry.source, error.into()))?;
-    for relative in &entry.files {
-        let source = entry.source.join(relative);
+    let root = open_package_root(source_root)?;
+    for relative in files {
+        let source = source_root.join(relative);
         let target = output.join(relative);
         let parent = target.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
@@ -1018,7 +1060,7 @@ fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
                     Component::ParentDir if depth > 0 => { depth -= 1; true }
                     _ => false,
                 });
-                let canonical = entry.source.canonicalize().map_err(|error| io_error(&entry.source, error))?;
+                let canonical = source_root.canonicalize().map_err(|error| io_error(source_root, error))?;
                 if !inside || source.canonicalize().is_ok_and(|path| !path.starts_with(&canonical)) {
                     return Err(rejected(format!("package link {} points outside its package", relative.display())));
                 }
@@ -1049,6 +1091,11 @@ fn package_parent<'a>(root: &OwnedFd, path: &'a Path) -> io::Result<(Option<Owne
         directory = Some(openat(directory.as_ref().unwrap_or(root), part, directory_flags(), Mode::empty())?);
     }
     Ok((directory, name))
+}
+
+fn open_package_root(path: &Path) -> Result<OwnedFd, Error> {
+    openat(CWD, path, directory_flags(), Mode::empty())
+        .map_err(|error| io_error(path, error.into()))
 }
 
 fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {

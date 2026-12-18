@@ -86,9 +86,11 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
     };
     let mut db = gateway_db(&replay, &library);
     seed_mesh_owner(&mut db);
+    // The recorded snapshot commits predate the cleaner's one-day grace period.
     sql(
         &mut db,
-        "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)",
+        "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1);
+         INSERT INTO node_settings(node_id,key,value) VALUES('rust-node','worktree_clean_after','never')",
     );
     drop(db);
     let input = |file| format!("{lane}{file}");
@@ -134,9 +136,13 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
         .unwrap();
     let (send, receive) = mpsc::sync_channel(1);
     let root = replay.root().canonicalize().unwrap();
-    let (peer, remote) = mesh::FakeServer::tcp(move |request| {
+    let (peer, remote) = mesh::FakeServer::tcp(move |mut request| {
         if !request.url().starts_with("/api/mesh/moves/") {
             return mesh::discovery(request);
+        }
+        if request.url().ends_with("/failed") {
+            let failure: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            panic!("destination rejected the recorded Move: {}", failure["reason"]);
         }
         let exchange = pending.pop_front().unwrap();
         if exchange.path.ends_with("/ready") {
@@ -183,7 +189,12 @@ fn replay_destination(lane: &str, clone: bool, lfs: bool) {
         let config = replay.root().join("gitconfig");
         let recorded = recording::<String>(name, &input("lfs-config.json"));
         fs::write(&config, recorded[0].replace("$UPSTREAM", upstream)).unwrap();
-        command.env("GIT_CONFIG_GLOBAL", config);
+        // The recorded files are unlocked. Avoid starting the LFS lock hook after restore.
+        command
+            .env("GIT_CONFIG_GLOBAL", config)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", "/dev/null");
     }
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, _) = serve(command);
@@ -242,6 +253,7 @@ fn replay_source(name: &str, fail: bool) {
         &mut db,
         &format!(
             r#"INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1);
+        INSERT INTO node_settings(node_id,key,value) VALUES('rust-node','worktree_clean_after','never');
         INSERT INTO sessions(id,node_id,directory,harness,transport,agent_session_id,started_by,ended_at) VALUES
         ('{id}','rust-node','{}','claude','acp','native','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}',1750000000000000000)"#,
             checkout.display()

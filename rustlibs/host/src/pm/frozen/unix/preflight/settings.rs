@@ -6,13 +6,9 @@ pub(super) fn append(
     plan: &mut Vec<Value>,
     target: &str,
     workspace: &Path,
-    mcp: Option<&super::mcp::Claude>,
 ) -> Result<(), Error> {
     let home =
         std::env::home_dir().ok_or_else(|| super::super::rejected("cannot find the user home"))?;
-    if let Some(mcp) = mcp {
-        plan.extend(mcp.warnings.iter().cloned());
-    }
     let mut language_configs = Vec::new();
     for current in [
         "claude", "cursor", "codex", "opencode", "grok", "agy", "omp",
@@ -73,19 +69,13 @@ pub(super) fn append(
                 "name":label,"winner":"user_seed","evidence":"generated","properties":props}),
             );
         }
-        if current == "claude" {
-            let defaults;
-            let settings = if let Some(mcp) = mcp {
-                &mcp.settings
-            } else {
-                defaults = super::super::claude::settings_bytes();
-                &defaults
-            };
+        if current == "claude" && !plan.iter().any(|record| record["id"] == "settings:claude:agentpack-overlay") {
+            let settings = super::super::claude::settings_bytes();
             plan.push(json!({"id":"settings:claude:agentpack-overlay","kind":"settings_file",
                 "name":"agentpack-settings.json","output_path":"agentpack-settings.json",
                 "winner":"agentpack_overlay","evidence":"generated","properties":{
                     "target":"claude","merge_order":["agentpack_attribution_policy","merged_mcp_allowlist"],
-                    "rendered_digest":digest(settings),
+                    "rendered_digest":digest(&settings),
                 }}));
         } else if current == "grok" {
             let mut grok = native_config.clone();
@@ -122,17 +112,9 @@ pub(super) fn append(
                     "merge_order":["user ~/.grok/config.toml","enable agentpack-bundle while retaining enabled plugins"],
                 }}));
         }
-        if current == "claude" {
-            if let Some(mcp) = mcp {
-                plan.extend(mcp.artifacts.iter().cloned());
-            }
+        if !matches!(current, "claude" | "omp") || !plan.iter().any(|record| record["id"] == format!("lsp-file:{current}:.lsp.json")) {
+            append_empty_lsp(&mut language_configs, current, opencode_version, native_config)?;
         }
-        append_empty_lsp(
-            &mut language_configs,
-            current,
-            opencode_version,
-            native_config,
-        )?;
     }
     plan.extend(language_configs);
     Ok(())

@@ -93,7 +93,7 @@ pub(in crate::pm::frozen) fn stage(
             "candidate bundle differs from the verified Go generation",
         ));
     }
-    let (staged, digest) = provenance::fingerprints(
+    let (staged, digest) = provenance::go_claude_fingerprints(
         &builder.home,
         &builder.state,
         &project,

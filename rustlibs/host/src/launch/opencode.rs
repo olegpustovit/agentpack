@@ -158,11 +158,19 @@ impl Profile {
         {
             let config = root.join(self.config_file);
             let mut value = read_config(&config)?;
-            let plugin = if self.version == 2 { "./agentpack-hooks".into() } else { format!("./{PLUGIN}") };
-            add(&mut value, "plugin", plugin.into());
+            self.add_hook_plugin(&mut value);
             super::files::write_private(&config, pretty(&Value::Object(value), true)?.as_bytes())?;
         }
         self.write_lsp(library, root, workspace)
+    }
+
+    fn add_hook_plugin(&self, config: &mut Map<String, Value>) {
+        let plugin = if self.version == 2 {
+            "./agentpack-hooks".into()
+        } else {
+            format!("./{PLUGIN}")
+        };
+        add(config, "plugin", plugin.into());
     }
 
     fn write_lsp(&self, library: &mut Handle, root: &Path, workspace: &Path) -> Result<(), String> {
@@ -315,6 +323,22 @@ fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
         .map(std::path::absolute)
         .transpose().map_err(|error| error.to_string())?;
     Ok((home, global, custom))
+}
+
+pub(crate) fn project_hook_settings(root: &Path, workspace: &Path) -> Result<(PathBuf, String), String> {
+    let version = match super::resolve_binary("OPENCODE_PATH", "opencode") {
+        Ok(binary) => major(binary.as_os_str(), workspace)?,
+        Err(_) => 0,
+    };
+    let profile = Profile::read(version)?;
+    let path = root.join(profile.config_file);
+    let mut config = read_optional_config(&path)?.unwrap_or_default();
+    config.entry("$schema").or_insert_with(|| "https://opencode.ai/config.json".into());
+    if config.get("plugin").is_some_and(|plugins| !plugins.is_array() && !plugins.is_null()) {
+        return Err("opencode.json plugin must be an array".into());
+    }
+    profile.add_hook_plugin(&mut config);
+    Ok((path, pretty(&Value::Object(config), true)?))
 }
 
 pub(crate) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {

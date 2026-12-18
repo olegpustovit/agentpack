@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mode"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 type PlannedFile struct {
@@ -192,6 +194,11 @@ func planFilteredTree(source, destination string, origin Origin, effective mode.
 			return err
 		}
 		runtimePath := filepath.ToSlash(relative)
+		if origin.Layer == DotAgents && entry.IsDir() &&
+			(runtimePath == "plugins/"+paths.StagedAgentpackBundleName ||
+				!strings.Contains(runtimePath, "/") && strings.HasPrefix(runtimePath, "."+paths.StagedAgentpackBundleName+"-")) {
+			return filepath.SkipDir
+		}
 		allowed := true
 		switch origin.Layer {
 		case PackPlugin, BareSkill:
@@ -213,7 +220,7 @@ func planFilteredTree(source, destination string, origin Origin, effective mode.
 		}
 		output := filepath.Join(destination, relative)
 		if entry.IsDir() {
-			return os.MkdirAll(output, 0o755)
+			return nil
 		}
 		if !entry.Type().IsRegular() {
 			return nil

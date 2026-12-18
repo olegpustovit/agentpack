@@ -379,7 +379,6 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	}
 	calls := strings.Fields(strings.TrimPrefix(string(read(filepath.Join(root, "calls"))), "\ufeff"))
 	want := "register start launch disable register start launch disable register start launch unregister"
-	recordGoParity(t, "scheduler-script.json", []string{fakeSchedulerScript})
 	recordGoParity(t, "observations.json", replay)
 	recordGoParity(t, "calls.json", calls)
 	if strings.Join(calls, " ") != want {

@@ -572,11 +572,13 @@ strict={}
     #[cfg(not(unix))]
     let pure = false;
     #[cfg(unix)]
-    if let Some((artifacts, complete_inputs)) = crate::pm::frozen::planned_artifacts(
+    if let Some((plan, complete_inputs)) = crate::pm::frozen::planned_artifacts(
         &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home, cache_ready,
     ).map_err(operational)? {
         complete = true;
         pure = complete_inputs;
+        let artifacts = plan.artifacts;
+        report["findings"].as_array_mut().unwrap().extend(plan.findings);
         let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
         report["skills"] = count("skill").into();
         report["plugins"] = count("plugin").into();

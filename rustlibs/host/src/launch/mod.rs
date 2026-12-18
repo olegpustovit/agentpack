@@ -19,7 +19,7 @@ pub(crate) mod files;
 #[cfg(unix)]
 pub(crate) mod grok;
 #[cfg(unix)]
-mod omp;
+pub(crate) mod omp;
 #[cfg(unix)]
 pub(crate) mod opencode;
 #[cfg(unix)]

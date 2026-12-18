@@ -14,11 +14,7 @@ pub(super) const MANIFEST: &str = r#"{"name":"agentpack-bundle","version":"1.0.0
 pub(super) fn write_companions(bundle: &Path, companions: Option<&[u8]>) -> Result<(), Error> {
     let settings;
     let (manifest_bytes, settings_bytes) = if let Some(companions) = companions {
-        let split = companions
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or_else(|| rejected("invalid Claude staging companions"))?;
-        (&companions[..split], &companions[split + 1..])
+        split_companions(companions)?
     } else {
         settings = settings_bytes();
         (MANIFEST.as_bytes(), settings.as_slice())
@@ -27,6 +23,12 @@ pub(super) fn write_companions(bundle: &Path, companions: Option<&[u8]>) -> Resu
     fs::create_dir(&manifest).map_err(|error| io_error(&manifest, error))?;
     write(&manifest.join("plugin.json"), manifest_bytes)?;
     write(&bundle.join("agentpack-settings.json"), settings_bytes)
+}
+
+pub(super) fn split_companions(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let split = bytes.iter().position(|byte| *byte == 0)
+        .ok_or_else(|| rejected("invalid Claude staging companions"))?;
+    Ok((&bytes[..split], &bytes[split + 1..]))
 }
 
 pub(super) fn settings_bytes() -> Vec<u8> {

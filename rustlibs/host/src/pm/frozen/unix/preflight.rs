@@ -1,13 +1,18 @@
 use super::plugin::{named, rules::project_rule};
 use super::{
-    authored, hooks, io_error, list_files, overlay, skill_folder, staging_profile,
+    authored, hooks, io_error, overlay, skill_folder, staging_profile,
     validate_cache_key, verify, Error, Handle,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+mod mcp_plan;
 
-mod mcp;
+pub(crate) struct ArtifactPlan {
+    pub(crate) artifacts: Vec<Value>,
+    pub(crate) findings: Vec<Value>,
+}
+
 mod settings;
 
 pub(crate) fn planned_artifacts(
@@ -20,7 +25,7 @@ pub(crate) fn planned_artifacts(
     lock: &[u8],
     home: &Path,
     cache_ready: bool,
-) -> Result<Option<(Vec<Value>, bool)>, String> {
+) -> Result<Option<(ArtifactPlan, bool)>, String> {
     match plan(
         pm, definition, workspace, mode, target, manifest, lock, home, cache_ready,
     ) {
@@ -40,10 +45,10 @@ fn plan(
     lock: &[u8],
     home: &Path,
     cache_ready: bool,
-) -> Result<(Vec<Value>, bool), Error> {
+) -> Result<(ArtifactPlan, bool), Error> {
     let manifest = super::decode_manifest(pm, manifest, definition)?;
     let lock = super::read_lock(pm, Some(lock))?;
-    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, false)?;
+    let selected = staging_profile(workspace, Some(&manifest), &lock, mode, true, true)?;
     let flags = overlay(pm, &lock)?;
     let mut packages: Vec<_> = lock.packages.iter().zip(flags).collect();
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
@@ -51,9 +56,26 @@ fn plan(
     if cache_ready {
         super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     }
-    let mut pure = cache_ready;
     let mut plan = Vec::new();
+    let (_, state, _) = super::generation::locations(definition)?;
+    let component = crate::cli::definition::mode_component(mode);
+    let staging = crate::cli::definition::package::Staging::read(&state, &component)?;
+    let stage = &staging.generation;
+    let codex = matches!(target, "" | "codex")
+        .then(|| staging.harness_root(&state, &component, "codex"))
+        .transpose()?;
+    let _codex_lease = codex
+        .as_ref()
+        .map(|root| {
+            crate::launch::codex::generation::lease_for_observation(definition, mode, stage, root)
+        })
+        .transpose()?;
+    let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_deref());
+    if cache_ready {
+        hooks.read_codex_seed(pm, &selected)?;
+    }
     let mut mcp = BTreeMap::new();
+    let mut language_servers = super::lsp::LanguageServers::default();
     let mut agy = None;
     for (package, flags) in packages {
         if !cache_ready {
@@ -80,21 +102,10 @@ fn plan(
                 None
             }
         };
-        let root = rustix::fs::openat(
-            rustix::fs::CWD,
-            &source,
-            super::directory_flags(),
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|error| io_error(&source, error.into()))?;
-        verify(pm, &source, &package.content_hash)?;
-        let files = list_files(pm, &source)?;
-        pure &= files.iter().all(|path| {
-            let rel = path.to_str().unwrap();
-            !path.starts_with("hooks") && !matches!(rel, "mcp.json" | ".mcp.json" | ".lsp.json" | "hooks.json")
-                && (!super::plugin::MANIFESTS.contains(&rel)
-                    || super::plugin::check_manifest_fields(&source.join(path), rel, &package.module, false, false).is_ok())
-        });
+        let root = super::open_package_root(&source)?;
+        if !package.content_hash.is_empty() {
+            verify(pm, &source, &package.content_hash)?;
+        }
         if hooks_selected {
             let mut sources = hooks::package_sources(&source, &package.module)?;
             sources.retain(|input| {
@@ -102,7 +113,8 @@ fn plan(
                     .map_or(input.relative.as_str(), |(path, _)| path);
                 selected.package(&package.module, relative)
             });
-            hooks::planned_records(&mut plan, target, &package.module, &source, &sources);
+            let origin = hooks::Origin { module: &package.module, key: &package.cache_key, layer: if package.kind == "skill" { 2 } else { 1 }, root: &source };
+            hooks.add_origin(pm, &origin, &sources, &selected)?;
         }
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
@@ -123,7 +135,10 @@ fn plan(
                 target,
             )?;
         } else {
-            if target == "claude" && flags == 0
+            if matches!(target, "claude" | "omp") && flags == 0 {
+                language_servers.collect_sources(&source, package, &selected)?;
+            }
+            if matches!(target, "claude" | "agy" | "omp" | "cursor") && flags == 0
                 && selected.package(&package.module, "mcp.json")
             {
                 crate::cli::definition::mcp::plugin_entries(&mut mcp, &source, &package.module);
@@ -387,52 +402,51 @@ fn plan(
         }
     }
     let dot_agents = workspace.join(".agents");
-    if selected.authored("hooks/hooks.json") {
+    if cache_ready && selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
-            hooks::planned_records(&mut plan, target, "dot-agents", &dot_agents, &[source]);
+            let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &dot_agents };
+            hooks.add_origin(pm, &origin, &[source], &selected)?;
         }
     }
-    let authored_mcp = selected.authored("mcp.json") && workspace.join(".agents/mcp.json").exists();
-    let clean_mcp = !authored_mcp && mcp.is_empty() && lock.mcp_servers.is_empty()
-        && manifest.mcp.as_ref().and_then(Value::as_object).is_none_or(|config| config.is_empty());
-    let direct = if target == "claude" && !clean_mcp && mcp.is_empty() {
-        mcp::claude(workspace, &manifest, &lock, &selected)?
-    } else {
-        None
-    };
-    if target == "claude" && direct.is_none() {
-        use crate::launch::claude::{mcp_warning, project_mcp};
-        let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
-        let definitions: BTreeMap<_, _> = mcp.iter().map(|(name, entry)| {
-            let mut server = entry.server.clone();
-            if let Some(fields) = server.as_object_mut() {
-                fields.remove("credential");
-            }
-            (name, server)
-        }).collect();
-        let config = json!({"servers": definitions});
-        let projection = project_mcp(&config)?;
-        for (name, entry) in mcp {
-            let mut properties = json!({"target": target, "source": entry.source});
-            if let Some(field) = projection.as_ref().and_then(|projection| projection.omissions.get(name.as_str())) {
-                properties["dropped_fields"] = json!([field]);
-                properties["warnings"] = json!([mcp_warning(&name, field)]);
-            }
-            let mut record = json!({
-                "id": format!("mcp:{name}:{target}"), "kind": "mcp_server", "name": name,
-                "winner": entry.source, "evidence": "generated", "properties": properties,
-            });
-            if let Some(module) = entry.module {
-                record["module"] = module.into();
-            }
-            plan.push(record);
+    let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
+    plan.extend(artifacts);
+    if cache_ready {
+        let mut warnings = Vec::new();
+        crate::cli::definition::mcp::merge_project(
+            &mut mcp, workspace, manifest.mcp.as_ref().unwrap_or(&Value::Null), selected.authored("mcp.json"),
+            |name, reason| warnings.push(json!({"id":format!("mcp-omission:{}", warnings.len()),
+                "kind":"mcp_omission","name":name,"winner":"omitted","omitted":true,"reason":reason,"evidence":"generated"})),
+        );
+        mcp.retain(|name, _| selected.mcp(name));
+        plan.extend(warnings);
+    }
+    let rendered_mcp = matches!(target, "claude" | "agy" | "omp" | "cursor");
+    let has_mcp = !mcp.is_empty();
+    if cache_ready && rendered_mcp && has_mcp {
+        mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage, target)?;
+    }
+    if cache_ready && matches!(target, "claude" | "omp") {
+        for (index, (source, warning)) in language_servers.warnings.iter().enumerate() {
+            plan.push(json!({
+                "id": format!("lsp-source-omission:{index}"), "kind": "lsp_omission",
+                "name": source, "winner": "omitted", "omitted": true,
+                "reason": warning, "evidence": "generated",
+            }));
         }
+        let contents = language_servers.render(definition, stage, None)?;
+        plan.push(json!({
+            "id": format!("lsp-file:{target}:.lsp.json"), "kind": "lsp_file",
+            "name": ".lsp.json", "winner": "merged", "output_path": ".lsp.json",
+            "evidence": "generated", "properties": {
+                "target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes()),
+            },
+        }));
     }
     authored.validate(pm, workspace)?;
-    if pure || direct.is_some() {
-        settings::append(&mut plan, target, workspace, direct.as_ref())?;
+    if cache_ready {
+        settings::append(&mut plan, target, workspace)?;
     }
-    Ok((plan, pure && (clean_mcp || direct.is_some())))
+    Ok((ArtifactPlan { artifacts: plan, findings }, cache_ready && (!has_mcp || rendered_mcp)))
 }
 
 fn rule_source(path: &Path) -> bool {
@@ -490,28 +504,55 @@ fn add_artifact(
         record["omitted"] = true.into();
         record["reason"] = reason.into();
     } else {
-        let target = record["properties"]["target"].as_str();
-        for prior in plan.iter_mut().filter(|prior| {
-            prior["omitted"] != true
-                && match (target, prior["properties"]["target"].as_str()) {
-                    (Some(current), Some(previous)) => current == previous,
-                    _ => true,
-                }
-                && if output.is_empty() {
-                    prior["kind"] == record["kind"] && prior["name"] == record["name"]
-                } else {
-                    prior["output_path"] == output
-                }
-        }) {
-            prior["omitted"] = true.into();
-            prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
-            prior["winner"] = record["winner"].clone();
-        }
         if !output.is_empty() {
             record["output_path"] = output.into();
             record["properties"]["output_path"] = output.into();
             record["properties"]["rendered_digest"] = digest(rendered).into();
         }
+        let target = record["properties"]["target"].as_str();
+        let mut overrides = Vec::new();
+        for prior in plan.iter_mut().filter(|prior| {
+            match (target, prior["properties"]["target"].as_str()) {
+                (Some(current), Some(previous)) => current == previous,
+                _ => true,
+            }
+        }) {
+            let same_output = if output.is_empty() {
+                prior["kind"] == record["kind"] && prior["name"] == record["name"]
+            } else {
+                prior["output_path"] == output
+            };
+            if same_output && prior["omitted"] != true {
+                prior["omitted"] = true.into();
+                prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
+                prior["winner"] = record["winner"].clone();
+            }
+            let overlaps: Vec<_> = artifact_outputs(&record)
+                .filter(|path| !(*path == output && prior["output_path"] == *path))
+                .filter(|path| artifact_outputs(prior).any(|earlier| earlier == *path))
+                .collect();
+            for path in overlaps {
+                let overwritten = prior["properties"].as_object_mut().unwrap()
+                    .entry("overwritten_outputs").or_insert_with(|| json!([]));
+                let overwritten = overwritten.as_array_mut().unwrap();
+                if !overwritten.iter().any(|previous| previous == path) {
+                    overwritten.push(path.into());
+                }
+                if !overrides.contains(&path) {
+                    overrides.push(path);
+                }
+            }
+        }
+        if !overrides.is_empty() {
+            record["properties"]["overrides_outputs"] = json!(overrides);
+        }
     }
     plan.push(record);
+}
+
+fn artifact_outputs(record: &Value) -> impl Iterator<Item = &str> {
+    record["output_path"].as_str().into_iter().chain(
+        record["properties"]["additional_outputs"]
+            .as_array().into_iter().flatten().filter_map(Value::as_str),
+    )
 }

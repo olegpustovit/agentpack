@@ -148,9 +148,10 @@ preflight reports package source artifacts and the Claude and
 Codex authored projections. The contract fixture checks that a workspace skill can shadow
 a package source in that view. Preflight reports inherited configuration paths and unset secret
 names without exposing values. For supported projections, the fixture compares readiness and exit
-codes for local and CI policy, stale staging, and receipt-backed requirements. Direct Claude MCP applies matching top-level npm pins and ignores stale pins. Full
-preflight parity still requires effective generated hook files, declared language
-servers, and the remaining native and packaged MCP projections.
+codes for local and CI policy, stale staging, and receipt-backed requirements. Strict launches
+accept fresh receipts and refuse changed evidence before spawning the harness. Claude preflight
+uses the pinned MCP renderer to report configuration and package asset digests before staging.
+Broader effective artifact planning and contract evaluation remain open.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
@@ -173,6 +174,11 @@ environment restore use the same writers and publish a single code-mode configur
 entry per harness. The CLI parity fixture checks staged inventory and code-mode bytes after sync,
 verification and restore. The Codex launch fixture leases a Rust-published home from Go,
 keeps that home through a rebuild, then observes reclamation after releasing the lease.
+The legacy lock fixture covers missing and v1 package hashes on cold, warm and fully verified
+launches. Both hosts warn while staging the unchanged lock and honor `AGENTPACK_REQUIRE_VERIFIED`
+even when the launch can reuse a generation.
+The frozen-sync fixture verifies that Go reuses the Claude launch record from Rust's
+Go-generation publisher. Ordinary Rust launches also fingerprint native artifact collisions.
 Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
@@ -199,10 +205,17 @@ raw plugin hook files. Full-mode sync stages those same hooks together and write
 against the leased durable home. The Codex fixtures check flat and grouped native hook
 inputs, normalized timeouts, and ordering when package hooks are also present. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
-The full-mode fixture executes both layers and compares each harness’s generated configuration.
-Preflight exposes hook origin, event and handler type from the same package and workspace
-parsers. The hook plan fixture compares a targeted plan, a full-mode plan and a mode that
-excludes authored hooks.
+The full-mode fixture executes both layers, checks that authored helpers outside the hook directory
+retain their execute bits, and excludes generated Antigravity overlay files from the support tree.
+It also compares each harness’s generated hook configuration.
+Preflight exposes hook origin, event, handler type, support file digests and rendered spec and
+config digests from the same package and workspace inputs. The fixture compares targeted and
+full-mode output plans, covers a mode that excludes authored hooks, and checks the Claude settings
+overlay when no MCP servers are present. The seeded Codex case compares hook records and every
+rendered digest against a Go-published home. Targeted reports compare native, emulated, degraded,
+and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
+The fixture also checks that truncated and structurally invalid package hook files produce
+diagnostics while valid package and authored hooks still render in order.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
@@ -221,7 +234,8 @@ and dropped fields for all seven harnesses. The
 contract fixture compares those records, native Codex skill discovery, and Claude authored
 skill links with Go. Authored commands and agents retain their inodes in Claude
 staging. Codex stages them as skills, and the launch and preflight fixtures check both
-projections against Go. Claude flattens authored workspace rules into the bundle with
+projections against Go. Preflight also records when two agents write the same native Codex TOML
+path, even when their primary outputs differ. Claude flattens authored workspace rules into the bundle with
 checkout inodes intact. Always-on rules follow package guidance, and the preflight
 fixture checks the authored rule’s output path, digests and mode selection. Preflight
 plans native Claude and Codex authored subtrees before common resources, preserving
@@ -247,6 +261,9 @@ and inline settings from verified package snapshots. The mode fixture compares t
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture
 also checks that a project-native server takes precedence over a package declaration.
+Targeted Claude and OMP preflight report the language server file digest after substituting
+plugin paths. Their fixture checks that a malformed server is reported and the valid server
+still appears in the projected file.
 Full-mode staging keeps executable package scripts in the layouts that support them.
 Manifest-declared skill, command, agent, and rule paths and globs resolve within the
 package. The frozen plugin fixture compares the rendered trees and executable skill
@@ -264,7 +281,13 @@ bindings. The launch fixture checks native configuration and code-mode metadata 
 synthetic scoped bridge and a JSONC workspace override. Full-mode sync and preflight
 apply the same authored MCP file selector. Claude preflight exposes the effective
 server sources and the fields its native configuration omits, using the launch
-projection. The full-mode fixture checks the catalogue and its executable assets.
+projection. Targeted Antigravity and OMP preflight use their pinned renderers to report the
+merged configuration scope digest, server sources, and dropped OAuth fields. The fixtures
+check that the reports and diagnostics omit the synthetic client secret. The full-mode fixture
+checks the catalogue and its executable assets.
+Cursor preflight reports both the packaged MCP configuration and the fake-home merge.
+Its fixture verifies that a JSONC user definition wins, and that inherited settings expose
+their shape and digest without exposing the synthetic values.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.
@@ -516,6 +539,8 @@ of Go, build `cargo test --locked -p ap-host --test parity_replay --no-run` and 
 executable directly with a `PATH` that contains no Go toolchain and with
 `AGENTPACK_REQUIRE_PARITY_REPLAY=1`. The host children also get a cleared environment, scratch
 homes and a `PATH` without Go. Only the transitional differential tests execute Go.
+For the Windows scheduler replay, add `--features windows-scheduler-replay` and run the Windows gateway
+filter with `--test-threads=1`. The recording job uses the default build to exercise PowerShell.
 
 To record the gateway group, set `AGENTPACK_RUST_HOST_TEST` to the `ap-host` unit-test executable
 from `cargo test -p ap-host --bin ap-host --no-run` for the diagnostic sender, then run
@@ -593,7 +618,7 @@ recorded and has a replay.
 | `ap --project-root` | done | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#split_roots`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap --proxy` | done | `rustlibs/host/src/launch/claude/proxy.rs#struct Proxy` | `integration/rust_host_claude_proxy_test.go#TestRustClaudeProxyGoParity` | WP04 |
 | `ap --quiet` | done | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#definition_bytes`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
-| `ap --strict-external` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `integration/rust_host_cli_test.go#split_roots`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
+| `ap --strict-external` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments`; `rustlibs/host/src/launch/mod.rs#fn strict_refusal` | `integration/rust_host_cli_test.go#split_roots`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments`; `integration/rust_host_launch_unix_test.go#strict_contract` | WP03 |
 | `ap --version` | done | `rustlibs/host/src/main.rs#"--version"` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity`; `rustlibs/host/tests/parity_replay/integration_entrypoint.rs#fn recorded_integration_gateway_entrypoint_concurrent_start` | — |
 | `ap --workspace` | done | `rustlibs/host/src/cli/definition.rs#fn resolve` | `integration/rust_host_cli_test.go#split_roots`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `ap --yolo` | done | `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/src/cli/parse.rs#fn launcher_options_keep_harness_arguments` | WP03 |
@@ -602,7 +627,7 @@ recorded and has a replay.
 | `ap agent` | partial | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap agy` | done | `rustlibs/host/src/launch/agy.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap ap` | done | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#front_end`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
-| `ap claude` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
+| `ap claude` | done | `rustlibs/host/src/launch/claude.rs`; `rustlibs/host/src/pm/frozen/unix/launch.rs#fn claude_bundle_only` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_launch_unix_test.go#claude_extra_bundle`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap codex` | partial | `rustlibs/host/src/launch/codex.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
 | `ap config` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | — |
 | `ap config compare` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | — |
@@ -1239,7 +1264,7 @@ recorded and has a replay.
 | `agy/native.go` | done | `rustlibs/harness_agy/src/lib.rs` | `internal/harness/agy/native_test.go#TestNativePlansMatchGo`; `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_agy_unowned_overlay` | WP04 |
 | `claude/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn`; `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `claude/guidance.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/rules.rs#struct Guidance`; `rustlibs/harness_claude/src/staging.rs#fn hook_command` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | — |
-| `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `claude/harness.go` | done | `rustlibs/host/src/launch/claude.rs`; `rustlibs/host/src/pm/frozen/unix/preflight/mcp_plan.rs#fn record_claude_settings` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
 | `claude/hooks.go` | done | `rustlibs/host/src/pm/frozen/unix/hooks.rs` | `integration/rust_host_launch_unix_test.go#claude_hooks` | WP04 |
 | `claude/limits.go` | done | `rustlibs/harness_claude/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_claude/src/limits.rs#limit_window_matches_fixture` | — |
 | `claude/login.go` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#claude_shell_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
@@ -1345,7 +1370,7 @@ recorded and has a replay.
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
 | `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn planned_records` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn planned_records`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | done | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#mcp_file_warnings`; `integration/rust_host_cli_test.go#_mcp_mode_gate`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

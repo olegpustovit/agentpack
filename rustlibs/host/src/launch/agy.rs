@@ -128,11 +128,26 @@ pub(super) fn stage_mcp(
     bundle: &Path,
     mcp: &serde_json::Value,
 ) -> Result<(), String> {
-    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+    let Some(projection) = project_mcp(library, mcp, |name, fields| {
+        eprintln!("warning: {}", super::mcp::omission_warning("Antigravity", name, fields));
+    })? else {
         return Ok(());
     };
+    super::files::write_private(&bundle.join("mcp_config.json"), &projection.config)?;
+    let stage = bundle.parent().and_then(Path::parent).ok_or("missing Antigravity staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", projection.code, mcp)
+}
+
+pub(crate) fn project_mcp<'a>(
+    library: &mut Handle,
+    mcp: &'a serde_json::Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<Option<super::mcp::JsonProjection<'a>>, String> {
+    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+        return Ok(None);
+    };
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     use serde_json::json;
     let any_remote = entries.values().any(|server| server["url"].is_string());
@@ -152,11 +167,14 @@ pub(super) fn stage_mcp(
                     }
                     *auth = Some(client);
                 }
-                super::mcp::warn_unsupported("Antigravity", name, &[
+                let fields: Vec<_> = [
                     (oauth.scopes.as_ref().is_some_and(|scopes| !scopes.is_empty()), "OAuth scopes"),
                     (oauth.callback_port != 0, "an OAuth callback port"),
                     (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
-                ]);
+                ].into_iter().filter_map(|(set, field)| set.then_some(field)).collect();
+                if !fields.is_empty() {
+                    omit(name, &fields);
+                }
             }
             *url = Some(json!(remote.url));
             remote.code()
@@ -183,9 +201,7 @@ pub(super) fn stage_mcp(
     let (status, [data]) = library.invoke(op, &input, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid Antigravity MCP staging response")?;
-    super::files::write_private(&bundle.join("mcp_config.json"), data)?;
-    let stage = bundle.parent().and_then(Path::parent).ok_or("missing Antigravity staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "agy", code, mcp)
+    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code }))
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

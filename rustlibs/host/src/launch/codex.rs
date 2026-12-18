@@ -291,6 +291,22 @@ fn prepare_home(
 }
 
 fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_package_hooks: bool) -> Result<(), String> {
+    let staged = if has_package_hooks {
+        Some(super::files::read_regular(path)?.ok_or("missing staged Codex hooks")?)
+    } else {
+        None
+    };
+    if let Some(output) = render_seeded_hooks(library, seed, staged.as_deref())? {
+        super::files::write_private(path, output.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn render_seeded_hooks(
+    library: &mut Handle,
+    seed: &[u8],
+    staged: Option<&[u8]>,
+) -> Result<Option<String>, String> {
     use serde_json::{json, Value};
     let seed: Value = serde_json::from_slice(seed).map_err(|_| "invalid native Codex hooks")?;
     let seed = seed.get("hooks").and_then(Value::as_object).or_else(|| seed.as_object())
@@ -299,8 +315,8 @@ fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_packag
     for (name, seeded) in seed {
         let Ok(event) = super::hook::parse_event(name) else { continue };
         let (status, [plan]) = library.invoke(OP_STAGE_HOOK, &[b"ap", event.as_bytes(), b"command", b"native"], 128)?;
-        if status == ap_abi::ERR_UNSUPPORTED && !has_package_hooks {
-            return Ok(());
+        if status == ap_abi::ERR_UNSUPPORTED && staged.is_none() {
+            return Ok(None);
         }
         if status != ap_abi::ERR_OK || !plan.starts_with(b"plan\0") {
             return Err("pinned Codex library cannot stage native hooks".into());
@@ -328,9 +344,8 @@ fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_packag
             }
         }
     }
-    if has_package_hooks {
-        let file = super::files::read_regular(path)?.ok_or("missing staged Codex hooks")?;
-        let staged: Value = serde_json::from_slice(&file).map_err(|_| "invalid staged Codex hooks")?;
+    if let Some(staged) = staged {
+        let staged: Value = serde_json::from_slice(staged).map_err(|_| "invalid staged Codex hooks")?;
         let staged = staged["hooks"].as_object().ok_or("invalid staged Codex hook events")?;
         for (event, groups) in staged {
             let groups = groups.as_array().ok_or("invalid staged Codex hook groups")?;
@@ -338,11 +353,11 @@ fn merge_seeded_hooks(library: &mut Handle, path: &Path, seed: &[u8], has_packag
         }
     }
     if events.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let staged = json!({"hooks":events});
     let output = crate::pm::go_json_escapes(&serde_json::to_string_pretty(&staged).unwrap()) + "\n";
-    super::files::write_private(path, output.as_bytes())
+    Ok(Some(output))
 }
 
 fn parse_config(data: &[u8]) -> Result<DocumentMut, String> {

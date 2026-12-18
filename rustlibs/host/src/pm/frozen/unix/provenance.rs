@@ -85,7 +85,7 @@ pub(crate) fn verify_claude(
     {
         return Err("invalid Claude materialization digest");
     }
-    let (_, actual) = fingerprints(home, &state, definition, workspace, stage, mode)?;
+    let (_, actual) = go_claude_fingerprints(home, &state, definition, workspace, stage, mode)?;
     if recorded.digest != actual {
         return Err("Claude materialization inputs or generation changed");
     }
@@ -96,8 +96,8 @@ fn owned(info: &Metadata, owner: u32) -> bool {
     info.uid() == owner && info.mode() & 0o022 == 0
 }
 
-// Mirrors Go sync.Inputs.staged and materialized for a Claude-target build.
-pub(super) fn fingerprints(
+// Go consumes these records when a verified Go generation is republished.
+pub(super) fn go_claude_fingerprints(
     home: &Path,
     state: &Path,
     definition: &Path,
@@ -105,16 +105,12 @@ pub(super) fn fingerprints(
     stage: &Path,
     mode: &str,
 ) -> Result<(String, String), &'static str> {
-    fingerprints_for(
-        home,
-        state,
-        definition,
-        workspace,
-        stage,
-        mode,
-        "claude",
-        &[],
-    )
+    let staged = staged_base(home, state, definition, workspace, stage, mode, "claude")?;
+    let staged = hex(&staged.finalize());
+    let ambient = ambient(workspace, "claude", &[])
+        .map_err(|_| "cannot fingerprint workspace configuration")?;
+    let materialized = materialization_digest(&staged, &ambient)?;
+    Ok((staged, materialized))
 }
 
 pub(crate) fn fingerprints_for(
@@ -221,6 +217,9 @@ fn launch_collision_digest(staged: String, workspace: &Path, target: &str) -> Re
     }
     let native = Collisions::read(workspace, target, &BTreeSet::new())
         .map_err(|_| "cannot fingerprint native artifacts")?;
+    if native == Collisions::default() {
+        return Ok(staged);
+    }
     let mut hash = Sha256::new();
     hash.update(staged);
     hash.update([0]);
@@ -360,7 +359,7 @@ pub(crate) fn mode_input(
     ))
 }
 
-pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
+pub(super) fn dot_agents_files(root: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     fn collect(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -391,11 +390,19 @@ pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    // Go sorts complete native path strings, rather than walking component order.
+    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
+    Ok(files)
+}
+
+pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
+    dot_agents_digest(root, &dot_agents_files(root)?)
+}
+
+pub(super) fn dot_agents_digest(root: &Path, files: &[(PathBuf, u64)]) -> io::Result<String> {
     if files.is_empty() {
         return Ok(hex(b"__dot_agents_absent__"));
     }
-    // Go sorts complete native path strings, rather than walking component order.
-    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
     let mut hash = Sha256::new();
     for (path, size) in files {
         hash.update(
@@ -406,7 +413,7 @@ pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
         );
         hash.update(b"\0");
         hash.update(size.to_le_bytes());
-        hash_file(&mut regular(&path, true)?, &mut hash)?;
+        hash_file(&mut regular(path, true)?, &mut hash)?;
     }
     Ok(hex(&hash.finalize()))
 }
@@ -610,7 +617,7 @@ pub(crate) fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
+pub(super) fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     let mut buffer = [0; 8192];
     loop {
         let count = file.read(&mut buffer)?;

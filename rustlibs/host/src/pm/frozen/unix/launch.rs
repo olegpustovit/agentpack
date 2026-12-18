@@ -37,7 +37,7 @@ pub(in crate::pm::frozen) fn prepare(
         BUNDLE,
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
-        |_, _| Ok(true),
+        |bundle, _| Ok(claude_bundle_only(bundle)),
         |bundle, _, pm| {
             super::sync_with_pm(
                 project,
@@ -53,6 +53,23 @@ pub(in crate::pm::frozen) fn prepare(
         },
         |()| Ok(()),
     )
+}
+
+fn claude_bundle_only(bundle: &Path) -> bool {
+    let read = || -> std::io::Result<bool> {
+        for sibling in fs::read_dir(bundle.parent().unwrap())? {
+            let sibling = sibling?;
+            let path = sibling.path();
+            if path != bundle
+                && sibling.file_type()?.is_dir()
+                && path.join(".claude-plugin/plugin.json").exists()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    read().unwrap_or(false)
 }
 
 pub(in crate::pm::frozen) fn prepare_omp(
@@ -352,7 +369,7 @@ fn prepare_target<T>(
                 {
                     if enabled("AGENTPACK_FULL_VERIFY") {
                         let mut pm = libraries::load_pinned("pm")?.allocate()?;
-                        for entry in &packages.packages {
+                        for entry in packages.packages.iter().filter(|entry| !entry.content_hash.is_empty()) {
                             super::verify(
                                 &mut pm,
                                 &cache.join(&entry.cache_key),
@@ -360,6 +377,7 @@ fn prepare_target<T>(
                             )?;
                         }
                     }
+                    super::check_unverified(project, &packages, true)?;
                     return Ok(Prepared {
                         root,
                         warm: true,
@@ -377,8 +395,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    let supports_mcp = true;
-    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -395,9 +412,10 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+    super::check_unverified(project, &lock, true)?;
     let authored = super::authored::Authored::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
@@ -514,7 +532,7 @@ pub(super) fn inventory<'a>(
     Ok(data)
 }
 
-fn enabled(name: &str) -> bool {
+pub(super) fn enabled(name: &str) -> bool {
     matches!(
         std::env::var(name)
             .unwrap_or_default()
