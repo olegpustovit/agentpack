@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -26,6 +29,16 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Skip("shared managed gateway fixture checks Unix file modes")
 	}
 	root := t.TempDir()
+	userHome := filepath.Join(root, "user")
+	discovered := filepath.Join(userHome, "projects", "a-discovered-project")
+	if err := os.MkdirAll(discovered, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", discovered, "init", "-q", "-b", "trunk").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
 	fixture := filepath.Join(root, "replay.jsonl")
 	if err := os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -75,7 +88,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		t.Helper()
 		want, got := call(goRecord, method, path, body, who, key), call(rustRecord, method, path, body, who, key)
 		if want.status != status || got != want {
-			t.Fatalf("%s %s %s: expected %d, Go %+v, Rust %+v", method, path, body, status, want, got)
+			t.Fatalf("%s %s %s: expected %d, Go %d %q, Rust %d %q", method, path, body, status, want.status, want.body, got.status, got.body)
 		}
 		return got.body
 	}
@@ -132,6 +145,57 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		}
 	}
 
+	// Browsing folders: subfolders, markers and the folder's own project row.
+	browse := filepath.Join(root, "browse")
+	for _, dir := range []string{"repo", "pack", ".hidden", "plain"} {
+		if err := os.MkdirAll(filepath.Join(browse, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(browse, "pack", "agentpack.toml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", filepath.Join(browse, "repo"), "init", "-q", "-b", "trunk").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(browse, "file.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(browse, "plain"), filepath.Join(browse, "link")); err != nil {
+		t.Fatal(err)
+	}
+	same := func(path string, status int) string {
+		t.Helper()
+		want, got := call(goRecord, "GET", path, "", "owner", ""), call(rustRecord, "GET", path, "", "owner", "")
+		var wantJSON, gotJSON any
+		_ = json.Unmarshal([]byte(want.body), &wantJSON)
+		_ = json.Unmarshal([]byte(got.body), &gotJSON)
+		equal := want.body == got.body || wantJSON != nil && reflect.DeepEqual(wantJSON, gotJSON)
+		if want.status != status || got.status != want.status || !equal {
+			t.Fatalf("GET %s: expected %d, Go %d %s, Rust %d %s", path, status, want.status, want.body, got.status, got.body)
+		}
+		return got.body
+	}
+	same("/api/folders?path="+url.QueryEscape(browse), 200)
+	same("/api/folders?path="+url.QueryEscape(folders.available), 200)
+	same("/api/folders?path=relative", 400)
+	same("/api/folders?path="+url.QueryEscape(filepath.Join(browse, "missing")), 404)
+	same("/api/folders?path="+url.QueryEscape(filepath.Join(browse, "file.txt")), 404)
+	found := same("/api/folders/found", 200)
+	if !strings.Contains(found, "a-discovered-project") {
+		t.Fatalf("discovery missed the fixture project: %s", found)
+	}
+	later := filepath.Join(userHome, "projects", "a-later-project")
+	if err := os.Mkdir(later, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(later, "agentpack.toml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if after := same("/api/folders/found", 200); after != found {
+		t.Fatalf("discovery did not reuse its cached rows: %s", after)
+	}
+
 	// Agent snapshots and resumable agent sessions from replicated rows.
 	for _, db := range []*sql.DB{goStore.DB, rustStore.DB} {
 		for _, row := range [][]any{
@@ -180,6 +244,24 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(root, "ws", "worktrees")); err != nil || !info.IsDir() {
 		t.Fatalf("workspace worktrees folder: %v", err)
 	}
+	same("/api/github/checkout?owner=-bad&name=app", 400)
+	projects := filepath.Join(root, "ws", "projects")
+	claim := "/api/github/checkout?owner=fixture&name=current"
+	if got := same(claim, 200); !strings.Contains(got, filepath.Join(projects, "current")) {
+		t.Fatalf("checkout preview selected the wrong folder: %s", got)
+	}
+	if err := os.MkdirAll(filepath.Join(projects, "current"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := same(claim, 200); !strings.Contains(got, filepath.Join(projects, "current-2")) {
+		t.Fatalf("checkout preview missed a folder collision: %s", got)
+	}
+	if out, err := exec.Command("git", "-C", discovered, "remote", "add", "origin", "https://github.com/fixture/current.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v %s", err, out)
+	}
+	if got := same(claim, 200); !strings.Contains(got, discovered) || !strings.Contains(got, "\"reuse\":true") {
+		t.Fatalf("checkout preview missed the matching checkout: %s", got)
+	}
 
 	// PATCH validation, authority and rename.
 	compare("PATCH", chat, "{\"name\":\"x\"}", "", "", 401)
@@ -226,22 +308,51 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	compare("POST", chat+"/stop", "", "member", "", 403)
 	compare("POST", chat+"/stop", "", "owner", "", 200)
 	const live = "session-lifecycle-live"
-	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, live)
-		startReplayWorker(t, home, live)
+	lanes := []struct {
+		home string
+		db   *sql.DB
+	}{{goHome, goStore.DB}, {rustHome, rustStore.DB}}
+	for _, lane := range lanes {
+		seedLiveChat(t, lane.db, live)
+		startReplayWorker(t, lane.home, live)
 	}
 	const stopKey = "fixture-stop-request-001"
-	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	endpoints := make(map[string][]byte, 2)
 	for _, home := range []string{goHome, rustHome} {
-		waitWorkerGone(t, home, live)
+		path := filepath.Join(home, "network", "sessions", live, "worker.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoints[path] = data
 	}
 	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	// Recreate the window after the listener closes and before worker.json is removed.
+	for path, data := range endpoints {
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("worker kept its endpoint at %s", path)
+			}
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compare("POST", "/api/sessions/"+live+"/stop", "", "owner", stopKey, 200)
+	for path := range endpoints {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Closing a chat with a live worker stops it in the background.
 	const closing = "session-lifecycle-close"
-	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, closing)
-		startReplayWorker(t, home, closing)
+	for _, lane := range lanes {
+		seedLiveChat(t, lane.db, closing)
+		startReplayWorker(t, lane.home, closing)
 	}
 	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
 	for _, home := range []string{goHome, rustHome} {
@@ -250,9 +361,9 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 
 	// Stop all agents skips the chats the caller cannot write.
 	const agent = "session-lifecycle-agents"
-	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, agent)
-		startReplayWorker(t, home, agent)
+	for _, lane := range lanes {
+		seedLiveChat(t, lane.db, agent)
+		startReplayWorker(t, lane.home, agent)
 	}
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
@@ -318,14 +429,10 @@ func seedRecentFolders(t *testing.T, root, home string) recentFixture {
 	return recentFixture{available: available}
 }
 
-func seedLiveChat(t *testing.T, home, id string) {
+func seedLiveChat(t *testing.T, db *sql.DB, id string) {
 	t.Helper()
-	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: id, Transport: "acp", Harness: "codex", Mode: "default", StartedBy: &owner}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
+	if err := session.UpsertSession(t.Context(), db, session.SessionInfo{ID: id, Transport: "acp", Harness: "codex", Mode: "default", StartedBy: &owner}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -86,13 +86,14 @@ fn artifact_path(line: &str, key: &str) -> Result<String, String> {
 }
 
 // Variables that relocate an agent's sign-in or configuration away from the user's home.
-const AGENT_HOME_VARIABLES: [&str; 15] = [
+const AGENT_HOME_VARIABLES: [&str; 16] = [
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "GROK_HOME",
     "OPENCODE_CONFIG",
     "OPENCODE_CONFIG_DIR",
+    "OPENCODE_DATA_DIR",
     "PI_CODING_AGENT_DIR",
     "PI_CONFIG_DIR",
     "PI_PROFILE",
@@ -102,6 +103,25 @@ const AGENT_HOME_VARIABLES: [&str; 15] = [
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
     "XDG_CACHE_HOME",
+];
+
+// Matches git rev-parse --local-env-vars. From a Git hook these can target the caller's repository.
+const GIT_LOCAL_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
 ];
 
 /// A fresh home for the test binaries, removed when the run ends.
@@ -146,7 +166,7 @@ impl TestHome {
         ];
         command.envs(paths);
         command.env_remove("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY");
-        for key in AGENT_HOME_VARIABLES {
+        for key in AGENT_HOME_VARIABLES.into_iter().chain(GIT_LOCAL_VARIABLES) {
             command.env_remove(key);
         }
         command
@@ -312,9 +332,12 @@ mod tests {
         );
         assert_eq!(value("AGENTPACK_ACTIVE_PROBES"), Some(Some("0".as_ref())));
         assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(None));
-        assert!(value("RUSTUP_HOME").is_some_and(
-            |v| v.is_some_and(|v| !v.to_string_lossy().starts_with(&*root.to_string_lossy()))
-        ));
+        assert_eq!(value("OPENCODE_DATA_DIR"), Some(None));
+        assert_eq!(value("GIT_DIR"), Some(None));
+        assert_eq!(value("GIT_WORK_TREE"), Some(None));
+        assert!(value("RUSTUP_HOME").is_some_and(|v| {
+            v.is_some_and(|v| !v.to_string_lossy().starts_with(&*root.to_string_lossy()))
+        }));
         drop(home);
         assert!(!root.exists());
     }

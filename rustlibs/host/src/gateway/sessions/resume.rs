@@ -105,7 +105,12 @@ pub(in crate::gateway) fn claim_in(
         }
     }
     if row.ended_at.is_none() {
-        return Err(CONFLICT);
+        if automatic
+            || row.conversation_state == "starting"
+            || !reaper::retire_dead_agent(db, home, sessions, id).map_err(|_| UNAVAILABLE)?
+        {
+            return Err(CONFLICT);
+        }
     }
     // shortcut: a parked worktree is restored by the Rust clean-up work (WP07 worktrees.clean).
     let known = known_directory(db, &row.directory) || known_worktree(db, home, &row.directory);
@@ -202,7 +207,11 @@ pub(in crate::gateway) fn harness(g: &mut Gateway, mut request: Request, call: &
         if row.transport != "acp" || row.archived_at.is_some() {
             return Err(NOT_RESUMABLE);
         }
-        stop_and_wait(g, &row)?;
+        if row.ended_at.is_none() {
+            if let Some(record) = worker_record(g.archive.home, &id)? {
+                stop_and_wait(g.db, &record, &id).map_err(|_| UNAVAILABLE)?;
+            }
+        }
         let mut switched = None;
         bound_rows(g.db, DB_PREPARE, b"UPDATE sessions SET harness=?,agent_session_id='',agent_capabilities='' WHERE id=? AND ended_at>0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING id", &[&text_param(&input.harness), &text_param(&id)], 1, |cells| {
             switched = Some(db_string(cells)?);
@@ -220,28 +229,6 @@ pub(in crate::gateway) fn harness(g: &mut Gateway, mut request: Request, call: &
         result,
         "Couldn't switch the chat's agent.",
     );
-}
-
-// stopAndWait: stop a running chat's worker and wait (up to 15 s) for it to end the row.
-fn stop_and_wait(g: &mut Gateway, row: &SessionRow) -> Result<(), Failure> {
-    if row.ended_at.is_some() {
-        return Ok(());
-    }
-    stop_worker(g.archive.home, &row.id, None).map_err(|_| UNAVAILABLE)?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        let ended = integer_query(
-            g.db,
-            b"SELECT ended_at>0 FROM sessions WHERE id=?",
-            &[&text_param(&row.id)],
-        )
-        .map_err(|_| UNAVAILABLE)?;
-        if ended == Some(1) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Ok(())
 }
 
 // POST /api/sessions/{id}/tools turns the chat's agentpack tools on or off.
@@ -332,6 +319,7 @@ pub(in crate::gateway) fn fork(g: &mut Gateway, mut request: Request, call: &Cal
                 keep_native_subagents: source.keep_native_subagents,
                 code_mode: source.code_mode(),
                 replace_shell: source.replace_shell,
+                account_private: source.is_account_private(),
             },
         )
     })();

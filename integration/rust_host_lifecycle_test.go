@@ -31,6 +31,7 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 		mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = filepath.Join(home, "offline.sock"), true
 		// The Rust gateway reads the same variable, so a parity test can drive a reaper pass at once.
 		interval, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_REAP_INTERVAL"))
+		poll, _ := time.ParseDuration(os.Getenv("AGENTPACK_TEST_STATE_POLL"))
 		// Chats start in-process here; the Rust gateway launches its own session-worker.
 		start := func(ctx context.Context, info session.SessionInfo, fork string) (string, error) {
 			ready, exited := make(chan string, 1), make(chan error, 1)
@@ -48,7 +49,7 @@ func TestRustGatewayLifecycleGoParity(t *testing.T) {
 				return "", ctx.Err()
 			}
 		}
-		if err := gateway.ServeGateway(t.Context(), gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, Start: start}); err != nil {
+		if err := gateway.ServeGateway(t.Context(), gateway.GatewayOptions{Home: home, Address: "127.0.0.1:0", Version: "fixture", ReapInterval: interval, StatePollInterval: poll, Start: start}); err != nil {
 			t.Fatal(err)
 		}
 		return

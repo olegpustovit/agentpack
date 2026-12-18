@@ -636,9 +636,38 @@ func TestRustCredentialsGoParity(t *testing.T) {
 			if code != 200 && code != 204 {
 				t.Fatalf("%s bind folder: %d", h.name, code)
 			}
-			code, body = doJSON(t, h.base, "GET", "/api/git-identity?path="+url.QueryEscape(repoDir), "", h.bearer, nil)
-			if code != 200 || !strings.Contains(string(body), id) {
-				t.Fatalf("%s resolve git identity: %d %s", h.name, code, body)
+			nested := filepath.Join(repoDir, "nested")
+			sibling := filepath.Join(h.home, "repo-sibling")
+			for _, dir := range []string{filepath.Join(nested, "leaf"), sibling} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, _ = doJSON(t, h.base, "PUT", "/api/git-identity-bindings", "", h.bearer, map[string]any{
+				"path": nested, "scope": "folder", "identity": id,
+			})
+			if code != 200 && code != 204 {
+				t.Fatalf("%s bind nested folder: %d", h.name, code)
+			}
+			for _, c := range []struct{ path, via, target string }{
+				{repoDir, "folder", repoDir},
+				{filepath.Join(nested, "leaf"), "folder", nested},
+				{sibling, "default", ""},
+				{repoDir + string(filepath.Separator) + "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + ".." + string(filepath.Separator) + "repo-sibling", "default", ""},
+			} {
+				code, body = doJSON(t, h.base, "GET", "/api/git-identity?path="+url.QueryEscape(c.path), "", h.bearer, nil)
+				var resolved struct{ Identity, Via, Target string }
+				wantTarget := c.target
+				if wantTarget != "" {
+					var err error
+					wantTarget, err = filepath.EvalSymlinks(wantTarget)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if code != 200 || json.Unmarshal(body, &resolved) != nil || resolved.Identity != id || resolved.Via != c.via || resolved.Target != wantTarget {
+					t.Fatalf("%s resolve Git identity for %s (want via %s and target %q): %d %s", h.name, c.path, c.via, wantTarget, code, body)
+				}
 			}
 			code, body = doJSON(t, h.base, "GET", "/api/sessions/sess-cred-1/git-identity", "", h.bearer, nil)
 			if code != 200 || !strings.Contains(string(body), id) {

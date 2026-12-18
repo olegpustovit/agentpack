@@ -272,6 +272,7 @@ pub(super) struct Fork {
     pub keep_native_subagents: bool,
     pub code_mode: bool,
     pub replace_shell: bool,
+    pub account_private: bool,
 }
 
 pub(super) fn claim_fork(
@@ -408,6 +409,10 @@ fn claim_chat(
     }
     let has_first = first != serde_json::json!({});
     first["queueId"] = token.clone().into();
+    // A person's own first message names the Crew agents it mentions (FirstQueuedPrompt's mentions).
+    if has_first && fork.is_none() {
+        conversation::prompt_metadata(g, call, None, &mut first)?;
+    }
     let mut wanted = input.config.clone().unwrap_or_default();
     if !input.model.is_empty() || !input.effort.is_empty() {
         let mut options = serde_json::Map::new();
@@ -440,13 +445,14 @@ fn claim_chat(
             serde_json::to_string(&saved_sessions::Terminal::default()).map_err(|_| UNAVAILABLE)?;
         exec(db, &[b"INSERT INTO sessions (id,last_used,folder_id,name,directory,definition_root,harness,mode,
             transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,title,worktree_of,project_origin,project_key,node_id,owner_email,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private,origin_id)
-            VALUES (?,?,?,?,?,?,?,?,?,?,'null','starting',?,?,?,'',?,'','',(SELECT node_id FROM local_node WHERE id=1),?,?,?,?,?,?,0,?,'',0,'')",
+            VALUES (?,?,?,?,?,?,?,?,?,?,'null','starting',?,?,?,'',?,'','',(SELECT node_id FROM local_node WHERE id=1),?,?,?,?,?,?,0,?,'',?,'')",
             &text_param(&id), &integer(now), &text_param(&folder_id), &text_param(&input.name), &text_param(&directory),
             &text_param(&definition_root), &text_param(&input.harness), &text_param(&input.mode), &text_param("acp"),
             &text_param(&agent_session), &text_param(&state), &integer(now), &text_param(&actor_text(&actor)), &text_param(&worktree_of),
             &text_param(&email), &text_param(&input.parent_id), &integer(tools.into()), &integer(keep_native.into()),
             &integer(code_mode.into()), &integer(replace_shell.into()),
-            &input.git_identity.as_deref().map_or(vec![5], text_param)])?;
+            &input.git_identity.as_deref().map_or(vec![5], text_param),
+            &integer(fork.is_some_and(|f| f.account_private).into())])?;
         if !wanted.is_empty() {
             exec(
                 db,
@@ -483,6 +489,15 @@ fn claim_chat(
                 ));
             }
         }
+    }
+    // noteNamedSecrets: only a person's own message (a browser, directly or forwarded) shares them.
+    let person = call.caller == Caller::Browser
+        || call
+            .peer
+            .as_ref()
+            .is_some_and(|p| p.browser && p.agent.is_empty() && !p.email.is_empty());
+    if person && !input.first_message.is_empty() {
+        credentials::mcp::note_named_secrets(g, &id, &account.email, &input.first_message)?;
     }
     Ok(Some((
         reply,

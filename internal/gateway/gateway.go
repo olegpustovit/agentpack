@@ -61,6 +61,8 @@ type GatewayOptions struct {
 	VaultProvisionFile       string
 	// ReapInterval replaces the reaper's 15 s interval; tests set it to drive a pass at once.
 	ReapInterval time.Duration
+	// StatePollInterval replaces the events hub's 2 s state poll; tests set it to see changes at once.
+	StatePollInterval time.Duration
 
 	// ProjectMCPLogin saves the login a project uses for a remote MCP server; "" restores the first.
 	ProjectMCPLogin func(ctx context.Context, directory, url, credential string) error

@@ -106,9 +106,9 @@ case "$library" in
         if [[ ${AGENTPACK_TEST_SECRETS_REQUIRE_CURRENT:-} == 1 ]]; then
             export AGENTPACK_TEST_SECRETS_REQUIRE_OP6=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP7=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP8=1
             export AGENTPACK_TEST_SECRETS_REQUIRE_OP9=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP10=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP11=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP12=1
-            export AGENTPACK_TEST_SECRETS_REQUIRE_OP13=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP14=1
+            export AGENTPACK_TEST_SECRETS_REQUIRE_OP13=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP14=1 AGENTPACK_TEST_SECRETS_REQUIRE_OP15=1
         fi
-        AGENTPACK_TEST_SECRETS_LIBRARY="$built_library" require_tests secrets ./internal/native TestSecretCodecNativeInterop
+        AGENTPACK_TEST_SECRETS_LIBRARY="$built_library" require_tests secrets ./internal/native TestSecretCodecNativeInterop TestCredentialRulePin
         ;;
     harness_*)
         agent=${library#harness_}

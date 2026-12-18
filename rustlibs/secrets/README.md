@@ -115,9 +115,9 @@ by framed UTF-8 key/value pairs). Rust wipes the decrypted record before
 returning the projection. Records outside the bounded native JSON reader return
 status 3 for the compatibility reader, as do older pins and forced Go.
 
-The Secrets source-build release gate requires ops 6 through 14. It checks both the
+The Secrets source-build release gate requires ops 6 through 15. It checks both the
 installed library and forced Go. For an explicit candidate artifact, set
-AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP14 to 1
+AGENTPACK_TEST_SECRETS_REQUIRE_OP6 through AGENTPACK_TEST_SECRETS_REQUIRE_OP15 to 1
 when passing it to scripts/qualify-release-lib.sh. Explicit older ABI v1 pins
 can qualify the Go fallbacks without those settings.
 
@@ -516,3 +516,36 @@ each call and reading the library allocation counter before and after the
 run. This measured 7.82 µs before and 9.34 µs after per seal/free, with zero
 warm Rust allocations in both builds. The Rust ABI test checks wire parity
 and warm allocation behavior independently of the timing harness.
+
+## Crew credential screening
+
+ABI 1.3 adds op 15 (capability bit 11). The input is one UTF-8 fragment of up
+to 32 KiB and the output is a single byte indicating a match. The Go host uses
+its detector with older pins, forced Go, or inputs outside that bound. The Rust
+host requires the capability and fails the memory write if screening cannot run.
+The host separately checks account-scoped stored values with op 10 inside the
+write transaction.
+
+The 222 default rules are from gitleaks v8.30.1 under its MIT license
+(gitleaks/LICENSE). The TOML SHA-256 is
+e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf.
+Run go run ./rustlibs/secrets/gitleaks/generate.go from the repository root to
+verify the pin and regenerate the Rust tables using Go's RE2 parser. Rebuild the
+synthetic corpus with python3 rustlibs/secrets/gitleaks/corpus.py. The corpus
+contains the upstream generator's examples and supplemental cases for the two
+Dropbox rules without upstream samples.
+
+The dependency gate permits regex-automata 0.4.19 solely in ap_secrets with
+std, syntax, hybrid and nfa-pikevm. Each handle builds its matchers and primes
+bounded DFA and PikeVM scratch once. The allocation test exercises repeated
+calls and changed inputs through direct, encoded, and rejected matches. The
+release qualification compares the library with Go on all 6,789 corpus and
+codec fragments.
+
+Run scripts/rust-budgets.sh ap_secrets to enforce the existing 10 s clean
+build and 1 s warm check ceilings. On the shared macOS arm64 host with Rust
+1.99.1, the three-trial clean-build median for a60f22df before screening was
+15.590 s (22.38, 15.59, 14.40 s). The screening build's median was 19.412 s
+(+3.822 s across these runs) and the warm edit check median was 0.339 s.
+Both clean-build measurements exceeded the ceiling while the host was shared.
+The dependency gate and the warm check passed.

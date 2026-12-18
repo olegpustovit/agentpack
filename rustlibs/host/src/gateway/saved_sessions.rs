@@ -410,8 +410,12 @@ impl SessionRow {
         self.readable_by(&viewer.email, &viewer.incarnation)
     }
 
+    pub(super) fn is_account_private(&self) -> bool {
+        self.account_private || self.crew_link.is_some()
+    }
+
     pub(super) fn readable_by(&self, email: &str, incarnation: &str) -> bool {
-        if !self.account_private && self.crew_link.is_none() {
+        if !self.is_account_private() {
             return true;
         }
         self.started_by.as_ref().is_some_and(|actor| {

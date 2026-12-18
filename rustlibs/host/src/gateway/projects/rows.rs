@@ -7,8 +7,9 @@ use std::{
     path::PathBuf,
 };
 
-#[derive(Deserialize)]
-struct Recent {
+// A launch folder a row is built from: a recent launch, or a browsed or discovered folder.
+#[derive(Deserialize, Default)]
+pub(in crate::gateway) struct Recent {
     directory: PathBuf,
     harness: String,
     mode: String,
@@ -20,6 +21,23 @@ struct Recent {
 }
 
 impl Recent {
+    // A folder with no launch here (a browsed or discovered folder) and its current identity.
+    pub(in crate::gateway) fn folder(directory: PathBuf, folder_id: String) -> Self {
+        Self {
+            directory,
+            folder_id,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::gateway) fn folder_id(&self) -> &str {
+        &self.folder_id
+    }
+
+    pub(in crate::gateway) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     fn identity(&self, explicit: bool) -> (bool, bool, &'static str) {
         if !explicit && background_read_blocked(&self.directory) {
             return (
@@ -152,7 +170,7 @@ fn checkout_status(directory: &Path) -> Option<(String, String, usize, usize)> {
 }
 
 pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Call) {
-    use std::sync::{LazyLock, atomic::AtomicUsize};
+    use std::sync::{atomic::AtomicUsize, LazyLock};
 
     static READERS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
     let selected = call
@@ -228,17 +246,53 @@ fn project_rows(
         Ok(())
     })
     .map_err(|_| UNAVAILABLE)?;
+    let forgotten = forgotten(db, &node)?;
+    let mut result = rows_for(db, home, &node, &recent, &forgotten, selected, true, event)?;
+    result.sort_by(|a, b| {
+        (a["name"].as_str(), a["directory"].as_str())
+            .cmp(&(b["name"].as_str(), b["directory"].as_str()))
+    });
+    super::json(result)
+}
+
+pub(in crate::gateway) fn forgotten(
+    db: &mut Handle,
+    node: &str,
+) -> Result<BTreeSet<PathBuf>, Failure> {
     let mut forgotten = BTreeSet::new();
-    bound_rows(db, DB_PREPARE, b"SELECT substr(key,length('forgotten_checkout:')+1) FROM node_settings WHERE node_id=? AND key GLOB 'forgotten_checkout:*'", &[&text_param(&node)], 1, |row| {
+    bound_rows(db, DB_PREPARE, b"SELECT substr(key,length('forgotten_checkout:')+1) FROM node_settings WHERE node_id=? AND key GLOB 'forgotten_checkout:*'", &[&text_param(node)], 1, |row| {
         forgotten.insert(PathBuf::from(db_string(row)?));
         Ok(())
     }).map_err(|_| UNAVAILABLE)?;
+    Ok(forgotten)
+}
+
+// projectRows: project rows for these launch folders, grouped by project. /api/projects passes
+// the recent launches and counts their chats, /api/folders a browsed folder and /api/folders/found
+// the discovered ones, which count none.
+pub(in crate::gateway) fn rows_for(
+    db: &mut Handle,
+    home: &Path,
+    node: &str,
+    recent: &[Recent],
+    forgotten: &BTreeSet<PathBuf>,
+    selected: Option<PathBuf>,
+    count_sessions: bool,
+    event: &mut crate::state::obs::Event,
+) -> Result<Vec<Value>, Failure> {
+    let node = node.to_owned();
     let mut groups = BTreeMap::<String, Group>::new();
     let mut selected_group = None;
     for (index, folder) in recent.iter().enumerate() {
         let explicit = selected.as_ref() == Some(&folder.directory);
         let (deferred, available, _) = folder.identity(explicit);
-        let real = if available && !deferred {
+        // Like Go, a plain folder keeps the path it was opened by unless forgetting needs it resolved.
+        let common = if available && !deferred {
+            checkout::common_dir(&folder.directory)
+        } else {
+            None
+        };
+        let real = if common.is_some() || available && !deferred && !forgotten.is_empty() {
             checkout::canonical(&folder.directory).unwrap_or_else(|_| folder.directory.clone())
         } else {
             folder.directory.clone()
@@ -281,11 +335,9 @@ fn project_rows(
                 last_used: timestamp(folder.last_used),
             });
         }
-        if available && !deferred {
-            if let Some(common) = checkout::common_dir(&real) {
-                if group.repos.insert(common) {
-                    worktrees(group, &real, &node);
-                }
+        if let Some(common) = common {
+            if group.repos.insert(common) {
+                worktrees(group, &real, &node);
             }
         }
         let root = child_of(&real, &group.checkouts).cloned().unwrap_or(real);
@@ -320,10 +372,12 @@ fn project_rows(
             .retain(|path, _| !forgotten.contains(path) || selected.as_ref() == Some(path));
     }
     let mut directories = Vec::new();
-    bound_rows(db, DB_PREPARE, b"SELECT directory FROM sessions WHERE node_id=? AND hidden=0 AND closed_at=0 AND directory<>'' AND transport<>'shell'", &[&text_param(&node)], 1, |row| {
+    if count_sessions {
+        bound_rows(db, DB_PREPARE, b"SELECT directory FROM sessions WHERE node_id=? AND hidden=0 AND closed_at=0 AND directory<>'' AND transport<>'shell'", &[&text_param(&node)], 1, |row| {
         directories.push(PathBuf::from(db_string(row)?));
         Ok(())
     }).map_err(|_| UNAVAILABLE)?;
+    }
     for directory in directories {
         let best = groups
             .iter()
@@ -460,9 +514,5 @@ fn project_rows(
         }
         result.push(row);
     }
-    result.sort_by(|a, b| {
-        (a["name"].as_str(), a["directory"].as_str())
-            .cmp(&(b["name"].as_str(), b["directory"].as_str()))
-    });
-    super::json(result)
+    Ok(result)
 }
