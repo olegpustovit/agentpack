@@ -1961,7 +1961,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
-		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":["hooks/truncated.json","hooks/invalid.json",{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}]}`)
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":["hooks/absent.json","../outside.json","/outside.json","hooks/truncated.json","hooks/invalid.json",{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}]}`)
 		write(source, "hooks/truncated.json", `{"hooks":`)
 		write(source, "hooks/invalid.json", `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command"}]}]}}`)
 		write(source, "scripts/support.sh", "package support bytes")
@@ -1971,6 +1971,14 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		definition := lockfile.EmptyForProject(project)
 		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		cursorSource := t.TempDir()
+		write(cursorSource, ".cursor-plugin/plugin.json", `{"name":"cursor-only"}`)
+		write(cursorSource, "hooks/hooks.json", `{"version":1,"hooks":{"beforeReadFile":[{"command":"fixture-must-not-run"}]}}`)
+		key, commit, _, content, err = cache.CopyPackageDirToCache(cursorSource, "fixture:preflight-cursor-hooks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition.Packages = append(definition.Packages, lockfile.Package{Module: "local/cursor-only", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "cursor-only", URL: cache.FileURL(cursorSource), Commit: commit, CacheKey: key, ContentHash: content})
 		if err := definition.Save(project); err != nil {
 			t.Fatal(err)
 		}
@@ -1979,14 +1987,14 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			args  []string
 			count int
 		}{
-			{"claude", []string{"--agent", "claude"}, 3},
-			{"all", nil, 18},
-			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 1},
-			{"agy", []string{"--target", "agy"}, 3},
-			{"cursor", []string{"--target", "cursor"}, 3},
-			{"omp", []string{"--target", "omp"}, 3},
-			{"opencode", []string{"--target", "opencode"}, 3},
-			{"codex_seeded", []string{"--target", "codex"}, 5},
+			{"claude", []string{"--agent", "claude"}, 4},
+			{"all", nil, 24},
+			{"without_authored", []string{"--target", "claude", "--mode", "review"}, 2},
+			{"agy", []string{"--target", "agy"}, 4},
+			{"cursor", []string{"--target", "cursor"}, 4},
+			{"omp", []string{"--target", "omp"}, 4},
+			{"opencode", []string{"--target", "opencode"}, 4},
+			{"codex_seeded", []string{"--target", "codex"}, 6},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.name == "codex_seeded" {

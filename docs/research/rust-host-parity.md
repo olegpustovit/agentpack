@@ -216,7 +216,9 @@ rendered digest against a Go-published home, with native user hooks before autho
 `.agents/codex/hooks.json` and package hooks. Targeted reports compare native, emulated, degraded,
 and omitted diagnostics, summary counts, and skips for unsupported events and handler types.
 The fixture also checks that truncated and structurally invalid package hook files produce
-diagnostics while valid package and authored hooks still render in order.
+diagnostics while valid package and authored hooks still render in order. Missing, absolute,
+and parent-traversing manifest hook paths are skipped with their provenance. Cursor-only
+events render on Cursor and appear as omissions on other targets.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
