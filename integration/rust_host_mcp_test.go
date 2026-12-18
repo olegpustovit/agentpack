@@ -51,11 +51,14 @@ func TestRustMCPGoParity(t *testing.T) {
 	now := time.Now()
 	issue := obs.Event{TS: now.UTC().Add(-time.Minute), TraceID: obs.NewTrace().ID, SpanID: "0000000000000001", NodeID: "mcp-node", Proc: "gateway", Kind: "ui.error", Name: "Fixture", Level: "error", Attrs: map[string]any{"message": "fixture failure", "version": "v1.0.0"}}
 	fingerprint := obs.Fingerprint(issue)
+	stores := make(map[string]*state.Store, 2)
 	for _, home := range []string{goHome, rustHome} {
 		store, err := state.Open(home)
 		if err != nil {
 			t.Fatal(err)
 		}
+		stores[home] = store
+		t.Cleanup(func() { _ = store.Close() })
 		logs, err := obs.Open(home, obs.StoreOptions{Metadata: obs.Metadata{NodeID: "mcp-node"}, State: &obs.IssueState{Reader: store.Reader, Writer: store.DB, Transaction: store.WriteTransaction}})
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +116,6 @@ func TestRustMCPGoParity(t *testing.T) {
 		if _, err := store.DB.Exec("UPDATE sessions SET last_seq=?,conversation_state='needs_you' WHERE id='session-chat'", len(events)); err != nil {
 			t.Fatal(err)
 		}
-		_ = store.Close()
 	}
 	goURL, rustURL := startBrowserParity(t, root, goHome, rustHome, host, library)
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -531,14 +533,10 @@ func TestRustMCPGoParity(t *testing.T) {
 	for _, base := range []string{goURL, rustURL} {
 		home := map[string]string{goURL: goHome, rustURL: rustHome}[base]
 		worker := conversationWorker(t, home, "", t.TempDir(), "opencode")
-		store, err := state.Open(home)
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := stores[home]
 		if _, err := store.DB.Exec("UPDATE sessions SET tools=1 WHERE id=?", worker.ID); err != nil {
 			t.Fatal(err)
 		}
-		_ = store.Close()
 		if err := os.WriteFile(filepath.Join(home, "network", "sessions", worker.ID, "tools.token"), []byte(worker.ID+".secret"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -599,10 +597,7 @@ func TestRustMCPGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, home := range []string{goHome, rustHome} {
-		store, err := state.Open(home)
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := stores[home]
 		identity, err := network.FolderIdentity(appDir)
 		if err != nil {
 			t.Fatal(err)
@@ -611,7 +606,6 @@ func TestRustMCPGoParity(t *testing.T) {
 		if err := session.UpsertSession(t.Context(), store.DB, info); err != nil {
 			t.Fatal(err)
 		}
-		_ = store.Close()
 	}
 	for _, call := range []struct{ label, auth, args string }{
 		{"list_apps without a folder", "oauth", `{"name":"list_apps","arguments":{}}`},
@@ -726,14 +720,10 @@ func TestRustMCPGoParity(t *testing.T) {
 
 	// A tool's failure is recorded on its own MCP request's trace, never on another request's.
 	for _, home := range []string{goHome, rustHome} {
-		store, err := state.Open(home)
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := stores[home]
 		if _, err := store.DB.Exec("UPDATE git_identities SET secret=json_set(secret,'$.gh_scopes','unreadable') WHERE id='gh-1'"); err != nil {
 			t.Fatal(err)
 		}
-		_ = store.Close()
 	}
 	traced := func(base, method, path string, header map[string]string, body string) string {
 		t.Helper()
