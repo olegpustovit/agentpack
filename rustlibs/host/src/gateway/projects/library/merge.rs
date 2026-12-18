@@ -2,6 +2,9 @@ use super::*;
 use capture::Revision;
 use std::collections::BTreeSet;
 
+mod encoding;
+mod linked;
+
 const INVALID: Failure = (400, "invalid agentpack revision snapshot");
 const STALE: Failure = (
     400,
@@ -142,34 +145,27 @@ fn commit(db: &mut Handle, revision: &mut Revision) -> Result<(), Failure> {
     rename::write_metadata(db, &pack)
 }
 
-pub(in crate::gateway) fn reconcile(db: &mut Handle) -> Result<(), Failure> {
+pub(in crate::gateway) fn reconcile(db: &mut Handle, home: &Path) -> Result<(), Failure> {
     let mut failure = None;
+    let node = mesh::node_id(db)?;
     for id in details::ids(db)? {
-        let result = transaction(db, true, |db| {
-            // A linked project has to materialize its local edits before its heads can be merged.
-            if integer_query(
-                db,
-                b"SELECT EXISTS(SELECT 1 FROM project_packs WHERE agentpack_id=?)",
-                &[&text_param(&id)],
-            )
-            .map_err(|_| UNAVAILABLE)?
-                == Some(1)
-            {
-                return Ok(());
-            }
-            while let Some(mut revision) = equivalent_heads(db, &id)? {
-                commit(db, &mut revision)?;
-            }
-            Ok(())
-        });
-        if let Err(reason) = result {
+        if let Err(reason) = linked::reconcile(db, home, &node, &id) {
             failure.get_or_insert(reason);
         }
     }
     failure.map_or(Ok(()), Err)
 }
 
-fn equivalent_heads(db: &mut Handle, id: &str) -> Result<Option<Revision>, Failure> {
+fn merge_heads(db: &mut Handle, id: &str) -> Result<(), Failure> {
+    transaction(db, true, |db| {
+        while let Some(mut revision) = mergeable_heads(db, id)? {
+            commit(db, &mut revision)?;
+        }
+        Ok(())
+    })
+}
+
+fn mergeable_heads(db: &mut Handle, id: &str) -> Result<Option<Revision>, Failure> {
     let pack = match rename::agentpack(db, id) {
         Ok(pack) => pack,
         Err(MISSING) => return Ok(None),
@@ -183,13 +179,15 @@ fn equivalent_heads(db: &mut Handle, id: &str) -> Result<Option<Revision>, Failu
         .iter()
         .map(|id| capture::revision(db, id))
         .collect::<Result<Vec<_>, _>>()?;
-    let left = &heads[0];
-    // shortcut: require equivalent heads until both hosts serialize merged TOML identically.
-    if heads[1..].iter().any(|right| !same_snapshot(left, right)) {
-        return Ok(None);
+    for (index, left) in heads.iter().enumerate() {
+        for right in &heads[index + 1..] {
+            let (revision, fields) = merge(db, left, right, &BTreeMap::new())?;
+            if fields.is_empty() {
+                return Ok(Some(revision));
+            }
+        }
     }
-    let (revision, fields) = merge(db, left, &heads[1], &BTreeMap::new())?;
-    Ok(fields.is_empty().then_some(revision))
+    Ok(None)
 }
 
 fn same_snapshot(left: &Revision, right: &Revision) -> bool {
@@ -277,7 +275,7 @@ fn merge(
             choices,
             fields: Vec::new(),
         };
-        let manifest = merge.value(
+        let mut manifest = merge.value(
             "manifest",
             &[],
             &base.manifest,
@@ -302,21 +300,12 @@ fn merge(
                 lock[table] = Value::Array(entries);
             }
         }
-        let manifest = toml_edit::ser::to_string(&manifest).map_err(|_| INVALID)?;
-        let mut document = toml_edit::ser::to_document(&lock).map_err(|_| INVALID)?;
-        for (table, _) in KEYED {
-            if let Some(item) = document.remove(table) {
-                if !item.as_array().is_some_and(|items| items.is_empty()) {
-                    let array = item.into_array_of_tables().map_err(|_| INVALID)?;
-                    document.insert(table, toml_edit::Item::ArrayOfTables(array));
-                }
-            }
-        }
-        result.lock = document.to_string();
-        result.manifest = manifest;
-        result.mode = mode.as_str().unwrap_or_default().into();
         let mut local = BTreeMap::new();
-        result.manifest = normalize::document(result.manifest.as_bytes(), "manifest:", &mut local)?;
+        normalize::redact(&mut manifest, "manifest:", true, &mut local);
+        normalize::redact(&mut lock, "lock:", true, &mut local);
+        result.manifest = encoding::document(&manifest)?;
+        result.lock = encoding::document(&lock)?;
+        result.mode = mode.as_str().unwrap_or_default().into();
         result.needs_local_configuration = !local.is_empty();
     }
     let mut pm = libraries::load_pinned("pm")

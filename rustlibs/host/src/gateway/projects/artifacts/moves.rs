@@ -2,11 +2,11 @@ use super::{snapshot::Snapshot, *};
 use crate::gateway::credentials::secrets::opt_base64_bytes;
 use std::{collections::BTreeSet, io};
 
-const STALE: Failure = (
+pub(super) const STALE: Failure = (
     409,
     "List the folder again and review the current selection.",
 );
-const GIT: Failure = (
+pub(super) const GIT: Failure = (
     409,
     "Resolve Git operations and keep selected paths clean and tracked before moving them.",
 );
@@ -14,38 +14,17 @@ const UNAVAILABLE_MOVE: Failure = (
     409,
     "Move out and Put back require a standalone checkout and an unshared pack.",
 );
-const BLOCKED: Failure = (
+pub(super) const BLOCKED: Failure = (
     503,
     "The Rust host cannot yet verify every staging mode for this move.",
 );
 const NOT_FOUND: Failure = (404, "The Library package was not found.");
 const INVALID: Failure = (400, "Review the package name, selection, and operation ID.");
 
-#[derive(Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[derive(Default)]
-struct Edit {
-    directory: String,
-    items: Vec<Selection>,
-    operation_id: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    package_id: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    expected_revision: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Selection {
-    id: String,
-    content_hash: String,
-}
-
 #[derive(Deserialize)]
 struct Extract {
     #[serde(flatten)]
-    edit: Edit,
+    edit: saved::RequestBody,
     #[serde(default)]
     preview_digest: String,
 }
@@ -69,18 +48,18 @@ struct Preview {
     modes: Vec<String>,
 }
 
-#[derive(Serialize)]
-struct File {
-    path: String,
-    source: String,
-    mode: u32,
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct File {
+    pub path: String,
+    pub source: String,
+    pub mode: u32,
 }
 
-#[derive(Default, Serialize)]
-struct DefinitionFile {
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct DefinitionFile {
     #[serde(with = "opt_base64_bytes")]
-    bytes: Option<Vec<u8>>,
-    mode: u32,
+    pub bytes: Option<Vec<u8>>,
+    pub mode: u32,
 }
 
 pub(in crate::gateway) fn extract(
@@ -96,7 +75,7 @@ pub(in crate::gateway) fn extract(
     finish(g, result)
 }
 
-fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
+fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     let mut edit = input.edit;
     edit.operation_id = operation(&edit.operation_id).ok_or(INVALID)?;
     if edit.items.is_empty() || edit.items.len() > tree::MAX_FILES {
@@ -107,24 +86,39 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
     let home = g.archive.home;
     let node = mesh::node_id(g.db)?;
     let key = checkout::key(&directory, &node).ok_or(UNKNOWN)?;
-    if !allow_extract(g.db, home, &directory, &node, &key)? {
-        return Err(UNAVAILABLE_MOVE);
-    }
     let (_, repo) = checkout::definition(&directory);
     let folded = repo.is_none();
     let root = repo
         .map(Path::to_owned)
         .unwrap_or_else(|| checkout::folded_root(home, &key));
-    let _guard = checkout::mutation_lock(home, &root).map_err(|_| STALE)?;
-    let _checkout = (root != directory)
-        .then(|| checkout::mutation_lock(home, &directory))
-        .transpose()
-        .map_err(|_| STALE)?;
-    let id = folder_key(&directory)?;
     edit.items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     if edit.items.windows(2).any(|pair| pair[0].id == pair[1].id) {
         return Err(INVALID);
     }
+    #[cfg(unix)]
+    let _move = transaction::lock(home, &directory)?;
+    #[cfg(unix)]
+    let request = snapshot::sha256(json_string(&edit)?.as_bytes());
+    #[cfg(unix)]
+    if let Some(result) = transaction::recover(
+        g,
+        &directory,
+        &root,
+        &edit.operation_id,
+        &request,
+        &input.preview_digest,
+    )? {
+        return Ok(result);
+    }
+    if !allow_extract(g.db, home, &directory, &node, &key)? {
+        return Err(UNAVAILABLE_MOVE);
+    }
+    let guard = checkout::mutation_lock(home, &root).map_err(|_| STALE)?;
+    let checkout_guard = (root != directory)
+        .then(|| checkout::mutation_lock(home, &directory))
+        .transpose()
+        .map_err(|_| STALE)?;
+    let id = folder_key(&directory)?;
     let name = if edit.package_id.is_empty() {
         if !edit.expected_revision.is_empty() || !saved::valid_name(&edit.name) {
             return Err(INVALID);
@@ -146,6 +140,8 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
     let items = inventory::discover(&directory)?;
     let mut files = Vec::new();
     let mut visible = BTreeMap::new();
+    #[cfg(unix)]
+    let mut worktree = Vec::new();
     let mut chosen = Vec::new();
     for selection in &edit.items {
         let item = items
@@ -174,6 +170,12 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
                     return Err(STALE);
                 }
                 let mode = pack::journal::mode(&directory.join(&target), true)?;
+                #[cfg(unix)]
+                worktree.push(worktree::Edit {
+                    path: target.clone(),
+                    mode,
+                    bytes: data,
+                });
                 files.push(File {
                     path: target,
                     source: file.path.clone(),
@@ -185,26 +187,13 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
     }
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-    let index = clean_index(&directory, &paths)?;
+    let index = git::clean_index(&directory, &paths)?;
     let head = checkout::git(&directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
-    let snapshot = Snapshot::read(&root)?;
-    let mut before = [DefinitionFile::default(), DefinitionFile::default()];
-    for ((field, data), name) in before
-        .iter_mut()
-        .zip([snapshot.manifest, snapshot.lock])
-        .zip(pack::journal::NAMES)
-    {
-        field.mode = pack::journal::mode(&root.join(name), data.is_some())?;
-        field.bytes = data;
-    }
+    let before = definition(&root, Snapshot::read(&root)?)?;
     if !packages::read_packages(home, &directory, &node)?.is_empty() {
         return Err((409, "A selected item has a packaging conflict."));
     }
     let declared = declared_modes(before[0].bytes.as_deref())?;
-    // shortcut: authored .agents resources need the shared mode projection before review.
-    if !declared.is_empty() && files.iter().any(|file| file.path.starts_with(".agents/")) {
-        return Err(UNAVAILABLE_MOVE);
-    }
     let modes = with_default(declared);
     // The fingerprint covers the same original files, index, mode and checkout identity as the review.
     let review = serde_json::json!({"directory":directory,"root":root,"key":key,"identity":id,"head":head.trim(),"index":index,"before":before,"files":files,"visible":visible,"items":chosen,"modes":modes,"request":edit});
@@ -213,9 +202,57 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Preview, Failure> {
         if input.preview_digest != digest {
             return Err(STALE);
         }
+        drop(checkout_guard);
+        drop(guard);
+        #[cfg(not(unix))]
         return Err(BLOCKED);
+        #[cfg(unix)]
+        {
+            worktree.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let entries = git::entries(&index, &paths)?;
+            for file in &worktree {
+                git::verify_blob(
+                    file.mode,
+                    &file.bytes,
+                    *entries.get(file.path.as_str()).ok_or(GIT)?,
+                )?;
+            }
+            // Go saves the package before staging. Retrying the same operation reuses its revision.
+            let operation = edit.operation_id.clone();
+            let offer = saved::write(g, edit)?;
+            let mut pm = pm()?;
+            let proposed = proposal(&mut pm, home, &directory, &before, &offer.spec, false)?;
+            let destination = destination(g, directory, root, id, folded, &key)?;
+            return transaction::apply(
+                g,
+                transaction::Record {
+                    version: 1,
+                    directory: destination,
+                    receipt: operation.clone(),
+                    operation,
+                    request,
+                    review: digest,
+                    head: head.trim().into(),
+                    phase: String::new(),
+                    returning: false,
+                    package: value(offer)?,
+                    items: chosen,
+                    files,
+                    modes,
+                    index_before: index,
+                    index_after: String::new(),
+                    before,
+                    closing_receipt: String::new(),
+                    after: Default::default(),
+                    publication: Vec::new(),
+                    worktree,
+                },
+                &mut pm,
+                proposed,
+            );
+        }
     }
-    Ok(Preview {
+    value(Preview {
         preview_digest: digest,
         paths,
         package_name: name,
@@ -251,10 +288,22 @@ fn preview_put_back(
     receipt: &str,
     operation: &str,
     expected: &str,
-) -> Result<Preview, Failure> {
+) -> Result<Value, Failure> {
     let home = g.archive.home;
     let node = mesh::node_id(g.db)?;
     let key = checkout::key(directory, &node).ok_or(UNKNOWN)?;
+    let root = packages::definition(home, directory, &node)?;
+    #[cfg(unix)]
+    let _move = transaction::lock(home, directory)?;
+    #[cfg(unix)]
+    let request = snapshot::sha256(
+        json_string(["put-back", &directory.to_string_lossy(), operation, receipt])?.as_bytes(),
+    );
+    #[cfg(unix)]
+    if let Some(result) = transaction::recover(g, directory, &root, operation, &request, expected)?
+    {
+        return Ok(result);
+    }
     if !allow_extract(g.db, home, directory, &node, &key)? {
         return Err(UNAVAILABLE_MOVE);
     }
@@ -276,7 +325,6 @@ fn preview_put_back(
     {
         return Err(STALE);
     }
-    let root = packages::definition(home, directory, &node)?;
     if record["Directory"]["Root"].as_str().map(Path::new) != Some(&root) {
         return Err(STALE);
     }
@@ -299,7 +347,7 @@ fn preview_put_back(
     if paths.is_empty()
         || paths.len() > tree::MAX_FILES
         || paths.windows(2).any(|two| two[0] >= two[1])
-        || !git_paths(directory, &["ls-files", "--stage", "-z"], &paths)?.is_empty()
+        || !git::selected_index(directory, &paths)?.is_empty()
     {
         return Err(STALE);
     }
@@ -322,9 +370,7 @@ fn preview_put_back(
         return Err(STALE);
     }
     let lock = snapshot.lock.as_deref().ok_or(STALE)?;
-    let mut pm = libraries::load_pinned("pm")
-        .and_then(|lib| lib.allocate())
-        .map_err(|_| UNAVAILABLE)?;
+    let mut pm = pm()?;
     if !super::super::library::packages::decode_lock(&mut pm, lock)?
         .iter()
         .any(|pin| {
@@ -337,21 +383,187 @@ fn preview_put_back(
         return Err(STALE);
     }
     let modes = with_default(declared_modes(snapshot.manifest.as_deref())?);
-    let selection = serde_json::json!({"receipt":record,"operation":operation,"head":checkout::git(directory,&["rev-parse","--verify","HEAD"]).ok_or(GIT)?,"snapshot":snapshot.digest(&root,receipt)});
+    let head = checkout::git(directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
+    let selection = serde_json::json!({"receipt":record,"operation":operation,"head":head,"snapshot":snapshot.digest(&root,receipt)});
     let digest = snapshot::sha256(json_string(selection)?.as_bytes());
+    let folded = root != directory;
     if !expected.is_empty() {
         if expected != digest {
             return Err(STALE);
         }
+        #[cfg(not(unix))]
         return Err(BLOCKED);
+        #[cfg(unix)]
+        {
+            let extract = transaction::receipts(home, directory)?
+                .into_iter()
+                .find(|record| record.receipt == receipt)
+                .ok_or(STALE)?;
+            git::idle(directory)?;
+            let index_after = git::head_index(directory, &paths)?;
+            if !index_after.is_empty() && index_after != extract.index_before {
+                return Err(STALE);
+            }
+            if extract
+                .items
+                .iter()
+                .flat_map(|item| &item.paths)
+                .any(|path| {
+                    !tree::portable(path)
+                        || !directory
+                            .join(path)
+                            .symlink_metadata()
+                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                })
+            {
+                return Err(STALE);
+            }
+            let before = definition(&root, snapshot)?;
+            let proposed = proposal(
+                &mut pm,
+                home,
+                directory,
+                &before,
+                &format!("{module}@{commit}"),
+                true,
+            )?;
+            let indexed = git::entries(&index_after, &paths)?;
+            let cache = home.join("cache").join(cache_key);
+            let mut worktree = Vec::new();
+            for file in &extract.files {
+                let (bytes, executable) =
+                    tree::read(&cache, Path::new(&file.source), tree::MAX_BYTES)
+                        .map_err(|_| STALE)?;
+                if executable != (file.mode & 0o111 != 0) {
+                    return Err(STALE);
+                }
+                if let Some(entry) = indexed.get(file.path.as_str()) {
+                    git::verify_blob(file.mode, &bytes, *entry)?;
+                }
+                worktree.push(worktree::Edit {
+                    path: file.path.clone(),
+                    mode: file.mode,
+                    bytes,
+                });
+            }
+            let destination = destination(g, directory.into(), root, identity, folded, &key)?;
+            return transaction::apply(
+                g,
+                transaction::Record {
+                    version: 1,
+                    directory: destination,
+                    operation: operation.into(),
+                    receipt: receipt.into(),
+                    closing_receipt: receipt.into(),
+                    request,
+                    review: digest,
+                    head: head.trim().into(),
+                    phase: String::new(),
+                    returning: true,
+                    package: extract.package,
+                    items: extract.items,
+                    files: extract.files,
+                    modes,
+                    index_before: String::new(),
+                    index_after,
+                    before,
+                    after: Default::default(),
+                    publication: Vec::new(),
+                    worktree,
+                },
+                &mut pm,
+                proposed,
+            );
+        }
     }
-    Ok(Preview {
+    value(Preview {
         preview_digest: digest,
         paths,
         package_name: name.to_owned(),
-        definition: if root == directory { "repo" } else { "folded" },
+        definition: if folded { "folded" } else { "repo" },
         modes,
     })
+}
+
+#[cfg(unix)]
+fn destination(
+    g: &mut Gateway,
+    checkout: PathBuf,
+    root: PathBuf,
+    identity: String,
+    folded: bool,
+    key: &str,
+) -> Result<transaction::Destination, Failure> {
+    let (parent, row) = if folded {
+        let parent = pack::moves::clean_mirror(&root)?.unwrap_or_default();
+        let state = pack::status(g.db, g.archive.home, key, &checkout)?;
+        let id = if state.agentpack_id.is_empty() {
+            pack::keyed_id(key)
+        } else {
+            state.agentpack_id
+        };
+        let name = checkout
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("agentpack");
+        (
+            parent,
+            serde_json::json!({"Key":key, "AgentpackID":id, "Location":"agentpack", "Name":name}),
+        )
+    } else {
+        (String::new(), Value::Null)
+    };
+    Ok(transaction::Destination {
+        checkout,
+        root,
+        identity,
+        folded,
+        parent,
+        row,
+    })
+}
+
+fn value(body: impl Serialize) -> Result<Value, Failure> {
+    serde_json::to_value(body).map_err(|_| FAILED)
+}
+
+fn definition(root: &Path, snapshot: Snapshot) -> Result<[DefinitionFile; 2], Failure> {
+    let mut before = [DefinitionFile::default(), DefinitionFile::default()];
+    for ((field, data), name) in before
+        .iter_mut()
+        .zip([snapshot.manifest, snapshot.lock])
+        .zip(pack::journal::NAMES)
+    {
+        field.mode = pack::journal::mode(&root.join(name), data.is_some())?;
+        field.bytes = data;
+    }
+    Ok(before)
+}
+
+fn pm() -> Result<Handle, Failure> {
+    libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| UNAVAILABLE)
+}
+
+#[cfg(unix)]
+fn proposal(
+    pm: &mut Handle,
+    home: &Path,
+    directory: &Path,
+    before: &[DefinitionFile; 2],
+    spec: &str,
+    returning: bool,
+) -> Result<[Vec<u8>; 2], Failure> {
+    crate::cli::definition::artifact_definition(
+        pm,
+        home,
+        directory,
+        before.each_ref().map(|file| file.bytes.as_deref()),
+        spec,
+        returning,
+    )
+    .map_err(|_| BLOCKED)
 }
 
 fn declared_modes(manifest: Option<&[u8]>) -> Result<BTreeSet<String>, Failure> {
@@ -370,7 +582,7 @@ fn with_default(mut names: BTreeSet<String>) -> Vec<String> {
     names.into_iter().collect()
 }
 
-fn finish(g: &Gateway, result: Result<Preview, Failure>) -> Result<Reply, Failure> {
+fn finish(g: &Gateway, result: Result<Value, Failure>) -> Result<Reply, Failure> {
     let error = match result {
         Ok(preview) => return super::super::json(preview),
         Err(failure) => failure,
@@ -388,7 +600,7 @@ fn finish(g: &Gateway, result: Result<Preview, Failure>) -> Result<Reply, Failur
     artifact_result(g, error.0, code, error.1)
 }
 
-fn operation(raw: &str) -> Option<String> {
+pub(super) fn operation(raw: &str) -> Option<String> {
     let mut id = raw.to_ascii_lowercase();
     if id.len() == 36
         && [8, 13, 18, 23]
@@ -398,74 +610,4 @@ fn operation(raw: &str) -> Option<String> {
         id.retain(|c| c != '-');
     }
     (id.len() == 32 && id.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))).then_some(id)
-}
-
-fn clean_index(directory: &Path, paths: &[String]) -> Result<String, Failure> {
-    for name in [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-        "index.lock",
-    ] {
-        if !directory
-            .join(".git")
-            .join(name)
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        {
-            return Err(GIT);
-        }
-    }
-    let index = git_paths(directory, &["ls-files", "--stage", "-z"], paths)?;
-    let mut found = BTreeSet::new();
-    for entry in index.split_terminator('\0') {
-        let (meta, name) = entry.split_once('\t').ok_or(GIT)?;
-        if !(meta.starts_with("100644 ") || meta.starts_with("100755 "))
-            || !meta.ends_with(" 0")
-            || !found.insert(name)
-        {
-            return Err(GIT);
-        }
-    }
-    if found.len() != paths.len() || !paths.iter().all(|path| found.contains(path.as_str())) {
-        return Err(GIT);
-    }
-    if git_paths(directory, &["ls-files", "-v", "-z"], paths)?
-        .split_terminator('\0')
-        .any(|entry| !entry.starts_with("H "))
-    {
-        return Err(GIT);
-    }
-    for diff in [
-        &[
-            "diff",
-            "--cached",
-            "--ita-visible-in-index",
-            "--name-only",
-            "--no-renames",
-            "-z",
-        ][..],
-        &["diff", "--name-only", "--no-renames", "-z"][..],
-    ] {
-        if !git_paths(directory, diff, paths)?.is_empty() {
-            return Err(GIT);
-        }
-    }
-    Ok(index)
-}
-
-fn git_paths(directory: &Path, args: &[&str], paths: &[String]) -> Result<String, Failure> {
-    let mut result = String::new();
-    for chunk in paths.chunks(10) {
-        let mut arguments = Vec::with_capacity(args.len() + 2 + chunk.len());
-        arguments.push("--literal-pathspecs");
-        arguments.extend_from_slice(args);
-        arguments.push("--");
-        arguments.extend(chunk.iter().map(String::as_str));
-        result.push_str(&checkout::git(directory, &arguments).ok_or(GIT)?);
-    }
-    Ok(result)
 }

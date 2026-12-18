@@ -540,7 +540,7 @@ pub(super) fn exclusive(path: &Path, owner: u32) -> Result<LockedFile, Error> {
     Ok(lock)
 }
 
-fn open_lock(path: &Path, owner: u32, create: bool) -> Result<LockedFile, Error> {
+pub(super) fn open_lock(path: &Path, owner: u32, create: bool) -> Result<LockedFile, Error> {
     let flags = if create {
         OFlags::CREATE | OFlags::EXCL
     } else {

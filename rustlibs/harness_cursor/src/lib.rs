@@ -1,4 +1,7 @@
 mod staging;
+mod limits;
+
+const OP_LIMITS: u32 = 20;
 
 use std::ffi::c_void;
 
@@ -15,6 +18,7 @@ const OP_RUN_ERROR: u32 = 8;
 const OP_REFUSE: u32 = 9;
 const OP_STAGE_BUNDLE: u32 = 10;
 const OP_STAGE_POLICY: u32 = 11;
+const OP_STAGE_MCP: u32 = 12;
 const STAGE_BUNDLE: &[u8] = concat!(
     r#"{
   "metadata": {
@@ -73,8 +77,8 @@ pub unsafe extern "C" fn libap_harness_cursor_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 4;
-    info.caps = 0b11_1111;
+    info.abi_minor = 5;
+    info.caps = 0b11_1111 | (1 << (OP_STAGE_MCP - OP_LAUNCH)) | (1 << (OP_LIMITS - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -194,11 +198,26 @@ pub unsafe extern "C" fn libap_harness_cursor_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_LIMITS {
+        let Some(window) = limits::project(input) else { return ERR_UNSUPPORTED; };
+        unsafe { out.write(window) };
+        return ERR_OK;
+    }
     if op == OP_LAUNCH {
         let Some(plan) = launch_plan(input) else {
             return ERR_UNSUPPORTED;
         };
         unsafe { out.write(plan) };
+        return ERR_OK;
+    }
+    if op == OP_STAGE_MCP {
+        let mut output = PLAN.with(Output::take);
+        if staging::mcp(input, &mut output).is_none() {
+            output.fill(0);
+            PLAN.with(|slot| slot.recycle(output));
+            return ERR_UNSUPPORTED;
+        }
+        unsafe { out.write(publish(output)) };
         return ERR_OK;
     }
     let output: &[u8] = match (op, input) {
@@ -271,7 +290,8 @@ pub unsafe extern "C" fn libap_harness_cursor_free(buf: ApBuf) {
         && !buf.ptr.is_null()
         && unsafe { input_bytes(&buf) }.starts_with(PLAN_TAG)
     {
-        let plan = unsafe { reclaim(buf) };
+        let mut plan = unsafe { reclaim(buf) };
+        plan.fill(0);
         let _ = PLAN.try_with(|slot| slot.recycle(plan));
     }
 }
@@ -306,7 +326,9 @@ fn warm_calls_do_not_allocate() {
     let mut handle = std::ptr::null_mut();
     assert_eq!(unsafe { libap_harness_cursor_open(&mut handle) }, ERR_OK);
     let mut covered = 0;
+    let limits = limits::FIXTURE.map(input);
     for (op, args) in [
+        (OP_LIMITS, &limits[..]),
         (1, &[][..]),
         (2, &[]),
         (3, &[]),
@@ -320,6 +342,17 @@ fn warm_calls_do_not_allocate() {
         (OP_REFUSE, &[input(b"execute")]),
         (OP_STAGE_BUNDLE, &[input(b"agentpack-bundle")]),
         (OP_STAGE_POLICY, &[]),
+        (
+            OP_STAGE_MCP,
+            &[
+                input(br#""fixture""#),
+                input(b""),
+                input(br#""tool""#),
+                input(b"false"),
+                input(br#"{"KEY":"value"}"#),
+                input(br#""stdio""#),
+            ],
+        ),
         (
             OP_LAUNCH,
             &[

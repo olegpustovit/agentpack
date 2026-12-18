@@ -17,9 +17,11 @@ thread_local! {
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
 
+const OP_LIMITS: u32 = 11;
 const OP_ACP_BOOTSTRAP: u32 = 12;
 const OP_RENDER_AGENT: u32 = 13;
 const OP_STAGE_CONFIG: u32 = 14;
+const OP_STAGE_MCP: u32 = 15;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -29,8 +31,12 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 7;
-    info.caps = (1 << (OP_ACP_BOOTSTRAP - 1)) | (1 << (OP_RENDER_AGENT - 1)) | (1 << (OP_STAGE_CONFIG - 1));
+    info.abi_minor = 8;
+    info.caps = (1 << (OP_LIMITS - 1))
+        | (1 << (OP_ACP_BOOTSTRAP - 1))
+        | (1 << (OP_RENDER_AGENT - 1))
+        | (1 << (OP_STAGE_CONFIG - 1))
+        | (1 << (OP_STAGE_MCP - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -81,6 +87,9 @@ pub unsafe extern "C" fn libap_harness_codex_call(
     }
     if let (OP_STAGE_CONFIG, [native_home]) = (op, input) {
         return unsafe { staging::render(input_bytes(native_home), out) };
+    }
+    if op == OP_STAGE_MCP {
+        return unsafe { staging::local_mcp(input, out) };
     }
     let output: &[u8] = match (op, input) {
         (1, argv) => match unsafe { approval_index(argv) } {
@@ -141,8 +150,8 @@ pub unsafe extern "C" fn libap_harness_codex_call(
                 return unsafe { write_plan(message, out) };
             }
         }
-        (11, []) => limits::REQUEST,
-        (11, fields) => {
+        (OP_LIMITS, []) => limits::REQUEST,
+        (OP_LIMITS, fields) => {
             let Some(plan) = (unsafe { limits::project(fields) }) else {
                 return ERR_UNSUPPORTED;
             };
@@ -369,7 +378,9 @@ fn warm_calls_do_not_allocate() {
     let mut handle = std::ptr::null_mut();
     assert_eq!(unsafe { libap_harness_codex_open(&mut handle) }, ERR_OK);
     let mut covered = 0;
+    let limit_window = limits::FIXTURE.map(input);
     for (op, args) in [
+        (OP_LIMITS, &limit_window[..]),
         (1, &[input(b"exec")][..]),
         (2, &[]),
         (3, &[input(b"rateLimitExceeded"), input(b"")]),
@@ -394,6 +405,20 @@ fn warm_calls_do_not_allocate() {
         (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
         (OP_RENDER_AGENT, &[input(b"check"), input(b"Check work"), input(b"Check it.\n")]),
         (OP_STAGE_CONFIG, &[input(b"/tmp/home/.codex")]),
+        (
+            OP_STAGE_MCP,
+            &[
+                input(b"fixture"),
+                input(b"echo"),
+                input(b"/tmp"),
+                input(b"true"),
+                input(b"true"),
+                input(b"1"),
+                input(b"value"),
+                input(b"VAR"),
+                input(b"value"),
+            ],
+        ),
     ] {
         let call = || {
             let mut out = input(b"");

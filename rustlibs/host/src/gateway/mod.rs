@@ -32,6 +32,9 @@ mod sessions;
 pub(crate) mod worker;
 mod worker_conversation;
 mod worktrees;
+mod usage;
+mod push;
+mod update;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -124,6 +127,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         mesh::bind_initial(&mut db)?;
     }
     let logs = diagnostics::Logs::open(&home)?;
+    if let Err((_, message)) = credentials::mcp::write_index(&mut db, &home) {
+        let runtime = logs.hook.logs();
+        let mut event = crate::state::obs::Event::new(&runtime.node, "gateway", "gateway", "mcp_index", "");
+        event.fail(message);
+        runtime.record(event);
+    }
     let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
@@ -162,6 +171,10 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         wakes: Default::default(),
         crew_relay: Default::default(),
         turns: Default::default(),
+        updates: Default::default(),
+        usage_limits: Default::default(),
+        limits_clients: Default::default(),
+        push_tests: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -176,6 +189,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             lc.stop_signal(),
         );
         let stop = lc.stop_signal();
+        push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
+        usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
             Arc::clone(&stop),
@@ -259,6 +274,10 @@ struct Gateway<'a> {
     crew_relay: crew_threads::WakeSignal,
     // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
     turns: crew_threads::Dispatcher,
+    updates: update::Updates,
+    usage_limits: usage::Control,
+    limits_clients: Arc<std::sync::atomic::AtomicUsize>,
+    push_tests: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }

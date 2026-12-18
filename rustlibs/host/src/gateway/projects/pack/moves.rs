@@ -380,24 +380,28 @@ pub(in crate::gateway::projects) fn publish_mirror(
 }
 
 pub(in crate::gateway::projects) fn clean_mirror(root: &Path) -> Result<Option<String>, Failure> {
+    let (parent, clean) = materialized(root)?;
+    if !clean {
+        return Err(CHANGED);
+    }
+    Ok(parent)
+}
+
+pub(in crate::gateway::projects) fn materialized(root: &Path) -> Result<(Option<String>, bool), Failure> {
     let data = packages::read_optional(&root.join(".project-pack"))?;
     let snapshot = Snapshot::read(root)?;
     let Some(data) = data else {
-        return if snapshot.manifest.is_none() && snapshot.lock.is_none() {
-            Ok(None)
-        } else {
-            Err(CHANGED)
-        };
+        return Ok((None, snapshot.manifest.is_none() && snapshot.lock.is_none()));
     };
     let value = std::str::from_utf8(&data).map_err(|_| CHANGED)?;
     let (revision, digest) = value.trim().split_once(' ').ok_or(CHANGED)?;
-    if snapshot.digest(root, revision) != digest {
+    if revision.is_empty() || digest.is_empty() {
         return Err(CHANGED);
     }
-    Ok(Some(revision.into()))
+    Ok((Some(revision.into()), snapshot.digest(root, revision) == digest))
 }
 
-pub(super) fn stamp(root: &Path, revision: &str) -> Result<(), Failure> {
+pub(in crate::gateway::projects) fn stamp(root: &Path, revision: &str) -> Result<(), Failure> {
     let digest = Snapshot::read(root)?.digest(root, revision);
     journal::publish(
         &root.join(".project-pack"),

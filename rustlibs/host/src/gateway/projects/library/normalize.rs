@@ -91,7 +91,7 @@ fn inline_value(
     true
 }
 
-fn redact(value: &mut Value, path: &str, root: bool, bindings: &mut BTreeMap<String, String>) {
+pub(super) fn redact(value: &mut Value, path: &str, root: bool, bindings: &mut BTreeMap<String, String>) {
     static FLAG: LazyLock<regex_lite::Regex> = LazyLock::new(|| {
         regex_lite::Regex::new(
         r"(?i)^--?(?:api[_-]?key|token|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret|authorization|credential)$"
