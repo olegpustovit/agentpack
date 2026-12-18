@@ -7,6 +7,7 @@ use crate::{
 #[cfg(not(windows))]
 use std::fs::{self, DirBuilder, Metadata, OpenOptions};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     fs::File,
     io::{self, Read, Write},
@@ -269,25 +270,31 @@ fn apply_plugin_layout(
                 )?;
             }
             let path = &manifests[i];
-            let mut file = io_at("create JSON", path, create_manifest(root, path))?;
+            let destination = io_at("resolve JSON destination", path, new_file_path(root, path))?;
+            let mut file = io_at("create JSON", path, create_file(&destination, 0o644))?;
             io_at("write JSON", path, file.write_all(stub))?;
         }
     }
     if let Some(mode) = copy_mcp {
+        let destination = io_at(
+            "resolve MCP configuration destination",
+            canonical_mcp,
+            new_file_path(root, canonical_mcp),
+        )?;
         io_at(
             "copy MCP configuration to",
             canonical_mcp,
-            copy_package_file(legacy_mcp, canonical_mcp, mode, false),
+            copy_package_file(legacy_mcp, &destination, mode, false),
         )?;
     }
     Ok(())
 }
 
-fn create_manifest(root: &Path, path: &Path) -> io::Result<File> {
+fn new_file_path<'a>(root: &Path, path: &'a Path) -> io::Result<Cow<'a, Path>> {
     if !symlink_metadata(path).is_ok_and(|meta| is_link(&meta)) {
-        return create_file(path, 0o644);
+        return Ok(Cow::Borrowed(path));
     }
-    // A dangling vendor manifest link can still name a writable in-package file.
+    // A dangling link can still name a writable in-package file.
     let root = root.canonicalize()?;
     let mut resolved = path.to_path_buf();
     for _ in 0..40 {
@@ -308,7 +315,7 @@ fn create_manifest(root: &Path, path: &Path) -> io::Result<File> {
             Ok(meta) if is_link(&meta) => continue,
             Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return create_file(&resolved, 0o644);
+                return Ok(Cow::Owned(resolved));
             }
             Err(error) => return Err(error),
         }

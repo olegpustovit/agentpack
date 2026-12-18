@@ -136,9 +136,14 @@ fn prepare_normalizes_contained_vendor_directories() {
     fs::create_dir(root.0.join("vendor")).unwrap();
     std::os::unix::fs::symlink("vendor", root.0.join(".cursor-plugin")).unwrap();
     fs::write(root.0.join(".mcp.json"), b"{}").unwrap();
+    std::os::unix::fs::symlink("vendor/mcp-copy.json", root.0.join("mcp.json")).unwrap();
     let prepared = prepare_tree(&root.0, b"").unwrap();
     assert_eq!(prepared.digest.as_slice(), Handle::new().digest(&root.0));
     assert!(root.0.join("vendor/plugin.json").is_file());
+    assert_eq!(
+        fs::read(root.0.join("vendor/mcp-copy.json")).unwrap(),
+        b"{}"
+    );
     assert!(root.0.join(".cursor-plugin").is_symlink());
 
     fs::remove_file(root.0.join(".claude-plugin/plugin.json")).unwrap();
