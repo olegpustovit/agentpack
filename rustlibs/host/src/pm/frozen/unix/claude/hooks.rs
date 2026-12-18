@@ -1,4 +1,6 @@
-use super::super::{Error, Handle, document, io_error, libraries, rejected, write_rendered};
+use super::super::{
+    Error, Handle, Package, document, io_error, libraries, rejected, write_rendered,
+};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,9 +46,61 @@ const EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    Claude,
+    Cursor,
+    Codex,
+}
+
+fn cursor_event(name: &str) -> Option<&str> {
+    Some(match name {
+        "sessionStart" => "SessionStart",
+        "sessionEnd" => "SessionEnd",
+        "preToolUse" => "PreToolUse",
+        "postToolUse" => "PostToolUse",
+        "postToolUseFailure" => "PostToolUseFailure",
+        "subagentStart" => "SubagentStart",
+        "subagentStop" => "SubagentStop",
+        "beforeSubmitPrompt" => "UserPromptSubmit",
+        "preCompact" => "PreCompact",
+        "stop" => "Stop",
+        "beforeShellExecution"
+        | "afterShellExecution"
+        | "beforeMCPExecution"
+        | "afterMCPExecution"
+        | "beforeReadFile"
+        | "afterFileEdit"
+        | "afterAgentResponse"
+        | "afterAgentThought"
+        | "beforeTabFileRead"
+        | "afterTabFileEdit"
+        | "workspaceOpen" => name,
+        _ => return None,
+    })
+}
+
+fn event_name(name: &str, dialect: Dialect) -> Option<&str> {
+    if dialect == Dialect::Cursor {
+        return cursor_event(name);
+    }
+    cursor_event(name).or(Some(match name {
+        "pre-tool-use" => "PreToolUse",
+        "post-tool-use" => "PostToolUse",
+        "user-prompt-submit" => "UserPromptSubmit",
+        "subagent-stop" => "SubagentStop",
+        "session-start" => "SessionStart",
+        "session-end" => "SessionEnd",
+        "pre-compact" => "PreCompact",
+        "notification" => "Notification",
+        "permission-request" => "PermissionRequest",
+        _ => name,
+    }))
+}
+
 #[derive(Default)]
 pub(in crate::pm::frozen::unix) struct Hooks {
-    events: BTreeMap<(String, String, String), Vec<Value>>,
+    events: BTreeMap<(String, bool, String, String), Vec<Value>>,
     library: Option<Handle>,
 }
 
@@ -57,9 +111,11 @@ impl Hooks {
         snapshot: &Path,
         stage: &Path,
         published: &Path,
-        key: &str,
-        module: &str,
+        package: &Package,
     ) -> Result<bool, Error> {
+        let key = &package.cache_key;
+        let module = &package.module;
+        let bare_skill = package.kind == "skill";
         let sources = package_sources(snapshot, module)?;
         if sources.is_empty() {
             return Ok(false);
@@ -68,14 +124,25 @@ impl Hooks {
         let published_assets = published.join(ASSETS).join(key);
         let mut planned = Vec::new();
         let mut offset = 0;
-        for (relative, root) in sources {
+        for (relative, root, dialect) in sources {
             let mut next_offset = offset;
             let events = root["hooks"]
                 .as_object()
                 .ok_or_else(|| rejected(format!("missing hooks object in {module}")))?;
-            for (index, (event, groups)) in events.iter().enumerate() {
+            for (index, (name, groups)) in events.iter().enumerate() {
                 let event_index = offset + index;
-                if !EVENTS.contains(&event.as_str()) {
+                let Some(event) = event_name(name, dialect) else {
+                    continue;
+                };
+                if dialect != Dialect::Claude {
+                    if (dialect == Dialect::Cursor || EVENTS.contains(&event))
+                        && has_handler(groups, dialect)
+                    {
+                        next_offset = event_index + 1;
+                    }
+                    continue;
+                }
+                if !EVENTS.contains(&event) {
                     continue;
                 }
                 let groups = groups
@@ -200,7 +267,7 @@ impl Hooks {
                         group.insert("hooks".into(), json!([handler]));
                         next_offset = event_index + 1;
                         self.events
-                            .entry((event.clone(), module.into(), relative.clone()))
+                            .entry((event.into(), bare_skill, module.clone(), relative.clone()))
                             .or_default()
                             .push(group.into());
                     }
@@ -208,7 +275,7 @@ impl Hooks {
             }
             offset = next_offset;
         }
-        if self.events.keys().any(|(_, name, _)| name == module) {
+        if self.events.keys().any(|(_, _, name, _)| name == module) {
             let package = stage_assets.join("package");
             fs::create_dir_all(&package).map_err(|error| io_error(&package, error))?;
             let entries = fs::read_dir(snapshot)
@@ -235,7 +302,7 @@ impl Hooks {
             return Ok(());
         }
         let mut events = BTreeMap::<_, Vec<Value>>::new();
-        for ((event, _, _), groups) in self.events {
+        for ((event, _, _, _), groups) in self.events {
             events.entry(event).or_default().extend(groups);
         }
         let path = stage.join("hooks/hooks.json");
@@ -244,7 +311,39 @@ impl Hooks {
     }
 }
 
-fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<(String, Value)>, Error> {
+// Native-only hooks still reserve their positions in the package's spec filenames.
+fn has_handler(groups: &Value, dialect: Dialect) -> bool {
+    let Some(groups) = groups.as_array() else {
+        return false;
+    };
+    let valid = |handler: &Value| {
+        let kind = handler["type"]
+            .as_str()
+            .unwrap_or(if dialect == Dialect::Cursor {
+                "command"
+            } else {
+                ""
+            });
+        match kind {
+            "command" => handler["command"].is_string(),
+            "http" => handler["url"].is_string(),
+            "prompt" => handler["prompt"].is_string(),
+            "agent" => handler["prompt"].is_string() || handler["instruction"].is_string(),
+            _ => false,
+        }
+    };
+    groups.iter().any(|group| {
+        if dialect == Dialect::Cursor {
+            valid(group)
+        } else {
+            group["hooks"]
+                .as_array()
+                .is_some_and(|handlers| handlers.iter().any(valid))
+        }
+    })
+}
+
+fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<(String, Value, Dialect)>, Error> {
     let root = snapshot
         .canonicalize()
         .map_err(|error| io_error(snapshot, error))?;
@@ -269,14 +368,34 @@ fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<(String, Value)>
     let mut sources = Vec::new();
     let default = "hooks/hooks.json";
     if let Some(value) = read(default, &mut files)? {
-        sources.push((default.into(), value));
+        let dialect = if value["hooks"].as_object().is_some_and(|events| {
+            !events.keys().any(|name| EVENTS.contains(&name.as_str()))
+                && events.keys().any(|name| cursor_event(name).is_some())
+        }) {
+            Dialect::Cursor
+        } else {
+            Dialect::Claude
+        };
+        sources.push((default.into(), value, dialect));
     }
-    for vendor in ["omp", "claude"] {
+    for (vendor, dialect) in [
+        ("omp", Dialect::Claude),
+        ("codex", Dialect::Codex),
+        ("cursor", Dialect::Cursor),
+        ("claude", Dialect::Claude),
+    ] {
         let manifest = format!(".{vendor}-plugin/plugin.json");
         let Some(doc) = read(&manifest, &mut files)? else {
             continue;
         };
         let declared = &doc["hooks"];
+        if dialect == Dialect::Codex
+            && (declared.is_null() || declared.as_array().is_some_and(Vec::is_empty))
+        {
+            if let Some(value) = read("hooks.json", &mut files)? {
+                sources.push(("hooks.json".into(), value, dialect));
+            }
+        }
         let items = declared
             .as_array()
             .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
@@ -288,7 +407,7 @@ fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<(String, Value)>
                 crate::cli::definition::mode::normalize_relative_selector(reference)
             {
                 if let Some(value) = read(&relative, &mut files)? {
-                    sources.push((relative, value));
+                    sources.push((relative, value, dialect));
                 }
             }
         }
@@ -298,7 +417,7 @@ fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<(String, Value)>
             } else {
                 json!({"hooks": value})
             };
-            sources.push((format!("{manifest}#hooks[{index}]"), value));
+            sources.push((format!("{manifest}#hooks[{index}]"), value, dialect));
         }
     }
     Ok(sources)

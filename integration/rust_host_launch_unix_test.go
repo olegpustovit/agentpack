@@ -164,7 +164,7 @@ disabled = false
 	if hooks {
 		kind = lockfile.PackagePlugin
 		skill = filepath.Join(source, "skills", "fixture", "SKILL.md")
-		for _, dir := range []string{"skills/fixture", "hooks", ".claude-plugin"} {
+		for _, dir := range []string{"skills/fixture", "hooks", ".claude-plugin", ".codex-plugin", ".cursor-plugin"} {
 			if err := os.MkdirAll(filepath.Join(source, dir), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -172,6 +172,10 @@ disabled = false
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture","hooks":["./hooks/hooks.json","./hooks/other.json","./hooks/other.json",{"SessionStart":[{"matcher":"inline","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}]}`, 0644)
 		write(filepath.Join(source, "hooks", "other.json"), `{"hooks":{"SessionStart":[{"matcher":"declared","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
 		write(filepath.Join(source, "hooks", "hooks.json"), "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":5,\"statusMessage\":\"Checking fixture\"},{\"type\":\"prompt\",\"prompt\":\"Check the fixture\"}]}]}}", 0644)
+		write(filepath.Join(source, ".codex-plugin", "plugin.json"), `{"name":"fixture"}`, 0644)
+		write(filepath.Join(source, "hooks.json"), `{"hooks":{"SessionStart":[{"matcher":"codex","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"async":true}]}]}}`, 0644)
+		write(filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"hooks/flat.json"}`, 0644)
+		write(filepath.Join(source, "hooks", "flat.json"), `{"version":1,"hooks":{"afterShellExecution":[{"command":"fixture-must-not-run"}],"sessionStart":[{"matcher":"cursor","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"failClosed":true}]}}`, 0644)
 		write(filepath.Join(source, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
 	}
 	write(skill, "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
@@ -180,6 +184,22 @@ disabled = false
 		t.Fatal(err)
 	}
 	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: kind, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+	var bareKey string
+	if hooks {
+		bare := t.TempDir()
+		if err := os.Mkdir(filepath.Join(bare, "hooks"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(bare, "SKILL.md"), "---\nname: Bare\ndescription: Tests hook layering\n---\nBody\n", 0644)
+		write(filepath.Join(bare, "hooks", "hooks.json"), `{"hooks":{"SessionStart":[{"matcher":"bare","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
+		write(filepath.Join(bare, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/SKILL.md\"\n", 0755)
+		key, commit, _, content, err := cache.CopyPackageDirToCache(bare, "fixture:bare-hook")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bareKey = key
+		lock.Packages = append(lock.Packages, lockfile.Package{Module: "local/bare", Kind: lockfile.PackageSkill, Owner: "path", Repo: "bare", URL: cache.FileURL(bare), Commit: commit, CacheKey: key, ContentHash: content})
+	}
 	lockData, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
@@ -288,14 +308,15 @@ disabled = false
 				t.Fatal(err)
 			}
 			groups := rendered.Hooks["SessionStart"]
-			if len(groups) != 4 {
+			if len(groups) != 5 || len(rendered.Hooks) != 1 {
 				t.Fatalf("incorrect SessionStart groups in %s: %s", file, data)
 			}
-			for i, want := range []struct{ matcher, spec string }{
-				{"inline", "002-000-000.json"},
-				{"startup", "000-000-000.json"},
-				{"startup", ""},
-				{"declared", "001-000-000.json"},
+			for i, want := range []struct{ key, matcher, spec string }{
+				{key, "inline", "005-000-000.json"},
+				{key, "startup", "000-000-000.json"},
+				{key, "startup", ""},
+				{key, "declared", "004-000-000.json"},
+				{bareKey, "bare", "000-000-000.json"},
 			} {
 				group := groups[i]
 				if group.Matcher != want.matcher || len(group.Hooks) != 1 {
@@ -305,7 +326,7 @@ disabled = false
 					continue
 				}
 				command, _ := group.Hooks[0]["command"].(string)
-				spec := filepath.Join(bundle, "hooks", "_packages", key, "specs", want.spec)
+				spec := filepath.Join(bundle, "hooks", "_packages", want.key, "specs", want.spec)
 				if !strings.Contains(command, "hook-exec command --target claude --spec ") || !strings.Contains(command, spec) {
 					t.Fatalf("hook command does not use staged spec %s: %s", spec, command)
 				}

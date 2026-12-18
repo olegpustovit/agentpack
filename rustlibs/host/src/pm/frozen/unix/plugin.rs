@@ -87,6 +87,7 @@ pub(super) fn stage(
                 }
             }
             (".mcp.json" | "mcp.json", None) if code_mcp => (),
+            ("hooks.json", None) if default_hooks && snapshot.join(".codex-plugin/plugin.json").is_file() => (),
             ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
@@ -172,9 +173,7 @@ pub(super) fn check_manifest_fields(
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
-        if mode_mcp && field == "mcpServers"
-            || native_hooks && field == "hooks"
-                && matches!(relative, ".claude-plugin/plugin.json" | ".omp-plugin/plugin.json")
+        if mode_mcp && field == "mcpServers" || native_hooks && field == "hooks"
         {
             continue;
         }

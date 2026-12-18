@@ -164,8 +164,9 @@ verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
 All seven Unix launchers also stage direct HTTP and SSE servers, with the OAuth client settings each harness supports.
-Claude terminal staging renders default packaged hooks and hooks declared inline or by path in
-Claude and OMP plugin manifests. Its pinned library wraps command hooks. The parity fixture executes
+Claude terminal staging renders default plugin and bare skill hooks and Claude-style manifest declarations.
+Cursor and Codex files reserve their spec indices without running in Claude. The pinned Claude
+library wraps command hooks. The parity fixture executes
 both hosts’ staged specs and checks the support assets. The
 Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Additional hook, credential and artifact projections keep their partial status.

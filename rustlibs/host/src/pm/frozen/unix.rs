@@ -326,9 +326,9 @@ fn render_packages(
                 verify(pm, snapshot.path(), &entry.package.content_hash)?;
             }
             if entry.stage {
+                let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
+                    && hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package)?;
                 if entry.package.kind == "plugin" {
-                    let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
-                        && hooks.collect(pm, snapshot.path(), &stage, &destination, &entry.package.cache_key, &entry.package.module)?;
                     let layout = match output {
                         Output::ModeOverlay(_) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut() {
