@@ -6,8 +6,17 @@ use std::fs;
 use std::io::Write;
 
 #[cfg(unix)]
+#[path = "parity_replay/agent_defaults.rs"]
+mod agent_defaults;
+#[cfg(unix)]
 #[path = "parity_replay/bootstrap.rs"]
 mod bootstrap;
+#[cfg(unix)]
+#[path = "parity_replay/claude_proxy.rs"]
+mod claude_proxy;
+#[cfg(unix)]
+#[path = "parity_replay/conversation_resume.rs"]
+mod conversation_resume;
 #[cfg(unix)]
 #[path = "parity_replay/crew.rs"]
 mod crew;
@@ -15,18 +24,36 @@ mod crew;
 mod db;
 #[path = "parity_replay/gateway.rs"]
 mod gateway;
+#[cfg(unix)]
+#[path = "parity_replay/gateway_conversation.rs"]
+mod gateway_conversation;
+#[cfg(unix)]
+#[path = "parity_replay/github_start.rs"]
+mod github_start;
 #[path = "parity_replay/http.rs"]
 mod http;
 #[path = "parity_replay/logs.rs"]
 mod logs;
 #[path = "parity_replay/pm.rs"]
 mod pm;
+#[cfg(unix)]
+#[path = "parity_replay/session_start.rs"]
+mod session_start;
+#[cfg(unix)]
+#[path = "parity_replay/session_lifecycle.rs"]
+mod session_lifecycle;
 #[path = "parity_replay/state.rs"]
 mod state;
 #[path = "parity_replay/usage.rs"]
 mod usage;
 #[path = "parity_replay/worker.rs"]
 mod worker;
+#[cfg(unix)]
+#[path = "parity_replay/worktree_cleanup.rs"]
+mod worktree_cleanup;
+#[cfg(unix)]
+#[path = "parity_replay/worktree_start.rs"]
+mod worktree_start;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

@@ -31,6 +31,11 @@ func TestRustGatewayEntrypointWindowsGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := installBrowserParity(t, bundle, host, library)
+	if reference := os.Getenv("AGENTPACK_GO_ENTRYPOINT"); os.Getenv("AGENTPACK_RECORD_PARITY") != "" && reference != "" {
+		binary = filepath.Join(bundle, "agentpack-go.exe")
+		copyParityFile(t, reference, binary, 0700)
+		t.Setenv("AGENTPACK_IMPL_DB", "go")
+	}
 	home := filepath.Join(root, "fresh home")
 	t.Setenv("AGENTPACK_HOME", home)
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
@@ -67,7 +72,8 @@ func TestRustGatewayEntrypointWindowsGoParity(t *testing.T) {
 		t.Skip("pinned DB does not advertise fresh bootstrap")
 	}
 	if err != nil {
-		t.Fatalf("cold detached start: %v %s", err, out)
+		log, _ := os.ReadFile(filepath.Join(home, "network", "gateway.log"))
+		t.Fatalf("cold detached start: %v %s (gateway log %s)", err, out, log)
 	}
 	_ = writeEnd.Close()
 	pipe := make(chan error, 1)
@@ -91,7 +97,13 @@ func TestRustGatewayEntrypointWindowsGoParity(t *testing.T) {
 	if err != nil || status.Claimed || status.Joining {
 		t.Fatalf("unexpected fresh account status: %+v %v", status, err)
 	}
-	if warm, err := exec.CommandContext(ctx, binary, "gateway", "start").CombinedOutput(); err != nil || string(warm) != string(out) {
+	warm, err := exec.CommandContext(ctx, binary, "gateway", "start").CombinedOutput()
+	if err != nil || string(warm) != string(out) {
 		t.Fatalf("warm start changed the gateway origin: %v %q", err, warm)
 	}
+	recordGoParity(t, "entrypoint.json", []map[string]any{{
+		"cold":    strings.ReplaceAll(strings.TrimSpace(string(out)), origin, "$ORIGIN"),
+		"warm":    strings.ReplaceAll(strings.TrimSpace(string(warm)), origin, "$ORIGIN"),
+		"claimed": status.Claimed, "joining": status.Joining, "pipe_closed": true,
+	}})
 }

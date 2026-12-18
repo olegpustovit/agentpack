@@ -1,0 +1,134 @@
+{
+  "active_path": "/conversation/crew-attempts/crew-66a0a4a25343478034336608a9ccbdb273708a8d5d968f9a889c2c0526f9352d",
+  "captures": {
+    "10": [
+      "crew_turns"
+    ],
+    "11": [],
+    "13": [
+      "crew_turns"
+    ],
+    "6": [],
+    "7": [
+      "crew_threads",
+      "crew_turns",
+      "crew_items"
+    ],
+    "9": []
+  },
+  "race_path": "/conversation/crew-attempts/crew-877edf4dc207cfaf254efcbac909cb7053a531504bf44353d2249be8cfdb3c41",
+  "safety": [
+    {
+      "method": "POST",
+      "path": "/api/crew/threads/archive/stop",
+      "request": {
+        "Cookie": "agentpack_session=owner"
+      },
+      "status": 403,
+      "headers": [],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/crew/threads/archive",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "status": 401,
+      "headers": [],
+      "body": [
+        "login required\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/crew/threads/busy",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/crew/threads/busy/stop",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/crew/threads/waiting-live",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/crew/threads/waiting-live/stop",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/crew/threads/waiting-unresolved",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/crew/threads/waiting-unresolved/stop",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/crew/threads/active-race",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "status": 409,
+      "headers": [],
+      "body": [
+        "{\"error\":\"conflict\"}\n"
+      ]
+    }
+  ]
+}

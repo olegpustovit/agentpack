@@ -17,6 +17,9 @@ mod library;
 #[path = "gateway_mesh.rs"]
 mod mesh;
 #[cfg(unix)]
+#[path = "conversation_secrets.rs"]
+mod conversation_secrets;
+#[cfg(unix)]
 #[path = "gateway_moves.rs"]
 mod moves;
 #[cfg(unix)]
@@ -25,6 +28,9 @@ mod oauth;
 #[path = "gateway_pin.rs"]
 mod pin;
 use pin::pin_home;
+#[cfg(windows)]
+#[path = "windows_gateway.rs"]
+mod windows_gateway;
 #[cfg(unix)]
 #[path = "gateway_mesh_cases.rs"]
 mod mesh_cases;

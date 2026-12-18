@@ -52,7 +52,7 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-turn-node")
 	store := openCrewThreadStore(t, goHome)
-	for _, query := range []string{
+	seed := []string{
 		`INSERT INTO crew_agents(id,account,created_at,spec) VALUES ('lead','owner-fixture',1700000000000,'{"name":"Lead","job":"Answer <briefly>","handles":["questions"],"builds":"ask","rev":3}')`,
 		`INSERT INTO crew_threads(id,account,created_at,node_id,spec) VALUES ('turns','owner-fixture',1700000000123,'','{"lead":"lead","title":"Turns","project_key":"example.com/p","rev":1}')`,
 		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('turns','lead','owner-fixture','{"active":true,"joined_seq":1,"rev":1}')`,
@@ -61,7 +61,8 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		`INSERT INTO crew_memories(id,account,scope,scope_id,kind,text,author,valid_from,recorded_at,state) VALUES
 			('fixture-memory','owner-fixture','thread','turns','preference','Use a small sketch','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1,"valid_to":0}'),
 			('private-memory','owner-fixture','agent','other','preference','Other agent private note','owner',1700000000000,1700000000000,'{"status":"active","pinned":true,"rev":1,"valid_to":0}')`,
-	} {
+	}
+	for _, query := range seed {
 		if _, err := store.DB.Exec(query); err != nil {
 			t.Fatal(err)
 		}
@@ -73,6 +74,8 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	goStore, rustStore := openCrewThreadStore(t, goHome), openCrewThreadStore(t, rustHome)
+	recording := goParityFixtureDir(t) != ""
+	var observations []goParityHTTP
 	requestCrew := func(record network.NodeRecord, method, path, body string) []byte {
 		t.Helper()
 		origin := "http://" + record.Address
@@ -93,6 +96,16 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 		response.Body.Close()
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("%s %s: %d %s", method, path, response.StatusCode, data)
+		}
+		if recording && record.Address == goRecord.Address && method == http.MethodPost {
+			step := goParityHTTP{Method: method, Path: "/api/crew/threads/turns" + path, Input: body,
+				Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=owner"},
+				Status:  response.StatusCode, Headers: []string{response.Header.Get("Content-Type")}, Body: []string{string(data)}}
+			if path == "/blobs" {
+				step.Input, step.InputB64 = "", base64.StdEncoding.EncodeToString([]byte(body))
+				step.Request["Content-Type"] = "application/octet-stream"
+			}
+			observations = append(observations, step)
 		}
 		return data
 	}
@@ -219,5 +232,12 @@ func TestRustCrewTurnGoParity(t *testing.T) {
 	goSecond, rustSecond := snapshot(goRecord, goHome, goStore, 2), snapshot(rustRecord, rustHome, rustStore, 2)
 	if goSecond != rustSecond {
 		t.Fatalf("second turn differs\nGo   %s\nRust %s", goSecond, rustSecond)
+	}
+	if recording {
+		if hostname, err := os.Hostname(); err == nil && hostname != "" {
+			goFirst = strings.ReplaceAll(goFirst, hostname, "HOSTNAME")
+			goSecond = strings.ReplaceAll(goSecond, hostname, "HOSTNAME")
+		}
+		recordGoParity(t, "turn.json", map[string]any{"sql": seed, "events": reply, "http": observations, "snapshots": []json.RawMessage{json.RawMessage(goFirst), json.RawMessage(goSecond)}})
 	}
 }

@@ -92,6 +92,14 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
+	recording := goParityFixtureDir(t) != ""
+	var observations []goParityHTTP
+	var seed []string
+	if recording {
+		store := openCrewThreadStore(t, goHome)
+		seed = goParitySeedRows(t, store.DB, "sessions", "id,node_id,harness,transport,started_by,account_private,archived_at")
+	}
+	var source map[string]any
 	binary := installBrowserParity(t, root, host, library)
 	if runtime.GOOS == "windows" {
 		testConPTY(t, goHome, binary)
@@ -132,6 +140,9 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 			owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
 			launch := network.WorkerLaunch{Program: "/bin/sh", Arguments: []string{"-c", "printf 'ready\n'; exec cat"}, Directory: root, Transport: "shell", Rows: 24, Columns: 80, Session: session.SessionInfo{Harness: "shell", Transport: "shell", ParentID: cancelFixtureID, Directory: root, StartedBy: &owner}}
 
+			actual := recording && lane.binary == ""
+			states := make(map[string]session.TerminalState)
+			var auth []goParityHTTP
 			id := startParityWorker(t, lane.home, lane.binary, launch)
 			stopped := false
 			defer func() {
@@ -161,6 +172,14 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 				if err != nil || res.StatusCode != status {
 					t.Fatalf("%s: %d %q %v", path, res.StatusCode, data, err)
 				}
+				if recording && lane.binary != "" {
+					step := goParityHTTP{Method: method, Path: "/api/sessions/" + strings.ReplaceAll(path, id, "$SESSION"), Input: body, Status: res.StatusCode,
+						Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=" + who}, Headers: []string{res.Header.Get("Content-Type")}}
+					if status >= 400 || method == http.MethodPost && strings.HasSuffix(path, "/input") {
+						step.Body = []string{string(data)}
+					}
+					observations = append(observations, step)
+				}
 				return string(data)
 			}
 			for _, status := range []int{401, 403} {
@@ -177,10 +196,20 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 				if resp.StatusCode != status {
 					t.Fatal(resp.StatusCode)
 				}
+				if actual {
+					step := goParityHTTP{Method: "GET", Path: "/state", Status: resp.StatusCode, Headers: []string{}, Body: []string{}}
+					if status == 403 {
+						step.Request = map[string]string{"Origin": "$GATEWAY_ORIGIN", "Authorization": "Bearer $WORKER_TOKEN"}
+					}
+					auth = append(auth, step)
+				}
 			}
 			state, err := network.SessionState(t.Context(), rec)
 			if err != nil || !state.Interactive || state.ExitCode != -1 || !state.Running || state.Rows != 24 || state.Columns != 80 {
 				t.Fatal(state, err)
+			}
+			if actual {
+				states["initial"] = state
 			}
 			if !strings.Contains(call("owner", "GET", cancelFixtureID+"/shells", "", 200), id) {
 				t.Fatal("child missing")
@@ -232,7 +261,14 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 			if err := ws.WriteJSON(network.TerminalControl{Action: "resize", Rows: 40, Columns: 90}); err != nil {
 				t.Fatal(err)
 			}
-			for notice("state").State.Rows != 40 {
+			for {
+				resized := notice("state").State
+				if resized.Rows == 40 {
+					if actual {
+						states["resized"] = resized
+					}
+					break
+				}
 			}
 			if err := ws.WriteMessage(websocket.BinaryMessage, []byte("key-press\n")); err != nil {
 				t.Fatal(err)
@@ -262,8 +298,12 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 			if err := network.ReportAgentState(t.Context(), lane.home, id, "idle", ""); err != nil {
 				t.Fatal(err)
 			}
-			if !notice("ended").State.Restarting {
+			restarting := notice("ended").State
+			if !restarting.Restarting {
 				t.Fatal("missing restart notice")
+			}
+			if actual {
+				states["restarting"] = restarting
 			}
 			ws.Close()
 			wait, stop := context.WithTimeout(t.Context(), time.Second)
@@ -276,6 +316,9 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 				if s.Running && !s.Restarting {
 					if s.Rows != 40 {
 						t.Fatal(s)
+					}
+					if actual {
+						states["restarted"] = s
 					}
 					break
 				}
@@ -297,11 +340,22 @@ func TestRustWorkerTerminalGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			stopped = true
-			if n := notice("ended"); n.State.Running || n.State.Restarting {
-				t.Fatal(n)
+			ended := notice("ended")
+			if ended.State.Running || ended.State.Restarting {
+				t.Fatal(ended)
+			}
+			if actual {
+				states["ended"] = ended.State
+				source = map[string]any{"program": launch.Program, "arguments": launch.Arguments, "auth": auth, "states": states, "output_markers": []string{"ready", "key-press", "marker"}}
 			}
 		})
 	}
+	if recording && !t.Failed() {
+		source["http"] = observations
+		source["sql"] = seed
+		recordGoParity(t, "terminal.json", source)
+	}
+
 }
 
 func testConPTY(t *testing.T, home, binary string) {
