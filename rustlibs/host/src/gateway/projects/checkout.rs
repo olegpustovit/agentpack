@@ -95,7 +95,7 @@ pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option
     (None, pack)
 }
 
-pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let real = path.canonicalize()?;
     #[cfg(windows)]
     {
