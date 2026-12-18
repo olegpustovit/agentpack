@@ -1,7 +1,32 @@
 // gateway.reaper: settle workers that died while this gateway runs, finish chats closed on another
 // machine, and end starts the previous gateway left behind.
 use super::*;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+type CatchUp = dyn Fn(&mut Handle) -> bool + Send + Sync;
+type InstallSignIns = dyn Fn(&mut Handle, &Path, &obs::runtime::Runtime) + Send + Sync;
+
+#[derive(Clone)]
+pub(in crate::gateway) struct AutoResume {
+    caught_up: Arc<CatchUp>,
+    install_sign_ins: Arc<InstallSignIns>,
+    stop: Arc<AtomicBool>,
+}
+
+impl AutoResume {
+    pub(in crate::gateway) fn new(
+        stop: Arc<AtomicBool>,
+        caught_up: impl Fn(&mut Handle) -> bool + Send + Sync + 'static,
+        install_sign_ins: impl Fn(&mut Handle, &Path, &obs::runtime::Runtime) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            stop,
+            caught_up: Arc::new(caught_up),
+            install_sign_ins: Arc::new(install_sign_ins),
+        }
+    }
+}
 
 pub(in crate::gateway) enum Probe {
     Alive,
@@ -18,14 +43,14 @@ pub(in crate::gateway) fn spawn(
     home: std::path::PathBuf,
     sessions: Sessions,
     logs: Arc<obs::runtime::Runtime>,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    auto_resume: AutoResume,
 ) {
     // As Go's startup, before the gateway serves: settle what died while no gateway ran,
     // then end leftover starts. Endpoints registered after this wait for the next pass.
     let Ok(mut db) = connection() else {
         return fail(&logs, "gateway.reaper", "open state");
     };
-    reap(&mut db, &home, &sessions, &logs);
+    reap(&mut db, &home, &sessions, &logs, &auto_resume);
     if let Err(e) = end_leftover_starts(&mut db, &home, &sessions, &logs) {
         fail(&logs, "end_leftover_starts", &e);
     }
@@ -41,9 +66,9 @@ pub(in crate::gateway) fn spawn(
             let Ok(mut db) = connection() else {
                 return fail(&logs, "gateway.reaper", "open state");
             };
-            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+            while !auto_resume.stop.load(Ordering::Acquire) {
                 std::thread::sleep(interval);
-                reap(&mut db, &home, &sessions, &logs);
+                reap(&mut db, &home, &sessions, &logs, &auto_resume);
             }
         });
     if spawned.is_err() {
@@ -100,7 +125,14 @@ fn end_leftover_starts(
 }
 
 // reapStoppedChats
-fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runtime::Runtime>) {
+fn reap(
+    db: &mut Handle,
+    home: &Path,
+    sessions: &Sessions,
+    logs: &Arc<obs::runtime::Runtime>,
+    auto_resume: &AutoResume,
+) {
+    let caught_up = (auto_resume.caught_up)(db);
     // shortcut: project app workers (WP12) and code-mode MCP clients (WP08) have their own runtimes.
     let mut failures = Vec::new();
     reap_endpoints(db, home, &mut failures);
@@ -190,8 +222,8 @@ fn reap(db: &mut Handle, home: &Path, sessions: &Sessions, logs: &Arc<obs::runti
         }
     }
     for id in resume {
-        if !caught_up(db) {
-            resume_when_caught_up(home, sessions, logs, &id);
+        if !caught_up {
+            resume_when_caught_up(home, sessions, logs, &id, auto_resume.clone());
             continue;
         }
         match resume::claim_in(db, home, sessions, &id, AUTO_RESUME_PROMPT, "", true) {
@@ -293,33 +325,23 @@ fn cut_off(db: &mut Handle, id: &str) -> Result<bool, String> {
     .map(|v| v == Some(1))
 }
 
-// CaughtUp: a gateway with no enrolled peers has nothing to catch up on.
-// shortcut: with peers, the wait runs to its 75 s deadline instead of ending at the first state pull from Main.
-fn caught_up(db: &mut Handle) -> bool {
-    integer_query(
-        db,
-        b"SELECT count(*) FROM registry_peers WHERE removed=0 AND mesh=1",
-        &[],
-    )
-    .is_ok_and(|n| n == Some(0))
-}
-
 // resumeWhenCaughtUp (gateway.auto_resume): the chat shows its pending resume while sign-ins sync.
 fn resume_when_caught_up(
     home: &Path,
     sessions: &Sessions,
     logs: &Arc<obs::runtime::Runtime>,
     id: &str,
+    ready: AutoResume,
 ) {
     {
         let mut pending = sessions.auto_resume.lock().unwrap();
         if pending.contains_key(id) {
             return;
         }
-        pending.insert(id.to_owned(), std::time::Instant::now());
+        pending.insert(id.to_owned(), Instant::now());
     }
     sessions.changed();
-    let (home, waiting, logs, id) = (
+    let (home, waiting, thread_logs, id) = (
         home.to_owned(),
         sessions.clone(),
         Arc::clone(logs),
@@ -330,16 +352,29 @@ fn resume_when_caught_up(
         .name("auto-resume".into())
         .spawn(move || {
             let sessions = waiting;
-            let deadline = std::time::Instant::now() + RESUME_CATCH_UP;
+            let logs = thread_logs;
+            let deadline = Instant::now() + RESUME_CATCH_UP;
             let Ok(mut db) = connection() else {
                 sessions.drop_auto_resume(&id);
                 return fail(&logs, "gateway.auto_resume", "open state");
             };
-            while std::time::Instant::now() < deadline && !caught_up(&mut db) {
+            while sessions.resume_pending(&id)
+                && !ready.stop.load(Ordering::Acquire)
+                && !(ready.caught_up)(&mut db)
+                && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_secs(1));
+            }
+            if ready.stop.load(Ordering::Acquire) {
+                sessions.drop_auto_resume(&id);
+                return;
             }
             if !sessions.resume_pending(&id) {
                 return; // resumed or switched by hand meanwhile
+            }
+            (ready.install_sign_ins)(&mut db, &home, &logs);
+            if !sessions.resume_pending(&id) {
+                return;
             }
             match resume::claim_in(&mut db, &home, &sessions, &id, AUTO_RESUME_PROMPT, "", true) {
                 Ok((_, Some(launch))) => launch.spawn_with(Arc::clone(&logs), sessions.clone()),
@@ -356,6 +391,7 @@ fn resume_when_caught_up(
         });
     if spawned.is_err() {
         sessions.drop_auto_resume(&pending);
+        fail(logs, "gateway.auto_resume", "start catch-up wait");
     }
 }
 

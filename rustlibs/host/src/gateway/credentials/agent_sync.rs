@@ -595,6 +595,8 @@ pub(crate) fn sync_all_agent_credentials(
     if !super::owns_agent_credentials(home) {
         return false;
     }
+    static SYNC: Mutex<()> = Mutex::new(());
+    let _sync = SYNC.lock().unwrap();
     let mut self_node = String::new();
     let _ = bound_rows(
         db,
@@ -889,6 +891,23 @@ pub(crate) fn reload_sessions_for_credential(
     }
 }
 
+
+pub(in crate::gateway) fn install_before_resume(
+    refresh_failed: Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
+) -> impl Fn(&mut Handle, &Path, &Runtime) + Send + Sync {
+    move |db, home, logs| {
+        let mut codec = SecretsCodec::load_pinned().ok();
+        sync_all_agent_credentials(
+            db,
+            home,
+            &mut codec,
+            None,
+            false,
+            &refresh_failed,
+            Some(logs),
+        );
+    }
+}
 
 /// Background loop for gateway.agent_credentials: syncs agent sign-ins, runs due
 /// rotating renewals (after caught_up), and lends tokens to OpenCode/OMP.

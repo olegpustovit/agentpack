@@ -175,7 +175,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             home.clone(),
             gateway.sessions.clone(),
             gateway.logs.hook.logs(),
-            lc.stop_signal(),
+            sessions::reaper::AutoResume::new(
+                lc.stop_signal(),
+                gateway.replication.caught_up(true),
+                credentials::agent_sync::install_before_resume(Arc::clone(
+                    &gateway.credentials.agents.refresh_failed,
+                )),
+            ),
         );
         let stop = lc.stop_signal();
         credentials::agent_sync::spawn_agent_credentials_loop(
@@ -189,7 +195,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
         );
-        gateway.wakes = crew_threads::spawn_wakes(home.clone(), stop, gateway.logs.hook.logs(), gateway.replication.caught_up());
+        gateway.wakes = crew_threads::spawn_wakes(
+            home.clone(),
+            stop,
+            gateway.logs.hook.logs(),
+            gateway.replication.caught_up(false),
+        );
     }
     mcp::tasks::spawn(&mut gateway);
     let stopping = || {
