@@ -135,6 +135,7 @@ struct SyncReceipt {
     lock: String,
     skill: String,
     execute: bool,
+    drift: bool,
 }
 
 #[test]
@@ -201,5 +202,23 @@ fn recorded_integration_windows_frozen_sync() {
         want.execute
     );
     assert_eq!(fs::read_to_string(project.join("pack.lock")).unwrap(), lock);
+    fs::write(skill.join("SKILL.md"), "modified fixture\n").unwrap();
+    let output = replay
+        .command()
+        .current_dir(&project)
+        .arg("--workspace")
+        .arg(&project)
+        .args(["sync", "--verify-only"])
+        .output()
+        .unwrap();
+    let detected = !output.status.success()
+        && String::from_utf8_lossy(&output.stderr)
+            .contains("staged tree does not match the last sync");
+    assert_eq!(
+        detected,
+        want.drift,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     replay.check_budget("TestRustFrozenSyncGoParity");
 }

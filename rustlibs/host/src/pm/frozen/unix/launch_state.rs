@@ -94,8 +94,7 @@ pub(super) fn executable_stamp(path: &Path) -> Result<String, Error> {
     #[cfg(unix)]
     let executable = fsops::executable(path, &info).map_err(|error| io_error(path, error))?;
     #[cfg(windows)]
-    let executable = path.extension().and_then(|extension| extension.to_str())
-        .is_some_and(|extension| ["exe", "com", "cmd", "bat"].iter().any(|allowed| extension.eq_ignore_ascii_case(allowed)));
+    let executable = true;
     let path = path
         .to_str()
         .ok_or_else(|| unsupported("non-UTF-8 launch executable"))?;

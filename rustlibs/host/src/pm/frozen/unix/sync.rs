@@ -227,7 +227,7 @@ pub(super) fn stage_mode(
 pub(super) fn restore_packages(pm: &mut Handle, home: &Path, packages: &[super::Package], repair: bool) -> Result<(), Error> {
     if packages.is_empty() { return Ok(()); }
     let cache = home.join("cache");
-    fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
+    fsops::create_private_dir(&cache, true).map_err(|error| super::io_error(&cache, error))?;
     super::generation::private_dir(&cache, fsops::owner())?;
     for package in packages {
         restore_package(pm, home, &cache, package, repair)?;

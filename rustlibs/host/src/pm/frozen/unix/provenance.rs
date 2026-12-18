@@ -457,7 +457,7 @@ pub(crate) fn preflight_workspace(workspace: &Path, inherited: &[PathBuf]) -> Re
 
 fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
     let home = PathBuf::from(
-        std::env::var_os("HOME")
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .filter(|value| !value.is_empty())
             .ok_or_else(unsupported_path)?,
     );

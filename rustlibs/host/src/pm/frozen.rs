@@ -1,20 +1,20 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod unix;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::launch::Prepared;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::worker::{launch_stamp, selected_environment};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::{lease_published, sync_with_pm};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::plugin::{named, stage_named};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::provenance;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::preflight::planned_artifacts;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
 use std::{collections::BTreeSet, path::{Path, PathBuf}, process::ExitCode};
@@ -22,19 +22,19 @@ use std::{collections::BTreeSet, path::{Path, PathBuf}, process::ExitCode};
 pub(crate) enum Output<'a> {
     Overlay(&'a Path),
     ClaudeBundle(&'a Path),
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     ClaudeLaunch(&'a Path, &'a [u8]),
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     LaunchOverlay(&'a Path, &'static str),
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     CodexLaunch(&'a Path, &'a Path),
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     ModeOverlay(&'a Path, &'a Path, &'a Path),
     CheckGeneration,
 }
 
 pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         match unix::sync(project, output) {
             Ok(receipt) => {
@@ -51,7 +51,7 @@ pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (project, output);
         eprintln!("ap-host: frozen sync unsupported on this platform");
@@ -75,11 +75,11 @@ pub(crate) fn synchronize(
     mode: &str,
     options: SyncOptions,
 ) -> Result<(usize, usize), String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         unix::sync::synchronize(pm, definition, workspace, mode, options).map_err(launch_error)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (pm, definition, workspace, mode, options);
         Err("synchronize staging is unavailable on this platform".into())
@@ -100,7 +100,7 @@ pub(crate) fn stage_record(
     } else {
         "stage materialization"
     };
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         match unix::records::stage(project, workspace, generation, executable, publish) {
             Ok(()) => ExitCode::SUCCESS,
@@ -114,7 +114,7 @@ pub(crate) fn stage_record(
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (project, workspace, generation);
         eprintln!("{label} is unsupported on this platform");
@@ -122,7 +122,7 @@ pub(crate) fn stage_record(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_claude(
     project: &Path,
     workspace: &Path,
@@ -135,7 +135,7 @@ pub(crate) fn prepare_claude(
         .map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_omp(
     project: &Path,
     workspace: &Path,
@@ -147,7 +147,7 @@ pub(crate) fn prepare_omp(
     unix::launch::prepare_omp(project, workspace, mode, strict_external, inherited, render).map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_agy<T>(
     project: &Path,
     workspace: &Path,
@@ -162,7 +162,7 @@ pub(crate) fn prepare_agy<T>(
         .map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_codex<T>(
     project: &Path,
     workspace: &Path,
@@ -181,7 +181,7 @@ pub(crate) fn prepare_codex<T>(
         .map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_grok<T>(
     project: &Path,
     workspace: &Path,
@@ -196,7 +196,7 @@ pub(crate) fn prepare_grok<T>(
         .map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_cursor(
     project: &Path,
     workspace: &Path,
@@ -208,7 +208,7 @@ pub(crate) fn prepare_cursor(
     unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn prepare_opencode(
     project: &Path,
     workspace: &Path,
@@ -222,7 +222,7 @@ pub(crate) fn prepare_opencode(
         .map_err(launch_error)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn launch_error(error: unix::Error) -> String {
     match error {
         unix::Error::Unsupported(reason) => format!("frozen staging unsupported: {reason}"),
@@ -230,7 +230,7 @@ pub(crate) fn launch_error(error: unix::Error) -> String {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn claude_settings(bundle: &Path) -> Result<String, String> {
     unix::claude_settings(bundle)
 }

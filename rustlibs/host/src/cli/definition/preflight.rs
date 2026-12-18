@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod ambient;
 mod contract;
 mod freshness;
@@ -314,10 +314,10 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
     for note in &notes {
         findings.push(finding("INHERITANCE_BOUNDARY", "info", note, "declared"));
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let inherited = crate::pm::frozen::provenance::preflight_inherited(workspace, options.target)
         .map_err(operational)?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     ambient::append_inheritance(&mut findings, &inherited, options.policy);
     if options.strict {
         let mut item = finding(
@@ -468,7 +468,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
                     "invalid staging materialization record",
                     "unknown",
                 )),
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 Some(recorded) => {
                     if let Ok(stage) = &stage {
                         let identity = if record_target.is_empty() {
@@ -493,7 +493,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
                         }
                     }
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 _ => {
                     let _ = record_target;
                 }
@@ -553,11 +553,11 @@ strict={}
             report["planned_writes"] = json!([workspace.join(path)]);
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let mut complete = false;
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let complete = false;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY") {
         if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
             &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
@@ -571,7 +571,7 @@ strict={}
             }
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let workspace_digest = crate::pm::frozen::provenance::preflight_workspace(workspace, &inherited)
             .map_err(operational)?;
@@ -582,7 +582,7 @@ strict={}
         }
         report["workspace_digest"] = workspace_digest.into();
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Ok(native_home) = crate::launch::user_home() {
         ambient::append(&mut report, workspace, &native_home, options);
     }
@@ -716,7 +716,7 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn strict_launch(
     definition: &Path,
     workspace: &Path,

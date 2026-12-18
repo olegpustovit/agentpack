@@ -193,7 +193,7 @@ impl From<FetchError> for String {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn restore_pinned(
     pm: &mut Handle,
     home: &Path,
@@ -219,7 +219,7 @@ pub(crate) fn restore_pinned(
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> {
     let encoded = serde_json::to_vec(&json!({
         "kind": pin.kind, "source_url": pin.url, "owner": pin.owner, "repo": pin.repo,
@@ -233,7 +233,7 @@ pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> 
     )
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn record_repair(home: &Path, package: &Package, previous: &str) -> Result<(), String> {
     record_restored(home, package)?;
     let slot = home.join("cache").join(&package.cache_key);
@@ -253,6 +253,30 @@ pub(crate) fn replace_cache_tree(staged: &Path, destination: &Path) -> Result<()
         Err(rustix::io::Errno::NOENT) => renameat_with(CWD, staged, CWD, destination, RenameFlags::NOREPLACE).map_err(failure),
         Err(error) => Err(failure(error)),
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn replace_cache_tree(staged: &Path, destination: &Path) -> Result<(), String> {
+    use crate::platform::staging::rename;
+    let failure = |error: io::Error| format!("publish cache entry {}: {error}", destination.display());
+    let parent = destination.parent().ok_or("cache entry has no parent")?;
+    let recovery = tempfile::Builder::new().prefix(".tmp-old-").tempdir_in(parent).map_err(failure)?;
+    let backup = recovery.path().join("entry");
+    let has_backup = match rename(destination, &backup, false) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(failure(error)),
+    };
+    if let Err(error) = rename(staged, destination, false) {
+        if has_backup {
+            if let Err(rollback) = rename(&backup, destination, false) {
+                let recovery = recovery.keep();
+                return Err(format!("{}; restore previous entry: {rollback}; retained at {}", failure(error), recovery.display()));
+            }
+        }
+        return Err(failure(error));
+    }
+    Ok(())
 }
 
 impl<'a> Client<'a> {
@@ -894,14 +918,14 @@ impl<'a> Client<'a> {
                 .into());
             }
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(previous_digest) = previous_digest {
             replace_cache_tree(staged.path(), &destination)?;
             let pin = existing.expect("the mismatched cache entry has a verified pin");
             record_repair(self.home, pin, &previous_digest)?;
             return Ok(pin.clone());
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = previous_digest;
         if destination.exists() {
             package::verify(pm, self.home, &pkg)?;

@@ -47,12 +47,12 @@ ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display", "serde"] }
 ignore = "0.4"
+globset = "0.4"
 gix-packetline = { version = "0.24", features = ["blocking-io"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 age = { version = "0.12.1", default-features = false }
-globset = "0.4"
 rustix = { version = "1", features = ["fs", "process"] }
 
 libc = "0.2"

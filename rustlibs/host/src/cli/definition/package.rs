@@ -911,7 +911,7 @@ const STAGED_ROOTS: [(&str, &str); 7] = [
 pub(super) struct Staging {
     pub(super) generation: PathBuf,
     record: PathBuf,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _lease: Option<crate::launch::files::LockedFile>,
 }
 
@@ -965,9 +965,9 @@ impl Staging {
             |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
         );
         let modes = stage.join("modes");
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let published = crate::pm::frozen::lease_published(&modes, state, component)?;
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let published: Option<(PathBuf, ())> = None;
         let (generation, record) = match &published {
             Some((root, _)) => (root.clone(), root.join(".staged.json")),
@@ -979,7 +979,7 @@ impl Staging {
         Ok(Self {
             generation,
             record,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             _lease: published.map(|(_, lease)| lease),
         })
     }

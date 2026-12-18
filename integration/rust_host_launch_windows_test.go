@@ -167,6 +167,7 @@ type windowsSyncReceipt struct {
 	Lock    string `json:"lock"`
 	Skill   string `json:"skill"`
 	Execute bool   `json:"execute"`
+	Drift   bool   `json:"drift"`
 }
 
 func TestRustFrozenSyncGoParity(t *testing.T) {
@@ -237,7 +238,15 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			if err != nil || !bytes.Equal(original, after) {
 				t.Fatalf("%s changed a frozen pin: %v", binary, err)
 			}
-			results[i] = windowsSyncReceipt{Lock: strings.ReplaceAll(string(original), url, "$SOURCE_URL"), Skill: string(skill), Execute: mode}
+			windowsPut(t, filepath.Join(stage, "SKILL.md"), "modified fixture\n")
+			drift := exec.CommandContext(t.Context(), binary, "--workspace", project, "--no-progress", "sync", "--verify-only")
+			drift.Dir = project
+			diagnostics, err := drift.CombinedOutput()
+			detected := err != nil && bytes.Contains(diagnostics, []byte("staged tree does not match the last sync"))
+			if !detected {
+				t.Fatalf("%s did not report staged drift: %v\n%s", binary, err, diagnostics)
+			}
+			results[i] = windowsSyncReceipt{Lock: strings.ReplaceAll(string(original), url, "$SOURCE_URL"), Skill: string(skill), Execute: mode, Drift: detected}
 			if i == 0 {
 				recordGoParity(t, "sync.json", []windowsSyncReceipt{results[0]})
 			}
