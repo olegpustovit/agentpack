@@ -27,13 +27,6 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             }
         }
         validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
-        if input.github.is_some() || !input.packages.is_empty() || !input.mcp_servers.is_empty() {
-            // shortcut: terminal and chat starts need the same workspace preparation support.
-            return Err((
-                400,
-                "this start needs workspace preparation the Rust gateway does not offer yet",
-            ));
-        }
         let directory = paths::clean(&input.directory);
         let native = if input.agent_session_id.is_empty() {
             &input.resume
@@ -106,7 +99,8 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             let logs = g.logs.hook.logs();
             respond_after_launch(g, request, slot, move |home| {
                 if let Some(plan) = preparation {
-                    let selected = plan.materialize().map_err(|cause| {
+                    let mut db = connection().map_err(|_| UNAVAILABLE)?;
+                    let selected = plan.materialize(&mut db).map_err(|cause| {
                         let mut event = obs::Event::new(
                             &logs.node,
                             "gateway",

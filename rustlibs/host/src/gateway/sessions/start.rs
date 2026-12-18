@@ -49,7 +49,7 @@ pub(super) struct Input {
     #[serde(skip_serializing_if = "Option::is_none")]
     git_identity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    github: Option<Value>,
+    github: Option<github_start::Repository>,
     #[serde(skip_serializing_if = "String::is_empty")]
     worktree: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -152,8 +152,7 @@ struct Actor {
     agent: String,
 }
 
-// Browser and loopback starters retain Go’s account incarnation and actor kind.
-// shortcut: peer attribution needs WP09 to carry the verified node display name.
+// Persist the verified account and starter, including the peer identity held by the mesh.
 fn actor_json(db: &mut Handle, call: &Call) -> Result<(Value, lifecycle::LocalAccount), Failure> {
     let account = account(db, call)?;
     let host = || {
@@ -172,6 +171,21 @@ fn actor_json(db: &mut Handle, call: &Call) -> Result<(Value, lifecycle::LocalAc
             serde_json::to_value(source.started_by().ok_or(LOGIN)?).map_err(|_| UNAVAILABLE)?;
         actor["agent"] = source.harness.into();
         return Ok((actor, account));
+    }
+    if let Some(peer) = &call.peer {
+        let actor = Actor {
+            kind: "peer".into(),
+            account: !account.email.is_empty(),
+            incarnation: account.incarnation.clone(),
+            user: account.email.clone(),
+            node: peer.name.clone(),
+            stable_node_id: peer.node.clone(),
+            agent: peer.agent.clone(),
+        };
+        return Ok((
+            serde_json::to_value(actor).map_err(|_| UNAVAILABLE)?,
+            account,
+        ));
     }
     let actor = Actor {
         kind: if call.caller == Caller::Cli {
@@ -284,7 +298,7 @@ fn retry_start(g: &mut Gateway, request: Request, call: &Call, id: &str, trace: 
                 .ok_or(START_CLAIMED)?,
         )
         .map_err(|_| UNAVAILABLE)?;
-        if plan.worktree.is_empty() || plan.github.is_some() {
+        if plan.worktree.is_empty() && plan.github.is_none() {
             return Err(START_CLAIMED);
         }
         let directory = paths::clean(&plan.directory);
@@ -333,6 +347,8 @@ fn start_error((status, message): Failure) -> Reply {
     error(status, message)
 }
 
+#[path = "github_start.rs"]
+mod github_start;
 #[path = "shell.rs"]
 mod shell;
 #[path = "terminal.rs"]
@@ -539,14 +555,14 @@ fn claim_chat(
         return Ok(Some((existing, Launch::none())));
     }
     validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
-    if input.github.is_some() || !input.packages.is_empty() || !input.mcp_servers.is_empty() {
-        // shortcut: GitHub clones and package installs prepare their workspace in Go only.
-        return Err((
-            400,
-            "this start needs workspace preparation the Rust gateway does not offer yet",
-        ));
+    if input.github.is_none() && (!input.packages.is_empty() || !input.mcp_servers.is_empty()) {
+        return Err((400, "packages are added only to a new clone"));
     }
-    let directory = paths::clean(&input.directory);
+    let directory = if input.github.is_some() {
+        String::new()
+    } else {
+        paths::clean(&input.directory)
+    };
     let agent_session = if input.agent_session_id.is_empty() {
         input.resume.clone()
     } else {
@@ -567,10 +583,25 @@ fn claim_chat(
     } else {
         &fork_session
     };
+    if input.github.is_some() && !source.is_empty() {
+        return Err((400, "a resumed conversation keeps its own folder"));
+    }
     authorize_resume(g.db, &actor, &input.harness, source, &directory)?;
     let home = g.archive.home.to_owned();
     let pending = workspace_start::select(g, call, &directory, &input, &agent_session)?;
-    let (directory, details, project_origin, project_key) = if pending.is_some() {
+    let (directory, details, project_origin, project_key) = if let Some(repo) = &input.github {
+        let origin = github_start::origin(repo);
+        (
+            String::new(),
+            Workspace {
+                folder_id: String::new(),
+                worktree_of: String::new(),
+                definition_root: String::new(),
+            },
+            origin.clone(),
+            origin,
+        )
+    } else if pending.is_some() {
         let node = mesh::node_id(g.db)?;
         let main = Path::new(&directory);
         let origin = worktrees::git::line(main, &["remote", "get-url", "origin"])
@@ -654,6 +685,10 @@ fn claim_chat(
             worktree: input.worktree.clone(),
             worktree_name: input.worktree_name.clone(),
             carry: input.carry,
+            github: input.github.clone(),
+            packages: input.packages.clone(),
+            mcp_servers: input.mcp_servers.clone(),
+            transport: input.transport.clone(),
             ..Input::default()
         })
         .map_err(|_| UNAVAILABLE)?
@@ -995,7 +1030,7 @@ impl Launch {
                         .ok_or("session not found")?;
                     let row = if let Some(plan) = self.workspace {
                         let prepared = plan
-                            .materialize()
+                            .materialize(&mut db)
                             .and_then(|selected| selected.publish(&mut db, &self.id));
                         if let Err(message) = prepared {
                             let _ = reaper::fail_start(

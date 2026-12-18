@@ -32,7 +32,9 @@ pub(in crate::gateway) fn install(
         return Err((404, "404 page not found"));
     }
     let change = edit(
-        g,
+        g.db,
+        g.archive.home,
+        &g.events,
         &input.directory,
         "add",
         &[input.spec],
@@ -63,7 +65,7 @@ pub(in crate::gateway) fn remove(
     if input.module.trim().is_empty() {
         return Err((400, "choose a direct package dependency"));
     }
-    let change = edit(g, &input.directory, "remove", &[input.module], "", None)?;
+    let change = edit(g.db, g.archive.home, &g.events, &input.directory, "remove", &[input.module], "", None)?;
     reload(g, change, false)
         .map_err(|_| (502, "Package removed, but a session could not reload."))?;
     Ok(Response::from_data(Vec::new()).with_status_code(204))
@@ -80,6 +82,12 @@ pub(in crate::gateway) struct Settings {
     logins: Option<BTreeMap<String, String>>,
     plugin_logins: Option<BTreeMap<String, mcp_settings::PluginLogin>>,
     mcp_enabled: BTreeMap<String, bool>,
+}
+
+impl Settings {
+    pub(in crate::gateway) fn for_start(servers: Vec<mcp_settings::Server>) -> Self {
+        Self { servers, logins: Some(BTreeMap::new()), plugin_logins: Some(BTreeMap::new()), ..Self::default() }
+    }
 }
 
 pub(in crate::gateway) fn settings(
@@ -116,14 +124,16 @@ pub(in crate::gateway) fn settings(
         || !urls.is_empty()
         || !plugins.is_empty())
     .then_some(&input);
-    let change = edit(g, &input.directory, "add", &input.add, "", settings)?;
+    let change = edit(g.db, g.archive.home, &g.events, &input.directory, "add", &input.add, "", settings)?;
     reload(g, change, false)
         .map_err(|_| (502, "A session could not reload. Save again to retry."))?;
     Ok(Response::from_data(Vec::new()).with_status_code(204))
 }
 
 pub(in crate::gateway) fn edit(
-    g: &mut Gateway,
+    db: &mut Handle,
+    home: &Path,
+    events: &events::Hub,
     directory: &str,
     action: &str,
     specs: &[String],
@@ -134,8 +144,7 @@ pub(in crate::gateway) fn edit(
         return Ok(None);
     }
     let workspace = checkout::canonical(Path::new(directory)).map_err(|_| FAILED)?;
-    let home = g.archive.home;
-    let node = mesh::node_id(g.db)?;
+    let node = mesh::node_id(db)?;
     let mut definition = packages::definition(home, &workspace, &node)?;
     let (repo, repo_definition) = checkout::definition(&workspace);
     let creates_definition =
@@ -163,7 +172,7 @@ pub(in crate::gateway) fn edit(
         let checkout = repo.ok_or(FAILED)?;
         let key = checkout::key(checkout, &node).ok_or(FAILED)?;
         let root = checkout::folded_root(home, &key);
-        let state = pack::status(g.db, home, &key, checkout)?;
+        let state = pack::status(db, home, &key, checkout)?;
         if state.heads.len() > 1 || state.location == "repo" && definition == root {
             return Err((409, "Resolve the project pack state before editing"));
         }
@@ -196,7 +205,7 @@ pub(in crate::gateway) fn edit(
     let bindings = settings
         .map(|settings| {
             if !settings.logins.as_ref().unwrap().is_empty() || !settings.plugin_logins.as_ref().unwrap().is_empty() {
-                super::super::credentials::mcp::write_index(g.db, home)?;
+                super::super::credentials::mcp::write_index(db, home)?;
             }
             mcp_bindings::prepare(
                 home,
@@ -250,7 +259,7 @@ pub(in crate::gateway) fn edit(
             },
             ..Default::default()
         };
-        let result = match capture::capture(g.db, &definition, &node, &input, None) {
+        let result = match capture::capture(db, &definition, &node, &input, None) {
             Ok(value) => value,
             Err(failure) => {
                 let binding_restore = mcp_bindings::restore(&bindings);
@@ -266,7 +275,7 @@ pub(in crate::gateway) fn edit(
             "repo"
         };
         pack::moves::publish_mirror(
-            g.db,
+            db,
             &root,
             &snapshot,
             &result.revision.id,
@@ -275,11 +284,11 @@ pub(in crate::gateway) fn edit(
             &result.agentpack.name,
             location,
         )?;
-        pack::bind_project(g.db, home, &root, checkout, &node, &key)?;
+        pack::bind_project(db, home, &root, checkout, &node, &key)?;
     }
     let changed = definition_changed || !bindings.is_empty();
     if changed {
-        g.events.emit(events::Message::topic("projects"));
+        events.emit(events::Message::topic("projects"));
     }
     // A previous request may have saved the definition and failed before reloading.
     Ok(Some(definition))

@@ -268,6 +268,7 @@ pub(crate) fn resolve(db: &mut Handle) -> impl Fn(&str) -> Option<SocketAddr> {
 #[derive(Clone)]
 pub(super) struct Identity {
     pub node: String,
+    pub name: String,
     pub email: String,
     pub incarnation: String,
     pub browser: bool,
@@ -343,6 +344,7 @@ pub(super) fn admit(
     }
     let mut actor = Identity {
         node: peer.id,
+        name: peer.host_name,
         email: String::new(),
         incarnation: String::new(),
         browser: false,
