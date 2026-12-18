@@ -124,7 +124,19 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 			write(filepath.Join(source, "agents", "fixture-review.md"), "---\nname: Fixture review\ndescription: Tests native agent projection\ntools: [Read, Grep]\nmodel: inherit\n---\nReview the fixture.\n", 0644)
 			write(filepath.Join(source, "commands", "fixture-check.md"), "---\ndescription: Tests native command projection\nallowed-tools: [Read]\nargument-hint: file\n---\nInspect $ARGUMENTS.\n", 0644)
 		}
-		write(filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}]}}`, 0644)
+		hookConfig := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}]}}`
+		if target == "agy" {
+			hookConfig = `{"hooks":{
+				"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"timeout":3}]}],
+				"PermissionRequest":[{"matcher":"Edit","hooks":[{"type":"command","command":"true","timeout":5}]}],
+				"SessionStart":[{"hooks":[{"type":"command","command":"printf '%s' '{\"additionalContext\":\"fixture setup\"}'"}]}],
+				"UserPromptSubmit":[{"hooks":[{"type":"command","command":"printf '%s' '{\"additionalContext\":\"fixture invocation\"}'"}]}],
+				"PostToolUse":[{"hooks":[{"type":"command","command":"true"}]}],
+				"Stop":[{"hooks":[{"type":"command","command":"printf '%s' '{\"decision\":\"deny\",\"message\":\"fixture continue\"}'"}]}],
+				"PreCompact":[{"hooks":[{"type":"command","command":"fixture-must-not-run"}]}]
+			}}`
+		}
+		write(filepath.Join(source, "hooks", "hooks.json"), hookConfig, 0644)
 		write(filepath.Join(source, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n", 0755)
 		if target == "grok" || target == "omp" || target == "opencode" {
 			write(filepath.Join(source, ".lsp.json"), `{"fixture":{"command":"fixture-lsp","extensionToLanguage":{".go":"go"}}}`, 0644)
@@ -214,6 +226,17 @@ func testRustStagedLaunchGoParity(t *testing.T, mode, target, envKey, binaryKey 
 		}
 		if !strings.Contains(diagnostics.String(), fmt.Sprintf("fast-sync=%t", warm)) {
 			t.Fatalf("launch diagnostics: %s", diagnostics.Bytes())
+		}
+		if target == "agy" && withHooks {
+			for _, warning := range []string{
+				"Antigravity models permission requests as PreToolUse instead of a dedicated event",
+				"Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call",
+				"skipping PreCompact hook: Antigravity has no equivalent hook event",
+			} {
+				if strings.Contains(diagnostics.String(), warning) == warm {
+					t.Errorf("warm=%t, expected hook warning %q only when rendering: %s", warm, warning, &diagnostics)
+				}
+			}
 		}
 		gotArgs := bytes.Split(out, []byte{0})
 		if len(gotArgs) != len(wantArgs) {
@@ -506,6 +529,23 @@ func stagedHookFixtureDigest(t *testing.T, bundle, key, binary, target string) (
 	exit, denied := status.(*exec.ExitError)
 	if status != nil && !(target != "agy" && denied && exit.ExitCode() == 2) || !bytes.Contains(output, []byte(`"`+decision+`":"deny"`)) || !bytes.Contains(output, []byte("fixture rule")) {
 		t.Fatalf("staged hook failed in %s: %v: %s", bundle, status, output)
+	}
+	if target == "agy" {
+		for event, expected := range map[string]string{
+			"SessionStart":     `{"injectSteps":[{"systemMessage":{"systemMessage":"fixture setup"}}]}`,
+			"UserPromptSubmit": `{"injectSteps":[{"ephemeralMessage":"fixture invocation"}]}`,
+			"PostToolUse":      `{}`,
+			"Stop":             `{"decision":"continue","reason":"fixture continue"}`,
+			"PreCompact":       `{}`,
+		} {
+			command := exec.CommandContext(t.Context(), binary, "hook-exec", "dispatch", "--target", target, "--event", event, "--specs-dir", assets)
+			command.Stdin = strings.NewReader(`{"tool_name":"Bash"}`)
+			output, err := command.CombinedOutput()
+			var got, want any
+			if err != nil || json.Unmarshal(output, &got) != nil || json.Unmarshal([]byte(expected), &want) != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("Antigravity %s in %s: %s (%v); want %s", event, bundle, output, err, expected)
+			}
+		}
 	}
 	canonical, err := filepath.EvalSymlinks(binary)
 	if err != nil {

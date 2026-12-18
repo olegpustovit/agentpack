@@ -66,6 +66,7 @@ pub(super) struct Origin<'a> {
     pub module: &'a str,
     pub key: &'a str,
     pub layer: u8,
+    pub root: &'a Path,
 }
 
 #[derive(Serialize)]
@@ -399,7 +400,7 @@ impl Hooks {
         origin: &Origin<'_>,
         sources: &[Source],
     ) -> Result<bool, Error> {
-        let Origin { module, key, layer } = *origin;
+        let Origin { module, key, layer, root } = *origin;
         let inputs = inputs(sources);
         let selected = dialect_for(self.target, &inputs);
         if sources.is_empty() {
@@ -430,13 +431,24 @@ impl Hooks {
             let [event_index, group_index, hook_index] = indices;
             let event_key = (layer, module.to_owned(), source.relative.clone(), indices);
             if self.target == "agy" {
-                if let Some((settings, spec)) = self.agy(
+                let planned_hook = self.agy(
                     event,
                     &handler,
                     payload,
                     matcher.as_deref(),
                     &published_assets,
-                )? {
+                )?;
+                let warning = match (planned_hook.is_some(), event) {
+                    (false, _) => Some(format!("skipping {event} hook: Antigravity has no equivalent hook event")),
+                    (true, "PermissionRequest") => Some("Antigravity models permission requests as PreToolUse instead of a dedicated event".into()),
+                    (true, "UserPromptSubmit") => Some("Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call".into()),
+                    _ => None,
+                };
+                if let Some(warning) = warning {
+                    let relative = source.relative.split_once("#hooks[").map_or(source.relative.as_str(), |(path, _)| path);
+                    eprintln!("warning: {module} ({}): {warning}", root.join(relative).display());
+                }
+                if let Some((settings, spec)) = planned_hook {
                     let filename =
                         format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
                     planned.push((filename, spec));

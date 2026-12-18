@@ -57,7 +57,7 @@ pub(super) fn observe(
     {
         return Err(operational("native executable identity is unavailable"));
     }
-    let (verified, plan_ready) = inspect(inv, roots, options)?;
+    let (verified, plan_ready) = inspect(roots, options)?;
     if !plan_ready
         || !same_inputs(report, &verified)
         || config
@@ -104,12 +104,12 @@ pub(super) fn observe(
     };
     match options.target {
         "claude" => claude::observe(&mut probe, &config, report),
-        "codex" => codex::observe(&mut probe, &config),
+        "codex" => codex::observe(&mut probe, &config, report),
         "opencode" => opencode::observe(&mut probe, &config, report),
         _ => unreachable!("unregistered native probe"),
     }
     .map_err(operational)?;
-    let (after, plan_ready) = inspect(inv, roots, options)?;
+    let (after, plan_ready) = inspect(roots, options)?;
     if !plan_ready
         || !same_inputs(report, &after)
         || after["findings"]

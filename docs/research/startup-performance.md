@@ -188,11 +188,17 @@ of history. Medians are in milliseconds.
 | `928c9563` (authored commands and agents) | 0.157 | 4.162 | 0.099 |
 | `5dd59419` (authored instructions and native MCP) | 0.151 | 4.917 | 0.107 |
 | `e348a86a` (artifact publication merge and PM 0.1.8) | 0.110 | 4.791 | 0.109 |
+| `fa8b8e85` (native package component paths) | 0.195 | 6.912 | 0.126 |
 
 The `e348a86a` run used the same five batches of 40 on the Linux ARM64 Colima VM.
 Its samples in ns/op were 351919, 110061, 80015, 101456, 122141 for materialization,
 5282910, 4692603, 4790952, 4934122, 4592771 for cold setup, and 114878,
 108445, 109040, 110912, 105633 for warm setup.
+
+The `fa8b8e85` run used five batches of 40 with the same 32 MiB fixture.
+Its samples in ns/op were 981847, 180287, 195113, 280657, 104493 for materialization,
+7305175, 7083617, 6824042, 6911510, 6504946 for cold setup, and 133978,
+113298, 253216, 125762, 116923 for warm setup.
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.

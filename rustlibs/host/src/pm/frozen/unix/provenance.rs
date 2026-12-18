@@ -423,11 +423,12 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
     fingerprint_files(&roots)
 }
 
-pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<String, String> {
-    let (home, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
-    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
-    let inherited = match target {
-        "claude" => vec![home.join(".claude.json"), home.join(".claude/settings.json")],
+pub(crate) fn preflight_inherited(workspace: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
+    Ok(match target {
+        "claude" => {
+            let home = crate::launch::user_home()?;
+            vec![home.join(".claude.json"), home.join(".claude/settings.json")]
+        }
         "opencode" => crate::launch::opencode::inputs::fingerprint(workspace)?.1,
         _ => {
             let mut paths = crate::launch::config_inputs(workspace, target)?;
@@ -438,8 +439,13 @@ pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<Stri
             }
             paths
         }
-    };
-    roots.extend(inherited);
+    })
+}
+
+pub(crate) fn preflight_workspace(workspace: &Path, inherited: &[PathBuf]) -> Result<String, String> {
+    let (_, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
+    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
+    roots.extend_from_slice(inherited);
     fingerprint_files(&roots).map_err(|error| error.to_string())
 }
 
@@ -450,12 +456,14 @@ fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
             .ok_or_else(unsupported_path)?,
     );
     let mut roots = vec![
-        workspace.join(".agents"),
         workspace.join("AGENTS.md"),
         workspace.join("CLAUDE.md"),
         home.join(".claude/skills"),
         home.join(".grok/skills"),
     ];
+    roots.extend([
+        "agents", "claude", "codex", "commands", "hooks", "rules", "skills", "mcp.json", "AGENTS.md", "CLAUDE.md",
+    ].map(|name| workspace.join(".agents").join(name)));
     for directory in [".claude", ".cursor"] {
         for name in [
             "settings.json",

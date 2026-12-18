@@ -52,7 +52,7 @@ struct ErrorReport<'a> {
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
     let report = inputs(inv, args, probe).and_then(|options| {
-        inspect(inv, roots, options).map(|(report, complete)| (options, report, complete))
+        inspect(roots, options).map(|(report, complete)| (options, report, complete))
     });
     let report = match report {
         Ok((options, report, complete)) if probe => return run_probe(inv, roots, options, &report, complete),
@@ -90,7 +90,11 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
 struct Options<'a> {
     policy: &'static str,
     target: &'a str,
+    mode: &'a str,
     strict: bool,
+    probe: bool,
+    contract: &'a str,
+    receipt: &'a str,
 }
 
 fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options<'a>, Failure> {
@@ -142,11 +146,15 @@ fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options
     Ok(Options {
         policy,
         target,
+        mode: inv.global("mode"),
         strict: inv.global("strict-external") == "true",
+        probe,
+        contract: inv.flag("contract"),
+        receipt: inv.flag("receipt"),
     })
 }
 
-fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
+fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
     let operational = |error| Failure::command(5, error);
     let invalid = |error| Failure::command(2, error);
     let root = &roots.definition;
@@ -206,11 +214,10 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
     })?;
     let lock =
         lock::load_text(&mut pm, &lock_path, &lock_text).map_err(|error| invalid(error.message))?;
-    let selected_mode = inv.global("mode");
-    let mode = if selected_mode.is_empty() {
+    let mode = if options.mode.is_empty() {
         "default"
     } else {
-        selected_mode
+        options.mode
     };
     if mode != "default"
         && project
@@ -226,7 +233,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
             root.join(MANIFEST).display()
         )));
     }
-    let contract_flag = inv.flag("contract");
+    let contract_flag = options.contract;
     let path = if contract_flag.is_empty() {
         root.join("contract.json")
     } else {
@@ -285,7 +292,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         ];
         argv.extend_from_slice(action);
         item["remedy"] = json!(materialize);
-        if inv.command.path == "preflight" {
+        if !options.probe {
             item["remediation"] = json!({"message": materialize, "argv": argv});
         }
         item
@@ -302,14 +309,20 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         findings.push(finding("CACHE_INTEGRITY", "error", &issue, ""));
         break;
     }
+    let target = TARGETS.iter().find(|target| target.name == options.target);
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
+        target.map(|target| target.inheritance),
         (options.policy == "ci").then_some("CI policy treats undeclared inheritance as a violation"),
     ].into_iter().flatten().collect::<Vec<_>>();
     for note in &notes {
         findings.push(finding("INHERITANCE_BOUNDARY", "info", note, "declared"));
     }
-    let target = TARGETS.iter().find(|target| target.name == options.target);
+    #[cfg(unix)]
+    let inherited = crate::pm::frozen::provenance::preflight_inherited(workspace, options.target)
+        .map_err(operational)?;
+    #[cfg(unix)]
+    ambient::append_inheritance(&mut findings, &inherited, options.policy);
     if options.strict {
         let mut item = finding(
             "STRICT_EXTERNAL",
@@ -386,6 +399,21 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                 "pin with \x60agentpack lock\x60, or accept explicitly under policy local",
             );
             findings.push(item);
+        }
+    }
+    for (name, server) in super::document::table(&project.as_ref().unwrap()["mcp"]["servers"]) {
+        for (key, _) in super::document::table(&server["env"]) {
+            let upper = key.to_uppercase();
+            if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|kind| upper.contains(kind))
+                && std::env::var_os(key).is_none_or(|value| value.is_empty())
+            {
+                let mut item = finding("SECRET_NAME_MISSING", "warning", &format!(
+                    "required environment variable {key} is unset (value not reported)"
+                ), "");
+                item["source"] = json!(format!("mcp:{name}"));
+                remedy(&mut item, &format!("export {key} in the process environment before launch"));
+                findings.push(item);
+            }
         }
     }
     let mut expected_target = json!({"adapter": options.target});
@@ -501,7 +529,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                 "",
             );
             item["source"] = json!(changes[..changes.len().min(5)].join("; "));
-            if inv.command.path == "preflight" {
+            if !options.probe {
                 item["property"] = json!("staged_content");
                 item["consequence"] =
                     json!("Staged files differ from the last recorded materialization.");
@@ -511,13 +539,6 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "")),
         _ => {}
     }
-    // shortcut: the portable artifact plan and stage fingerprints must also match before reporting readiness.
-    findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
-    let overall_status = if findings.iter().any(|item| item["severity"] == "error") {
-        "error"
-    } else {
-        "unknown"
-    };
     let digest = |text: &str| format!("sha256:{}", super::hex(&super::Sha256::digest(text)));
     let mut report = json!({
         "schema_version": 1, "phase": "preflight", "definition_root": root, "workspace_root": workspace,
@@ -533,7 +554,7 @@ strict={}
         "inheritance": notes,
         "capabilities": TARGETS.iter().map(|target| (target.name, target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
-        "findings": findings, "overall_status": overall_status, "ok": false,
+        "findings": findings,
     });
     if !options.target.is_empty() {
         report["target"] = json!(options.target);
@@ -560,32 +581,51 @@ strict={}
         }
     }
     #[cfg(unix)]
-    if let Ok(stage) = &stage {
-        let (workspace, generation) = freshness::identities(
-            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(),
-        ).map_err(operational)?;
-        report["workspace_digest"] = workspace.into();
-        report["generation_id"] = generation.into();
+    {
+        let workspace_digest = crate::pm::frozen::provenance::preflight_workspace(workspace, &inherited)
+            .map_err(operational)?;
+        if let Ok(stage) = &stage {
+            report["generation_id"] = freshness::generation_id(
+                stage, root, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(), &workspace_digest,
+            ).map_err(operational)?.into();
+        }
+        report["workspace_digest"] = workspace_digest.into();
     }
     #[cfg(unix)]
     if let Ok(native_home) = crate::launch::user_home() {
         ambient::append(&mut report, workspace, &native_home, options);
     }
     append_artifact_findings(&mut report, options);
-    if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
-        report["overall_status"] = "error".into();
-    }
-    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
-        freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
-        if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
-            report["overall_status"] = "error".into();
-        }
+    if !options.probe && !options.receipt.is_empty() {
+        freshness::apply_receipt(&mut report, workspace, options.receipt);
     }
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
     normalize_artifact_findings(&mut report);
+    let findings = report["findings"].as_array_mut().expect("preflight findings");
+    if !complete && !findings.iter().any(|item| item["severity"] == "error") {
+        findings.push(finding("OBSERVATION_UNAVAILABLE", "violation",
+            "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
+    }
+    let status = overall_status(findings);
+    report["overall_status"] = status.into();
+    report["ok"] = matches!(status, "ready" | "ready_with_warnings").into();
     Ok((report, complete))
+}
+
+fn overall_status(findings: &[Value]) -> &'static str {
+    if findings.iter().any(|item| item["severity"] == "error") {
+        "error"
+    } else if findings.iter().any(|item| item["severity"] == "violation" && item["evidence"] == "unknown") {
+        "unknown"
+    } else if findings.iter().any(|item| item["severity"] == "violation") {
+        "violated"
+    } else if findings.iter().any(|item| item["severity"] == "warning") {
+        "ready_with_warnings"
+    } else {
+        "ready"
+    }
 }
 
 fn append_artifact_findings(report: &mut Value, options: Options<'_>) {
@@ -664,7 +704,8 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     let findings = report["findings"].as_array().expect("preflight findings");
     if let Some(blocker) = findings.iter().find(|item| {
         item["severity"] == "error"
-            || item["severity"] == "violation" && item["code"] != "OBSERVATION_UNAVAILABLE"
+            || item["severity"] == "violation"
+                && !matches!(item["code"].as_str(), Some("CONTRACT_MISMATCH" | "OBSERVATION_UNAVAILABLE"))
             || matches!(item["code"].as_str(), Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED"))
     }) {
         if inv.flag("json") == "true" {
@@ -684,59 +725,97 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
+#[cfg(unix)]
+pub(crate) fn strict_launch(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+    print_findings: bool,
+) -> Result<(), (u8, String)> {
+    let contract = read(&definition.join("contract.json"))
+        .and_then(|text| text.as_deref().map(contract::Contract::parse).transpose())
+        .map_err(|error| (2, error))?;
+    let mut receipt = "";
+    if contract.is_some_and(|contract| contract.needs_observation(target)) {
+        let home = home().map_err(|error| (5, error))?;
+        match fs::metadata(state_dir(&home, workspace).join("probe-receipts")) {
+            Ok(_) => receipt = "latest",
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err((5, io_detail(&error))),
+        }
+    }
+    let roots = Roots { definition: definition.to_owned(), workspace: workspace.to_owned() };
+    let options = Options { policy: "local", target, mode, strict: true, probe: false, contract: "", receipt };
+    let (report, _) = inspect(&roots, options).map_err(|failure| (5, failure.message))?;
+    if report["ok"] == true {
+        return Ok(());
+    }
+    if print_findings {
+        print_report(&report);
+    }
+    Err(match report["overall_status"].as_str() {
+        Some("unknown") => (4, format!("strict launch requires fresh observation; run agentpack probe --agent {target} --strict-external")),
+        Some("error") => (5, "strict launch preflight operational failure; resolve findings before launch".into()),
+        _ => (3, "strict launch preflight failed; resolve findings before launch".into()),
+    })
+}
+
+fn print_report(report: &Value) {
+    let field = |key: &str| report[key].as_str().unwrap_or_default();
+    println!(
+        "preflight status={} mode={} policy={}",
+        field("overall_status"),
+        field("mode"),
+        field("policy")
+    );
+    println!(
+        "definition	{}
+workspace	{}
+lock_digest	{}",
+        field("definition_root"),
+        field("workspace_root"),
+        field("lock_digest")
+    );
+    if !field("target").is_empty() {
+        println!("target	{}", field("target"));
+    }
+    println!(
+        "packages	{} skill(s), {} plugin(s), {} shadowed",
+        report["skills"], report["plugins"], report["shadowed"]
+    );
+    if report["strict_external"] == true {
+        println!("strict_external	true");
+    }
+    for item in report["findings"].as_array().into_iter().flatten() {
+        let field = |key: &str| item[key].as_str().unwrap_or_default();
+        print!(
+            "{}	{}	{}",
+            field("severity"),
+            field("code"),
+            field("message")
+        );
+        for key in ["source", "target", "evidence", "remedy"] {
+            if !field(key).is_empty() {
+                print!("	{key}={}", field(key));
+            }
+        }
+        println!();
+    }
+}
+
 fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
     if inv.flag("json") == "true" {
         write_report(report)?;
+    } else if inv.global("quiet") != "true" {
+        print_report(report);
     }
-    let field = |key: &str| report[key].as_str().unwrap_or_default();
-    if inv.flag("json") != "true" && inv.global("quiet") != "true" {
-        println!(
-            "preflight status={} mode={} policy={}",
-            field("overall_status"),
-            field("mode"),
-            field("policy")
-        );
-        println!(
-            "definition	{}
-workspace	{}
-lock_digest	{}",
-            field("definition_root"),
-            field("workspace_root"),
-            field("lock_digest")
-        );
-        if !field("target").is_empty() {
-            println!("target	{}", field("target"));
-        }
-        println!(
-            "packages	{} skill(s), {} plugin(s), {} shadowed",
-            report["skills"], report["plugins"], report["shadowed"]
-        );
-        if report["strict_external"] == true {
-            println!("strict_external	true");
-        }
-        for item in report["findings"].as_array().into_iter().flatten() {
-            let field = |key: &str| item[key].as_str().unwrap_or_default();
-            print!(
-                "{}	{}	{}",
-                field("severity"),
-                field("code"),
-                field("message")
-            );
-            for key in ["source", "target", "evidence", "remedy"] {
-                if !field(key).is_empty() {
-                    print!("	{key}={}", field(key));
-                }
-            }
-            println!();
-        }
-    }
-    if field("overall_status") == "error" {
-        Err(Failure::command(5, "preflight operational failure"))
-    } else {
-        Err(Failure::command(
-            4,
-            "preflight required observation unknown",
-        ))
+    match report["overall_status"].as_str().unwrap_or_default() {
+        "ready" | "ready_with_warnings" => Ok(()),
+        "violated" => Err(Failure::command(3, "preflight violated policy")),
+        "unknown" => Err(Failure::command(4, "preflight required observation unknown")),
+        "error" => Err(Failure::command(5, "preflight operational failure")),
+        _ => Err(Failure::command(1, "preflight failed")),
     }
 }
 
@@ -754,6 +833,7 @@ struct Harness {
     program: &'static str,
     override_var: &'static str,
     capability: &'static str,
+    inheritance: &'static str,
     overlay: Option<&'static str>,
 }
 
@@ -763,6 +843,7 @@ const TARGETS: &[Harness] = &[
         program: "claude",
         override_var: "CLAUDE_CODE_PATH",
         capability: "external: uses --plugin-dir and --settings; no workspace overlay",
+        inheritance: "Claude still reads real ~/.claude.json and ~/.claude/settings.json; agentpack only adds --plugin-dir/--settings",
         overlay: None,
     },
     Harness {
@@ -770,6 +851,7 @@ const TARGETS: &[Harness] = &[
         program: "codex",
         override_var: "CODEX_PATH",
         capability: "external-home: uses CODEX_HOME; native project instructions may still apply",
+        inheritance: "Codex keeps native history/auth continuity under CODEX_HOME bridging",
         overlay: None,
     },
     Harness {
@@ -777,6 +859,7 @@ const TARGETS: &[Harness] = &[
         program: "opencode",
         override_var: "OPENCODE_PATH",
         capability: "external: uses OPENCODE_CONFIG_DIR; no workspace overlay",
+        inheritance: "OpenCode keeps its native config root; agentpack composes pack assets with native config and plugins",
         overlay: None,
     },
     Harness {
@@ -784,6 +867,7 @@ const TARGETS: &[Harness] = &[
         program: "grok",
         override_var: "GROK_PATH",
         capability: "external-home: uses GROK_HOME; also reads real ~/.claude and ~/.grok",
+        inheritance: "Grok reads real ~/.grok and ~/.claude in addition to GROK_HOME",
         overlay: None,
     },
     Harness {
@@ -791,6 +875,7 @@ const TARGETS: &[Harness] = &[
         program: "cursor-agent",
         override_var: "CURSOR_AGENT_PATH",
         capability: "workspace-write: writes .cursor/agents when agent artifacts exist",
+        inheritance: "Cursor fake HOME bridges user cli-config/mcp, seeds ~/.cursor/skills, and may write .cursor/agents in the workspace",
         overlay: Some(".cursor/agents"),
     },
     Harness {
@@ -798,6 +883,7 @@ const TARGETS: &[Harness] = &[
         program: "agy",
         override_var: "AGY_PATH",
         capability: "workspace-write: writes .agents/plugins/agentpack-bundle",
+        inheritance: "Antigravity leaves HOME untouched and writes a copy of the pack as a workspace plugin",
         overlay: Some(".agents/plugins/agentpack-bundle"),
     },
     Harness {
@@ -806,6 +892,7 @@ const TARGETS: &[Harness] = &[
         override_var: "OMP_PATH",
         capability:
             "external: uses --plugin-dir; native profile, settings and credentials remain in place",
+        inheritance: "OMP uses an additive --plugin-dir and keeps native profile settings, credentials, sessions and project discovery",
         overlay: None,
     },
 ];

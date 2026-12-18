@@ -50,6 +50,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let mut inputs = vec![
         root.as_os_str().as_encoded_bytes(),
         workspace.as_os_str().as_encoded_bytes(),

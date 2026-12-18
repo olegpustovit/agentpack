@@ -1,4 +1,4 @@
-use super::super::{io_error, required_document, stage_member, unsupported, write_rendered, Error};
+use super::super::{io_error, required_document, stage_member, unsupported, write_rendered, Error, Handle};
 use crate::launch::staging::rule::{markdown_stem, Rule};
 use serde_json::{json, Value};
 use std::{
@@ -122,12 +122,13 @@ pub(in crate::pm::frozen::unix) struct Projection {
 
 pub(in crate::pm::frozen::unix) fn project_rule(
     source: &Path,
+    stem: &str,
     text: &str,
     target: &str,
     names: &mut BTreeSet<String>,
     guidance: Option<&mut Guidance>,
-) -> Option<Projection> {
-    let stem = markdown_stem(source.file_name()?.to_str()?)?;
+    agy: &mut Option<Handle>,
+) -> Result<Projection, Error> {
     let rule = Rule::parse(text, stem);
     if let Some(guidance) = guidance {
         guidance.add(&rule);
@@ -138,14 +139,23 @@ pub(in crate::pm::frozen::unix) fn project_rule(
         } else {
             source.iter().skip(1).collect()
         };
-        let path = if target == "agy" {
-            path.with_extension("md")
+        let (path, rendered) = if target == "agy" {
+            if agy.is_none() {
+                *agy = Some(crate::libraries::load_pinned("harness_agy")?.allocate()?);
+            }
+            let rendered = crate::launch::agy::render_rule(agy.as_mut().unwrap(), &rule)?;
+            let path = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mdc")) {
+                path.with_extension("md")
+            } else {
+                path
+            };
+            (path, rendered)
         } else {
-            path
+            (path, rule.native())
         };
-        return Some(Projection {
+        return Ok(Projection {
             path,
-            rendered: rule.native(target),
+            rendered,
             loses_scope: false,
         });
     }
@@ -158,7 +168,7 @@ pub(in crate::pm::frozen::unix) fn project_rule(
             suffix += 1;
         }
     }
-    Some(Projection {
+    Ok(Projection {
         path: Path::new("skills").join(&folder).join("SKILL.md"),
         rendered: rule.skill((folder != stem).then_some(&folder)),
         loses_scope: !rule.globs.is_empty(),
@@ -184,15 +194,16 @@ pub(super) fn project(
     let mut names = skills.clone();
     let native = matches!(target, "agy" | "cursor" | "omp");
     let raw = !matches!(target, "codex" | "opencode");
+    let mut agy = None;
     for &source in files {
         let direct = raw_files.contains(source);
         let filename = source.file_name().unwrap().to_str().unwrap();
-        let parsed = if markdown_stem(filename).is_some() {
+        let parsed = if let Some(stem) = markdown_stem(filename) {
             let data = required_document(&snapshot.join(source))?;
             let text = std::str::from_utf8(&data)
                 .map_err(|_| unsupported(format!("rule encoding in {filename} for {module}")))?;
             let result =
-                project_rule(source, text, target, &mut names, guidance.as_deref_mut()).unwrap();
+                project_rule(source, stem, text, target, &mut names, guidance.as_deref_mut(), &mut agy)?;
             members.insert(if native {
                 result.path.clone()
             } else {

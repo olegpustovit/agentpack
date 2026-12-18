@@ -33,6 +33,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             prepared.warm,
         );
     }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
+    }
     let overlay = libraries::agentpack_home()
         .map(|home| home.join("omp/settings.yml"))
         .filter(|file| file.metadata().is_ok())

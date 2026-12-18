@@ -281,4 +281,44 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, "codex")
 	}
+	if mode == "default" && !withMCP {
+		leased, release, err := codex.LeaseHome(project, mode)
+		if err != nil || leased != rustHome {
+			t.Fatalf("Go could not lease the Rust Codex home %q: %v", leased, err)
+		}
+		t.Cleanup(func() {
+			if release != nil {
+				_ = release()
+			}
+		})
+		old := filepath.Join(filepath.Dir(rustHome), "g-4294967295")
+		if err := os.Mkdir(old, 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(fake, `#!/bin/sh
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ ! -e "$FIXTURE_RECLAIM_HOME" ] && break
+    sleep 0.1
+done
+[ ! -e "$FIXTURE_RECLAIM_HOME" ] || exit 127
+printf '%s\0' "$PWD" "$CODEX_HOME" "$@"
+`, 0700)
+		t.Setenv("FIXTURE_RECLAIM_HOME", old)
+		write(filepath.Join(native, "config.toml"), config+"\nmodel_reasoning_effort = 'high'\n", 0644)
+		updated := run(false)
+		if updated == rustHome {
+			t.Fatal("rebuild kept the previous Codex home")
+		}
+		if _, err := os.Stat(rustHome); err != nil {
+			t.Fatalf("Rust reclaimed a Codex home leased by Go: %v", err)
+		}
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		release = nil
+		t.Setenv("FIXTURE_RECLAIM_HOME", rustHome)
+		if warm := run(true); warm != updated {
+			t.Fatalf("reclamation changed the selected Codex home from %q to %q", updated, warm)
+		}
+	}
 }

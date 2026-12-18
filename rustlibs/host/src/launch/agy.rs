@@ -13,6 +13,7 @@ const OP_LAUNCH: u32 = 8;
 const OP_STAGE_COMPANION: u32 = 11;
 const OP_STAGE_MCP: u32 = 12;
 const OP_STAGE_REMOTE_MCP: u32 = 13;
+const OP_STAGE_RULE: u32 = 15;
 const WORKSPACE_BUNDLE: &str = ".agents/plugins/agentpack-bundle";
 const MARKER: &str = ".agentpack-overlay";
 const MANIFEST: &str = "agy-overlay.manifest";
@@ -96,6 +97,30 @@ pub(super) fn prepare(
 
 pub(super) fn config_inputs(home: &Path) -> [PathBuf; 2] {
     [home.join(".gemini/settings.json"), home.join(".gemini/GEMINI.md")]
+}
+
+pub(crate) fn render_rule(
+    library: &mut Handle,
+    rule: &super::staging::rule::Rule<'_>,
+) -> Result<String, String> {
+    use super::staging::rule::scalar;
+    let description = scalar(&rule.description);
+    let globs = (!rule.globs.is_empty()).then(|| scalar(&rule.globs.join(",")));
+    let (status, [data]) = library.invoke(
+        OP_STAGE_RULE,
+        &[
+            if rule.always { b"1" } else { b"0" },
+            description.as_bytes(),
+            globs.as_deref().unwrap_or_default().as_bytes(),
+            rule.body.as_bytes(),
+        ],
+        (16 << 20) + 128,
+    )?;
+    let rule = data
+        .strip_prefix(b"plan\0")
+        .filter(|_| status == ap_abi::ERR_OK)
+        .ok_or("pinned Antigravity library could not stage a rule")?;
+    std::str::from_utf8(rule).map(str::to_owned).map_err(|_| "invalid Antigravity rule output".into())
 }
 
 pub(super) fn stage_mcp(
