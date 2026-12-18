@@ -509,13 +509,26 @@ pub(in crate::gateway) fn fail_start(
     let mut event = obs::Event::new(&logs.node, "gateway", "background", event_name, "");
     event.session_id.clone_from(&row.id);
     event.fail(cause);
-    let notice = serde_json::json!({
+    let trace = event.trace_id.clone();
+    logs.record(event);
+    record_start_failure(db, row, cause, Some(code), &trace)
+}
+
+pub(super) fn record_start_failure(
+    db: &mut Handle,
+    row: &SessionRow,
+    cause: &str,
+    code: Option<&str>,
+    trace: &str,
+) -> Result<(), String> {
+    let mut notice = serde_json::json!({
         "title": format!("Could not start {}", row.harness),
         "description": obs::redact_text(cause),
-        "code": code,
-        "trace_id": event.trace_id,
+        "trace_id": trace,
     });
-    logs.record(event);
+    if let Some(code) = code {
+        notice["code"] = code.into();
+    }
     record_stop(db, &row.id, Some(notice))?;
     execute(db, DB_EXEC, &[b"UPDATE sessions SET hidden=0 WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(&row.id)])?;
     let mut state = saved_sessions::Terminal::default();

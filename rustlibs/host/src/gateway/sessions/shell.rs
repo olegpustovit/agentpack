@@ -53,7 +53,10 @@ fn prepare(g: &mut Gateway, call: &Call, input: Input) -> Result<(Value, String)
         }
         match input.place.as_str() {
             "" | "chat" => {
-                // shortcut: a parked chat folder must be restored by worktree support before launching its shell.
+                worktrees::restore::restore(g.db, g.archive.home, &parent).map_err(|error| {
+                    g.logs.hook.fail_msg(&error);
+                    (500, "gateway operation failed")
+                })?;
                 let identity = worker::os::identity(Path::new(&parent.directory));
                 if parent.folder_id.is_empty()
                     || identity.ok().as_deref() != Some(parent.folder_id.as_str())

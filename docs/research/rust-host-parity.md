@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 152 | 54 | 3 | 0 |
-| routes | 238 | 199 | 38 | 0 | 1 |
+| routes | 238 | 200 | 37 | 0 | 1 |
 | side-routes | 47 | 46 | 1 | 0 | 0 |
 | tasks | 63 | 56 | 7 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -747,7 +747,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/projects/pack` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn serve` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `POST /api/push/subscription` | done | `rustlibs/host/src/gateway/push.rs#fn subscribe` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |
 | `POST /api/push/test` | done | `rustlibs/host/src/gateway/push.rs#fn test` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |
-| `POST /api/sessions` | partial | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity`; `integration/rust_host_worktree_start_test.go#TestRustWorktreeStartGoParity`; `integration/rust_host_github_start_test.go#TestRustGitHubStartGoParity` | WP07 |
+| `POST /api/sessions` | done | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity`; `integration/rust_host_terminal_start_unix_test.go#TestRustTerminalStartGoParity`; `integration/rust_host_worktree_start_test.go#TestRustWorktreeStartGoParity`; `integration/rust_host_github_start_test.go#TestRustGitHubStartGoParity` | — |
 | `POST /api/sessions/{id}/conversation/blobs` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/blobs` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/cancel` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/cancel` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/config` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/config` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |

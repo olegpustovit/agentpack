@@ -762,22 +762,25 @@ fn claim_chat(
             .ok_or(START_CLAIMED);
     }
     let mut row = saved_sessions::lookup(g.db, &id, false, "")?.ok_or(UNAVAILABLE)?;
+    if let Err(cause) = store_first_images(g, &id, &input.first_images) {
+        let trace = {
+            let event = g.logs.hook.current.borrow();
+            let mut event = event.lock().unwrap();
+            event.session_id.clone_from(&id);
+            event.fail(&cause);
+            event.trace_id.clone()
+        };
+        let message = "The attached files could not be saved. Start the chat again.";
+        if let Err(error) = reaper::record_start_failure(g.db, &row, message, None, &trace) {
+            g.logs.hook.fail_msg(&error);
+        }
+        let ended = saved_sessions::lookup(g.db, &id, false, "")?.ok_or(UNAVAILABLE)?;
+        return Ok(Some((saved_sessions::render(&ended)?, Launch::none())));
+    }
     // The reply is the start as Go holds it in memory: no title or event stamp from the first message.
     row.title.clear();
     row.last_event_at = None;
     let reply = public(row)?;
-    if !input.first_images.is_empty() {
-        let dir = home.join("network").join("sessions").join(&id);
-        for image in &input.first_images {
-            if blobs::save(g.db, &dir, &image.data).is_err() {
-                // shortcut: a failed image save ends the start; Go also records a start failure notice.
-                return Err((
-                    500,
-                    "The attached files could not be saved. Start the chat again.",
-                ));
-            }
-        }
-    }
     // noteNamedSecrets: only a person's own message (a browser, directly or forwarded) shares them.
     let person = call.caller == Caller::Browser
         || call
@@ -794,6 +797,20 @@ fn claim_chat(
     );
     launch.workspace = pending;
     Ok(Some((reply, launch)))
+}
+
+fn store_first_images(g: &mut Gateway, id: &str, images: &[FirstImage]) -> Result<(), String> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    let dir = conversation::session_dir(g.archive.home, id).map_err(|(_, message)| message)?;
+    for image in images {
+        let sha = blobs::store(&dir, &image.data).map_err(|error| error.to_string())?;
+        if let Err((_, message)) = blobs::advertise(g.db, id, &sha, image.data.len()) {
+            g.logs.hook.fail_msg(message);
+        }
+    }
+    Ok(())
 }
 
 // session.InsertSessionSQL for a chat that starts now.
