@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -31,9 +32,11 @@ import (
 
 var parityHomeDirs = []string{
 	"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "AGENTPACK_HOME", "AGENTPACK_STAGING_ROOT",
+	"AGENTPACK_CONTINUITY_HOME", "AGENTPACK_TEST_HOME",
 	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_HOME", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
-	"GROK_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "AGY_HOME", "ANTIGRAVITY_HOME", "GH_CONFIG_DIR",
+	"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_STATE_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR",
+	"PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "GEMINI_CLI_HOME", "AGY_HOME", "ANTIGRAVITY_HOME", "GH_CONFIG_DIR",
 }
 
 func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
@@ -46,11 +49,11 @@ func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
 		}
 		return resolved
 	}
-	home, err := os.UserHomeDir()
+	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	home = canonical(t, home)
+	home := canonical(t, account.HomeDir)
 	root = canonical(t, root)
 	for _, key := range parityHomeDirs {
 		path := filepath.Join(root, key)
@@ -67,7 +70,8 @@ func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
 		for _, key := range parityHomeDirs {
 			path := canonical(t, os.Getenv(key))
 			relative, err := filepath.Rel(root, path)
-			if err != nil || path == home || relative == "." || !filepath.IsLocal(relative) {
+			inHome, homeErr := filepath.Rel(home, path)
+			if err != nil || relative == "." || !filepath.IsLocal(relative) || homeErr == nil && filepath.IsLocal(inHome) {
 				t.Fatalf("%s must resolve inside the parity fixture: %q", key, path)
 			}
 		}
