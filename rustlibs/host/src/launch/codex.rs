@@ -6,7 +6,6 @@ mod startup;
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     ffi::OsString,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
@@ -419,7 +418,7 @@ pub(crate) fn render_seeded_hooks(
     Ok(Some(output))
 }
 
-fn parse_config(data: &[u8]) -> Result<DocumentMut, String> {
+pub(crate) fn parse_config(data: &[u8]) -> Result<DocumentMut, String> {
     std::str::from_utf8(data)
         .ok()
         .and_then(|data| data.parse().ok())
@@ -454,7 +453,10 @@ fn stage_config(
         config.remove("commit_attribution");
     }
     if let Some(mcp) = mcp {
-        merge_mcp(&mut config, stage, library, mcp)?;
+        let projection = project_mcp(library, &mut config, mcp, |name, fields| {
+            eprintln!("warning: {}", super::mcp::omission_warning("Codex", name, fields));
+        })?;
+        super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "codex", projection.code, mcp)?;
     }
     config.as_table_mut().sort_values();
     let text = config.to_string();
@@ -473,17 +475,17 @@ fn stage_config(
         .map_err(|error| format!("write staged Codex config: {error}"))
 }
 
-fn merge_mcp(
-    config: &mut DocumentMut,
-    stage: &Path,
+pub(crate) fn project_mcp<'a>(
     library: &mut Handle,
-    mcp: &serde_json::Value,
-) -> Result<(), String> {
+    config: &mut DocumentMut,
+    mcp: &'a serde_json::Value,
+    mut omit: impl FnMut(&'a str, &[&'static str]),
+) -> Result<super::mcp::TomlProjection<'a>, String> {
     let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
-        return Ok(());
+        return Ok(Default::default());
     };
     if entries.is_empty() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let mut servers = match config.remove("mcp_servers") {
         Some(item) => item
@@ -491,24 +493,28 @@ fn merge_mcp(
             .map_err(|_| "MCP seed: mcp_servers must be a TOML table")?,
         None => Table::new(),
     };
-    let mut code = BTreeMap::new();
+    let mut projection = super::mcp::TomlProjection::default();
     for (name, server) in entries {
         if servers.contains_key(name) {
+            projection.shadowed.insert(name.as_str());
             continue;
         }
         let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
         let disabled = if disabled { b"true".as_slice() } else { b"false".as_slice() };
         let key = Key::new(name);
         let key = key.display_repr();
-        let ((status, [data]), projection) = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+        let ((status, [data]), code) = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
             let mut client = "";
             let mut port = String::new();
             let mut scopes = &[][..];
             if let Some(oauth) = &remote.oauth {
-                super::mcp::warn_unsupported("Codex", name, &[
+                let fields: Vec<_> = [
                     (!oauth.client_secret.is_empty(), "an OAuth client secret"),
                     (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
-                ]);
+                ].into_iter().filter_map(|(set, field)| set.then_some(field)).collect();
+                if !fields.is_empty() {
+                    omit(name, &fields);
+                }
                 client = &oauth.client_id;
                 if oauth.callback_port != 0 {
                     port = oauth.callback_port.to_string();
@@ -564,12 +570,12 @@ fn merge_mcp(
             .ok_or("missing Codex MCP server projection")?;
         servers.insert(name, value.clone());
         if disabled != b"true" {
-            code.extend(projection.map(|server| (name, server)));
+            projection.code.extend(code.map(|server| (name, server)));
         }
     }
     order_mcp_tables(&mut servers, true);
     config.insert("mcp_servers", Item::Table(servers));
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "codex", code, mcp)
+    Ok(projection)
 }
 
 fn order_mcp_tables(table: &mut Table, leading_blank: bool) {

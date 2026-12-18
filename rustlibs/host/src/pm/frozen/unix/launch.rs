@@ -403,6 +403,7 @@ fn prepare_target<T>(
             &mut pm,
             &builder.home,
             project,
+            workspace,
             raw_manifest.as_deref().unwrap(),
             false,
             false,
@@ -482,7 +483,7 @@ fn prepare_target<T>(
         }
     };
     let (root, lease) = reservation.into_lease();
-    builder.reclaim_alongside_launch(target);
+    builder.reclaim_obsolete(target, std::time::Duration::ZERO);
     Ok(Prepared {
         root,
         warm: false,

@@ -199,7 +199,7 @@ pub(crate) fn project_mcp<'a>(
     let (status, [data]) = library.invoke(op, &input, 1 << 20)?;
     let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid Antigravity MCP staging response")?;
-    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code }))
+    Ok(Some(super::mcp::JsonProjection { config: data.to_vec(), code, shadowed: Default::default() }))
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

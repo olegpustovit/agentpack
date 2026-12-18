@@ -84,6 +84,13 @@ pub(crate) struct CodeServer {
 pub(crate) struct JsonProjection<'a> {
     pub(crate) config: Vec<u8>,
     pub(super) code: BTreeMap<&'a String, CodeServer>,
+    pub(crate) shadowed: std::collections::BTreeSet<&'a str>,
+}
+
+#[derive(Default)]
+pub(crate) struct TomlProjection<'a> {
+    pub(super) code: BTreeMap<&'a String, CodeServer>,
+    pub(crate) shadowed: std::collections::BTreeSet<&'a str>,
 }
 
 impl From<LocalServer> for CodeServer {

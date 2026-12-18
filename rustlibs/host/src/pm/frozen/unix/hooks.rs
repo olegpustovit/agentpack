@@ -60,7 +60,12 @@ pub(super) struct Source {
     value: Value,
     dialect: Dialect,
     digest: String,
-    invalid: Option<String>,
+    invalid: Option<SourceError>,
+}
+
+enum SourceError {
+    File(String),
+    Declaration(String),
 }
 
 pub(super) struct Origin<'a> {
@@ -168,7 +173,7 @@ fn event_name(name: &str, dialect: Dialect) -> Option<&str> {
     if dialect == Dialect::Cursor {
         return cursor_event(name);
     }
-    cursor_event(name).or(Some(match name {
+    cursor_event(name).or_else(|| Some(match name {
         "pre-tool-use" => "PreToolUse",
         "post-tool-use" => "PostToolUse",
         "user-prompt-submit" => "UserPromptSubmit",
@@ -178,7 +183,8 @@ fn event_name(name: &str, dialect: Dialect) -> Option<&str> {
         "pre-compact" => "PreCompact",
         "notification" => "Notification",
         "permission-request" => "PermissionRequest",
-        _ => name,
+        _ if EVENTS.contains(&name) => name,
+        _ => return None,
     }))
 }
 
@@ -195,7 +201,7 @@ struct Input<'a> {
 }
 
 enum HookSkip<'a> {
-    File(&'a str),
+    Source(&'a SourceError),
     Event(&'a str),
     Handler(&'a str, &'a str),
 }
@@ -208,7 +214,7 @@ fn inputs<'a>(
     let mut offset = 0;
     for source in sources {
         if let Some(error) = &source.invalid {
-            skipped(source, HookSkip::File(error));
+            skipped(source, HookSkip::Source(error));
             continue;
         }
         let Some(events) = source.value["hooks"].as_object() else {
@@ -216,9 +222,7 @@ fn inputs<'a>(
         };
         let mut next = offset;
         for (index, (name, groups)) in events.iter().enumerate() {
-            let Some(event) = event_name(name, source.dialect)
-                .filter(|event| source.dialect == Dialect::Cursor || EVENTS.contains(event))
-            else {
+            let Some(event) = event_name(name, source.dialect) else {
                 skipped(source, HookSkip::Event(name));
                 continue;
             };
@@ -416,7 +420,11 @@ impl HookArtifacts {
         let inputs = inputs(sources, |source, skip| {
             if let Some((target, diagnostics)) = &mut diagnostics {
                 let message = match skip {
-                    HookSkip::File(error) => format!("skipping this hook file: {error}"),
+                    HookSkip::Source(SourceError::File(error)) => format!("skipping this hook file: {error}"),
+                    HookSkip::Source(SourceError::Declaration(error)) => {
+                        diagnostics.skip(target, module, Path::new(""), &source.relative, &format!("skipping its hooks: {error}"));
+                        return;
+                    }
                     HookSkip::Handler(event, kind) => format!("skipping a {event} hook: hooks of type {kind:?} are not run by agentpack"),
                     HookSkip::Event(event) if source.dialect == Dialect::Cursor => format!("skipping its {event} hooks: {event:?} is not a Cursor hook event"),
                     HookSkip::Event(event) => format!("skipping its {event} hooks: {event:?} is not a hook event of Claude Code or Codex"),
@@ -919,7 +927,7 @@ impl Hooks {
         } in inputs
         {
             let dialect = source.dialect;
-            if dialect != selected || !EVENTS.contains(&event) && self.target != "cursor" {
+            if dialect != selected {
                 continue;
             }
             let [event_index, group_index, hook_index] = indices;
@@ -1061,6 +1069,10 @@ impl Hooks {
                     group["matcher"] = matcher.into();
                 }
                 self.events.insert(event_key, (event.into(), group));
+                continue;
+            }
+            if !EVENTS.contains(&event) {
+                note(self, Omitted, "Claude Code has no such hook event");
                 continue;
             }
             if kind == "command" {
@@ -1414,9 +1426,7 @@ fn validate_source(root: &Value, dialect: Dialect) -> Result<(), &'static str> {
     let events = root.get("hooks").and_then(Value::as_object)
         .ok_or("hook file must contain a top-level hooks object")?;
     for (name, groups) in events {
-        if !event_name(name, dialect)
-            .is_some_and(|event| dialect == Dialect::Cursor || EVENTS.contains(&event))
-        {
+        if event_name(name, dialect).is_none() {
             continue;
         }
         for group in groups.as_array().ok_or("event groups must be arrays")? {
@@ -1467,7 +1477,7 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
         .map_err(|error| io_error(snapshot, error))?;
     let mut files = BTreeSet::new();
     let read =
-        |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<(Value, String, Option<String>)>, Error> {
+        |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<_>, Error> {
             let path = root.join(relative);
             let canonical = match path.canonicalize() {
                 Ok(canonical) => canonical,
@@ -1484,7 +1494,7 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
                     Err(error) if error.is_eof() => (Value::Null, Some("unexpected end of JSON input".into())),
                     Err(error) => (Value::Null, Some(error.to_string())),
                 };
-                (value, digest, invalid)
+                (value, digest, invalid.map(SourceError::File))
             }))
         };
     let mut sources = Vec::new();
@@ -1533,14 +1543,9 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
         let items = declared
             .as_array()
             .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
-        for reference in items.iter().filter_map(Value::as_str) {
-            if reference.starts_with(['/', '\\']) || reference.contains(':') {
-                continue;
-            }
-            if let Ok(relative) =
-                crate::cli::definition::mode::normalize_relative_selector(reference)
-            {
-                if let Some((value, digest, invalid)) = read(&relative, &mut files)? {
+        for reference in items.iter().filter_map(Value::as_str).filter(|path| !path.trim().is_empty()) {
+            match declared_path(&root, reference) {
+                Ok(relative) => if let Some((value, digest, invalid)) = read(&relative, &mut files)? {
                     sources.push(Source {
                         relative,
                         value,
@@ -1548,7 +1553,14 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
                         digest,
                         invalid,
                     });
-                }
+                },
+                Err(error) => sources.push(Source {
+                    relative: manifest.clone(),
+                    value: Value::Null,
+                    dialect,
+                    digest: manifest_digest.clone(),
+                    invalid: Some(SourceError::Declaration(error)),
+                }),
             }
         }
         for (index, value) in items.iter().filter(|value| value.is_object()).enumerate() {
@@ -1579,7 +1591,7 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
                 let file = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
                 let file = root.join(file);
                 let file = file.canonicalize().unwrap_or(file);
-                *invalid = Some(format!("invalid hook file {}: {error}", file.display()));
+                *invalid = Some(SourceError::File(format!("invalid hook file {}: {error}", file.display())));
             }
         }
         if invalid.is_some() {
@@ -1588,4 +1600,26 @@ pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Sourc
         }
     }
     Ok(sources)
+}
+
+fn declared_path(root: &Path, reference: &str) -> Result<String, String> {
+    let relative = reference.replace('\\', "/");
+    if Path::new(&relative).has_root() || Path::new(&relative).is_absolute() ||
+        (cfg!(windows) && relative.as_bytes().get(1) == Some(&b':')) {
+        return Err(format!("path {reference:?} is absolute; it must be relative to the package"));
+    }
+    if relative.split('/').any(|part| part == "..") {
+        return Err(format!("path {reference:?} leaves the package"));
+    }
+    let canonical = root.join(&relative).canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("path {reference:?} does not exist in the package")
+        } else {
+            format!("path {reference:?} cannot be resolved: {error}")
+        }
+    })?;
+    if !canonical.starts_with(root) {
+        return Err(format!("path {reference:?} resolves outside the package"));
+    }
+    Ok(relative.strip_prefix("./").unwrap_or(&relative).to_owned())
 }

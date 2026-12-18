@@ -19,7 +19,7 @@ pub(super) fn lock_metadata(input: Option<&[u8]>) -> Result<super::Lock, Error> 
         return Ok(super::Lock::default());
     };
     let text = std::str::from_utf8(input).map_err(|_| rejected("pack.lock must be UTF-8"))?;
-    let value = crate::cli::definition::document::decode_lock(text)?;
+    let value = crate::cli::definition::document::decode_lock(text, Path::new("pack.lock"))?;
     let mut lock: super::Lock =
         serde_json::from_value(value).map_err(|_| rejected("invalid pack.lock metadata"))?;
     for package in &mut lock.packages {

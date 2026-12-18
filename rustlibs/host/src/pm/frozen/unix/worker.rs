@@ -203,7 +203,7 @@ fn selected(
     }
     let authored = super::authored::Authored::read(&mut pm, workspace)?;
     {
-        for (path, input) in authored.files(workspace) {
+        for (path, input) in authored.files(workspace, None) {
             let relative = path.to_str().unwrap();
             if !effective.authored(relative) {
                 continue;

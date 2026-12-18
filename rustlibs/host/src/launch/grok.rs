@@ -332,7 +332,7 @@ fn write_mcp(
     }
     let path = home.join(CONFIG);
     let mut config = parse(&read_regular(&path)?.ok_or("missing staged Grok configuration")?)?;
-    let (code, _) = project_mcp(library, &mut config, entries, mcp, |name, fields| {
+    let projection = project_mcp(library, &mut config, entries, mcp, |name, fields| {
         eprintln!("warning: {}", super::mcp::omission_warning("Grok", name, fields));
     })?;
     write_private(&path, config.to_string().as_bytes())?;
@@ -340,7 +340,7 @@ fn write_mcp(
         .parent()
         .and_then(Path::parent)
         .ok_or("missing Grok staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code, mcp)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", projection.code, mcp)
 }
 
 pub(crate) fn project_mcp<'a>(
@@ -349,7 +349,7 @@ pub(crate) fn project_mcp<'a>(
     entries: &'a serde_json::Map<String, serde_json::Value>,
     mcp: &serde_json::Value,
     mut omit: impl FnMut(&'a str, &[&'static str]),
-) -> Result<(std::collections::BTreeMap<&'a String, super::mcp::CodeServer>, std::collections::BTreeSet<&'a str>), String> {
+) -> Result<super::mcp::TomlProjection<'a>, String> {
     let servers = config
         .entry("mcp_servers")
         .or_insert_with(|| {
@@ -410,7 +410,7 @@ pub(crate) fn project_mcp<'a>(
             code.extend(projection.map(|server| (name, server)));
         }
     }
-    Ok((code, shadowed))
+    Ok(super::mcp::TomlProjection { code, shadowed })
 }
 
 pub(super) fn sync_credentials(

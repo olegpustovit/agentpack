@@ -9,8 +9,8 @@ use std::io::Write;
 
 const BINDING: &str = "environment.toml";
 
-struct Binding {
-    name: String,
+pub(super) struct Binding {
+    pub(super) name: String,
     definition: PathBuf,
     folder_id: String,
 }
@@ -19,6 +19,36 @@ pub(super) fn bound(home: &Path, workspace: &Path) -> Result<Option<PathBuf>, St
     Ok(binding(home, workspace)?
         .filter(|b| b.folder_id.is_empty() || folder_matches(workspace, &b.folder_id))
         .map(|b| b.definition))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn project_requires_user_access(
+    home: Option<&Path>,
+    workspace: &Path,
+    protected: impl Fn(&Path) -> bool,
+) -> bool {
+    if protected(workspace) || protected(&workspace.join(".agents/mcp.json")) {
+        return true;
+    }
+    let protected_definition = |root: &Path| protected(&root.join(MANIFEST)) || protected(&root.join(LOCK));
+    if let Some(home) = home {
+        let binding_path = state_dir(home, workspace).join(BINDING);
+        if protected(&binding_path) {
+            return true;
+        }
+        if let Ok(Some(binding)) = binding(home, workspace) {
+            return protected_definition(&binding.definition);
+        }
+    }
+    for root in workspace.ancestors() {
+        if protected_definition(root) {
+            return true;
+        }
+        if has_definition(root) {
+            break;
+        }
+    }
+    false
 }
 
 #[cfg(unix)]
@@ -51,7 +81,7 @@ fn folder_matches(workspace: &Path, id: &str) -> bool {
             )
 }
 
-fn binding(home: &Path, workspace: &Path) -> Result<Option<Binding>, String> {
+pub(super) fn binding(home: &Path, workspace: &Path) -> Result<Option<Binding>, String> {
     let path = state_dir(home, workspace).join(BINDING);
     match path.symlink_metadata() {
         Ok(info) if info.is_file() && info.len() <= 1 << 20 => {}
@@ -263,7 +293,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: Roots) -> Result<(), F
             }
         }
         "restore" => {
-            no_args(args, 2)?;
+            no_args(args, 1)?;
             let mode = match inv.global("mode") {
                 "" => "default",
                 mode => mode,

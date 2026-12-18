@@ -1,4 +1,5 @@
 mod catalog;
+mod git;
 
 use super::{
     Handle, MANIFEST, Path, Value, base, decode_manifest, env, fs, io, io_detail, libraries,
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub(crate) struct Source {
     owner: String,
     repo: String,
@@ -162,13 +164,18 @@ pub(crate) struct Client<'a> {
     home: &'a Path,
     network: Option<ureq::Agent>,
     token: Option<String>,
-    index: Option<Handle>,
+    index: Option<(Handle, bool)>,
     archives: BTreeMap<String, fs::File>,
 }
 
 pub(super) enum FetchError {
     Failed(String),
     Marketplace(Vec<(String, Source)>),
+}
+
+enum CodeloadError {
+    Unavailable(String),
+    Fatal(String),
 }
 
 impl From<String> for FetchError {
@@ -226,7 +233,7 @@ pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> 
         "path": pin.path, "commit": pin.commit, "fetched_at_unix": now_ms()? / 1000,
     })).map_err(|error| error.to_string())?;
     bound_rows(
-        Client::new(home).index()?, DB_PREPARE,
+        Client::new(home).index(true)?, DB_PREPARE,
         b"INSERT INTO cache_entries(cache_key,body) VALUES(?,?) ON CONFLICT(cache_key) DO UPDATE SET body=excluded.body",
         &[&crate::state::text_param(&pin.cache_key), &blob(&encoded)], 0,
         |_| Err("unexpected cache index row".into()),
@@ -290,28 +297,34 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn index(&mut self) -> Result<&mut Handle, String> {
-        if self.index.is_some() {
-            return Ok(self.index.as_mut().unwrap());
+    fn index(&mut self, write: bool) -> Result<&mut Handle, String> {
+        if self.index.as_ref().is_some_and(|(_, writable)| !write || *writable) {
+            return Ok(&mut self.index.as_mut().unwrap().0);
         }
         let path = self.home.join("cache/index.db");
         if path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
             return Err("cache database must be a regular file".into());
         }
-        let mut options = fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        if write {
+            let mut options = fs::OpenOptions::new();
+            options.create(true).truncate(false).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(&path)
+                .map_err(|error| format!("open cache index: {}", io_detail(&error)))?;
         }
-        options
-            .open(&path)
-            .map_err(|error| format!("open cache index: {}", io_detail(&error)))?;
         let mut db = libraries::load_pinned("db")?.allocate()?;
-        execute(&mut db, 1, &[path.as_os_str().as_encoded_bytes(), &[2]])?;
-        execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000); PRAGMA journal_mode(WAL); PRAGMA synchronous(NORMAL); CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL); CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));"])?;
-        Ok(self.index.insert(db))
+        let mode = if write { 2 } else { 1 };
+        execute(&mut db, 1, &[path.as_os_str().as_encoded_bytes(), &[mode]])?;
+        execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000);"])?;
+        if write {
+            execute(&mut db, DB_EXEC, &[b"PRAGMA journal_mode(WAL); PRAGMA synchronous(NORMAL); CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL); CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));"])?;
+        }
+        Ok(&mut self.index.insert((db, write)).0)
     }
 
     fn cached(&mut self, bucket: &str, key: &str) -> Result<Option<Value>, String> {
@@ -320,7 +333,7 @@ impl<'a> Client<'a> {
         }
         let mut value = None;
         scan_bound_rows(
-            self.index()?,
+            self.index(false)?,
             DB_PREPARE,
             b"SELECT body FROM github_metadata WHERE bucket=? AND key=?",
             &[&blob(bucket.as_bytes()), &blob(key.as_bytes())],
@@ -342,7 +355,7 @@ impl<'a> Client<'a> {
             return Ok(0);
         }
         let mut count = 0;
-        scan_bound_rows(self.index()?, DB_PREPARE, b"SELECT count(*) FROM cache_entries", &[], 1, 64, |row| {
+        scan_bound_rows(self.index(false)?, DB_PREPARE, b"SELECT count(*) FROM cache_entries", &[], 1, 64, |row| {
             count = usize::try_from(crate::state::take_integer(row)?).map_err(|_| "invalid cache entry count")?;
             Ok(false)
         })?;
@@ -351,7 +364,7 @@ impl<'a> Client<'a> {
 
     fn record(&mut self, bucket: &str, key: &str, value: &Value) -> Result<(), String> {
         let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-        bound_rows(self.index()?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
+        bound_rows(self.index(true)?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
     }
 
     pub(crate) fn with_timeout(home: &'a Path, timeout: Duration) -> Self {
@@ -365,10 +378,17 @@ impl<'a> Client<'a> {
             .get_or_insert_with(|| https_client(Duration::from_secs(120)))
     }
 
-    fn get(&mut self, url: &str, json: bool) -> Result<ureq::http::Response<ureq::Body>, String> {
+    fn get(
+        &mut self,
+        url: &str,
+        json: bool,
+        authenticated: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>, String> {
         let network = self.network().clone();
-        let token = self.token.get_or_insert_with(token);
-        let mut request = network.get(url).header("User-Agent", format!("agentpack/{}", crate::VERSION));
+        let token = if authenticated { self.token.get_or_insert_with(token).as_str() } else { "" };
+        let mut request = network
+            .get(url)
+            .header("User-Agent", format!("agentpack/{}", crate::VERSION));
         if json {
             request = request.header("Accept", "application/vnd.github+json");
         }
@@ -378,28 +398,11 @@ impl<'a> Client<'a> {
         request.call().map_err(|_| format!("GitHub request failed for {url}"))
     }
 
-    fn request(&mut self, url: &str, json: bool) -> Result<ureq::http::Response<ureq::Body>, String> {
-        let response = self.get(url, json)?;
-        let status = response.status();
-        if !status.is_success() {
-            let mut error = format!("GitHub: GET {url} -> {status}");
-            if matches!(status.as_u16(), 401 | 403 | 404) {
-                error.push_str(if self.token.as_ref().is_none_or(String::is_empty) {
-                    "\n  hint: the repository may be private; run gh auth login"
-                } else {
-                    "\n  hint: your GitHub account may not have access to this repository"
-                });
-            }
-            return Err(error);
-        }
-        Ok(response)
-    }
-
     pub(crate) fn refresh_repo_name(&mut self, owner: &str, repo: &str) -> Result<(), String> {
         if !valid_repo_part(owner) || !valid_repo_part(repo) { return Err("invalid GitHub repository".into()); }
         let mut url = url::Url::parse(&format!("https://api.github.com/repos/{owner}/{repo}")).map_err(|_| "invalid GitHub repository")?;
         for _ in 0..5 {
-            let mut response = self.get(url.as_str(), true)?;
+            let mut response = self.get(url.as_str(), true, true)?;
             if response.status().is_redirection() {
                 let target = response.headers().get("location").and_then(|location| location.to_str().ok()).ok_or("invalid GitHub repository redirect")?;
                 let next = url.join(target).map_err(|_| "invalid GitHub repository redirect")?;
@@ -425,7 +428,27 @@ impl<'a> Client<'a> {
     }
 
     fn json(&mut self, endpoint: &str) -> Result<Value, String> {
-        let mut response = self.request(&format!("https://api.github.com{endpoint}"), true)?;
+        let url = format!("https://api.github.com{endpoint}");
+        let mut response = self.get(&url, true, true)?;
+        let status = response.status();
+        if !status.is_success() {
+            let mut bytes = Vec::new();
+            let _ = response.body_mut().as_reader().take(500).read_to_end(&mut bytes);
+            let token = self.token.as_deref().unwrap_or_default();
+            let body = String::from_utf8_lossy(&bytes);
+            let body = if token.is_empty() { body.into_owned() } else { body.replace(token, "<redacted>") };
+            let mut message = format!("GitHub API: GET {url} -> {status}: {body}");
+            if matches!(status.as_u16(), 401 | 403 | 404) {
+                if let Some((owner, repo)) = endpoint.strip_prefix("/repos/").and_then(|path| path.split_once('/')).and_then(|(owner, path)| path.split_once('/').map(|(repo, _)| (owner, repo))) {
+                    if token.is_empty() {
+                        message.push_str(&format!("\n  hint: {owner}/{repo} may be private or missing and no GitHub credentials were found: run \x60gh auth login\x60 or set GH_TOKEN"));
+                    } else {
+                        message.push_str(&format!("\n  hint: the authenticated GitHub account may lack access to {owner}/{repo} (or the repository does not exist)"));
+                    }
+                }
+            }
+            return Err(message);
+        }
         let bytes = response
             .body_mut()
             .with_config()
@@ -538,44 +561,12 @@ impl<'a> Client<'a> {
     }
 
     fn advertised_refs(&mut self, source: &Source) -> Result<Vec<u8>, String> {
-        let url = format!(
-            "https://github.com/{}/{}.git/info/refs?service=git-upload-pack",
-            source.owner, source.repo
-        );
-        let network = self.network().clone();
-        let request = || {
-            network
-                .get(&url)
-                .header("Accept", "application/x-git-upload-pack-advertisement")
-        };
-        let mut response = request()
-            .call()
-            .map_err(|_| "GitHub Git ref discovery failed")?;
-        if matches!(response.status().as_u16(), 401 | 403 | 404) {
-            use base64::Engine;
+        let remote = format!("https://github.com/{}/{}.git", source.owner, source.repo);
+        let cache = self.home.join("cache");
+        git::refs(&cache, &remote, "").or_else(|error| {
             let token = self.token.get_or_insert_with(token);
-            if !token.is_empty() {
-                let auth = base64::engine::general_purpose::STANDARD
-                    .encode(format!("x-access-token:{token}"));
-                response = request()
-                    .header("Authorization", format!("Basic {auth}"))
-                    .call()
-                    .map_err(|_| "GitHub Git ref discovery failed")?;
-            }
-        }
-        if response.status() != 200 {
-            return Err(format!(
-                "GitHub Git ref discovery answered {}",
-                response.status()
-            ));
-        }
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(32 << 20)
-            .read_to_vec()
-            .map_err(|error| format!("read GitHub Git advertisement: {error}"))?;
-        advertise_listing(&bytes)
+            if token.is_empty() { Err(error) } else { git::refs(&cache, &remote, token) }
+        })
     }
 
     fn git_ref(&mut self, pm: &mut Handle, source: &Source, reference: &str) -> Result<String, String> {
@@ -708,26 +699,52 @@ impl<'a> Client<'a> {
         }
     }
 
-    pub fn select(
+    pub(super) fn resolve_ref(
         &mut self,
         pm: &mut Handle,
         source: &Source,
-        spec: &str,
+        commit: &str,
+        versions: &[String],
+        tag: &str,
+        branch: &str,
+        previous: Option<&Package>,
         refresh: bool,
     ) -> Result<String, String> {
-        let selectors: Result<Vec<_>, _> = spec
-            .split("||")
-            .map(|part| {
-                let part = part.trim();
-                semver::VersionReq::parse(part).or_else(|_| {
-                    semver::VersionReq::parse(
-                        &part.split_whitespace().collect::<Vec<_>>().join(", "),
-                    )
-                })
-            })
-            .collect();
-        let selectors = selectors.map_err(|error| format!("semver: {error}"))?;
-        let tags = self.tags(pm, source, refresh)?;
+        if !commit.is_empty() {
+            return Ok(commit.into());
+        }
+        if let Some(previous) = previous.filter(|_| !refresh) {
+            let version_tag = tag.strip_prefix('v').unwrap_or(tag).split(['-', '+']).next().is_some_and(|core| {
+                core.contains('.') && core.split('.').all(|field| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()))
+            });
+            if versions.is_empty() && !version_tag {
+                return Ok(previous.commit.clone());
+            }
+            if let Ok(tags) = self.tags(pm, source, false) {
+                let selected = if versions.is_empty() {
+                    Ok(tag.to_owned())
+                } else {
+                    Self::select(pm, source, &tags, versions)
+                };
+                if let Ok(selected) = selected {
+                    if tags.as_array().into_iter().flatten().any(|tag| {
+                        tag["name"] == selected && tag["sha"].as_str().is_some_and(|sha| !sha.eq_ignore_ascii_case(&previous.commit))
+                    }) {
+                        return Ok(selected);
+                    }
+                }
+            }
+            return Ok(previous.commit.clone());
+        }
+        if !versions.is_empty() {
+            let tags = self.tags(pm, source, refresh)?;
+            return Self::select(pm, source, &tags, versions);
+        }
+        Ok([tag, branch, "HEAD"].into_iter().find(|value| !value.is_empty()).unwrap().into())
+    }
+
+    fn select(pm: &mut Handle, source: &Source, tags: &Value, versions: &[String]) -> Result<String, String> {
+        let selectors = versions.iter().map(|version| version_requirements(version)).collect::<Result<Vec<_>, _>>()?;
         let mut wire = Vec::new();
         let mut candidates = Vec::new();
         for tag in tags.as_array().into_iter().flatten() {
@@ -737,7 +754,7 @@ impl<'a> Client<'a> {
             let Ok(version) = semver::Version::parse(name.strip_prefix('v').unwrap_or(name)) else {
                 continue;
             };
-            if selectors.iter().all(|selector| !selector.matches(&version)) {
+            if !selectors.iter().all(|group| group.iter().any(|selector| selector.matches(&version))) {
                 continue;
             }
             for field in [
@@ -766,8 +783,8 @@ impl<'a> Client<'a> {
             .map(|(name, _)| name.to_owned())
             .ok_or_else(|| {
                 format!(
-                    "no tag matching semver constraints [{spec}] for {}/{}",
-                    source.owner, source.repo
+                    "no tag matching semver constraints [{}] for {}/{}",
+                    versions.join(" "), source.owner, source.repo
                 )
             })
     }
@@ -775,24 +792,97 @@ impl<'a> Client<'a> {
     fn archive(&mut self, source: &Source, commit: &str) -> Result<&mut fs::File, String> {
         let key = format!("{}/{}@{commit}", source.owner, source.repo);
         if !self.archives.contains_key(&key) {
-            let url = format!(
-                "https://codeload.github.com/{}/{}/tar.gz/{commit}",
-                source.owner, source.repo
-            );
-            let mut response = self.request(&url, false)?;
-            let mut temp = tempfile::tempfile_in(self.home.join("cache"))
-                .map_err(|error| io_detail(&error))?;
-            io::copy(
-                &mut response.body_mut().with_config().limit(256 << 20).reader(),
-                &mut temp,
-            )
-            .map_err(|error| format!("download GitHub archive: {}", io_detail(&error)))?;
+            let temp = self.fetch_archive(source, commit)?;
             self.archives.insert(key.clone(), temp);
         }
         let file = self.archives.get_mut(&key).unwrap();
         file.seek(SeekFrom::Start(0))
             .map_err(|error| io_detail(&error))?;
         Ok(file)
+    }
+
+    fn fetch_archive(&mut self, source: &Source, commit: &str) -> Result<fs::File, String> {
+        let repo = format!("{}/{}", source.owner, source.repo);
+        let url = format!("https://codeload.github.com/{repo}/tar.gz/{commit}");
+        let mut attempts = Vec::new();
+        let mut denied = true;
+        for authenticated in [false, true] {
+            if authenticated && self.token.get_or_insert_with(token).is_empty() {
+                break;
+            }
+            let label = if authenticated { "codeload-auth" } else { "codeload-anon" };
+            match self.codeload(&url, authenticated) {
+                Ok((_, Some(file))) => return Ok(file),
+                Ok((status, None)) => {
+                    denied &= matches!(status.as_u16(), 401 | 403 | 404);
+                    attempts.push(format!("{label}: {status}"));
+                }
+                Err(CodeloadError::Unavailable(error)) => {
+                    denied = false;
+                    attempts.push(format!("{label}: {error}"));
+                }
+                Err(CodeloadError::Fatal(error)) => return Err(error),
+            }
+        }
+        let remote = format!("https://github.com/{repo}.git");
+        let cache = self.home.join("cache");
+        let result = git::archive(&cache, &remote, commit, "").or_else(|error| {
+            let token = self.token.get_or_insert_with(token);
+            if token.is_empty() { Err(error) } else { git::archive(&cache, &remote, commit, token) }
+        });
+        match result {
+            Ok(file) => Ok(file),
+            Err(error) => {
+                attempts.push(format!("git-protocol: {error}"));
+                let short = commit.get(..8).unwrap_or(commit);
+                let mut message = format!("all tarball sources failed for {repo}@{short}:\n  {}", attempts.join("\n  "));
+                if denied {
+                    let hint = if self.token.as_deref().is_none_or(str::is_empty) {
+                        format!("{repo} may be private or missing and no GitHub credentials were found: run \x60gh auth login\x60 or set GH_TOKEN")
+                    } else {
+                        format!("the authenticated GitHub account may lack access to {repo} (or the repository does not exist)")
+                    };
+                    message.push_str(&format!("\n  hint: {hint}"));
+                }
+                Err(message)
+            }
+        }
+    }
+
+    fn codeload(&mut self, url: &str, authenticated: bool) -> Result<(ureq::http::StatusCode, Option<fs::File>), CodeloadError> {
+        const MAX_TARBALL_BYTES: u64 = 1 << 30;
+        for attempt in 0..3 {
+            match self.get(url, false, authenticated) {
+                Ok(mut response) => {
+                    let status = response.status();
+                    if status.is_success() {
+                        let mut file = tempfile::tempfile_in(self.home.join("cache"))
+                            .map_err(|error| CodeloadError::Fatal(io_detail(&error)))?;
+                        let mut body = response.body_mut().as_reader().take(MAX_TARBALL_BYTES + 1);
+                        match io::copy(&mut body, &mut file) {
+                            Ok(count) if count <= MAX_TARBALL_BYTES => return Ok((status, Some(file))),
+                            Ok(_) => return Err(CodeloadError::Fatal(format!("GET {url}: archive is larger than {} MiB", MAX_TARBALL_BYTES >> 20))),
+                            Err(error) if attempt == 2 => return Err(CodeloadError::Unavailable(format!("download GitHub archive: {}", io_detail(&error)))),
+                            Err(_) => (),
+                        }
+                    } else {
+                        if matches!(status.as_u16(), 401 | 403 | 404) {
+                            return Ok((status, None));
+                        }
+                        if status.as_u16() != 429 && !status.is_server_error() {
+                            return Err(CodeloadError::Fatal(format!("GET {url} -> {status}")));
+                        }
+                        if attempt == 2 {
+                            return Ok((status, None));
+                        }
+                    }
+                }
+                Err(error) if attempt == 2 => return Err(CodeloadError::Unavailable(error)),
+                Err(_) => (),
+            }
+            std::thread::sleep(Duration::from_millis(400 << attempt));
+        }
+        unreachable!()
     }
 
     pub fn catalog_plugin(
@@ -975,63 +1065,62 @@ fn blob(bytes: &[u8]) -> Vec<u8> {
     [b"\x04", bytes].concat()
 }
 
-fn advertise_listing(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use gix_packetline::{PacketLineRef, blocking_io::StreamingPeekableIter};
-    let mut reader = StreamingPeekableIter::new(bytes, &[], false);
-    let invalid = "invalid Git upload-pack service advertisement";
-    if !matches!(
-        reader.read_line(),
-        Some(Ok(Ok(PacketLineRef::Data(b"# service=git-upload-pack\n"))))
-    ) || !matches!(reader.read_line(), Some(Ok(Ok(PacketLineRef::Flush))))
-    {
-        return Err(invalid.into());
-    }
-    let mut refs = Vec::new();
-    while let Some(line) = reader.read_line() {
-        match line
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
-        {
-            PacketLineRef::Flush => return Ok(refs),
-            PacketLineRef::Data(line) => {
-                let line = line.strip_suffix(b"\n").unwrap_or(line);
-                let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
-                if line.get(40) == Some(&b' ') && line[..40].iter().all(u8::is_ascii_hexdigit) {
-                    refs.extend_from_slice(line);
-                    refs.push(b'\n');
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(invalid.into())
+pub(super) struct VersionClause {
+    required: semver::VersionReq,
+    excluded: Vec<semver::VersionReq>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn git_advertisement_retains_heads_and_peeled_tags() {
-        let packets = [
-            b"# service=git-upload-pack\n".as_slice(),
-            b"0123456789012345678901234567890123456789 HEAD\0symref=HEAD:refs/heads/main\n",
-            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n",
-        ];
-        let mut bytes = Vec::new();
-        for (index, packet) in packets.into_iter().enumerate() {
-            bytes.extend_from_slice(format!("{:04x}", packet.len() + 4).as_bytes());
-            bytes.extend_from_slice(packet);
-            if index == 0 {
-                bytes.extend_from_slice(b"0000");
-            }
-        }
-        bytes.extend_from_slice(b"0000");
-        assert_eq!(advertise_listing(&bytes).unwrap(), b"0123456789012345678901234567890123456789 HEAD\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.0.0^{}\n");
-        assert!(advertise_listing(&bytes[..bytes.len() - 4]).is_err());
-        assert!(advertise_listing(b"invalid").is_err());
+impl VersionClause {
+    fn matches(&self, version: &semver::Version) -> bool {
+        self.required.matches(version) && !self.excluded.iter().any(|req| req.matches(version))
     }
 }
+
+pub(super) fn version_requirements(spec: &str) -> Result<Vec<VersionClause>, String> {
+    use std::sync::LazyLock;
+    static RANGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"([^,\s]+)\s+-\s+([^,\s]+)").unwrap()
+    });
+    static COMPARATOR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(!=|>=|<=|~>|[=<>~^])?\s*v?([0-9xX*][^,\s]*)").unwrap()
+    });
+    let spec = spec.trim();
+    if spec.is_empty() || spec.starts_with('v') {
+        return Err(format!("semver: invalid semantic version requirement {spec:?}"));
+    }
+    spec.split("||").map(|part| {
+        let part = RANGE.replace_all(part.trim(), ">=${1}, <=${2}");
+        let invalid = || "semver: improper constraint".to_owned();
+        let allowed_separator = |gap: &str| gap.bytes().all(|b| b.is_ascii_whitespace() || b == b',');
+        let mut required = Vec::new();
+        let mut excluded = Vec::new();
+        let mut end = 0;
+        for comparator in COMPARATOR.captures_iter(&part) {
+            let matched = comparator.get(0).unwrap();
+            if !allowed_separator(&part[end..matched.start()]) {
+                return Err(invalid());
+            }
+            end = matched.end();
+            let version = &comparator[2];
+            match comparator.get(1).map(|op| op.as_str()) {
+                Some("!=") => excluded.push(semver::VersionReq::parse(&format!("={version}")).map_err(|_| invalid())?),
+                Some("~>") => required.push(format!("~{version}")),
+                Some(op) => required.push(format!("{op}{version}")),
+                None => required.push(version.to_owned()),
+            }
+        }
+        if end == 0 || !allowed_separator(&part[end..]) {
+            return Err(invalid());
+        }
+        let required = if required.is_empty() {
+            semver::VersionReq::STAR
+        } else {
+            semver::VersionReq::parse(&required.join(", ")).map_err(|_| invalid())?
+        };
+        Ok(VersionClause { required, excluded })
+    }).collect()
+}
+
 fn fresh(value: &Value, now: i64, ttl: i64) -> bool {
     value["checked_at_unix"]
         .as_i64()

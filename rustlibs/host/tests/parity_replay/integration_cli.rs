@@ -634,12 +634,19 @@ fn recorded_cli_resume_go_fold() {
 
 #[test]
 fn recorded_cli_preflight_source_identity() {
-    let Some(cli) = Cli::new() else { return };
+    let Some(mut cli) = Cli::new() else { return };
+    for target in ["agy", "claude", "codex", "cursor", "grok", "omp", "opencode"] {
+        if cli.replay.pin(&format!("harness_{target}")).is_none() {
+            return;
+        }
+    }
     unpack(
         &cli.root,
         &recording(CLI, "preflight_source_identity/workspace.json"),
     );
     let workspace = cli.root.join("source-check");
+    let adapter = cli.root.join("classic-opencode");
+    write_adapter(&adapter, "#!/bin/sh\nexit 1\n");
     let manifest = workspace.join("agentpack.toml");
     let original = fs::read_to_string(&manifest).unwrap();
     let rotated = original.replace("example-secret", "rotated-fixture-secret");
@@ -653,6 +660,7 @@ fn recorded_cli_preflight_source_identity() {
     ] {
         fs::write(&manifest, manifest_text).unwrap();
         let result = command(&cli.replay, &workspace)
+            .env("OPENCODE_PATH", &adapter)
             .args(["--mode", "review", "preflight", "--json"])
             .output()
             .unwrap();
@@ -1153,7 +1161,7 @@ fn recorded_cli_opencode_stale_native_inputs() {
 
 fn projected_contract(target: &str) {
     let Some(mut test) = Cli::new() else { return };
-    if matches!(target, "agy" | "claude" | "omp" | "cursor" | "grok") && test.replay.pin(&format!("harness_{target}")).is_none() {
+    if test.replay.pin(&format!("harness_{target}")).is_none() {
         return;
     }
     for (directory, file) in [(&test.root, "project.json"), (&test.root, "source.json"), (&test.replay.home, "cache.json")] {

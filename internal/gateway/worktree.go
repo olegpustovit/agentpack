@@ -365,7 +365,7 @@ type worktreeStatus struct {
 
 // readStatus parses git status --porcelain=v2 --branch. Ahead and behind are against the upstream.
 func readStatus(ctx context.Context, dir string) (worktreeStatus, error) {
-	out, err := network.RunGit(ctx, network.GitTimeout, dir, "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch")
+	out, err := network.RunGit(ctx, network.GitTimeout, dir, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch")
 	if err != nil {
 		return worktreeStatus{}, err
 	}

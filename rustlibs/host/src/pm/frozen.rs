@@ -9,11 +9,13 @@ pub(crate) use unix::{lease_published, sync_with_pm};
 #[cfg(any(unix, windows))]
 pub(crate) use unix::plugin::{named, stage_named};
 #[cfg(target_os = "linux")]
-pub(crate) use unix::lock_publication_reader;
+pub(crate) use unix::{lock_preflight_publication, lock_publication_reader};
 #[cfg(any(unix, windows))]
 pub(crate) use unix::provenance;
 #[cfg(any(unix, windows))]
 pub(crate) use unix::preflight::planned_artifacts;
+#[cfg(any(unix, windows))]
+pub(crate) use unix::sync::{restore_locked_cache, verify_selected_skills};
 #[cfg(any(unix, windows))]
 pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
@@ -65,6 +67,8 @@ pub(crate) struct SyncOptions {
     pub(crate) frozen: bool,
     pub(crate) refresh: bool,
     pub(crate) repair: bool,
+    pub(crate) reuse: bool,
+    pub(crate) allow_unverified: bool,
     pub(crate) ejected_files: BTreeSet<PathBuf>,
 }
 

@@ -138,6 +138,8 @@ pub(super) fn observe(probe: &mut Probe<'_>, source: &Path, plan: &Value) -> Res
         tally.0 += 1;
         tally.1 |= managed.is_some() && fs::canonicalize(root).ok() == managed;
     }
+    let [_, commands, agents] = super::packaged_names(plan);
+    let converted = [("command", &commands), ("agent", &agents)];
     for name in order {
         let id = format!("skills/{name}");
         probe.property(

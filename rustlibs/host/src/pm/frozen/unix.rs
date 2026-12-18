@@ -7,7 +7,7 @@ mod generation;
 mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
-pub(crate) use generation::lock_publication_reader;
+pub(crate) use generation::{lock_preflight_publication, lock_publication_reader};
 pub(super) mod launch;
 mod launch_state;
 mod lsp;
@@ -204,7 +204,8 @@ fn render_packages(
         Output::LaunchOverlay(_, target) => Some(target),
         _ => None,
     };
-    let supports_mcp = target.is_some() || matches!(output, Output::ModeOverlay(..));
+    let publish_mode = matches!(output, Output::ModeOverlay(..));
+    let supports_mcp = target.is_some() || publish_mode;
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -214,11 +215,11 @@ fn render_packages(
         supports_mcp,
     )?;
     let selections = overlay(pm, &lock)?;
-    let cache = libraries::agentpack_home()
-        .ok_or_else(|| rejected("cannot find the Agentpack home"))?
-        .join("cache");
+    let home = libraries::agentpack_home()
+        .ok_or_else(|| rejected("cannot find the Agentpack home"))?;
+    let cache = home.join("cache");
     validate_selectors(&effective, workspace, &cache, manifest.as_ref(), &lock)?;
-    let inputs = plan_inputs(pm, &cache, &lock.packages, &selections, &effective)?;
+    let inputs = plan_inputs(pm, &home, &lock.packages, &selections, &effective, publish_mode)?;
     let parent = match (destination, builder) {
         (Some(path), _) => path
             .parent()
@@ -748,7 +749,7 @@ fn validate_selectors(
                     crate::cli::definition::mcp::manifest_entries(&mut entries, mcp);
                 }
                 if let Some(mcp) = authored::mcp(workspace)? {
-                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp);
+                    crate::cli::definition::mcp::authored_entries(&mut entries, &mcp, |_, _| {});
                 }
                 if !entries.contains_key(name) {
                     return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
@@ -834,11 +835,13 @@ fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
 
 fn plan_inputs<'a>(
     pm: &mut Handle,
-    cache: &Path,
+    home: &Path,
     packages: &'a [Package],
     selections: &[u8],
     mode: &Selection,
+    report_integrity: bool,
 ) -> Result<Vec<Input<'a>>, Error> {
+    let cache = home.join("cache");
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
@@ -853,7 +856,11 @@ fn plan_inputs<'a>(
                 {
                     (local_source(entry)?, true)
                 } else {
-                    if !entry.content_hash.is_empty() { verify(pm, &cached, &entry.content_hash)?; }
+                    if report_integrity {
+                        crate::cli::definition::package::verify(pm, home, entry)?;
+                    } else if !entry.content_hash.is_empty() {
+                        verify(pm, &cached, &entry.content_hash)?;
+                    }
                     (cached, false)
                 }
             }

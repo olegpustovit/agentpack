@@ -176,12 +176,13 @@ fn native_candidates(
 }
 
 #[derive(Default)]
-pub(super) struct LspOverrides {
-    pub disabled: bool,
-    pub names: HashSet<String>,
+pub(super) struct NativeServers {
+    pub lsp_disabled: bool,
+    pub lsp: HashSet<String>,
+    pub mcp: HashSet<String>,
 }
 
-pub(super) fn native_lsp(workspace: &Path, version: u32) -> Result<LspOverrides, String> {
+pub(super) fn native_servers(workspace: &Path, version: u32) -> Result<NativeServers, String> {
     let (home, global, custom) = super::config_paths()?;
     let native = if version == 2 { custom.as_ref().unwrap_or(&global) } else { &global };
     let custom = custom.as_deref().filter(|root| *root != global && !same_directory(root, &global));
@@ -189,7 +190,7 @@ pub(super) fn native_lsp(workspace: &Path, version: u32) -> Result<LspOverrides,
     let disabled = env::var("OPENCODE_DISABLE_PROJECT_CONFIG").unwrap_or_default();
     let inline = env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_default();
     let paths = native_candidates(workspace, &home, native, custom, configured, &disabled, version);
-    let mut result = LspOverrides::default();
+    let mut result = NativeServers::default();
     native_fingerprint(workspace, &home, paths, &inline, Some(&mut result))?;
     Ok(result)
 }
@@ -297,7 +298,7 @@ fn native_fingerprint(
     home: &Path,
     paths: Vec<PathBuf>,
     inline: &str,
-    mut lsp: Option<&mut LspOverrides>,
+    mut servers: Option<&mut NativeServers>,
 ) -> Result<String, String> {
     let mut seen = HashSet::new();
     let variables = Regex::new(r"\{env:([^}]+)\}").unwrap();
@@ -366,14 +367,15 @@ fn native_fingerprint(
                             "inspect OpenCode config {source}: {key} must be an object"
                         ));
                     }
-                    if key == "lsp" {
-                        if let Some(overrides) = lsp.as_deref_mut() {
-                            if let Some(servers) = value.as_object() {
-                                overrides.disabled = false;
-                                overrides.names.extend(servers.keys().cloned());
-                            } else if value == false {
-                                overrides.disabled = true;
+                    if let Some(overrides) = servers.as_deref_mut() {
+                        match (key, value.as_object()) {
+                            ("mcp", Some(names)) => overrides.mcp.extend(names.keys().cloned()),
+                            ("lsp", Some(names)) => {
+                                overrides.lsp_disabled = false;
+                                overrides.lsp.extend(names.keys().cloned());
                             }
+                            ("lsp", None) if value == false => overrides.lsp_disabled = true,
+                            _ => {}
                         }
                     }
                 }
