@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 52 | 31 | 0 | 0 |
+| harness | 83 | 53 | 30 | 0 | 0 |
 | packages | 45 | 14 | 27 | 0 | 4 |
 <!-- /inventory:summary -->
 
@@ -190,6 +190,9 @@ against the leased durable home. The Codex fixtures check flat and grouped nativ
 inputs, normalized timeouts, and ordering when package hooks are also present. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
+Claude terminal workers append four state hooks from the pinned library plan to their own inline
+settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
+session hooks in its staged settings.
 A malformed packaged hook declaration is skipped as a unit, preserving the valid files
 and their execution order. Malformed authored hooks still fail staging.
 ACP workers use the same source parser for staged hooks and the portable environment
@@ -1207,7 +1210,7 @@ recorded and has a replay.
 | `claude/login.go` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#claude_shell_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `claude/lsp.go` | done | `rustlibs/host/src/pm/frozen/unix/lsp.rs#struct LanguageServers` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
 | `claude/mcp.go` | done | `rustlibs/host/src/launch/claude.rs#fn project_mcp`; `rustlibs/harness_claude/src/staging.rs#mcp_companions` | `integration/rust_host_launch_unix_test.go#claude_direct_mcp`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs` | WP04 |
-| `claude/native.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP04 |
+| `claude/native.go` | done | `rustlibs/harness_claude/src/lib.rs#OP_TERMINAL_SESSION`; `rustlibs/host/src/launch/claude.rs#fn terminal_settings` | `integration/rust_host_launch_unix_test.go#claude_worker_state`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_claude_worker_state`; `rustlibs/harness_claude/src/lib.rs#warm_calls_do_not_allocate` | WP04 |
 | `claude/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/claude.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `claude/settings.go` | done | `rustlibs/harness_claude/src/staging.rs#fn empty_companions`; `rustlibs/harness_claude/src/staging.rs#fn mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksProfile` | WP04 |
 | `codex/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |

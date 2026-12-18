@@ -33,6 +33,7 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })
 	t.Run("strict_contract", testRustStrictContractLaunchGoParity)
+	t.Run("claude_worker_state", testRustClaudeWorkerStateLaunchGoParity)
 	t.Run("agy_hooks", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
 	})
@@ -63,6 +64,67 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
+}
+
+func testRustClaudeWorkerStateLaunchGoParity(t *testing.T) {
+	isolateRustLaunchFixture(t)
+	host := rustHost(t)
+	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
+	if pm == "" || claude == "" {
+		t.Skip("set candidate PM and Claude libraries")
+	}
+	binary := installFrozenHost(t, host, pm)
+	appendLaunchLibrary(t, binary, "harness_claude", claude)
+	project := t.TempDir()
+	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '%s\\0' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_PATH", fake)
+	const session = "session-fixture'quoted"
+	t.Setenv("AGENTPACK_SESSION_ID", session)
+	if err := os.MkdirAll(filepath.Join(os.Getenv("AGENTPACK_HOME"), "network", "sessions", session), 0700); err != nil {
+		t.Fatal(err)
+	}
+	launch := func(binary string, worker string) map[string]any {
+		t.Helper()
+		t.Setenv("AGENTPACK_SESSION_WORKER", worker)
+		command := exec.CommandContext(t.Context(), binary, "claude", "--workspace", project)
+		out, err := command.Output()
+		if err != nil {
+			t.Fatalf("Claude launch: %v: %s", err, out)
+		}
+		argv := bytes.Split(out, []byte{0})
+		if len(argv) < 3 || string(argv[0]) != "--settings" {
+			t.Fatalf("Claude settings argv: %q", argv)
+		}
+		var settings map[string]any
+		canonical, err := filepath.EvalSymlinks(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		normalize := strings.NewReplacer(binary, "agentpack", canonical, "agentpack")
+		if err := json.Unmarshal([]byte(normalize.Replace(string(argv[1]))), &settings); err != nil {
+			t.Fatal(err)
+		}
+		return settings
+	}
+	goHost := CompiledGoCLI(t)
+	want := launch(goHost, "1")
+	if got := launch(binary, "1"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Claude worker settings Rust %+v, Go %+v", got, want)
+	}
+	hooks, _ := want["hooks"].(map[string]any)
+	if len(hooks) != 4 {
+		t.Fatalf("expected four terminal state events, got %+v", hooks)
+	}
+	if direct := launch(binary, ""); direct["hooks"] != nil {
+		t.Fatalf("per-session hooks leaked into stored settings: %+v", direct)
+	}
+	recordGoParity(t, "worker-settings.json", []map[string]any{want})
 }
 
 func testRustStrictContractLaunchGoParity(t *testing.T) {
