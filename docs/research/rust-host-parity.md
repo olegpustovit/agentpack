@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 154 | 52 | 0 | 3 |
 | routes | 238 | 226 | 11 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
-| tasks | 63 | 59 | 4 | 0 | 0 |
+| tasks | 63 | 60 | 3 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 38 | 40 | 5 | 0 |
 | packages | 45 | 14 | 25 | 2 | 4 |
@@ -1035,7 +1035,7 @@ recorded and has a replay.
 | `gateway.mcp_login` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_start_mcp_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.mcp_revoke` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_revoke_all_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `gateway.mcp_staged_login` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_start_mcp_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `gateway.move_in` | partial | `rustlibs/host/src/gateway/replication/moves.rs#fn receive` | `internal/gateway/rust_replication_test.go#TestRustMoveGoParity`; `rustlibs/host/tests/parity_replay/gateway_moves.rs#fn recorded_gateway_move_destination` | WP10 |
+| `gateway.move_in` | done | `rustlibs/host/src/gateway/replication/moves.rs#fn receive` | `internal/gateway/rust_replication_test.go#TestRustMoveGoParity`; `rustlibs/host/tests/parity_replay/gateway_moves.rs#fn recorded_gateway_move_destination` | WP10 |
 | `gateway.omp_settings` | done | `rustlibs/host/src/gateway/projects/omp.rs#impl Overlay` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `gateway.package_reload` | done | `rustlibs/host/src/gateway/projects/package_edit.rs#fn reload` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | — |
 | `gateway.peer_listener` | done | `rustlibs/host/src/gateway/mesh/mod.rs#fn admit` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_mesh_cases.rs#fn recorded_gateway_mesh` | — |
