@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cli"
+	"github.com/olegpustovit/agentpack/internal/sqlite"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -138,4 +139,52 @@ func TestRustStateUpgradeGoParity(t *testing.T) {
 		SQL   string          `json:"sql"`
 		Value json.RawMessage `json:"value"`
 	}{readUpgrade, json.RawMessage(want)})
+	t.Run("deferred_archive_rollback", func(t *testing.T) {
+		const blocked = "finish deferred archive changes on the previous release before upgrading"
+		for _, rust := range []bool{false, true} {
+			home := t.TempDir()
+			t.Setenv("AGENTPACK_HOME", home)
+			path := filepath.Join(home, "state.db")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := sqlite.OpenPlain(path, sqlite.PlainOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = before.Exec("INSERT INTO sync_deferred(peer,version,sessions,changes) VALUES(X'01',1,'[]','[]')")
+			closeErr := before.Close()
+			if err != nil || closeErr != nil {
+				t.Fatalf("seed a deferred change: %v, %v", err, closeErr)
+			}
+			var failure string
+			if rust {
+				output, err := exec.CommandContext(t.Context(), binary, "gateway", "main").CombinedOutput()
+				if err == nil {
+					t.Fatal("Rust migrated a home with a deferred archive change")
+				}
+				failure = string(output)
+			} else {
+				store, err := state.Open(home)
+				if err == nil {
+					store.Close()
+					t.Fatal("Go migrated a home with a deferred archive change")
+				}
+				failure = err.Error()
+			}
+			if !strings.Contains(failure, blocked) {
+				t.Fatalf("wrong refusal: %s", failure)
+			}
+			after, err := sqlite.OpenPlain(path, sqlite.PlainOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { after.Close() })
+			var version, deferred, log int
+			err = after.QueryRow("SELECT (SELECT version FROM schema_meta), (SELECT count(*) FROM sync_deferred), (SELECT count(*) FROM sqlite_schema WHERE name='sync_log')").Scan(&version, &deferred, &log)
+			if err != nil || version != 58 || deferred != 1 || log != 0 {
+				t.Fatalf("migration rollback: version=%d deferred=%d sync_log=%d err=%v", version, deferred, log, err)
+			}
+		}
+	})
 }
