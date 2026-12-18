@@ -58,16 +58,14 @@ type crewReply struct {
 	body, ctype string
 }
 
-func (p *crewParity) call(record network.NodeRecord, home, method, path, body, who string, header ...string) crewReply {
-	t := p.t
-	t.Helper()
+func (p *crewParity) call(record network.NodeRecord, home, method, path, body, who string, header ...string) (crewReply, error) {
 	for id, alias := range p.ids[home] {
 		path = strings.ReplaceAll(path, alias, id)
 	}
 	origin := "http://" + record.Address
-	request, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(p.t.Context(), method, origin+path, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		return crewReply{}, err
 	}
 	if who == "cli" {
 		request.Header.Set("Authorization", "Bearer "+record.Secret)
@@ -80,14 +78,18 @@ func (p *crewParity) call(record network.NodeRecord, home, method, path, body, w
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		t.Fatal(err)
+		return crewReply{}, err
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	if err != nil {
-		t.Fatal(err)
+		return crewReply{}, err
 	}
-	text := strings.ReplaceAll(string(data), home, "HOME")
+	return crewReply{response.StatusCode, string(data), response.Header.Get("Content-Type")}, nil
+}
+
+func (p *crewParity) canonical(home string, reply crewReply) crewReply {
+	text := strings.ReplaceAll(reply.body, home, "HOME")
 	text = crewRandomID.ReplaceAllStringFunc(text, func(id string) string {
 		alias, ok := p.ids[home][id]
 		if !ok {
@@ -100,13 +102,25 @@ func (p *crewParity) call(record network.NodeRecord, home, method, path, body, w
 	for _, normalize := range p.normalize {
 		text = normalize(text)
 	}
-	return crewReply{response.StatusCode, text, response.Header.Get("Content-Type")}
+	reply.body = text
+	return reply
 }
 
 func (p *crewParity) check(method, path, body, who string, status int, includes string, header ...string) {
 	p.t.Helper()
-	want := p.call(p.goRecord, p.goHome, method, path, body, who, header...)
-	got := p.call(p.rust, p.rustHome, method, path, body, who, header...)
+	goDone := make(chan struct{})
+	var want crewReply
+	var goErr error
+	go func() {
+		defer close(goDone)
+		want, goErr = p.call(p.goRecord, p.goHome, method, path, body, who, header...)
+	}()
+	got, rustErr := p.call(p.rust, p.rustHome, method, path, body, who, header...)
+	<-goDone
+	if goErr != nil || rustErr != nil {
+		p.t.Fatalf("%s %s: Go %v, Rust %v", method, path, goErr, rustErr)
+	}
+	want, got = p.canonical(p.goHome, want), p.canonical(p.rustHome, got)
 	if want.status != status || got != want || !strings.Contains(got.body, includes) {
 		p.t.Fatalf("%s %s expected %d and %q\nGo   %+v\nRust %+v", method, path, status, includes, want, got)
 	}

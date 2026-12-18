@@ -25,6 +25,7 @@ type ChatRuntime struct {
 	Store            *state.Store
 	Home             string
 	StartTimeout     time.Duration
+	PollInterval     time.Duration
 	Start            func(context.Context, session.Actor, session.SessionInfo) (session.SessionInfo, error)
 	Resume           func(context.Context, string, string, string) (session.SessionInfo, error)
 	WorkerRecord     func(context.Context, string) (network.WorkerRecord, error)
@@ -44,7 +45,11 @@ func (g ChatRuntime) RunCrewTurn(ctx context.Context, agent state.CrewAgent, har
 	// Startup has its own budget. The prompt runs until it finishes or Crew cancels it.
 	ready, stopWaiting := context.WithTimeout(ctx, g.StartTimeout)
 	defer stopWaiting()
-	ticker := time.NewTicker(250 * time.Millisecond)
+	poll := g.PollInterval
+	if poll <= 0 {
+		poll = 250 * time.Millisecond
+	}
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	var record network.WorkerRecord
 	for {
