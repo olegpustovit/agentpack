@@ -1688,6 +1688,22 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 			if diff := jsonDiff("result", answers[0], answers[1]); len(diff) > 0 {
 				t.Error(strings.Join(diff, "\n"))
 			}
+			if goParityFixtureDir(t) != "" {
+				canonical, err := filepath.EvalSymlinks(workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				normalize := strings.NewReplacer(canonical, "$WORKSPACE", workspace, "$WORKSPACE")
+				output, err := json.Marshal(answers[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := test.name
+				if tool == "top_level" {
+					tool = "start_session"
+				}
+				recordGoParity(t, "start.json", []any{map[string]any{"tool": tool, "args": normalize.Replace(test.args), "result": json.RawMessage(normalize.Replace(string(output)))}})
+			}
 		})
 	}
 }

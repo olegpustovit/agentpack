@@ -85,9 +85,13 @@ func TestRustGatewayServiceGoParity(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := filepath.Join(root, name)
 			t.Setenv("AGENTPACK_HOME", home)
+			var observations []map[string]any
 			run := func(wantCode int, wantStdout string, args ...string) {
 				t.Helper()
 				check(t, name, wantCode, wantStdout, args...)
+				if name == "go" {
+					observations = append(observations, map[string]any{"args": args, "exit_code": wantCode, "stdout": wantStdout})
+				}
 			}
 			run(1, "", "gateway", "desktop-url")
 			if _, err := os.Stat(home); !os.IsNotExist(err) {
@@ -147,6 +151,9 @@ func TestRustGatewayServiceGoParity(t *testing.T) {
 			for _, client := range []string{"go", "rust"} {
 				check(t, client, 0, address+"\n", "gateway", "desktop-url")
 			}
+			if name == "go" {
+				observations = append(observations, map[string]any{"args": []string{"gateway", "desktop-url"}, "exit_code": 0, "stdout": "$ORIGIN\n"})
+			}
 			checkOther := exec.CommandContext(t.Context(), binary, "gateway", "desktop-url")
 			checkOther.Env = append(os.Environ(), "AGENTPACK_HOME="+filepath.Join(root, "another-home"))
 			var exit *exec.ExitError
@@ -168,6 +175,9 @@ func TestRustGatewayServiceGoParity(t *testing.T) {
 			run(0, "", "service", "run")
 			run(0, "", "gateway", "desktop-enable")
 			run(1, "", "gateway", "desktop-url")
+			if name == "go" {
+				recordGoParity(t, "commands.json", observations)
+			}
 		})
 	}
 }

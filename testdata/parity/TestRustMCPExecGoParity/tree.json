@@ -1,0 +1,15 @@
+[
+  {
+    "argv": [
+      "--",
+      "--arg",
+      "space value"
+    ],
+    "binary": "#!/bin/sh\nprintf '%s\\n' \"$@\"; cat\n",
+    "marker": "sha256-npm-tree-v1:a109063d61d7bbef39baa0ad193cbc6b4a0b0d2fd7056ebe5e192113ae39c6ac\nfiles-sha256:5240b543867bd25e58b1e921464de43833a11a0b478b3f40c7a0847a20b3a9ac\n",
+    "spec": "{\"server\":\"fixture\",\"package\":\"@scope/fixture\",\"version\":\"1.0.0\",\"registry\":\"$REGISTRY\",\"bin\":\"cli\",\"tree_digest\":\"sha256-npm-tree-v1:a109063d61d7bbef39baa0ad193cbc6b4a0b0d2fd7056ebe5e192113ae39c6ac\",\"tree\":[{\"Path\":\"node_modules/@scope/fixture\",\"Version\":\"1.0.0\",\"Integrity\":\"sha512-/e/ky2xhXbmTht9kHUFzNc+GBKISE4oKm2p1rRdxRXdEVTlPUydXdoL2W0TWQYb6q/tiO7B7mHzMp+KQy380GQ==\",\"Resolved\":\"$REGISTRY/fixture.tgz\",\"Optional\":false,\"OS\":null,\"CPU\":null},{\"Path\":\"node_modules/optional\",\"Version\":\"1.0.0\",\"Integrity\":\"unused\",\"Resolved\":\"\",\"Optional\":true,\"OS\":[\"an-unknown-os\"],\"CPU\":null}]}",
+    "stdin": "stdin-fixture\n",
+    "stdout": "--arg\nspace value\nstdin-fixture\n",
+    "tarball": "H4sIAAAAAAAA/ypITM5OTE/VT87JZKAVMDAwMDA3NWUwgAB02sDAxAjBBokbGhqZGzIoGMAMoCUoLS5JLGIwoNguuOOhNEx8kANlRf2kzDz94gyugqLMvJI0BXXV4pg8dQUlFQcla4XkxBIumMpRMApGwSgYBcMJAAYA9djWhQAIAAA="
+  }
+]

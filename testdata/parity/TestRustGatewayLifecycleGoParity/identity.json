@@ -1,0 +1,122 @@
+[
+  {
+    "bearer": false,
+    "body": "login required\n",
+    "conditional": false,
+    "cookie": "",
+    "has_etag": false,
+    "member_bound": false,
+    "method": "GET",
+    "origin": false,
+    "path": "/api/identity",
+    "status": 401
+  },
+  {
+    "bearer": false,
+    "body": "only the owner can change this\n",
+    "conditional": false,
+    "cookie": "member",
+    "has_etag": false,
+    "member_bound": false,
+    "method": "POST",
+    "origin": true,
+    "path": "/api/node/stop",
+    "status": 403
+  },
+  {
+    "bearer": true,
+    "body": "login required\n",
+    "conditional": false,
+    "cookie": "",
+    "has_etag": false,
+    "member_bound": false,
+    "method": "POST",
+    "origin": true,
+    "path": "/api/node/stop",
+    "status": 401
+  },
+  {
+    "bearer": false,
+    "body": {
+      "auth": "owner@example.com",
+      "node": {
+        "id": "fixture-stable-node",
+        "main": true,
+        "name": "$HOSTNAME",
+        "os": "$OS",
+        "schema_version": 1355446320,
+        "version": "$VERSION"
+      },
+      "saved_packages": true,
+      "tailscale_user": ""
+    },
+    "conditional": false,
+    "cookie": "owner",
+    "has_etag": true,
+    "member_bound": false,
+    "method": "GET",
+    "origin": false,
+    "path": "/api/identity",
+    "status": 200
+  },
+  {
+    "bearer": false,
+    "body": "",
+    "conditional": true,
+    "cookie": "owner",
+    "has_etag": true,
+    "member_bound": false,
+    "method": "GET",
+    "origin": false,
+    "path": "/api/identity",
+    "status": 304
+  },
+  {
+    "bearer": true,
+    "body": {
+      "auth": "",
+      "node": {
+        "id": "fixture-stable-node",
+        "main": true,
+        "name": "$HOSTNAME",
+        "os": "$OS",
+        "schema_version": 1355446320,
+        "version": "$VERSION"
+      },
+      "saved_packages": true,
+      "tailscale_user": ""
+    },
+    "conditional": false,
+    "cookie": "",
+    "has_etag": true,
+    "member_bound": false,
+    "method": "GET",
+    "origin": false,
+    "path": "/api/identity",
+    "status": 200
+  },
+  {
+    "bearer": true,
+    "body": "",
+    "conditional": true,
+    "cookie": "",
+    "has_etag": true,
+    "member_bound": false,
+    "method": "GET",
+    "origin": false,
+    "path": "/api/identity",
+    "status": 304
+  },
+  {
+    "bearer": true,
+    "body": "only the owner can change this\n",
+    "conditional": false,
+    "cookie": "",
+    "has_etag": false,
+    "member_bound": true,
+    "method": "POST",
+    "origin": false,
+    "path": "/api/node/stop",
+    "status": 403
+  }
+]

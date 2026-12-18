@@ -1,0 +1,122 @@
+[
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 3,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "service",
+      "run"
+    ],
+    "exit_code": 0,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-enable"
+    ],
+    "exit_code": 0,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-enable"
+    ],
+    "exit_code": 0,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 0,
+    "stdout": "$ORIGIN\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 3,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "service",
+      "run"
+    ],
+    "exit_code": 0,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-enable"
+    ],
+    "exit_code": 0,
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "desktop-url"
+    ],
+    "exit_code": 1,
+    "stdout": ""
+  }
+]

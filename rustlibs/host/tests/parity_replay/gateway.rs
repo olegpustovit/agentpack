@@ -23,6 +23,21 @@ use pin::pin_home;
 #[path = "gateway_mesh_cases.rs"]
 mod mesh_cases;
 #[cfg(unix)]
+#[path = "integration_mcp_exec.rs"]
+mod integration_mcp_exec;
+#[cfg(unix)]
+#[path = "integration_mcp_start.rs"]
+mod integration_mcp_start;
+#[cfg(unix)]
+#[path = "integration_checkout.rs"]
+mod integration_checkout;
+#[cfg(unix)]
+#[path = "integration_service.rs"]
+mod integration_service;
+#[cfg(unix)]
+#[path = "integration_staging.rs"]
+mod integration_staging;
+#[cfg(unix)]
 #[path = "gateway_replication.rs"]
 mod replication;
 
