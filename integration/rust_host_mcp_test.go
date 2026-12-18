@@ -1338,13 +1338,18 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 	for _, test := range []struct{ name, args string }{
 		{"start_session", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP start","prompt":"Please verify the fixture."}`, workspace)},
 		{"run_helper", `{"name":"MCP helper","prompt":"Please check the fixture."}`},
+		{"top_level", fmt.Sprintf(`{"directory":%q,"agent":"codex","mode":"default","name":"MCP top-level start","top_level":true}`, workspace)},
 		{"fork_session", `{"session_id":"session-mcp-stopped","name":"MCP fork"}`},
 		{"restart_session", `{"session_id":"session-mcp-stopped","operation_id":"op-0123456789abcdef"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var answers []any
 			for lane, node := range []network.NodeRecord{goNode, rustNode} {
-				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, test.name, test.args)
+				tool := test.name
+				if tool == "top_level" {
+					tool = "start_session"
+				}
+				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, test.args)
 				req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+node.Address+"/mcp", strings.NewReader(body))
 				if err != nil {
 					t.Fatal(err)
@@ -1376,8 +1381,20 @@ func TestRustMCPSessionStartGoParity(t *testing.T) {
 				}
 				if test.name != "restart_session" {
 					id, _ := result["id"].(string)
-					if !strings.HasPrefix(id, "session-") || result["parent_id"] != base.ID {
-						t.Fatalf("expected a new helper: %#v", result)
+					var parent any = base.ID
+					if test.name == "top_level" {
+						parent = nil
+					}
+					if !strings.HasPrefix(id, "session-") || result["parent_id"] != parent {
+						t.Fatalf("unexpected started chat: %#v", result)
+					}
+					if test.name == "top_level" {
+						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
+						defer store.Close()
+						var origin string
+						if err := store.Reader.QueryRow("SELECT origin_id FROM sessions WHERE id=?", id).Scan(&origin); err != nil || origin != base.ID {
+							t.Fatalf("top-level creator = %q, err=%v", origin, err)
+						}
 					}
 					if test.name == "start_session" || test.name == "run_helper" {
 						store := openCrewThreadStore(t, []string{goHome, rustHome}[lane])
