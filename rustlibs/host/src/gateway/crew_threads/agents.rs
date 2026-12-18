@@ -51,6 +51,26 @@ pub(super) struct Agent {
     pub(super) retired_at: i64,
 }
 
+impl Agent {
+    // AllowsBuild: exclusions always apply, and a non-empty legacy projects list still restricts
+    // Builds to its projects and machines. An empty machine checks only the project.
+    pub(super) fn allows_build(&self, project: &str, machine: &str) -> bool {
+        let has = |list: &Option<Vec<String>>, v: &str| {
+            list.as_deref().unwrap_or_default().iter().any(|x| x == v)
+        };
+        if has(&self.exclude_projects, project)
+            || !machine.is_empty() && has(&self.exclude_machines, machine)
+        {
+            return false;
+        }
+        let projects = self.projects.as_deref().unwrap_or_default();
+        projects.is_empty()
+            || projects.iter().any(|p| {
+                p.project_key == project && (machine.is_empty() || has(&p.machines, machine))
+            })
+    }
+}
+
 #[derive(Serialize)]
 struct Workspace {
     node: String,
@@ -396,7 +416,7 @@ fn name_new(db: &mut Handle, account: &[u8], agent: &mut Agent) -> Result<(), Fa
     Ok(())
 }
 
-fn validate(agent: &Agent) -> Result<(), Failure> {
+pub(super) fn validate(agent: &Agent) -> Result<(), Failure> {
     let handles = agent.handles.as_deref().unwrap_or_default();
     let model = &agent.model;
     let size = agent.instructions.len()

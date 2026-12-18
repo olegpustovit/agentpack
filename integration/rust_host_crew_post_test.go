@@ -31,6 +31,8 @@ func TestRustCrewPostGoParity(t *testing.T) {
 	seedCrewThreadWrites(t, goHome, "fixture-post-node")
 	goStore := openCrewThreadStore(t, goHome)
 	for _, query := range []string{
+		// Keep the Rust dispatcher at its catch-up gate while Go uses route-only fixtures.
+		"INSERT INTO registry_peers(node_id,mesh) VALUES('offline-post-fixture',1)",
 		"INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES('legacy','peer','owner-fixture','{\"active\":true,\"joined_seq\":2}')",
 		"INSERT INTO crew_items(thread_id,seq,id,account,at,author_kind,author_id,kind,body,op_id) VALUES('legacy',6,'fixture-question','owner-fixture',1700000000457,'agent','peer','question','{\"text\":\"question\"}','question:waiting')",
 		"INSERT INTO crew_turns(id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution) VALUES('waiting','owner-fixture','legacy','peer',5,'waiting',1,'{\"status\":\"needs_you\",\"rev\":1}')",
@@ -195,7 +197,8 @@ func TestRustCrewPostGoParity(t *testing.T) {
 	if err != nil || turn.SessionID != chat.ID || string(turn.Receipt) != string(receipt) {
 		t.Fatalf("receipt lost its original binding: %+v, %v", turn, err)
 	}
-	if busy := call(true, path, "{\"op_id\":\"busy\",\"text\":\"text\"}", "owner"); busy.status != 409 {
-		t.Fatalf("Rust accepted a live follow-up without steering support: %+v", busy)
+	const follow = `{"op_id":"busy","text":"text"}`
+	if goPost, rustPost := normalize(call(false, path, follow, "owner"), "peer"), normalize(call(true, path, follow, "owner"), "peer"); goPost != rustPost {
+		t.Fatalf("queued follow-up differs\nGo   %s\nRust %s", goPost, rustPost)
 	}
 }

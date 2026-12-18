@@ -1,5 +1,7 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(all(test, unix))]
+use std::sync::atomic::Ordering;
 
 pub(in crate::gateway) const NO_ATTEMPT: Failure = (404, "no active Crew turn");
 
@@ -15,7 +17,27 @@ pub(in crate::gateway) struct Attempt<'a> {
     pub(in crate::gateway) revoked: AtomicBool,
 }
 
-impl Attempt<'_> {
+impl<'a> Attempt<'a> {
+    pub(in crate::gateway) fn new(
+        session: &'a str,
+        account: &'a str,
+        thread: &'a str,
+        agent: &'a str,
+        turn: &'a str,
+        attempt: i64,
+    ) -> Self {
+        Self {
+            session,
+            account,
+            thread,
+            agent,
+            turn,
+            attempt,
+            revoked: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(all(test, unix))]
     pub(in crate::gateway) fn read<T>(
         &self,
         db: &mut Handle,

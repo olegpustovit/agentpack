@@ -142,6 +142,15 @@ func compareCIWakes(t *testing.T, goStore, rustStore *state.Store, ci string) {
 		}
 		// Poll times follow each scheduler's clock.
 		w.NextDue, w.LastRunAt = 0, 0
+		if ci == "failed" {
+			runs, err := store.CrewWakeRuns(t.Context(), "owner-fixture", w)
+			if err != nil || len(runs) != 1 || runs[0].Slot != w.LastSlot || runs[0].TurnID == "" {
+				t.Fatalf("expected one claimed CI wake run: %+v (%v)", runs, err)
+			}
+			// Rust also dispatches the claimed turn. Compare the claim even if it already ran.
+			w.LastStatus, w.ActiveTurn = "queued", runs[0].TurnID
+			w.Failures, w.SilentRuns = 0, 0
+		}
 		return w
 	}
 	want, got := read(goStore), read(rustStore)

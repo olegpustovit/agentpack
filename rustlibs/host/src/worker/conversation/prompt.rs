@@ -23,6 +23,31 @@ fn network_drop(reply: &str, error: &str) -> bool {
 }
 const EMPTY: Error = (400, "text or image is required");
 const REJECTED: Error = (409, "could not send prompt");
+pub(in crate::gateway) const MAX_IMAGES: usize = 32;
+
+pub(in crate::gateway) fn image_name(name: &str) -> String {
+    let clean = name
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
+    match clean.trim() {
+        "" | "." | ".." => "attachment".into(),
+        name => name.into(),
+    }
+}
+
+pub(super) fn is_crew_attempt(key: &str) -> bool {
+    key.strip_prefix("crew-").is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+
 fn attachment(input: &Value, key: &str) -> Api<Value> {
     let sha = blobs::sha(field(input, "sha")).ok_or((
         400,
@@ -43,17 +68,7 @@ fn attachment(input: &Value, key: &str) -> Api<Value> {
         }
     }
     if key != "image" {
-        let clean = field(input, "name")
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect::<String>();
-        image["name"] = json!(match clean.trim() {
-            "" | "." | ".." => "attachment",
-            s => s,
-        });
+        image["name"] = json!(image_name(field(input, "name")));
     }
     Ok(image)
 }
@@ -79,7 +94,7 @@ pub(in crate::gateway) fn parse(p: &Value, images: bool, key: &str) -> Api<Value
         let list = p["images"]
             .as_array()
             .ok_or((400, "images must be an array"))?;
-        if list.len() > 32 {
+        if list.len() > MAX_IMAGES {
             return Err((400, "too many images"));
         }
         if !list.is_empty() {
@@ -109,7 +124,7 @@ pub(in crate::gateway) fn parse(p: &Value, images: bool, key: &str) -> Api<Value
         }
         item["queueId"] = json!(key);
     }
-    if p["steer"] == true && !key.starts_with("crew-") {
+    if p["steer"] == true && !is_crew_attempt(key) {
         item["steer"] = json!(true);
     }
     Ok(item)
@@ -182,7 +197,7 @@ impl Chat<'_> {
             self.person_prompt().map_err(|_| FAILED)?;
         }
         if !item["from"].is_null()
-            && !key.starts_with("crew-")
+            && !is_crew_attempt(&key)
             && self.agent.as_ref().is_some_and(|a| a.steering)
         {
             item["steer"] = json!(true);
@@ -292,16 +307,18 @@ impl Chat<'_> {
     }
     fn deliver(&mut self, mut item: Value) -> Result<()> {
         let key = field(&item, "queueId").to_owned();
+        self.crew_from = self.log.seq;
         let blocks = match self.blocks(&mut item) {
             Ok(blocks) => blocks,
             Err(_) if !key.is_empty() => {
                 failure("acp.deliver", 400, "");
                 self.log
                     .append("dequeued_prompt", json!({"queueId":key,"reason":"removed"}))?;
-                return self.log.append(
+                self.log.append(
                     "notice",
                     json!({"severity":"error","title":"A queued attachment is unavailable"}),
-                );
+                )?;
+                return self.crew_end(&key, true);
             }
             Err(e) => return Err(e),
         };
@@ -333,8 +350,19 @@ impl Chat<'_> {
             }
             self.log
                 .append("turn_end", json!({"stopReason":"end_turn"}))?;
+            self.crew_end(&key, false)?;
         } else {
             return Err("agent unavailable".into());
+        }
+        Ok(())
+    }
+    // Only the turn runner knows when this exact Crew attempt drained; the gateway reads its outcome from here.
+    fn crew_end(&mut self, key: &str, failed: bool) -> Result<()> {
+        if is_crew_attempt(key) {
+            self.log.append(
+                "crew_attempt_end",
+                json!({"queueId":key,"after":self.crew_from,"failed":failed}),
+            )?;
         }
         Ok(())
     }
@@ -362,7 +390,7 @@ impl Chat<'_> {
                 agent.request("_session/steering",json!({"sessionId":agent.session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}}))?
             };
             self.steer = Some((id, item));
-        } else {
+        } else if !field(&item, "queueId").starts_with("crew-followup-") {
             self.cancel()?;
         }
         Ok(())
@@ -399,7 +427,7 @@ impl Chat<'_> {
                 .map_err(|_| FAILED)?;
         } else {
             if method == "POST" {
-                if key.starts_with("crew-") {
+                if is_crew_attempt(key) {
                     return Err(FAILED);
                 }
                 item["steer"] = json!(true);
@@ -473,7 +501,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         if let Some(relay) = &self.tools_relay {
             relay.revoke();
         }
-        self.current = None;
+        let key = self.current.take().map(|(_, key)| key).unwrap_or_default();
         let replacing = self.restored;
         self.restored = false;
         let mut end = f["result"].clone();
@@ -509,6 +537,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
         }
         let stop = field(&end, "stopReason").to_owned();
         self.log.append("turn_end", end)?;
+        self.crew_end(&key, !error.is_null())?;
         self.pending.retain(|key, _| {
             self.log
                 .fold

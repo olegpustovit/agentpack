@@ -47,7 +47,9 @@ fn memory_tools_use_the_captured_turn_and_current_audience() {
         attempt: 1,
         revoked: AtomicBool::new(false),
     };
-    let invoke = |db: &mut Handle, name, input| call(db, home.path(), &binding, name, input);
+    let invoke = |db: &mut Handle, name, input| {
+        transaction(db, true, |db| call(db, home.path(), &binding, name, input))
+    };
     let input = json!({"kind":"preference","scope":"owner","text":"Use raven sketches"});
     let saved = invoke(&mut db, "remember", input.clone()).unwrap();
     assert_eq!(saved["status"], "active");

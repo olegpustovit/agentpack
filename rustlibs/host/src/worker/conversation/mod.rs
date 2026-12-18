@@ -160,12 +160,20 @@ pub(super) fn run(
             }
             log.append("agent_configuration", config)?;
         }
-        let session = field(&launch.session, "agent_session_id").to_owned();
+        let session = match field(&launch.session, "agent_session_id") {
+            "" if fixture == "2" => "test-session", // Go's replay adapter's NewSession ID.
+            id => id,
+        }
+        .to_owned();
         let tools_relay = if launch.session["tools"] == true
             && env.is_some()
             && home.join("network/node.json").is_file()
         {
-            match relay::Relay::open(home, &endpoint, launch.session["crew_link"].is_object()) {
+            match relay::Relay::open(
+                home,
+                &endpoint,
+                launch.session["crew_link"]["turn_chat"] == true,
+            ) {
                 Ok(relay) => Some(relay),
                 Err(_) => {
                     failure("worker.chat_tools_relay", 500, "");
@@ -189,6 +197,7 @@ pub(super) fn run(
             exec_commands: exec::Commands::default(),
             current: None,
             steer: None,
+            steer_wait: None,
             config: BTreeMap::new(),
             last: String::new(),
             cancelled: false,
@@ -206,6 +215,7 @@ pub(super) fn run(
             goal_idle: 0,
             goal_blocked: 0,
             used_tools: false,
+            crew_from: 0,
         };
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
@@ -409,6 +419,7 @@ struct Chat<'a> {
     tools_relay: Option<relay::Relay>,
     current: Option<(u64, String)>,
     steer: Option<(u64, Value)>,
+    steer_wait: Option<(Request, String, Instant)>,
     config: BTreeMap<u64, (Request, Value, Instant)>,
     last: String,
     cancelled: bool,
@@ -426,6 +437,8 @@ struct Chat<'a> {
     goal_idle: u32,
     goal_blocked: u32,
     used_tools: bool,
+    // The log position before the current Crew attempt's prompt (Go's crewFrom).
+    crew_from: i64,
 }
 impl Chat<'_> {
     fn connect(&mut self) -> Result<()> {
@@ -438,6 +451,7 @@ impl Chat<'_> {
             fail(req, 409, "session unavailable");
         }
         self.steer = None;
+        self.reply_steer(false);
         for (_, (req, _, _)) in std::mem::take(&mut self.config) {
             fail(req, 409, "could not set config");
         }
@@ -609,6 +623,13 @@ impl Chat<'_> {
                 failure("acp.goal_pause", 408, "");
                 fail(req, 409, "session unavailable");
             }
+            if self
+                .steer_wait
+                .as_ref()
+                .is_some_and(|(_, _, deadline)| Instant::now() >= *deadline)
+            {
+                self.reply_steer(false);
+            }
             if self.current.is_none()
                 && !self.log.fold.in_turn
                 && self.log.fold.state.status() == "working"
@@ -634,6 +655,15 @@ impl Chat<'_> {
             }
         }
         Ok(())
+    }
+
+    fn reply_steer(&mut self, delivered: bool) {
+        if let Some((request, queued, _)) = self.steer_wait.take() {
+            reply(
+                request,
+                json!({"accepted":true,"queued":queued,"delivered":delivered}),
+            );
+        }
     }
     fn frame(&mut self, mut f: Value) -> Result<()> {
         if !self.agent.as_mut().unwrap().adapt(
@@ -662,12 +692,13 @@ impl Chat<'_> {
                 }
             } else if self.steer.as_ref().is_some_and(|(i, _)| *i == number) {
                 let (_, mut item) = self.steer.take().unwrap();
-                if f["result"]["outcome"] == "injected"
-                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null()
-                {
+                let delivered = f["result"]["outcome"] == "injected"
+                    || self.agent.as_ref().is_some_and(|a| a.prompt_steers) && f["error"].is_null();
+                if delivered {
                     item["steered"] = json!(true);
                     self.log.append("prompt", item)?;
                 }
+                self.reply_steer(delivered);
             } else if let Some((req, change, _)) = self.config.remove(&number) {
                 if let Some(options) = f["result"].get("configOptions") {
                     self.agent.as_mut().unwrap().config["configOptions"] = options.clone();

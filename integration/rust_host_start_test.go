@@ -211,19 +211,24 @@ func awaitStart(t *testing.T, db *sql.DB, id string, completedTurns int) {
 func stopAtCleanup(t *testing.T, homes []string, id string) {
 	t.Cleanup(func() {
 		for _, home := range homes {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			// A worker refuses to stop while its agent starts, so ask until it has gone.
-			for ; ; time.Sleep(20 * time.Millisecond) {
-				stopErr := network.StopWorker(ctx, home, id)
-				if _, err := network.ReadWorkerRecord(home, id); err != nil {
-					break
-				}
-				if ctx.Err() != nil {
-					t.Errorf("worker %s in %s did not stop: %v", id, home, stopErr)
-					break
-				}
-			}
-			cancel()
+			stopFixtureWorker(t, home, id)
 		}
 	})
+}
+
+func stopFixtureWorker(t *testing.T, home, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// A worker refuses to stop while its agent starts, so ask until it has gone.
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		stopErr := network.StopWorker(ctx, home, id)
+		if _, err := network.ReadWorkerRecord(home, id); err != nil {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Errorf("worker %s in %s did not stop: %v", id, home, stopErr)
+			return
+		}
+	}
 }

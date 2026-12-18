@@ -217,7 +217,7 @@ fn chat_caller(
         owner,
         chat: id.to_owned(),
         local_paths: false,
-        crew_delivery: row.crew().then(|| {
+        crew_delivery: row.turn_chat().then(|| {
             let proof = unique_header(request, "Agentpack-Crew-Delivery")
                 .ok()
                 .flatten()
