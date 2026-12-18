@@ -1,23 +1,21 @@
 use super::{Options, finding};
+use crate::launch::staging::collisions::{skill_directories, skill_marker, user_roots};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    io,
     path::Path,
 };
 
 pub(super) fn append(report: &mut Value, workspace: &Path, home: &Path, options: Options<'_>) {
     let mut users = BTreeMap::<String, BTreeSet<&str>>::new();
     let selected = |target| options.target.is_empty() || options.target == target;
-    for (target, roots) in [
-        ("claude", &[".claude/skills"][..]),
-        ("grok", &[".claude/skills", ".grok/skills"][..]),
-    ] {
+    for target in ["claude", "grok"] {
         if !selected(target) {
             continue;
         }
-        for root in roots {
-            match names(&home.join(root), false, false) {
+        for root in user_roots(target) {
+            match names(&home.join(root).join("skills"), false, false) {
                 Ok(names) => {
                     for name in names {
                         users.entry(name).or_default().insert(target);
@@ -203,27 +201,11 @@ pub(super) fn append(report: &mut Value, workspace: &Path, home: &Path, options:
 }
 
 fn names(root: &Path, require_marker: bool, strict: bool) -> io::Result<BTreeSet<String>> {
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error),
-    };
     let mut names = BTreeSet::new();
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+    for entry in skill_directories(root)? {
+        if !require_marker || skill_marker(&entry.path(), strict)? {
+            names.insert(entry.file_name().to_string_lossy().to_lowercase());
         }
-        if require_marker {
-            match fs::metadata(entry.path().join("SKILL.md")) {
-                Ok(info) if info.is_file() => (),
-                Err(error) if strict && error.kind() != io::ErrorKind::NotFound => {
-                    return Err(error);
-                }
-                _ => continue,
-            }
-        }
-        names.insert(entry.file_name().to_string_lossy().to_lowercase());
     }
     Ok(names)
 }

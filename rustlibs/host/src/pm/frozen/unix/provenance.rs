@@ -2,6 +2,7 @@ use super::{document, input_flags, Manifest, ModeDefinition};
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -149,6 +150,7 @@ pub(crate) fn fingerprints_for(
     let ambient = ambient(workspace, target, inherited)
         .map_err(|_| "cannot fingerprint workspace configuration")?;
     let materialized = materialization_digest(&portable_staged, &ambient)?;
+    let staged = launch_collision_digest(staged, workspace, target)?;
     Ok((launch_overlay_digest(staged), materialized))
 }
 
@@ -208,7 +210,22 @@ pub(super) fn staged_for(
             .map_err(|_| "cannot fingerprint OpenCode configuration")?;
         return Ok(launch_overlay_digest(hex(&with_target_input(base, target, &native).finalize())));
     }
-    launch_digest(base, target, inherited).map(launch_overlay_digest)
+    let staged = launch_digest(base, target, inherited)?;
+    launch_collision_digest(staged, workspace, target).map(launch_overlay_digest)
+}
+
+fn launch_collision_digest(staged: String, workspace: &Path, target: &str) -> Result<String, &'static str> {
+    use crate::launch::staging::collisions::{Collisions, user_roots};
+    if user_roots(target).is_empty() {
+        return Ok(staged);
+    }
+    let native = Collisions::read(workspace, target, &BTreeSet::new())
+        .map_err(|_| "cannot fingerprint native artifacts")?;
+    let mut hash = Sha256::new();
+    hash.update(staged);
+    hash.update([0]);
+    native.update_stamp(&mut hash);
+    Ok(hex(&hash.finalize()))
 }
 
 fn launch_overlay_digest(staged: String) -> String {

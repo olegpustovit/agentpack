@@ -1,6 +1,6 @@
 use super::{
     check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
-    launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
+    io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
 use crate::cli::definition::github;
@@ -186,8 +186,15 @@ pub(super) fn stage_mode(
     })?;
     trees.write(None)?;
     drop(scratch);
+    use crate::launch::staging::collisions::{Collisions, user_roots};
+    let mut collision_inputs = Vec::new();
     for (target, root) in &harnesses.roots {
         authored.write(authored_workspace, target, root, authored_workspace != stage.workspace, &selected, ejected_files)?;
+        if !user_roots(target).is_empty() {
+            let native = Collisions::read(stage.workspace, target, ejected_files).map_err(|error| io_error(stage.workspace, error))?;
+            native.apply(root, target).map_err(|error| io_error(root, error))?;
+            collision_inputs.push((*target, native));
+        }
     }
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace
@@ -204,6 +211,11 @@ pub(super) fn stage_mode(
             .map(|(target, path)| (*target, path.as_path())),
     )?;
     authored.validate(pm, authored_workspace)?;
+    for (target, before) in collision_inputs {
+        if before != Collisions::read(stage.workspace, target, ejected_files).map_err(|error| io_error(stage.workspace, error))? {
+            return Err(rejected("native artifacts changed during staging"));
+        }
+    }
     Ok(harnesses)
 }
 

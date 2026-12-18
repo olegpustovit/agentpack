@@ -89,6 +89,12 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(project, ".agents/mcp.json", "{\"excluded\":{\"url\":\"http://127.0.0.1:1/mcp\"}}", 0600)
 	write(source, ".cursor/commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n", 0644)
 	write(source, ".claude/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)
+	write(source, "skills/native-shadow/SKILL.md", "---\nname: native-shadow\ndescription: Tests native shadowing\n---\nPackaged skill.\n", 0644)
+	write(source, "commands/native-shadow-command.md", "---\ndescription: Tests native shadowing\n---\nPackaged command.\n", 0644)
+	write(source, "agents/native-shadow-agent.md", "---\ndescription: Tests native shadowing\n---\nPackaged agent.\n", 0644)
+	write(os.Getenv("HOME"), ".claude/skills/NATIVE-SHADOW/SKILL.md", "Native user skill.\n", 0644)
+	write(os.Getenv("HOME"), ".claude/commands/team/NATIVE-SHADOW-COMMAND.md", "Native user command.\n", 0644)
+	write(os.Getenv("HOME"), ".grok/agents/team/NATIVE-SHADOW-AGENT.md", "Native Grok agent.\n", 0644)
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
 	write(project, ".agents/hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"AuthoredFixture","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/project.sh"]}]}]}}`, 0644)
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
@@ -253,6 +259,19 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 					if out, err := command.CombinedOutput(); err != nil {
 						t.Fatalf("%s %s hook: %v: %s", engine, target, err, out)
 					}
+				}
+			}
+			for file, shadowed := range map[string]bool{
+				"skills/native-shadow/SKILL.md":     target == "claude" || target == "grok",
+				"commands/native-shadow-command.md": target == "claude" || target == "grok",
+				"agents/native-shadow-agent.md":     target == "grok",
+			} {
+				if (target == "agy" || target == "codex") && !strings.HasPrefix(file, "skills/") {
+					continue
+				}
+				_, err := os.Stat(filepath.Join(root, file))
+				if shadowed && !os.IsNotExist(err) || !shadowed && err != nil {
+					t.Fatalf("%s %s: %s shadowed=%v: %v", engine, target, file, shadowed, err)
 				}
 			}
 			command, agent := "commands/inspect.md", "agents/review.md"

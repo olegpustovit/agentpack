@@ -5,6 +5,7 @@ use std::{
 
 use crate::libraries::{self, Handle};
 
+pub(crate) mod collisions;
 pub(crate) mod rule;
 
 pub(crate) const MODE_ARTIFACTS: &str = ".artifact-projections";

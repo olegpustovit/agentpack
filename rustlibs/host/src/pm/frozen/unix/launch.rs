@@ -408,6 +408,9 @@ fn prepare_target<T>(
         let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
         let ejected_files = std::collections::BTreeSet::new();
         authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
+        use crate::launch::staging::collisions::Collisions;
+        let native = Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))?;
+        native.apply(&bundle, target).map_err(|error| io_error(&bundle, error))?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
@@ -426,6 +429,9 @@ fn prepare_target<T>(
             None
         };
         let (materialized, launch, stamp) = records_for(root, &stamp)?;
+        if native != Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))? {
+            return Err(rejected("native artifacts changed during staging"));
+        }
         if target == "codex" {
             finish(staged)?;
             publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
