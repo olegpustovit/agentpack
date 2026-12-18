@@ -54,26 +54,6 @@ pub(in crate::gateway) fn tracked_files(g: &mut Gateway, request: Request, call:
     });
 }
 
-fn crew_workspace(
-    db: &mut Handle,
-    home: &Path,
-    directory: &Path,
-    account: Option<&str>,
-) -> Result<bool, Failure> {
-    let Some((id, account)) = directory
-        .file_name()
-        .and_then(|part| part.to_str())
-        .zip(account)
-    else {
-        return Ok(false);
-    };
-    if directory.parent() != Some(home.join("crew/agents").as_path()) || !directory.is_dir() {
-        return Ok(false);
-    }
-    scalar(db, b"SELECT id FROM crew_agents WHERE id=? AND account=? AND coalesce(json_extract(spec,'$.retired_at'),0)=0", &[&text_param(id), &text_param(account)])
-        .map(|row| row.is_some())
-}
-
 fn list(directory: &Path, deadline: std::time::Instant) -> Result<TrackedFiles, Failure> {
     let Some(git) = worktrees::git::which("git") else {
         return Ok(TrackedFiles::default());

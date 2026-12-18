@@ -57,9 +57,9 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 151 | 55 | 3 | 0 |
-| routes | 238 | 198 | 35 | 4 | 1 |
+| routes | 238 | 201 | 32 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 50 | 10 | 3 | 0 |
+| tasks | 63 | 51 | 9 | 3 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
@@ -620,14 +620,14 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/nodes` | done | `rustlibs/host/src/gateway/mesh/nodes.rs#fn nodes` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
 | `GET /api/omp/models` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/omp/models`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/omp/settings` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/omp/settings`; `rustlibs/host/src/gateway/projects/omp.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
-| `GET /api/packages` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/packages`; `rustlibs/host/src/gateway/projects/packages.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
-| `GET /api/projects` | partial | `rustlibs/host/src/gateway/projects/rows.rs`; `rustlibs/host/src/gateway/routes.rs#GET /api/projects` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `GET /api/packages` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/packages`; `rustlibs/host/src/gateway/projects/packages.rs` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
+| `GET /api/projects` | done | `rustlibs/host/src/gateway/projects/rows.rs`; `rustlibs/host/src/gateway/routes.rs#GET /api/projects` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/projects/apps` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `GET /api/projects/apps/{name}/instance` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/instance`; `rustlibs/host/src/gateway/projects/apps.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `GET /api/projects/apps/{name}/logs` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/apps/{name}/logs`; `rustlibs/host/src/gateway/projects/apps/worker.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_project_apps_test.go#TestRustProjectAppWorkersGoParity` | — |
 | `GET /api/projects/artifacts` | partial | `rustlibs/host/src/gateway/projects/artifacts/mod.rs#fn list` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP12 |
 | `GET /api/projects/files` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/files`; `rustlibs/host/src/gateway/projects/files.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
-| `GET /api/projects/mcp-command` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/mcp-command`; `rustlibs/host/src/gateway/projects/packages.rs#mcp_command` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `GET /api/projects/mcp-command` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/mcp-command`; `rustlibs/host/src/gateway/projects/packages.rs#mcp_command` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `GET /api/push/key` | done | `rustlibs/host/src/gateway/push.rs#fn key` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |
 | `GET /api/recent` | done | `rustlibs/host/src/gateway/sessions/recent.rs#fn read` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `GET /api/sessions` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
@@ -874,7 +874,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `gateway.omp_settings` | done | `rustlibs/host/src/gateway/projects/omp.rs#impl Overlay` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `gateway.package_reload` | partial | `rustlibs/host/src/gateway/projects/package_edit.rs#fn reload` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `gateway.peer_listener` | done | `rustlibs/host/src/gateway/mesh/mod.rs#fn admit` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity` | — |
-| `gateway.project_origins` | partial | `rustlibs/host/src/gateway/projects/rows.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
+| `gateway.project_origins` | done | `rustlibs/host/src/gateway/projects/rows.rs` | `integration/rust_host_project_contents_test.go#TestRustProjectContentsGoParity`; `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | — |
 | `gateway.project_packs` | partial | `rustlibs/host/src/gateway/replication/mod.rs#fn reconcile_projects` | `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `gateway.push` | done | `rustlibs/host/src/gateway/push.rs#fn spawn` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity`; `rustlibs/host/src/gateway/push.rs#push_watch_matches_go_transition_and_main_fixtures` | — |
 | `gateway.reaper` | partial | `rustlibs/host/src/gateway/sessions/reaper.rs#fn reap` | `integration/rust_host_reaper_test.go#TestRustReaperGoParity` | WP07 |

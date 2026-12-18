@@ -25,7 +25,7 @@ pub(in crate::gateway) fn install(
     call: &Call,
 ) -> Result<Reply, Failure> {
     let input: Install = read(request)?;
-    if input.spec.is_empty() || !recent_directory(g.db, Path::new(&input.directory))? {
+    if input.spec.is_empty() || !known_project_directory(g, call, Path::new(&input.directory))? {
         return Err((400, "choose a recent folder and package"));
     }
     if input.spec.trim().starts_with("library/") && !account(g.db, call)?.owner {
@@ -48,7 +48,7 @@ pub(in crate::gateway) fn install(
 pub(in crate::gateway) fn remove(
     g: &mut Gateway,
     request: &mut Request,
-    _: &Call,
+    call: &Call,
 ) -> Result<Reply, Failure> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -57,7 +57,7 @@ pub(in crate::gateway) fn remove(
         module: String,
     }
     let input: Remove = read(request)?;
-    if !recent_directory(g.db, Path::new(&input.directory))? {
+    if !known_project_directory(g, call, Path::new(&input.directory))? {
         return Err((404, "project folder not found"));
     }
     if input.module.trim().is_empty() {
@@ -99,7 +99,7 @@ pub(in crate::gateway) fn settings(
     );
     if !directory.is_absolute()
         || !directory.is_dir()
-        || !browser && !recent_directory(g.db, directory)?
+        || !browser && !known_project_directory(g, call, directory)?
     {
         return Err((400, "choose an available project folder"));
     }

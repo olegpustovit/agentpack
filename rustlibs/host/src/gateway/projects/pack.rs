@@ -351,7 +351,7 @@ pub(super) fn bind_project(
     Ok(())
 }
 
-fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
+pub(super) fn bind(home: &Path, root: &Path, workspace: &Path) -> Result<(), String> {
     let directory = checkout::state_dir(home, workspace);
     let path = directory.join("environment.toml");
     let folder_id = folder_identity(workspace).ok_or("cannot verify checkout binding")?;

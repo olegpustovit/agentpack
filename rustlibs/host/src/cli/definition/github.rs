@@ -341,30 +341,26 @@ impl<'a> Client<'a> {
             .get_or_insert_with(|| https_client(Duration::from_secs(120)))
     }
 
-    fn request(
-        &mut self,
-        url: &str,
-        json: bool,
-    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+    fn get(&mut self, url: &str, json: bool) -> Result<ureq::http::Response<ureq::Body>, String> {
         let network = self.network().clone();
         let token = self.token.get_or_insert_with(token);
-        let mut request = network
-            .get(url)
-            .header("User-Agent", format!("agentpack/{}", crate::VERSION));
+        let mut request = network.get(url).header("User-Agent", format!("agentpack/{}", crate::VERSION));
         if json {
             request = request.header("Accept", "application/vnd.github+json");
         }
         if !token.is_empty() {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        let response = request
-            .call()
-            .map_err(|_| format!("GitHub request failed for {url}"))?;
-        if !response.status().is_success() {
-            let status = response.status();
+        request.call().map_err(|_| format!("GitHub request failed for {url}"))
+    }
+
+    fn request(&mut self, url: &str, json: bool) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let response = self.get(url, json)?;
+        let status = response.status();
+        if !status.is_success() {
             let mut error = format!("GitHub: GET {url} -> {status}");
             if matches!(status.as_u16(), 401 | 403 | 404) {
-                error.push_str(if token.is_empty() {
+                error.push_str(if self.token.as_ref().is_none_or(String::is_empty) {
                     "\n  hint: the repository may be private; run gh auth login"
                 } else {
                     "\n  hint: your GitHub account may not have access to this repository"
@@ -373,6 +369,35 @@ impl<'a> Client<'a> {
             return Err(error);
         }
         Ok(response)
+    }
+
+    pub(crate) fn refresh_repo_name(&mut self, owner: &str, repo: &str) -> Result<(), String> {
+        if !valid_repo_part(owner) || !valid_repo_part(repo) { return Err("invalid GitHub repository".into()); }
+        let mut url = url::Url::parse(&format!("https://api.github.com/repos/{owner}/{repo}")).map_err(|_| "invalid GitHub repository")?;
+        for _ in 0..5 {
+            let mut response = self.get(url.as_str(), true)?;
+            if response.status().is_redirection() {
+                let target = response.headers().get("location").and_then(|location| location.to_str().ok()).ok_or("invalid GitHub repository redirect")?;
+                let next = url.join(target).map_err(|_| "invalid GitHub repository redirect")?;
+                if next.origin() != url.origin() || !next.username().is_empty() || next.password().is_some() {
+                    return Err("GitHub repository redirect left the API origin".into());
+                }
+                url = next;
+                continue;
+            }
+            if response.status() != 200 {
+                return Err("GitHub repository lookup failed".into());
+            }
+            let body = response.body_mut().with_config().limit(512 << 10).read_to_vec().map_err(|_| "could not read GitHub repository")?;
+            let body: Value = serde_json::from_slice(&body).map_err(|_| "invalid GitHub repository")?;
+            let current = body["full_name"].as_str().ok_or("GitHub repository name missing")?.to_ascii_lowercase();
+            if !current.split_once('/').is_some_and(|(owner, repo)| valid_repo_part(owner) && valid_repo_part(repo)) {
+                return Err("invalid GitHub repository name".into());
+            }
+            fs::create_dir_all(self.home.join("cache")).map_err(|_| "could not create GitHub metadata cache")?;
+            return self.record("github_repo_name", &format!("{owner}\0{repo}"), &json!({"name":current,"checked_at_unix":now_ms()? / 1000}));
+        }
+        Err("GitHub repository redirect limit reached".into())
     }
 
     fn json(&mut self, endpoint: &str) -> Result<Value, String> {
@@ -921,6 +946,11 @@ pub(crate) fn https_client(timeout: Duration) -> ureq::Agent {
             .http_status_as_error(false)
             .build(),
     )
+}
+
+pub(crate) fn valid_repo_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn blob(bytes: &[u8]) -> Vec<u8> {

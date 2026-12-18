@@ -229,7 +229,7 @@ pub(crate) enum Selector {
 }
 
 impl Selector {
-    fn parse(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
         let raw = raw.trim();
         let (kind, target) = raw.split_once(':').unwrap_or_default();
         let target = target.trim();

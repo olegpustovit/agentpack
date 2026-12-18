@@ -205,7 +205,7 @@ esac
 			for _, p := range lock.Packages {
 				packages = append(packages, network.ProjectPackage{Module: p.Module, Commit: p.Commit, ContentHash: p.ContentHash, CacheKey: p.CacheKey, Kind: string(p.Kind), Name: p.Name, URL: p.URL, Direct: p.Direct})
 			}
-			return network.ProjectContents{Packages: packages}, nil
+			return network.ProjectContents{Packages: packages, Modes: []network.ProjectMode{{Name: "default", OffPackages: []string{}, PartialPackages: []string{}, OffMCP: []string{}}}}, nil
 		},
 	})
 	client := &http.Client{Timeout: 5 * time.Second}

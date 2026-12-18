@@ -130,3 +130,35 @@ fn recent_directory(db: &mut Handle, directory: &Path) -> Result<bool, Failure> 
             == Some(&identity),
     )
 }
+
+fn crew_workspace(
+    db: &mut Handle,
+    home: &Path,
+    directory: &Path,
+    account: Option<&str>,
+) -> Result<bool, Failure> {
+    let Some((id, account)) = directory
+        .file_name()
+        .and_then(|part| part.to_str())
+        .zip(account)
+    else {
+        return Ok(false);
+    };
+    if directory.parent() != Some(home.join("crew/agents").as_path()) || !directory.is_dir() {
+        return Ok(false);
+    }
+    scalar(db, b"SELECT id FROM crew_agents WHERE id=? AND account=? AND coalesce(json_extract(spec,'$.retired_at'),0)=0", &[&text_param(id), &text_param(account)])
+        .map(|row| row.is_some())
+}
+
+fn known_project_directory(g: &mut Gateway, call: &Call, directory: &Path) -> Result<bool, Failure> {
+    if !directory.is_absolute() { return Ok(false); }
+    if recent_directory(g.db, directory)? { return Ok(true); }
+    let home = g.archive.home;
+    if matches!(call.caller, Caller::Browser | Caller::Peer { forwarded: true, account: true })
+        && checkout::recognized(g.db, directory)? {
+        return Ok(true);
+    }
+    let actor = account(g.db, call).ok().filter(|actor| actor.owner && !actor.incarnation.is_empty());
+    crew_workspace(g.db, home, directory, actor.as_ref().map(|actor| actor.incarnation.as_str()))
+}

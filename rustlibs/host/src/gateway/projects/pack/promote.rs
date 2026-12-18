@@ -32,10 +32,7 @@ pub(in crate::gateway::projects) fn origin(
         )?
         .is_some()
         {
-            transaction(db, true, |db| {
-                exec(db, &[b"UPDATE sessions SET project_key=?2,project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END WHERE project_key=?1 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(&old), &text_param(key)])?;
-                rekey_apps(db, &old, key)
-            })?;
+            rekey_origin(db, &old, key)?;
         }
         return Ok(());
     };
@@ -102,6 +99,14 @@ pub(in crate::gateway::projects) fn origin(
             db,
             &[b"DELETE FROM project_packs WHERE key=?", &text_param(&old)],
         )
+    })
+}
+
+pub(in crate::gateway::projects) fn rekey_origin(db: &mut Handle, old: &str, current: &str) -> Result<(), Failure> {
+    if old == current { return Ok(()); }
+    transaction(db, true, |db| {
+        exec(db, &[b"UPDATE sessions SET project_key=?2,project_origin=CASE WHEN project_origin=?1 THEN ?2 ELSE project_origin END WHERE project_key=?1 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(old), &text_param(current)])?;
+        rekey_apps(db, old, current)
     })
 }
 

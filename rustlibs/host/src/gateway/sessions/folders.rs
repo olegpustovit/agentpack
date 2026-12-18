@@ -87,6 +87,10 @@ static FOLDER_READS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
     std::sync::LazyLock::new(Default::default);
 static FOUND: Mutex<Option<(Instant, BTreeSet<PathBuf>, Vec<Value>)>> = Mutex::new(None);
 
+pub(in crate::gateway) fn invalidate_discovery() {
+    FOUND.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+}
+
 #[derive(serde::Serialize)]
 struct Entry {
     name: String,

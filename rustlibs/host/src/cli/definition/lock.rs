@@ -5,7 +5,7 @@ use std::{fmt::Write, path::Path};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(super) struct Lock {
+pub(crate) struct Lock {
     pub meta: Meta,
     pub config: Value,
     pub packages: Vec<Package>,
@@ -15,7 +15,7 @@ pub(super) struct Lock {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Meta {
+pub(crate) struct Meta {
     pub name: String,
     pub version: String,
 }

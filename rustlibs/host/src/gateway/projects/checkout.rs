@@ -82,6 +82,27 @@ pub(super) fn worktrees(output: &str) -> impl Iterator<Item = Worktree<'_>> {
     })
 }
 
+pub(super) fn recognized(db: &mut Handle, directory: &Path) -> Result<bool, Failure> {
+    if !directory.join(".git").exists() { return Ok(false); }
+    let Some(common) = common_dir(directory) else { return Ok(false); };
+    let Some(entries) = git(directory, &["worktree", "list", "--porcelain", "-z"]) else { return Ok(false); };
+    let resolved = canonical(directory).ok();
+    if !worktrees(&entries).any(|entry| entry.available && (entry.path == directory || Some(entry.path) == resolved.as_deref())) {
+        return Ok(false);
+    }
+    let mut recent = Vec::new();
+    bound_rows(db, DB_PREPARE, b"SELECT DISTINCT directory FROM (SELECT directory FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND hidden=0 AND transport<>'shell' AND directory<>'' ORDER BY last_used DESC LIMIT 100)", &[], 1, |row| {
+        recent.push(PathBuf::from(db_string(row)?));
+        Ok(())
+    }).map_err(|_| UNAVAILABLE)?;
+    for path in recent {
+        if !super::protected::background_read_blocked(&path) && recent_directory(db, &path)? && common_dir(&path) == Some(common.clone()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option<&Path>) {
     let mut pack = None;
     for parent in directory.ancestors() {
@@ -191,41 +212,93 @@ pub(super) fn common_dir(directory: &Path) -> Option<PathBuf> {
 }
 
 // GitHub renames are read from the package index. Checkout matching never contacts GitHub.
+static PENDING_ORIGINS: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::new(Default::default);
+
+fn github_parts(origin: &str) -> Option<(&str, &str)> {
+    use crate::cli::definition::github::valid_repo_part;
+    let (owner, repo) = origin.strip_prefix("github.com/")?.split_once('/')?;
+    (valid_repo_part(owner) && valid_repo_part(repo)).then_some((owner, repo))
+}
+
 pub(in crate::gateway) fn canonical_origin(home: &Path, origin: String) -> String {
-    fn valid_part(part: &str) -> bool {
-        !matches!(part, "" | "." | "..")
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    }
-    let Some((owner, repo)) = origin.strip_prefix("github.com/").and_then(|path| path.split_once('/')) else {
-        return origin;
-    };
-    if !valid_part(owner) || !valid_part(repo) {
-        return origin;
-    }
-    let lookup = || -> Option<String> {
+    let Some((owner, repo)) = github_parts(&origin) else { return origin; };
+    let lookup = || -> Option<(String, i64)> {
         let path = home.join("cache/index.db");
-        if !path.symlink_metadata().ok()?.is_file() {
-            return None;
-        }
+        if !path.symlink_metadata().ok()?.is_file() { return None; }
         let library = libraries::load_pinned("db").ok()?;
         let mut db = state::open_plain_read_only(&library, &path).ok()?;
-        let mut name = None;
-        bound_rows(
-            &mut db,
-            DB_PREPARE,
-            b"SELECT coalesce(json_extract(CAST(body AS TEXT),'$.name'),'') FROM github_metadata WHERE bucket=CAST('github_repo_name' AS BLOB) AND key=CAST(? AS BLOB)",
-            &[&text_param(&format!("{owner}\0{repo}"))],
-            1,
-            |row| {
-                name = Some(db_string(row)?);
-                Ok(())
-            },
-        ).ok()?;
-        let name = name?;
-        let (owner, repo) = name.split_once('/')?;
-        (valid_part(owner) && valid_part(repo)).then(|| format!("github.com/{}", name.to_ascii_lowercase()))
+        let mut row = None;
+        bound_rows(&mut db, DB_PREPARE, b"SELECT json_array(coalesce(json_extract(CAST(body AS TEXT),'$.name'),''),coalesce(json_extract(CAST(body AS TEXT),'$.checked_at_unix'),0)) FROM github_metadata WHERE bucket=CAST('github_repo_name' AS BLOB) AND key=CAST(? AS BLOB)", &[&text_param(&format!("{owner}\0{repo}"))], 1, |data| {
+            row = Some(serde_json::from_str::<(String,i64)>(&db_string(data)?).map_err(|_| "invalid GitHub alias")?);
+            Ok(())
+        }).ok()?;
+        row
     };
-    lookup().unwrap_or(origin)
+    let (alias, checked) = lookup().unwrap_or_default();
+    if now_ms().is_ok_and(|now| (now / 1000).saturating_sub(checked) > 24 * 60 * 60)
+        && std::env::var("AGENTPACK_ACTIVE_PROBES").as_deref() != Ok("0") {
+        PENDING_ORIGINS.lock().unwrap().entry(origin.clone()).or_insert_with(std::time::Instant::now);
+    }
+    let candidate = format!("github.com/{}", alias.to_ascii_lowercase());
+    if github_parts(&candidate).is_some() { candidate } else { origin }
+}
+
+fn rekey_cached_origins(db: &mut Handle, home: &Path) -> Result<bool, Failure> {
+    let mut keys = Vec::new();
+    bound_rows(db, DB_PREPARE, b"SELECT DISTINCT project_key FROM sessions WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND project_key LIKE 'github.com/%'", &[], 1, |row| {
+        keys.push(db_string(row)?); Ok(())
+    }).map_err(|_| UNAVAILABLE)?;
+    let mut changed = false;
+    for key in keys {
+        let current = canonical_origin(home, key.clone());
+        if current != key {
+            super::pack::promote::rekey_origin(db, &key, &current)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+pub(in crate::gateway) fn refresh_origins(g: &mut Gateway, stop: Arc<std::sync::atomic::AtomicBool>) {
+    use crate::cli::definition::github::Client;
+    use std::{sync::atomic::Ordering, thread, time::{Duration, Instant}};
+    let home = g.archive.home.to_owned();
+    let logs = g.logs.hook.logs();
+    let fail = move |reason: &str| {
+        let mut event = crate::state::obs::Event::new(&logs.node, "gateway", "background", "gateway.project_origins", "");
+        event.fail(reason);
+        logs.record(event);
+    };
+    if let Err((_, reason)) = rekey_cached_origins(g.db, &home) { fail(reason); }
+    let report = fail.clone();
+    if thread::Builder::new().name("project-origins".into()).spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_secs(60));
+            if stop.load(Ordering::Acquire) { break; }
+            let due: Vec<_> = PENDING_ORIGINS.lock().unwrap().iter()
+                .filter(|(_, when)| **when <= Instant::now()).map(|(origin, _)| origin.clone()).collect();
+            let mut updated = false;
+            if !due.is_empty() {
+                let mut client = Client::with_timeout(&home, Duration::from_secs(10));
+                for origin in due {
+                    if stop.load(Ordering::Acquire) { break; }
+                    let Some((owner, repo)) = github_parts(&origin) else { continue; };
+                    if client.refresh_repo_name(owner, repo).is_ok() {
+                        PENDING_ORIGINS.lock().unwrap().remove(&origin);
+                        updated = true;
+                    } else {
+                        PENDING_ORIGINS.lock().unwrap().insert(origin, Instant::now() + Duration::from_secs(3600));
+                        fail("GitHub repository name refresh failed");
+                    }
+                }
+            }
+            match crate::gateway::sessions::connection().map_err(|_| UNAVAILABLE).and_then(|mut db| rekey_cached_origins(&mut db, &home)) {
+                Ok(changed) if changed || updated => sessions::folders::invalidate_discovery(),
+                Ok(_) => {},
+                Err((_, reason)) => fail(reason),
+            }
+        }
+    }).is_err() { report("Could not start project origin refresh"); }
 }
 
 pub(in crate::gateway) fn origin_key(home: &Path, raw: &str) -> Option<String> {

@@ -206,12 +206,12 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
 }
 
 pub(crate) struct Entry {
-    source: &'static str,
+    pub(crate) source: &'static str,
     pub(crate) module: Option<String>,
     pub(crate) server: Value,
 }
 
-pub(super) fn entries(
+pub(crate) fn entries(
     home: &Path,
     root: &Path,
     lock: &Lock,
@@ -452,7 +452,7 @@ pub(super) fn report_unpinned(lock: &Lock) {
     }
 }
 
-fn describe(name: &str, entry: &Entry) -> Value {
+pub(crate) fn describe(name: &str, entry: &Entry) -> Value {
     let server = &entry.server;
     let mut record =
         json!({"name": name, "source": entry.source, "definition": definition(server)});

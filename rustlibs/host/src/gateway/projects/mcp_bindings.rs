@@ -72,7 +72,7 @@ pub(super) fn prepare(
     Ok(changes)
 }
 
-fn read<T: DeserializeOwned>(
+pub(super) fn read<T: DeserializeOwned>(
     path: &Path,
 ) -> Result<(Option<Vec<u8>>, BTreeMap<String, T>), Failure> {
     let before = match checkout::metadata(path, BODY_LIMIT as u64) {
