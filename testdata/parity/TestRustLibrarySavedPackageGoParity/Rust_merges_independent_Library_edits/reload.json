@@ -1,0 +1,4 @@
+[
+  "POST",
+  "/restart?when=idle"
+]

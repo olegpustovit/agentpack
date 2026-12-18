@@ -24,7 +24,8 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
         ("windows", "x86_64") => "windows/amd64",
         target => panic!("unsupported target {target:?}"),
     };
-    let contents = fs::read(source).unwrap();
+    let source = fs::canonicalize(source).unwrap();
+    let contents = fs::read(&source).unwrap();
     let digest: String = Sha256::digest(&contents)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -42,7 +43,9 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
     }
     builder.recursive(true).create(&directory).unwrap();
     let path = directory.join(format!("libap_{library}{}", std::env::consts::DLL_SUFFIX));
-    fs::write(&path, contents).unwrap();
+    if fs::hard_link(&source, &path).is_err() {
+        fs::write(&path, contents).unwrap();
+    }
     let lock = home.join("libs.lock");
     let mut pins: Value = match fs::read(&lock) {
         Ok(data) => serde_json::from_slice(&data).unwrap(),

@@ -8,11 +8,14 @@ mod build;
 #[path = "gateway_library.rs"]
 mod library;
 #[cfg(unix)]
+#[path = "gateway_mesh.rs"]
+mod mesh;
+#[cfg(unix)]
 #[path = "gateway_moves.rs"]
 mod moves;
 #[cfg(unix)]
-#[path = "gateway_mesh.rs"]
-mod mesh;
+#[path = "gateway_oauth.rs"]
+mod oauth;
 #[path = "gateway_pin.rs"]
 mod pin;
 use pin::pin_home;
@@ -37,6 +40,10 @@ fn gateway_db(replay: &Replay, library: &Path) -> libraries::Handle {
             .open(&path)
             .unwrap();
         let mut db = open_db(library, &path);
+        sql(
+            &mut db,
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF",
+        );
         // The DB bootstrap ABI installs the canonical schema and capture triggers.
         let (status, [error]) = db.invoke::<1>(39, &[b""], 64 * 1024).unwrap();
         assert_eq!(
@@ -50,7 +57,20 @@ fn gateway_db(replay: &Replay, library: &Path) -> libraries::Handle {
 }
 
 fn await_state(db: &mut libraries::Handle, query: &str, expected: &Value) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    await_state_until(
+        db,
+        query,
+        expected,
+        std::time::Instant::now() + Duration::from_secs(1),
+    );
+}
+
+fn await_state_until(
+    db: &mut libraries::Handle,
+    query: &str,
+    expected: &Value,
+    deadline: std::time::Instant,
+) {
     loop {
         let current = db_value(db, query);
         if &current == expected {
@@ -133,15 +153,67 @@ fn recorded_gateway_archive() {
 }
 
 #[cfg(unix)]
-fn peer_http(
-    method: &str,
-    path: &str,
-    request: Value,
-    input: &str,
-) -> super::http::HttpObservation {
-    serde_json::from_value(json!({"method":method,"path":path,"request":request,
-        "input":input,"status":0,"headers":[],"body":null}))
-    .unwrap()
+struct PeerRequest<'a> {
+    method: &'a str,
+    path: &'a str,
+    headers: Value,
+    input: &'a str,
+}
+
+#[cfg(unix)]
+fn peer_http<'a>(
+    method: &'a str,
+    path: &'a str,
+    headers: Value,
+    input: &'a str,
+) -> PeerRequest<'a> {
+    PeerRequest {
+        method,
+        path,
+        headers,
+        input,
+    }
+}
+
+#[cfg(unix)]
+impl PeerRequest<'_> {
+    fn request(&self, address: std::net::SocketAddr) -> super::http::HttpReply {
+        let client = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_millis(1500)))
+                .build(),
+        );
+        let origin = format!("http://{address}");
+        let mut builder = ureq::http::Request::builder()
+            .method(self.method)
+            .uri(format!("{origin}{}", self.path));
+        for (name, value) in self.headers.as_object().unwrap() {
+            builder = builder.header(name, value.as_str().unwrap().replace("$ORIGIN", &origin));
+        }
+        let mut response = client
+            .run(builder.body(self.input.as_bytes()).unwrap())
+            .unwrap_or_else(|error| panic!("{} {}: {error}", self.method, self.path));
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+            .collect();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(32 << 20)
+            .read_to_vec()
+            .unwrap();
+        super::http::HttpReply {
+            status,
+            headers,
+            body,
+        }
+    }
 }
 
 #[cfg(unix)]

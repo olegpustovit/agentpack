@@ -35,11 +35,11 @@
         },
         {
           "table": "registry_objects",
-          "pk": "WyJjNmMzZWM3N2QwM2U1MGJjZjIyMmNmOWZmODQxY2UyY2IzNWRiZTg1OWUwOGYxNjhlMTU0MTg2NjUzYzRiMjE0Il0=",
+          "pk": "WyJjMDY4MjYyNjE3MzU3ODYzMGFiM2YwNmZkNWQ4YTE3NjZiZTY4MDIwOGYxMzhlNjY1OTI1YTRlMzg1NTA4ODgwIl0=",
           "column": "body",
           "value": {
             "type": "text",
-            "data": "{\"id\":\"\",\"schema\":1,\"module\":\"library/86a97731764ee408f3c0054155a72289\",\"direct\":true,\"commit\":\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"content_hash\":\"sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955\",\"kind\":\"plugin\",\"url\":\"agentpack-library:86a97731764ee408f3c0054155a72289@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"owner\":\"library\",\"repo\":\"86a97731764ee408f3c0054155a72289\",\"cache_key\":\"fa5ebd848227d02497150352f52c0ec381436e45ec13ce14f41e6f5b3f8cf984\",\"name\":\"fixture\",\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\"}"
+            "data": "{\"id\":\"\",\"schema\":1,\"module\":\"library/5984e00b390a1383b9b89cbd3424c823\",\"direct\":true,\"commit\":\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"content_hash\":\"sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955\",\"kind\":\"plugin\",\"url\":\"agentpack-library:5984e00b390a1383b9b89cbd3424c823@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\",\"owner\":\"library\",\"repo\":\"5984e00b390a1383b9b89cbd3424c823\",\"cache_key\":\"237e6b089244a82bf35b83d2776c46400149ac974053ba505aab1021b466f37e\",\"name\":\"fixture\",\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\"}"
           },
           "hlc": 114688000000000000,
           "batch": 3,
@@ -50,11 +50,11 @@
         },
         {
           "table": "registry_objects",
-          "pk": "WyIzOTlkMDVkNmJlMDkzMTdlMTQyNDY0NWYwY2JmNzdlMzg2YjkzNmIyZWE1MDY5MzNiNzcxODA0ZDE2YTM5OGFhIl0=",
+          "pk": "WyJjYjZmYzc0ZjY4YjgxMWE4OGNjNjc0ZDEzYTYyYjYxNjAwNTVjOTJmNGNiNmZmYzExODcxMzZkNjczZTZhNDhhIl0=",
           "column": "body",
           "value": {
             "type": "text",
-            "data": "{\"saved_package\":{\"checkout\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"items\":[{\"id\":\"skill:fixture\",\"paths\":[\".claude/skills/fixture\"],\"content_hash\":\"sha256-tree-v2:e76e1c5c5018f60996e429d2c33f1c483ed6a0c2d5b85455e0879835eb4aa0ef\"}]},\"id\":\"\",\"schema\":1,\"agentpack_id\":\"86a97731764ee408f3c0054155a72289\",\"manifest\":\"[dependencies]\\n\\\"library/86a97731764ee408f3c0054155a72289\\\" = { commit = \\\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\\\" }\\n\",\"lock\":\"lockfile_version = 3\\n\\n[meta]\\nname = ''\\nversion = ''\\n\\n[[packages]]\\ncache_key = 'fa5ebd848227d02497150352f52c0ec381436e45ec13ce14f41e6f5b3f8cf984'\\ncommit = '62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\ncontent_hash = 'sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955'\\ndirect = true\\nkind = 'plugin'\\nmodule = 'library/86a97731764ee408f3c0054155a72289'\\nname = 'fixture'\\nowner = 'library'\\nrepo = '86a97731764ee408f3c0054155a72289'\\nurl = 'agentpack-library:86a97731764ee408f3c0054155a72289@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\n\",\"package_ids\":[\"c6c3ec77d03e50bcf222cf9ff841ce2cb35dbe859e08f168e154186653c4b214\"],\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\",\"created_at\":\"2026-12-18T08:47:58.703683Z\"}"
+            "data": "{\"saved_package\":{\"checkout\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"items\":[{\"id\":\"skill:fixture\",\"paths\":[\".claude/skills/fixture\"],\"content_hash\":\"sha256-tree-v2:e76e1c5c5018f60996e429d2c33f1c483ed6a0c2d5b85455e0879835eb4aa0ef\"}]},\"id\":\"\",\"schema\":1,\"agentpack_id\":\"5984e00b390a1383b9b89cbd3424c823\",\"manifest\":\"[dependencies]\\n\\\"library/5984e00b390a1383b9b89cbd3424c823\\\" = { commit = \\\"62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0\\\" }\\n\",\"lock\":\"lockfile_version = 3\\n\\n[meta]\\nname = ''\\nversion = ''\\n\\n[[packages]]\\ncache_key = '237e6b089244a82bf35b83d2776c46400149ac974053ba505aab1021b466f37e'\\ncommit = '62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\ncontent_hash = 'sha256-tree-v2:5fb419a47c2d2d9b2fffc17a20f51d34bd362eef10b0ca9de37e26e88923b955'\\ndirect = true\\nkind = 'plugin'\\nmodule = 'library/5984e00b390a1383b9b89cbd3424c823'\\nname = 'fixture'\\nowner = 'library'\\nrepo = '5984e00b390a1383b9b89cbd3424c823'\\nurl = 'agentpack-library:5984e00b390a1383b9b89cbd3424c823@62d9bf456611b51454e137753f79a2eeeacb4003d2d7e5519fd6ba12c2acd8b0'\\n\",\"package_ids\":[\"c0682626173578630ab3f06fd5d8a1766be680208f138e665925a4e385508880\"],\"source_node\":\"go-node\",\"project\":\"/fixture/saved-package\",\"created_at\":\"2026-12-18T09:21:10.086504Z\"}"
           },
           "hlc": 114688000000000000,
           "batch": 3,
@@ -65,11 +65,11 @@
         },
         {
           "table": "registry_objects",
-          "pk": "WyJhZTI2MmYzYmRlZmI4MTZmYTg4YWQzZTY4MGZjMTMyYzFmYjFlMjQ2YmZmODY1ZjlkOWEwYWVjMDhlNDdhYTI0Il0=",
+          "pk": "WyIyZGNmNWIyNTA5YzlhYjU2YWNkNDMwMDg3YTNkMDBmOGQ4ZjRmZGI3NWFiODQ4OGU5NzZhYjk4ZDZhNzljNjIyIl0=",
           "column": "body",
           "value": {
             "type": "text",
-            "data": "{\"object_type\":\"saved-package-operation\",\"schema\":1,\"key\":\"a515a73c71cd53e3aacafa1b1144fba0390c1580758e8cb068765f21af80cce4\",\"request\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"revision\":\"399d05d6be09317e1424645f0cbf77e386b936b2ea506933b771804d16a398aa\",\"changed\":true}"
+            "data": "{\"object_type\":\"saved-package-operation\",\"schema\":1,\"key\":\"a515a73c71cd53e3aacafa1b1144fba0390c1580758e8cb068765f21af80cce4\",\"request\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"revision\":\"cb6fc74f68b811a88cc674d13a62b6160055c92f4cb6ffc1187136d673e6a48a\",\"changed\":true}"
           },
           "hlc": 114688000000000000,
           "batch": 3,

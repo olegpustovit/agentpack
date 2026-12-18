@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,4 +125,67 @@ func recordOrigin(t *testing.T, g *Gateway, name string, keep func(state.Change)
 	page.Changes = changes
 	index := stateChangePage{Schema: page.Schema, SiteID: site, Positions: []state.OriginPosition{{Origin: site, Seq: page.Next}}}
 	recordGoParity(t, name, []any{map[string]any{"origin": fmt.Sprintf("%x", site), "index": index, "page": page}})
+}
+
+// Capture both origins served by the Rust relay, as the live Go replay client read them.
+func recordRelay(t *testing.T, client *http.Client, target *url.URL) {
+	t.Helper()
+	index, err := fetchStatePage(t.Context(), client, target, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages []stateChangePage
+	var clocks []int64
+	normalizedSite := bytes.Repeat([]byte{0x51}, 16)
+	for _, pos := range index.Positions {
+		page, err := fetchStatePage(t.Context(), client, target, 0, pos.Origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected []state.Change
+		for _, change := range page.Changes {
+			if change.Table == "sessions" && strings.Contains(string(change.PK), "replicated") ||
+				change.Table == "agent_credentials" && strings.Contains(string(change.PK), "fixture") ||
+				change.Table == "mesh_settings" && strings.Contains(string(change.PK), "from-rust") {
+				selected = append(selected, change)
+				clocks = append(clocks, change.ColVersion)
+				if change.OwnerHLC != 0 {
+					clocks = append(clocks, change.OwnerHLC)
+				}
+			}
+		}
+		if len(selected) == 0 {
+			continue
+		}
+		normalizedOrigin := normalizedSite
+		if !bytes.Equal(pos.Origin, index.SiteID) {
+			normalizedOrigin = bytes.Repeat([]byte{0x42}, 16)
+		}
+		page.SiteID, page.Origin, page.Changes = normalizedSite, normalizedOrigin, selected
+		pages = append(pages, page)
+	}
+	if len(pages) != 2 {
+		t.Fatalf("expected two origins through the relay, got %d", len(pages))
+	}
+	slices.Sort(clocks)
+	clocks = slices.Compact(clocks)
+	stamp := func(value int64) int64 { return 1_750_000_000_000<<16 + int64(slices.Index(clocks, value)) }
+	index.SiteID, index.Positions = normalizedSite, nil
+	for i := range pages {
+		page := &pages[i]
+		index.Positions = append(index.Positions, state.OriginPosition{Origin: page.Origin, Seq: page.Next})
+		for j := range page.Changes {
+			change := &page.Changes[j]
+			change.SiteID = page.Origin
+			change.ColVersion = stamp(change.ColVersion)
+			if change.OwnerHLC != 0 {
+				change.OwnerHLC = stamp(change.OwnerHLC)
+			}
+		}
+	}
+	var tape []any
+	for _, page := range pages {
+		tape = append(tape, map[string]any{"origin": fmt.Sprintf("%x", page.Origin), "index": index, "page": page})
+	}
+	recordGoParity(t, "relay.json", tape)
 }

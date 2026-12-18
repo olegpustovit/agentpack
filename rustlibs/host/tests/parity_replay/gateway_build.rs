@@ -7,7 +7,16 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
 
 #[test]
-fn recorded_gateway_crew_build_mesh() {
+fn recorded_gateway_crew_build_approval() {
+    replay_build(false);
+}
+
+#[test]
+fn recorded_gateway_crew_build_claim() {
+    replay_build(true);
+}
+
+fn replay_build(claim: bool) {
     let name = "TestRustCrewBuildMeshGoParity";
     let replay = Replay::new();
     let Some(library) = pin_home(&replay.home, "db") else {
@@ -68,29 +77,36 @@ fn recorded_gateway_crew_build_mesh() {
         .env("AGENTPACK_TEST_ACP_FIXTURE", fixture)
         .args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, address) = serve(command);
-    let mut session = String::new();
-    let route = "/api/crew/threads/rust-thread/items/1/answer";
-    for _ in 0..2 {
-        let response = browser(
-            "POST",
-            route,
-            r#"{"op_id":"Approve","value":"start"}"#,
-            address,
-            200,
-        );
-        let reply: Value = serde_json::from_slice(&response).unwrap();
-        let mut build = reply["item"]["body"].clone();
-        assert_eq!(build["project_key"], go_project);
-        let id = build["session_id"].as_str().unwrap();
-        if session.is_empty() {
-            session = id.into();
+    if !claim {
+        let mut session = String::new();
+        let route = "/api/crew/threads/rust-thread/items/1/answer";
+        for _ in 0..2 {
+            let response = browser(
+                "POST",
+                route,
+                r#"{"op_id":"Approve","value":"start"}"#,
+                address,
+                200,
+            );
+            let reply: Value = serde_json::from_slice(&response).unwrap();
+            let mut build = reply["item"]["body"].clone();
+            assert_eq!(build["project_key"], go_project);
+            let id = build["session_id"].as_str().unwrap();
+            if session.is_empty() {
+                session = id.into();
+            }
+            assert_eq!(session, id);
+            build["project_key"] = json!("$GO_PROJECT");
+            build["session_id"] = json!("$BUILD");
+            assert_eq!(build, want[1]);
         }
-        assert_eq!(session, id);
-        build["project_key"] = json!("$GO_PROJECT");
-        build["session_id"] = json!("$BUILD");
-        assert_eq!(build, want[1]);
+        assert_eq!(*observed.lock().unwrap(), session);
+        drop((server, mesh, peer));
+        replay.check_budget("Crew Build approval");
+        return;
     }
-    assert_eq!(*observed.lock().unwrap(), session);
+    assert!(observed.lock().unwrap().is_empty());
+    let session = format!("session-{}", "1".repeat(32));
     let worker = WorkerCleanup(
         replay
             .home

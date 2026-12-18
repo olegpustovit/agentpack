@@ -3,6 +3,9 @@
 package gateway
 
 import (
+	"archive/tar"
+	"bytes"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -100,4 +103,46 @@ func (tape *moveTape) record(t *testing.T, row session.SessionInfo, codes []stri
 		files[filename] = string(value)
 	}
 	recordGoParity(t, "state.json", []any{map[string]any{"node": row.NodeID, "agent_session_id": row.AgentSessionID, "moved": row.WorktreeOf != "", "notices": codes, "files": files}})
+}
+
+// Save Git's own small repository fixture so replay need not start three Git subprocesses just to seed it.
+func recordMoveCheckout(t *testing.T, root string) {
+	t.Helper()
+	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+		return
+	}
+	var snapshot bytes.Buffer
+	archive := tar.NewWriter(&snapshot)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		name = filepath.ToSlash(name)
+		if entry.IsDir() {
+			if name == ".git/hooks" || name == ".git/logs" || name == ".git/info" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := archive.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(data)), ModTime: time.Unix(0, 0)}); err != nil {
+			return err
+		}
+		_, err = archive.Write(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recordGoParity(t, "checkout.json", [][]byte{snapshot.Bytes()})
 }

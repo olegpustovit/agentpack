@@ -57,7 +57,7 @@ func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.Response
 		return data
 	}
 	copyFile(host, binary)
-	lib := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(db))
+	lib := filepath.Join(root, "agentpack-libs", "db", "1.2.3", "libap_db"+filepath.Ext(db))
 	check(os.MkdirAll(filepath.Dir(lib), 0700))
 	hash := sha256.Sum256(copyFile(db, lib))
 	manifest := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, hash)
@@ -66,7 +66,7 @@ func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.Response
 			if source == "" {
 				return
 			}
-			path := filepath.Join(root, "agentpack-libs", name, "1.2.3", filepath.Base(source))
+			path := filepath.Join(root, "agentpack-libs", name, "1.2.3", "libap_"+name+filepath.Ext(source))
 			check(os.MkdirAll(filepath.Dir(path), 0700))
 			digest := sha256.Sum256(copyFile(source, path))
 			manifest = strings.TrimSuffix(manifest, "]}") + fmt.Sprintf(`,{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, name, runtime.GOOS, runtime.GOARCH, digest)

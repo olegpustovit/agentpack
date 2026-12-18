@@ -100,6 +100,9 @@ func TestRustReplicationGoParity(t *testing.T) {
 			t.Fatalf("convergence: name=%s setting=%s rev=%d", name, setting, rev)
 		}
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		recordRelay(t, client, target)
+	}
 	site, err := rustNode.store.SiteID(ctx)
 	check(err)
 	response, err := client.Get(fmt.Sprintf("%s/api/sync/log?schema=%d&origin=%x&after=0&max_bytes=2", target, replicationVersion, site))
@@ -256,6 +259,9 @@ func rustMoveRepo(t *testing.T) string {
 	t.Setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
 	t.Setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
 	repo := gitRepo(t)
+	if t.Name() == "TestRustMoveSourceGoParity" {
+		recordMoveCheckout(t, repo)
+	}
 	write(t, filepath.Join(repo, "pending"), "uncommitted")
 
 	write(t, filepath.Join(repo, ".env"), "included")

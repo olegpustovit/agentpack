@@ -25,6 +25,11 @@ impl FakeServer {
         let thread = thread::spawn(move || {
             while !done.load(Ordering::Acquire) {
                 if let Some(request) = server.recv_timeout(Duration::from_millis(10)).unwrap() {
+                    if let Ok(stream) = request.upgrade_socket() {
+                        let timeout = Some(Duration::from_secs(1));
+                        stream.set_read_timeout(timeout).unwrap();
+                        stream.set_write_timeout(timeout).unwrap();
+                    }
                     handle(request);
                 }
             }
@@ -168,10 +173,16 @@ impl Exchange {
             (self.body.as_bytes().to_vec(), "application/json")
         } else {
             use base64::{engine::general_purpose::STANDARD, Engine};
-            (STANDARD.decode(&self.body_b64).unwrap(), "application/octet-stream")
+            (
+                STANDARD.decode(&self.body_b64).unwrap(),
+                "application/octet-stream",
+            )
         };
-        let _ = request.respond(Response::from_data(body).with_status_code(self.status)
-            .with_header(tiny_http::Header::from_bytes("Content-Type", content_type).unwrap()));
+        let _ = request.respond(
+            Response::from_data(body)
+                .with_status_code(self.status)
+                .with_header(tiny_http::Header::from_bytes("Content-Type", content_type).unwrap()),
+        );
     }
 }
 

@@ -4,6 +4,6 @@
     "id": "mergefixture00000000000000000001",
     "manifest": "name = 'updated'\n\n[modes]\n[modes.focused]\nbase = 'none'\n",
     "revisions": 4,
-    "starting_stamp": "befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d fde8f3056d5b46320957ac2836f7cd7e15cc0f588bebbc8c822d896af0c319ec\n"
+    "starting_stamp": "befbba1a67d63216afe8047e58efc185915536100de201eaa92e3e5f4003741d 5ddb5511195f4887c47aa98091147b8078871d4fd9fbc17830b1a4cb75698104\n"
   }
 ]

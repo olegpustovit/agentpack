@@ -1,6 +1,9 @@
 use super::super::{recording, Deserialize, Duration, Replay};
 use super::pin_home;
-use super::{await_state, db_value, gateway_db, mesh, peer_http, seed_mesh_owner, serve, sql};
+use super::{
+    await_state, await_state_until, db_value, gateway_db, mesh, peer_http, seed_mesh_owner, serve,
+    sql,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -12,7 +15,7 @@ use tiny_http::Response;
 pub(super) struct OriginRecording {
     origin: String,
     pub(super) index: Value,
-    page: Value,
+    pub(super) page: Value,
 }
 
 impl OriginRecording {
@@ -156,41 +159,6 @@ fn recorded_gateway_replication() {
     assert_eq!(first, expected[0]);
     drop(stream);
 
-    // Pull both origins through the Rust relay, into two independent replica databases.
-    let replicate = |id: &str| {
-        let replica = Replay::new();
-        let library = pin_home(&replica.home, "db").unwrap();
-        let mut receiver = gateway_db(&replica, &library);
-        seed_mesh_owner(&mut receiver);
-        sql(&mut receiver, &format!("UPDATE local_node SET node_id='{id}'; INSERT INTO registry_peers(node_id,mesh) VALUES('rust-node',1)"));
-        let (relay, address) = mesh::FakeServer::tcp(move |request| {
-            if request.url().starts_with("/api/sync/log?") {
-                let result = peer_http("GET", request.url(), json!({}), "").request(primary);
-                let _ = request
-                    .respond(Response::from_data(result.body).with_status_code(result.status));
-            } else if request.url() == "/peer" {
-                let _ = request.respond(Response::from_string(
-                    r#"{"id":"rust-node","claimed":true}"#,
-                ));
-            } else {
-                let _ = request.respond(Response::empty(404));
-            }
-        });
-        let topology = mesh::Mesh::with_ids(address, id, "rust-node");
-        let mut command = replica.command();
-        topology.configure(&mut command);
-        command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
-        let (replica_host, address) = serve(command);
-        browser("POST", sync_path, r#"{"peer":"rust-node"}"#, address, 200);
-        await_state(&mut receiver, state, &want);
-        browser("POST", sync_path, r#"{"peer":"rust-node"}"#, address, 200);
-        assert_eq!(db_value(&mut receiver, state), want);
-        drop((replica_host, topology, relay));
-    };
-    std::thread::scope(|scope| {
-        scope.spawn(|| replicate("replica-one"));
-        scope.spawn(|| replicate("replica-two"));
-    });
     let listing = browser("GET", peers, "", address, 200);
     assert!(String::from_utf8(listing).unwrap().contains("go-node"));
     browser("DELETE", &format!("{peers}/go-node"), "", address, 200);
@@ -226,7 +194,16 @@ fn recorded_gateway_replication() {
 }
 
 #[test]
-fn recorded_gateway_auto_resume() {
+fn recorded_gateway_auto_resume_waits_for_main() {
+    replay_auto_resume(false);
+}
+
+#[test]
+fn recorded_gateway_auto_resume_after_main() {
+    replay_auto_resume(true);
+}
+
+fn replay_auto_resume(main_online: bool) {
     use std::{fs, os::unix::fs::MetadataExt};
     let name = "TestRustAutoResumeFromMainGoParity";
     let replay = Replay::new();
@@ -243,8 +220,7 @@ fn recorded_gateway_auto_resume() {
         &fixture,
         json!({"seq":1,"ts":1000,"kind":"agent_message_chunk","payload":{"text":{"text":"reply"}}})
             .to_string()
-            + "
-",
+            + "\n",
     )
     .unwrap();
     let id = "session-77777777777777777777777777777777";
@@ -253,17 +229,27 @@ fn recorded_gateway_auto_resume() {
         .unwrap()
         .as_nanos();
     let folder = fs::metadata(&checkout).unwrap().ino();
+    let main = if main_online {
+        "go-node"
+    } else {
+        "offline-main"
+    };
     sql(
         &mut db,
         &format!(
-            r#"INSERT INTO registry_peers(node_id,mesh) VALUES ('go-node',1);
-        INSERT INTO mesh_settings(key,value) VALUES ('main_node','offline-main');
-        INSERT INTO sessions(id,node_id,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,started_by,ended_at,last_seq)
-        VALUES ('{id}','rust-node','{}','{folder:x}','codex','default','acp','test-session','working','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}',{started},1);
-        INSERT INTO conversation_events(session_id,seq,body) VALUES ('{id}',1,'{{"seq":1,"kind":"prompt","payload":{{"text":{{"text":"Interrupted"}}}}}}')"#,
-            checkout.display()
+            "INSERT INTO registry_peers(node_id,mesh) VALUES ('go-node',1);
+             INSERT INTO mesh_settings(key,value) VALUES ('main_node','{main}');"
         ),
     );
+    let interrupted = format!(
+        r#"INSERT INTO sessions(id,node_id,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,started_by,ended_at,last_seq)
+        VALUES ('{id}','rust-node','{}','{folder:x}','codex','default','acp','test-session','working','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}',{started},1);
+        INSERT INTO conversation_events(session_id,seq,body) VALUES ('{id}',1,'{{"seq":1,"kind":"prompt","payload":{{"text":{{"text":"Interrupted"}}}}}}')"#,
+        checkout.display(),
+    );
+    if !main_online {
+        sql(&mut db, &interrupted);
+    }
     let log = recording::<OriginRecording>(name, "origin.json")
         .pop()
         .unwrap();
@@ -275,6 +261,7 @@ fn recorded_gateway_auto_resume() {
     command
         .env("AGENTPACK_TEST_ACP", "2")
         .env("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+        .env("AGENTPACK_TEST_REAP_INTERVAL", "20ms")
         .args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let worker = WorkerCleanup(
         replay
@@ -296,18 +283,22 @@ fn recorded_gateway_auto_resume() {
         "SELECT json(count(*)) FROM mesh_settings WHERE key='fixture-auto-resume-pull'",
         &json!(1),
     );
-    let path = format!("/api/sessions/{id}");
-    let row: Value = serde_json::from_slice(&browser("GET", &path, "", address, 200)).unwrap();
-    assert_eq!(row["resume_pending"], expected[0]);
-    sql(
-        &mut db,
-        "UPDATE mesh_settings SET value='go-node' WHERE key='main_node'",
-    );
-    await_state(
-        &mut db,
-        &format!("SELECT json_array(ended_at,conversation_state) FROM sessions WHERE id='{id}'"),
-        &json!(&expected[1..]),
-    );
+    if main_online {
+        // Let the reaper see the recorded Main pull on its first pass over this chat.
+        sql(&mut db, &interrupted);
+        await_state_until(
+            &mut db,
+            &format!(
+                "SELECT json_array(ended_at,conversation_state) FROM sessions WHERE id='{id}'"
+            ),
+            &json!(&expected[1..]),
+            replay.started + Duration::from_millis(1850),
+        );
+    } else {
+        let path = format!("/api/sessions/{id}");
+        let row: Value = serde_json::from_slice(&browser("GET", &path, "", address, 200)).unwrap();
+        assert_eq!(row["resume_pending"], expected[0]);
+    }
     drop((server, worker, mesh, peer));
     replay.check_budget(name);
 }
@@ -346,4 +337,45 @@ impl Drop for WorkerCleanup {
             stop.unwrap();
         }
     }
+}
+
+#[test]
+fn recorded_gateway_replication_relay() {
+    let name = "TestRustReplicationGoParity";
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home, "db") else {
+        return;
+    };
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    sql(&mut db,"UPDATE local_node SET node_id='fresh-replica'; INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)");
+    let pages = recording::<OriginRecording>(name, "relay.json");
+    let (peer, remote) = mesh::FakeServer::tcp(move |request| {
+        let origin = request.url().split_once('?').and_then(|(_, query)| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find_map(|(key, value)| (key == "origin").then(|| value.into_owned()))
+        });
+        let page = origin.as_deref().map_or(&pages[0], |origin| {
+            pages.iter().find(|page| page.origin == origin).unwrap()
+        });
+        page.serve(request);
+    });
+    let mesh = mesh::Mesh::with_ids(remote, "fresh-replica", "go-node");
+    let mut command = replay.command();
+    mesh.configure(&mut command);
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (server, address) = serve(command);
+    let sync = r#"{"peer":"go-node"}"#;
+    let path = "/api/library/replication/sync";
+    browser("POST", path, sync, address, 200);
+    let query = "SELECT coalesce((SELECT json_array(name,(SELECT value FROM mesh_settings WHERE key='from-rust'),(SELECT json_extract(value,'$.rev') FROM agent_credentials WHERE key='fixture')) FROM sessions WHERE id='replicated'),'null')";
+    let expected = json!(recording::<Value>(name, "state.json"));
+    await_state(&mut db, query, &expected);
+    let cursors = "SELECT json(count(*)) FROM peer_positions WHERE lower(hex(origin)) IN ('42424242424242424242424242424242','51515151515151515151515151515151')";
+    assert_eq!(db_value(&mut db, cursors), json!(2));
+    browser("POST", path, sync, address, 200);
+    assert_eq!(db_value(&mut db, query), expected);
+    assert_eq!(db_value(&mut db, cursors), json!(2));
+    drop((server, mesh, peer));
+    replay.check_budget("replication relay");
 }

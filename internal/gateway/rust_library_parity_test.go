@@ -19,11 +19,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/obs"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/registry"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -66,7 +68,25 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 	for _, target := range []string{"AGY", "CLAUDE", "CODEX", "CURSOR", "GROK", "OMP", "OPENCODE"} {
 		canReload = canReload && os.Getenv("AGENTPACK_RUST_"+target) != ""
 	}
-	goNode, rustNode, _, base, addr := rustMeshPair(t, false, func(*Gateway) {})
+	var identity []goPeerExchange
+	var mu sync.Mutex
+	goNode, rustNode, _, base, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path != "/api/identity" || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		var data struct{ SavedPackages bool }
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(x.Body), &fields); err != nil {
+			t.Error(err)
+		}
+		data.SavedPackages = fields["saved_packages"] == true
+		x.Body = fmt.Sprintf("{\"saved_packages\":%t}", data.SavedPackages)
+		mu.Lock()
+		identity = append(identity, x)
+		mu.Unlock()
+	}, func(*Gateway) {})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: time.Second}
@@ -326,7 +346,13 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 					t.Fatal(err)
 				}
 			case <-ctx.Done():
-				t.Fatal("linked Library revision did not request an idle reload")
+				events, err := obs.Query(t.Context(), rustNode.options.Home, obs.Filter{})
+				for _, event := range events {
+					if event.Level == "error" {
+						t.Log(event.Name, event.Attrs)
+					}
+				}
+				t.Fatalf("linked Library revision did not request an idle reload (diagnostics: %v)", err)
 			}
 		}
 		if linked {
@@ -354,6 +380,9 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 			}
 		}
 		recordGoParity(t, "merge.json", []any{map[string]any{"id": packID, "head": want.Heads[0], "revisions": len(want.Revisions), "manifest": manifest, "starting_stamp": startingStamp}})
+		if linked {
+			recordIdleReloadWire(t)
+		}
 	}
 	t.Run("Rust merges equivalent Library heads", func(t *testing.T) {
 		runMerge(t, "mergefixture00000000000000000000", "", false)
@@ -439,6 +468,9 @@ func TestRustLibrarySavedPackageGoParity(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(received, "skills", "authored", "SKILL.md")); err != nil || string(b) != content {
 			t.Fatalf("Go got a different authored skill: %v", err)
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		recordGoParity(t, "peer.json", identity)
 		recordGoParity(t, "authored.json", []any{map[string]any{"location": location, "content": content, "input": json.RawMessage(strings.ReplaceAll(string(body), checkout, "$CHECKOUT")), "status": http.StatusOK, "content_hash": pin.ContentHash}})
 	})
 }
@@ -500,4 +532,38 @@ func recordLinkedPackReload(t *testing.T, gateway *Gateway, folded string) <-cha
 
 func libraryReplayChange(c state.Change) bool {
 	return c.Table == "registry_objects" || c.Table == "registry_heads" || c.Table == "registry_tombstones"
+}
+
+// The Go worker client supplies the wire reference; the replay checks that Rust sends it only after staging.
+func recordIdleReloadWire(t *testing.T) {
+	t.Helper()
+	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+		return
+	}
+	home := t.TempDir()
+	const id = "session-library-reload-fixture"
+	secret := strings.Repeat("a", 64)
+	captured := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("Idempotency-Key") == "" {
+			http.Error(w, "wrong caller", 403)
+			return
+		}
+		captured <- []string{r.Method, r.URL.RequestURI()}
+		fmt.Fprint(w, `{"deferred":true}`)
+	}))
+	defer server.Close()
+	root := filepath.Join(home, "network", "sessions", id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.PublishWorkerEndpoint(root, network.WorkerRecord{ID: id, Address: server.Listener.Addr().String(), Secret: secret}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if deferred, err := network.RestartWorkerWhenIdle(ctx, home, id, "restart-fixture-operation"); err != nil || !deferred {
+		t.Fatal(deferred, err)
+	}
+	recordGoParity(t, "reload.json", <-captured)
 }

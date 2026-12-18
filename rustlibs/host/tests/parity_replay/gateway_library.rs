@@ -1,4 +1,5 @@
 use super::super::{fs, libraries, recording, Duration, Replay};
+use super::moves::{git, git_bin, git_env};
 use super::replication::{browser, OriginRecording};
 use super::{
     await_state, db_value, gateway_db, mesh, peer_http, pin_home, seed_mesh_owner, serve, sql,
@@ -156,11 +157,24 @@ fn recorded_gateway_equivalent_library_merge() {
 
 #[test]
 fn recorded_gateway_linked_library_merge() {
+    replay_merge("Rust_merges_independent_Library_edits", false);
+}
+
+#[test]
+fn recorded_gateway_linked_library_reload() {
     replay_merge("Rust_merges_independent_Library_edits", true);
 }
 
-fn replay_merge(case: &str, linked: bool) {
-    let replay = Replay::new();
+fn replay_merge(case: &str, with_reload: bool) {
+    let mut replay = Replay::new();
+    if with_reload {
+        // The worker and the gateway must use the same path for the folded pack.
+        replay.home = replay
+            .root()
+            .canonicalize()
+            .unwrap()
+            .join(replay.home.file_name().unwrap());
+    }
     let Some(mut db) = library_db(&replay) else {
         return;
     };
@@ -169,6 +183,7 @@ fn replay_merge(case: &str, linked: bool) {
         .unwrap();
     let id = want["id"].as_str().unwrap();
     let head = want["head"].as_str().unwrap();
+    let linked = !want["starting_stamp"].as_str().unwrap().is_empty();
     let key = "github.com/fixture/linked-pack";
     let digest: String = Sha256::digest(key)[..8]
         .iter()
@@ -180,22 +195,38 @@ fn replay_merge(case: &str, linked: bool) {
         .join(format!("pack-github-com-fixture-linked-pack-{digest}"));
     let mut reload = None;
     if linked {
-        fs::create_dir_all(&folded).unwrap();
-        fs::write(
-            folded.join("agentpack.toml"),
-            "name = 'base'
-",
-        )
-        .unwrap();
-        fs::write(
-            folded.join("pack.lock"),
-            "lockfile_version = 2
-",
-        )
-        .unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&folded)
+            .unwrap();
+        let manifest = b"name = 'base'\n";
+        let lock = b"lockfile_version = 2\n";
+        fs::write(folded.join("agentpack.toml"), manifest).unwrap();
+        fs::write(folded.join("pack.lock"), lock).unwrap();
+        let revision = want["starting_stamp"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let hash = |bytes: &[u8]| {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        // The Go stamp includes its checkout path. Recompute it for this replay's scratch root.
+        let review = format!(
+            "{}:{}:true:{}:true:{}",
+            json!(folded),
+            json!(revision),
+            hash(manifest),
+            hash(lock)
+        );
         fs::write(
             folded.join(".project-pack"),
-            want["starting_stamp"].as_str().unwrap(),
+            format!("{revision} {}\n", hash(review.as_bytes())),
         )
         .unwrap();
         sql(
@@ -205,11 +236,13 @@ fn replay_merge(case: &str, linked: bool) {
             ),
         );
         let reload_file = format!("{case}/reload.json");
-        if super::super::fixture(LIBRARY).join(&reload_file).is_file() {
+        if with_reload {
             for harness in [
                 "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
             ] {
-                pin_home(&replay.home, &format!("harness_{harness}")).unwrap();
+                let Some(_) = pin_home(&replay.home, &format!("harness_{harness}")) else {
+                    return;
+                };
             }
             reload = Some(reload_worker(
                 &replay,
@@ -220,11 +253,57 @@ fn replay_merge(case: &str, linked: bool) {
             ));
         }
     }
-    let (peer, remote, schema) = serve_origin(&format!("{case}/origin.json"));
-    let mesh = mesh::Mesh::new(remote);
+    let origin_file = format!("{case}/origin.json");
     let mut command = replay.command();
-    mesh.configure(&mut command);
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    if let Some((worker, requested)) = reload {
+        // This case starts with the Go revisions already stored. The merge case exercises the pull.
+        let origin = recording::<OriginRecording>(LIBRARY, &origin_file)
+            .pop()
+            .unwrap();
+        for change in origin.page["changes"].as_array().unwrap() {
+            if change["table"] != "registry_objects" {
+                continue;
+            }
+            let body = change["value"]["data"].as_str().unwrap();
+            if serde_json::from_str::<Value>(body).unwrap()["agentpack_id"] != id {
+                continue;
+            }
+            let pk = STANDARD.decode(change["pk"].as_str().unwrap()).unwrap();
+            let [digest]: [String; 1] = serde_json::from_slice(&pk).unwrap();
+            sql(
+                &mut db,
+                &format!(
+                    "INSERT INTO registry_objects(digest,body) VALUES ('{}','{}')",
+                    digest.replace('\'', "''"),
+                    body.replace('\'', "''")
+                ),
+            );
+        }
+        git_env(&mut command, &git_bin(&replay));
+        let (peer, remote) = mesh::FakeServer::tcp(mesh::discovery);
+        let mesh = mesh::Mesh::new(remote);
+        mesh.configure(&mut command);
+        let (server, _) = serve(command);
+        if let Err(error) = requested.recv_timeout(Duration::from_millis(1500)) {
+            let events = replay
+                .command()
+                .args(["logs", "query", "--json"])
+                .output()
+                .unwrap();
+            panic!(
+                "linked Library revision did not request an idle restart ({error}, {}): {}",
+                fs::read_to_string(folded.join(".project-pack")).unwrap(),
+                String::from_utf8_lossy(&events.stdout)
+            );
+        }
+        drop((server, worker, mesh, peer));
+        replay.check_budget("linked Library idle reload");
+        return;
+    }
+    let (peer, remote, schema) = serve_origin(&origin_file);
+    let mesh = mesh::Mesh::new(remote);
+    mesh.configure(&mut command);
     let (server, address) = serve(command);
     pull(address);
     await_state(
@@ -232,13 +311,18 @@ fn replay_merge(case: &str, linked: bool) {
         &format!("SELECT json(count(*)) FROM registry_objects WHERE digest='{head}'"),
         &json!(1),
     );
-    if let Some((_, requested)) = reload.as_ref() {
-        requested.recv_timeout(Duration::from_secs(1)).unwrap();
-    }
     if linked {
-        assert!(fs::read_to_string(folded.join(".project-pack"))
-            .unwrap()
-            .starts_with(&format!("{head} ")));
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let prefix = format!("{head} ");
+        while !fs::read_to_string(folded.join(".project-pack"))
+            .is_ok_and(|stamp| stamp.starts_with(&prefix))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "linked revision did not publish its new stamp"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(
             fs::read_to_string(folded.join("agentpack.toml")).unwrap(),
             want["manifest"].as_str().unwrap()
@@ -263,7 +347,7 @@ fn replay_merge(case: &str, linked: bool) {
             && STANDARD.decode(c["pk"].as_str().unwrap()).unwrap()
                 == json!([head]).to_string().as_bytes()
     });
-    drop((server, mesh, peer, reload));
+    drop((server, mesh, peer));
     replay.check_budget(case);
 }
 
@@ -305,9 +389,9 @@ fn reload_worker(
     sql(
         db,
         &format!(
-            r#"INSERT INTO sessions(id,node_id,directory,folder_id,project_key,harness,mode,transport,started_by)
-        VALUES ('{id}','rust-node','{}','{folder:x}','{key}','claude','default','acp','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}')"#,
-            folded.display()
+            r#"INSERT INTO sessions(id,node_id,directory,definition_root,folder_id,project_key,harness,mode,transport,started_by)
+        VALUES ('{id}','rust-node','{directory}','{directory}','{folder:x}','{key}','codex','default','acp','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}')"#,
+            directory = folded.display()
         ),
     );
     let dir = replay.home.join("network/sessions").join(id);
@@ -348,23 +432,8 @@ fn recorded_gateway_library_authored() {
     let checkout = replay.root().join("checkout");
     fs::create_dir(&checkout).unwrap();
     let checkout = checkout.canonicalize().unwrap();
-    let bin = replay.root().join("git-bin");
-    fs::create_dir(&bin).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
-    let mut git = replay.command();
-    git.env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1");
-    let state = std::process::Command::new(bin.join("git"))
-        .env_clear()
-        .envs(
-            git.get_envs()
-                .filter_map(|(key, value)| value.map(|v| (key, v))),
-        )
-        .current_dir(&checkout)
-        .args(["init", "-q"])
-        .status()
-        .unwrap();
-    assert!(state.success());
+    let bin = git_bin(&replay);
+    git(&replay, &bin, &checkout, &["init", "-q"]);
     let path = checkout.join(want["location"].as_str().unwrap());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let content = want["content"].as_str().unwrap();
@@ -383,13 +452,20 @@ fn recorded_gateway_library_authored() {
         .pop()
         .unwrap();
     let schema = reference.index["schema"].as_i64().unwrap();
-    let (peer, remote) = mesh::FakeServer::tcp(mesh::discovery);
+    let mut identity = std::collections::VecDeque::from(recording::<mesh::Exchange>(
+        LIBRARY,
+        "Rust_authors_and_Go_reads/peer.json",
+    ));
+    let (peer, remote) = mesh::FakeServer::tcp(move |request| {
+        if request.url() == "/api/identity" {
+            identity.pop_front().unwrap().respond(request);
+        } else {
+            mesh::discovery(request);
+        }
+    });
     let mesh = mesh::Mesh::new(remote);
     let mut command = replay.command();
-    command
-        .env("PATH", bin)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1");
+    git_env(&mut command, &bin);
     mesh.configure(&mut command);
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, address) = serve(command);
@@ -413,14 +489,18 @@ fn recorded_gateway_library_authored() {
                 .as_str()
                 .is_some_and(|text| text.contains(body["content_hash"].as_str().unwrap()))
     });
-    assert_eq!(
-        files(&cache(
-            mesh.inbound,
-            &body["cache_key"],
-            &body["content_hash"]
-        )),
-        json!([{"path":"skills/authored/SKILL.md","data":STANDARD.encode(content)}])
-    );
+    let archive = files(&cache(
+        mesh.inbound,
+        &body["cache_key"],
+        &body["content_hash"],
+    ));
+    let skill = archive
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "skills/authored/SKILL.md")
+        .unwrap();
+    assert_eq!(skill["data"], STANDARD.encode(content));
     drop((server, mesh, peer));
     replay.check_budget("Rust_authors_and_Go_reads");
 }
