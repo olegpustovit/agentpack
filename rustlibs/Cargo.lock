@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "ap_db"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -112,7 +112,7 @@ version = "0.1.0"
 
 [[package]]
 name = "ap_harness_agy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_claude"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_codex"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_cursor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_grok"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_omp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_opencode"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -172,7 +172,7 @@ version = "0.1.0"
 
 [[package]]
 name = "ap_pm"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "ap_abi",
  "ap_mem",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "ap_secrets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ap_abi",
  "ap_mem",
