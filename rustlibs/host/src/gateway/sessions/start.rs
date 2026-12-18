@@ -251,14 +251,29 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
             launch.spawn(g);
             call.finish(request, Ok(json_response(reply)));
         }
-        Err(failure) => call.finish(request, Err(failure)),
+        Err(failure) => finish_start_error(request, call, failure),
     }
+}
+
+fn finish_start_error(request: Request, call: &Call, failure: Failure) {
+    if let (422, message) = failure {
+        let body = saved_sessions::escape_json(
+            &serde_json::json!({"error": message, "field": "worktree"}).to_string(),
+        );
+        return call.finish(
+            request,
+            Ok(json_response(body + "\n").with_status_code(422)),
+        );
+    }
+    call.finish(request, Err(failure));
 }
 
 #[path = "shell.rs"]
 mod shell;
 #[path = "terminal.rs"]
 mod terminal;
+#[path = "workspace_start.rs"]
+mod workspace_start;
 
 pub(in crate::gateway) fn random_hex(bytes: usize) -> Result<String, Failure> {
     let mut buf = vec![0; bytes];
@@ -393,6 +408,7 @@ fn validate_git_identity(
     Ok(())
 }
 
+#[derive(Clone)]
 struct Workspace {
     folder_id: String,
     worktree_of: String,
@@ -461,7 +477,7 @@ fn claim_chat(
     if input.github.is_some()
         || !input.packages.is_empty()
         || !input.mcp_servers.is_empty()
-        || !input.worktree.is_empty()
+        || input.worktree == "new"
     {
         // shortcut: GitHub clones, package installs and new worktrees prepare their workspace in Go only.
         return Err((
@@ -492,16 +508,43 @@ fn claim_chat(
     };
     authorize_resume(g.db, &actor, &input.harness, source, &directory)?;
     let home = g.archive.home.to_owned();
+    let pending = workspace_start::select(g, call, &directory, &input.worktree, &agent_session)?;
+    let (directory, details, project_origin, project_key) = if pending.is_some() {
+        let node = mesh::node_id(g.db)?;
+        let main = Path::new(&directory);
+        let origin = worktrees::git::line(main, &["remote", "get-url", "origin"])
+            .ok()
+            .and_then(|remote| projects::checkout::origin_key(&home, &remote))
+            .unwrap_or_default();
+        let key = if origin.is_empty() {
+            projects::checkout::key(main, &node).unwrap_or_default()
+        } else {
+            origin.clone()
+        };
+        (
+            String::new(),
+            Workspace {
+                folder_id: String::new(),
+                worktree_of: directory,
+                definition_root: String::new(),
+            },
+            origin,
+            key,
+        )
+    } else {
+        let details = workspace(
+            g,
+            call,
+            &directory,
+            fork.map(|f| f.definition_root.clone()).unwrap_or_default(),
+        )?;
+        (directory, details, String::new(), String::new())
+    };
     let Workspace {
         folder_id,
         worktree_of,
         definition_root,
-    } = workspace(
-        g,
-        call,
-        &directory,
-        fork.map(|f| f.definition_root.clone()).unwrap_or_default(),
-    )?;
+    } = details;
     let now = now_nanos();
     let email = account.email.to_lowercase();
     let first_text = input.first_message.trim().to_owned();
@@ -544,7 +587,9 @@ fn claim_chat(
     }
     let id = input.id.clone();
     // The transcript owns the prompt; a fork keeps its source for retries and resumes (startPlan).
-    let plan = if fork_session.is_empty() {
+    let plan = if pending.is_some() {
+        serde_json::to_vec(&serde_json::json!({"directory": input.directory, "harness": "", "mode": "", "worktree": input.worktree})).map_err(|_| UNAVAILABLE)?
+    } else if fork_session.is_empty() {
         Vec::new()
     } else {
         serde_json::to_vec(&serde_json::json!({"directory": input.directory, "harness": "", "mode": "", "fork": fork_session})).map_err(|_| UNAVAILABLE)?
@@ -557,10 +602,10 @@ fn claim_chat(
             serde_json::to_string(&saved_sessions::Terminal::default()).map_err(|_| UNAVAILABLE)?;
         exec(db, &[b"INSERT INTO sessions (id,last_used,folder_id,name,directory,definition_root,harness,mode,
             transport,agent_session_id,agent_capabilities,conversation_state,state,started_at,started_by,title,worktree_of,project_origin,project_key,node_id,owner_email,parent_id,tools,keep_native_subagents,code_mode,replace_shell,closed_at,git_identity,crew_link,account_private,origin_id)
-            VALUES (?,?,?,?,?,?,?,?,?,?,'null','starting',?,?,?,'',?,'','',(SELECT node_id FROM local_node WHERE id=1),?,?,?,?,?,?,0,?,'',?,?)",
+            VALUES (?,?,?,?,?,?,?,?,?,?,'null','starting',?,?,?,'',?,?,?,(SELECT node_id FROM local_node WHERE id=1),?,?,?,?,?,?,0,?,'',?,?)",
             &text_param(&id), &integer(now), &text_param(&folder_id), &text_param(&input.name), &text_param(&directory),
             &text_param(&definition_root), &text_param(&input.harness), &text_param(&input.mode), &text_param("acp"),
-            &text_param(&agent_session), &text_param(&state), &integer(now), &text_param(&serde_json::to_string(&ordered_actor(&actor)).map_err(|_| UNAVAILABLE)?), &text_param(&worktree_of),
+            &text_param(&agent_session), &text_param(&state), &integer(now), &text_param(&serde_json::to_string(&ordered_actor(&actor)).map_err(|_| UNAVAILABLE)?), &text_param(&worktree_of), &text_param(&project_origin), &text_param(&project_key),
             &text_param(&email), &text_param(&input.parent_id), &integer(tools.into()), &integer(keep_native.into()),
             &integer(code_mode.into()), &integer(replace_shell.into()),
             &input.git_identity.as_deref().map_or(vec![5], text_param),
@@ -611,14 +656,13 @@ fn claim_chat(
     if person && !input.first_message.is_empty() {
         credentials::mcp::note_named_secrets(g, &id, &account.email, &input.first_message)?;
     }
-    Ok(Some((
-        reply,
-        Launch::new(
-            &id,
-            &home,
-            (!fork_session.is_empty()).then_some(fork_session),
-        ),
-    )))
+    let mut launch = Launch::new(
+        &id,
+        &home,
+        (!fork_session.is_empty()).then_some(fork_session),
+    );
+    launch.workspace = pending;
+    Ok(Some((reply, launch)))
 }
 
 // network.AppendStartingPrompt: a queued prompt the worker takes over when it starts.
@@ -694,6 +738,7 @@ pub(in crate::gateway) struct Launch {
     home: std::path::PathBuf,
     worker: bool,
     fork: Option<String>,
+    workspace: Option<workspace_start::Selection>,
 }
 
 impl Launch {
@@ -703,6 +748,7 @@ impl Launch {
             home: Default::default(),
             worker: false,
             fork: None,
+            workspace: None,
         }
     }
 
@@ -712,6 +758,7 @@ impl Launch {
             home: home.to_owned(),
             worker: true,
             fork,
+            workspace: None,
         }
     }
 
@@ -739,6 +786,24 @@ impl Launch {
                     let row = saved_sessions::lookup(&mut db, &self.id, false, "")
                         .map_err(|(_, m)| m.to_owned())?
                         .ok_or("session not found")?;
+                    let row = if let Some(selected) = self.workspace {
+                        if let Err(message) = selected.publish(&mut db, &self.id) {
+                            let _ = reaper::fail_start(
+                                &mut db,
+                                &logs,
+                                &row,
+                                &message,
+                                "start_preparation_failed",
+                                "prepare_chat_start",
+                            );
+                            return Err(message);
+                        }
+                        saved_sessions::lookup(&mut db, &self.id, false, "")
+                            .map_err(|(_, message)| message.to_owned())?
+                            .ok_or("session not found")?
+                    } else {
+                        row
+                    };
                     start_worker(&self.home, &row, self.fork.as_deref()).map_err(|e| {
                         let _ = reaper::fail_start(
                             &mut db,

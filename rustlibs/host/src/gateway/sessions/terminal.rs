@@ -28,7 +28,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
         }
         validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
         if input.github.is_some()
-            || !input.worktree.is_empty()
+            || input.worktree == "new"
             || !input.packages.is_empty()
             || !input.mcp_servers.is_empty()
         {
@@ -38,6 +38,13 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
                 "this start needs workspace preparation the Rust gateway does not offer yet",
             ));
         }
+        let directory = paths::clean(&input.directory);
+        let native = if input.agent_session_id.is_empty() {
+            input.resume
+        } else {
+            input.agent_session_id
+        };
+        let selected = workspace_start::select(g, call, &directory, &input.worktree, &native)?;
         let slot = interactive_start_slot(g)?;
         if let Some(claim) = &claim {
             if !insert_claim(g.db, &claim.id, &claim.fingerprint, &[])? {
@@ -51,11 +58,15 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
         ) {
             return Err(UNAVAILABLE);
         }
-        let directory = paths::clean(&input.directory);
-        if !Path::new(&directory).is_absolute() {
-            return Err(UNKNOWN_FOLDER);
-        }
-        let workspace = workspace(g, call, &directory, String::new())?;
+        let (directory, workspace) = if let Some(selected) = &selected {
+            (selected.directory.clone(), selected.workspace.clone())
+        } else {
+            if !Path::new(&directory).is_absolute() {
+                return Err(UNKNOWN_FOLDER);
+            }
+            let workspace = workspace(g, call, &directory, String::new())?;
+            (directory, workspace)
+        };
         let mut info = serde_json::json!({
             "node_id": node,
             "reachable": true,
@@ -73,14 +84,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             ("parent_id", input.parent_id),
             ("definition_root", workspace.definition_root),
             ("worktree_of", workspace.worktree_of),
-            (
-                "agent_session_id",
-                if input.agent_session_id.is_empty() {
-                    input.resume
-                } else {
-                    input.agent_session_id
-                },
-            ),
+            ("agent_session_id", native),
         ] {
             if !value.is_empty() {
                 info[key] = value.into();
@@ -89,7 +93,12 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
         if let Some(identity) = input.git_identity {
             info["git_identity"] = identity.into();
         }
-        Ok(Prepared::Launch { info, claim, slot })
+        Ok(Prepared::Launch {
+            info,
+            claim,
+            slot,
+            selected,
+        })
     })();
     match prepared {
         Ok(Prepared::Existing(body)) => call.finish(request, Ok(json_response(body))),
@@ -97,8 +106,12 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             mut info,
             claim,
             slot,
+            selected,
         }) => {
             respond_after_launch(g, request, slot, move |home| {
+                if let Some(selected) = selected {
+                    selected.validate()?;
+                }
                 let id = launch_harness(home, &info, None).map_err(|_| UNAVAILABLE)?;
                 let body = if let Some(claim) = claim {
                     if id != claim.id {
@@ -113,7 +126,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
                 Ok((id, body))
             });
         }
-        Err(failure) => call.finish(request, Err(failure)),
+        Err(failure) => finish_start_error(request, call, failure),
     }
 }
 
@@ -123,6 +136,7 @@ enum Prepared {
         info: Value,
         claim: Option<Claim>,
         slot: worker_conversation::DispatchSlot,
+        selected: Option<workspace_start::Selection>,
     },
 }
 
