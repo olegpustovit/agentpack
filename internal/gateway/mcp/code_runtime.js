@@ -122,7 +122,12 @@
       delCall(id);
       const [error, payload] = parse(data);
       try {
-        if (error) throw new ScriptError(error);
+        if (error) {
+          const callError = new ScriptError(error);
+          callError.stack = ""; // A rejected tool response has no source location in the script.
+          reject(callError);
+          return;
+        }
         resolve(parse(payload || "null"));
       } catch (error) {
         reject(error);
