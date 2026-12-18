@@ -167,10 +167,6 @@ fn named_artifact(name: &str) -> bool {
         )
 }
 
-pub(super) fn check_manifest(path: &Path, relative: &str, module: &str) -> Result<(), Error> {
-    check_manifest_fields(path, relative, module, false)
-}
-
 pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;

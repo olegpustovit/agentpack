@@ -167,7 +167,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm, direct_mcp(manifest, mode))?)
+            Ok(render(root, state, pm, direct_mcp(manifest, mode).as_ref())?)
         },
         finish,
     )
@@ -201,7 +201,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode).as_ref())?))
         },
         finish,
     )
@@ -233,7 +233,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm, direct_mcp(manifest, mode))?;
+            render(root, pm, direct_mcp(manifest, mode).as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),

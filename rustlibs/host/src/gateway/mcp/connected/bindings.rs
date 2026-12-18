@@ -78,7 +78,7 @@ fn select(
 ) -> Result<bool, Failure> {
     let remote = server.command.is_empty();
     let url = remote
-        .then(|| vault::canonical_mcp_url(&server.url).ok())
+        .then(|| vault::login_url(&server.url).ok())
         .flatten();
     let authorization = server
         .headers
@@ -88,7 +88,7 @@ fn select(
         !server.module.is_empty()
             && login.module == server.module
             && !login.credential.is_empty()
-            && url.as_deref() == Some(login.url.as_str())
+            && url.as_deref().is_some_and(|url| !url.contains('?') && url == login.url)
     });
     let credential = if !server.credential.is_empty() {
         let picked = credentials.iter().find(|c| {

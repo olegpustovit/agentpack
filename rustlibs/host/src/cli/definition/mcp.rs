@@ -334,7 +334,7 @@ fn present(value: &Value) -> bool {
     value.as_str().is_some_and(|str| !str.is_empty())
 }
 
-pub(crate) fn definition(server: &Value) -> String {
+fn definition(server: &Value) -> String {
     let mut hash = Sha256::new();
     for field in ["type", "command", "url"] {
         if let Some(value) = server[field].as_str() {
@@ -543,7 +543,7 @@ fn describe(name: &str, entry: &Entry) -> Value {
     record
 }
 
-pub(crate) fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> {
+fn npm_argument<'a>(program: &str, args: &'a [&str]) -> Option<Option<&'a str>> {
     let positional = |args: &[&str]| -> Option<usize> {
         let i = args
             .iter()

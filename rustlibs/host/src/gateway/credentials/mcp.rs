@@ -197,6 +197,19 @@ pub(crate) fn mcp_seal_record<'a>(
     }
 }
 
+pub(crate) fn login_url(raw: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| "invalid MCP URL")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("MCP URL must not embed credentials".into());
+    }
+    let mut canonical = canonical_mcp_url(raw)?;
+    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
+        canonical.push('?');
+        canonical.push_str(query);
+    }
+    Ok(canonical)
+}
+
 pub(crate) fn canonical_mcp_url(raw: &str) -> Result<String, String> {
     let parsed = url::Url::parse(raw.trim()).map_err(|_| "invalid MCP server URL")?;
     if !matches!(parsed.scheme(), "http" | "https") {

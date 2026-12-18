@@ -317,7 +317,7 @@ fn render_packages(
         }
         if let Some(target) = target {
             let entries = servers.into_values().flatten().collect();
-            let servers = mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective, &lock)?;
+            let servers = mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective);
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
@@ -530,7 +530,12 @@ fn staging_profile<'a>(
     direct_mcp: bool,
 ) -> Result<ModeSelection<'a>, Error> {
     check_dot_agents(project)?;
-    if !direct_mcp && (!lock.mcp_servers.is_empty() || manifest.is_some_and(|manifest| manifest.mcp.is_some()) || project.join(".agents/mcp.json").exists()) {
+    if lock.mcp_servers.iter().any(|server| {
+        !direct_mcp || !matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
+    }) || !direct_mcp
+        && (manifest.is_some_and(|manifest| manifest.mcp.is_some())
+            || project.join(".agents/mcp.json").exists())
+    {
         return Err(unsupported("MCP staging"));
     }
     if lock.legacy_content_hashes != 0 {

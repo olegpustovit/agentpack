@@ -176,7 +176,7 @@ fn selected(
         }
     }
     let entries = servers.into_values().flatten().collect();
-    let servers = super::mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective, &lock)?;
+    let servers = super::mcp_stage::finish(entries, workspace, manifest.as_ref(), &effective);
     for (name, entry) in servers {
         let mut raw = entry.server;
         let oauth = raw.as_object_mut().and_then(|object| object.remove("oauth"));

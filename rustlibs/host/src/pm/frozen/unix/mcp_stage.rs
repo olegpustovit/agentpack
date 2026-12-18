@@ -1,5 +1,5 @@
-use super::{Error, Lock, Manifest, ModeSelection, rejected};
-use crate::cli::definition::mcp::{Entry, definition, merge_project, npm_argument};
+use super::{Error, Manifest, ModeSelection, rejected};
+use crate::cli::definition::mcp::{Entry, merge_project};
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -12,8 +12,7 @@ pub(super) fn finish(
     workspace: &Path,
     manifest: Option<&Manifest>,
     mode: &ModeSelection<'_>,
-    lock: &Lock,
-) -> Result<BTreeMap<String, Entry>, Error> {
+) -> BTreeMap<String, Entry> {
     merge_project(
         &mut entries,
         workspace,
@@ -33,62 +32,7 @@ pub(super) fn finish(
                 && (mode.base == "all" || mode.enable.iter().any(matches))
         })
     });
-    for (name, entry) in &mut entries {
-        if entry.server["disabled"] == true {
-            continue;
-        }
-        pin_npm(name, &mut entry.server, &lock.mcp_servers);
-    }
-    Ok(entries)
-}
-
-fn pin_npm(name: &str, server: &mut Value, pins: &[Value]) {
-    let Some(command) = server["command"].as_str() else {
-        return;
-    };
-    let Some(pin) = pins.iter().find(|pin| pin["name"] == name) else {
-        return;
-    };
-    if pin["launcher"] != "npm"
-        || pin["status"] != "pinned"
-        || pin["definition"] != definition(server)
-    {
-        return;
-    }
-    let (Some(package), Some(version), Some(requested)) = (
-        pin["package"].as_str(),
-        pin["version"].as_str(),
-        pin["requested"].as_str(),
-    ) else {
-        return;
-    };
-    let program = command
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let program = [".cmd", ".exe", ".bat"]
-        .iter()
-        .find_map(|suffix| program.strip_suffix(suffix))
-        .unwrap_or(&program);
-    let Some(args) = server["args"].as_array() else {
-        return;
-    };
-    let Some(values) = args.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
-        return;
-    };
-    let Some(Some(arg)) = npm_argument(program, &values) else {
-        return;
-    };
-    if arg != requested {
-        return;
-    }
-    // The parser returns a slice of the original argument, even when a flag value is identical.
-    let index = values
-        .iter()
-        .position(|value| std::ptr::eq(*value, arg))
-        .unwrap();
-    server["args"][index] = format!("{package}@{version}").into();
+    entries
 }
 
 #[derive(Default, Serialize)]
