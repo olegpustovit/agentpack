@@ -183,7 +183,10 @@ uses the staging projection for packaged commands and agents on all seven harnes
 contract fixture compares those records, native Codex skill discovery, and Claude authored
 skill links with Go. Authored commands and agents retain their inodes in Claude
 staging. Codex stages them as skills, and the launch and preflight fixtures check both
-projections against Go. Package language servers merge default files, declared paths,
+projections against Go. Claude flattens authored workspace rules into the bundle with
+checkout inodes intact. Always-on rules follow package guidance, and the preflight
+fixture checks the authored rule’s output path, digests and mode selection.
+Package language servers merge default files, declared paths,
 and inline settings from verified package snapshots. The mode fixture compares the
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture

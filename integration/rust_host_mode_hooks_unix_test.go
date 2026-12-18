@@ -84,6 +84,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(project, ".agents/hooks/project.sh", "#!/bin/sh\ntest -x \"$PLUGIN_ROOT/hooks/project.sh\"\n", 0755)
 	write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 	write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n", 0644)
+	write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Workspace guidance\nalwaysApply: true\n---\nUse the workspace guidance.\n", 0644)
 	write(os.Getenv("HOME"), ".codex/hooks.json", `{"PreToolUse":[{"matcher":"NativeFixture","type":"command","command":"true","timeout":2,"async":true}]}`, 0600)
 	fake := filepath.Join(project, "opencode-stub")
 	if nativeOpenCode {
@@ -261,6 +262,13 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 						t.Fatalf("%s authored overlay %s did not retain its inode: %v, %v", engine, file, sourceErr, stagedErr)
 					}
 				}
+				const rule = "rules/dot-agents--team--workspace.mdc"
+				source, sourceErr := os.Stat(filepath.Join(project, ".agents", "rules/team/workspace.mdc"))
+				staged, stagedErr := os.Stat(filepath.Join(root, rule))
+				if sourceErr != nil || stagedErr != nil || !os.SameFile(source, staged) {
+					t.Fatalf("%s authored rule did not retain its inode: %v, %v", engine, sourceErr, stagedErr)
+				}
+				files = append(files, rule)
 			}
 			if target == "codex" {
 				files = append(files, "skills/project-check/SKILL.md", "skills/project-review/SKILL.md")
@@ -275,7 +283,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 			if target == "claude" {
 				guide := filepath.Join(root, "_agentpack", "guidance.md")
 				data, err := os.ReadFile(guide)
-				if err != nil || !bytes.Contains(data, []byte("Use the fixture guidance.")) {
+				if err != nil || !bytes.Contains(data, []byte("Use the fixture guidance.")) || !bytes.Contains(data, []byte("Use the workspace guidance.")) {
 					t.Fatalf("%s Claude guidance: %v: %s", engine, err, data)
 				}
 				projected[target+":guidance"] = string(data)

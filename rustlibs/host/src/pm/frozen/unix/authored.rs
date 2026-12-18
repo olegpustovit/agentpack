@@ -16,6 +16,15 @@ use std::{
 
 pub(super) const SKILLS: &str = ".agents/skills";
 pub(super) const NAMED: [&str; 2] = [".agents/agents", ".agents/commands"];
+pub(super) const RULES: &str = ".agents/rules";
+
+pub(super) fn rule_output(relative: &Path) -> Option<PathBuf> {
+    let extension = relative.extension()?.to_str()?;
+    let relative = relative.to_str()?;
+    extension.eq_ignore_ascii_case("mdc").then(|| {
+        PathBuf::from(format!("rules/dot-agents--{}", relative.replace('/', "--")))
+    })
+}
 
 pub(super) struct Tree {
     root: PathBuf,
@@ -76,6 +85,12 @@ impl Tree {
         let category = Path::new(self.root.file_name().unwrap());
         let staged = bundle.join(category);
         for relative in self.files.iter().filter(|path| selected.allows_authored_path(&category.join(path))) {
+            let output = if category == Path::new("rules") {
+                let Some(path) = rule_output(relative) else { continue };
+                bundle.join(path)
+            } else {
+                staged.join(relative)
+            };
             let source = self.root.join(relative);
             if ejected_files.contains(&source) {
                 continue;
@@ -84,15 +99,14 @@ impl Tree {
             let info = input.metadata().map_err(|error| io_error(&source, error))?;
             if !info.is_file() {
                 return Err(rejected(format!(
-                    "nonregular authored skill file {}",
+                    "nonregular authored file {}",
                     source.display()
                 )));
             }
-            let output = staged.join(relative);
             let parent = output.parent().unwrap();
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
             let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
-            let file = scratch.path().join("skill");
+            let file = scratch.path().join("resource");
             match fs::hard_link(&source, &file) {
                 Ok(()) => {
                     let linked = file
@@ -101,7 +115,7 @@ impl Tree {
                     if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino())
                     {
                         return Err(rejected(format!(
-                            "authored skill changed while linking {}",
+                            "authored file changed while linking {}",
                             source.display()
                         )));
                     }
@@ -133,7 +147,7 @@ pub(super) fn write_named(
     if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
         return Ok(());
     }
-    for relative in NAMED {
+    for relative in NAMED.into_iter().chain((target == "claude").then_some(RULES)) {
         let source_root = workspace.join(relative);
         let tree = Tree::read(pm, source_root.clone())?;
         if let Some(tree) = &tree {
@@ -212,7 +226,7 @@ impl FutureSkills {
         let current = workspace.join(".agents");
         let future = snapshot.path().join(".agents");
         fs::create_dir(&future).map_err(|error| io_error(&future, error))?;
-        let entries = ["hooks", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
+        let entries = ["hooks", "mcp.json", "commands", "agents", "rules"].map(std::ffi::OsString::from);
         crate::launch::copy_seed_using(pm, &current, &future, &entries)?;
         let from = workspace.join(SKILLS);
         let to = snapshot.path().join(SKILLS);

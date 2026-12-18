@@ -150,6 +150,8 @@ pub(super) fn stage_mode(
 ) -> Result<StagedHarnesses, Error> {
     let authored_root = authored_workspace.join(super::authored::SKILLS);
     let authored = super::authored::Tree::read(pm, authored_root.clone())?;
+    let rule_root = stage.workspace.join(super::authored::RULES);
+    let rules = super::authored::Tree::read(pm, rule_root.clone())?;
     let codex = crate::launch::codex::LaunchHome::reserve(
         stage.definition, stage.mode, stage.state,
         &crate::launch::user_home()?.join(".codex"), stage.agentpack,
@@ -220,6 +222,7 @@ pub(super) fn stage_mode(
     )?;
     super::check_dot_agents(authored_workspace)?;
     super::authored::validate_input(authored.as_ref(), pm, &authored_root)?;
+    super::authored::validate_input(rules.as_ref(), pm, &rule_root)?;
     Ok(harnesses)
 }
 

@@ -465,6 +465,9 @@ fn render_packages(
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
         }
+        if matches!(output, Output::ClaudeLaunch(..) | Output::ModeOverlay(..)) {
+            guidance.authored(pm, workspace, effective)?;
+        }
         match output {
             Output::ClaudeLaunch(..) => guidance.write(&stage, &destination)?,
             Output::ModeOverlay(_, root, _) => guidance.write(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?,
@@ -791,7 +794,7 @@ fn staging_profile<'a>(
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
                 if !Path::new(&path).components().next().is_some_and(|part| {
-                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents"))
+                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules"))
                 })
                 || !project.join(".agents").join(&path)
                     .symlink_metadata().is_ok_and(|info| info.is_file())
@@ -824,7 +827,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
                 continue;
             }
             if directory == &agents
-                && (matches!(name.to_str(), Some("skills" | "hooks" | "commands" | "agents")) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
+                && (matches!(name.to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules")) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;

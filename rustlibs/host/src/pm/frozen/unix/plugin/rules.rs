@@ -14,6 +14,27 @@ pub(in crate::pm::frozen::unix) struct Guidance {
 }
 
 impl Guidance {
+    pub(in crate::pm::frozen::unix) fn authored(
+        &mut self,
+        pm: &mut crate::libraries::Handle,
+        workspace: &Path,
+        selected: super::super::ModeSelection<'_>,
+    ) -> Result<(), Error> {
+        use super::super::authored::{Tree, RULES};
+        let root = workspace.join(RULES);
+        let Some(tree) = Tree::read(pm, root.clone())? else { return Ok(()) };
+        for path in &tree.files {
+            let Some(stem) = path.file_name().and_then(|name| markdown_stem(name.to_str()?)) else { continue };
+            if selected.allows_authored_path(&Path::new("rules").join(path)) {
+                let contents = super::super::read_artifact_file(&mut tree.open(path)?, &root.join(path))?;
+                if let Ok(text) = std::str::from_utf8(&contents) {
+                    self.add(&Rule::parse(text, stem));
+                }
+            }
+        }
+        tree.validate(pm)
+    }
+
     fn add(&mut self, rule: &Rule<'_>) {
         use std::fmt::Write;
         if !rule.always || !self.seen.insert(rule.name.clone()) {

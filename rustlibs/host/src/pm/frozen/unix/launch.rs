@@ -399,6 +399,12 @@ fn prepare_target<T>(
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     let authored_root = workspace.join(super::authored::SKILLS);
     let authored = super::authored::Tree::read(&mut pm, authored_root.clone())?;
+    let rule_root = workspace.join(super::authored::RULES);
+    let rules = if target == "claude" {
+        super::authored::Tree::read(&mut pm, rule_root.clone())?
+    } else {
+        None
+    };
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -416,6 +422,9 @@ fn prepare_target<T>(
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         super::check_dot_agents(workspace)?;
         super::authored::validate_input(authored.as_ref(), &mut pm, &authored_root)?;
+        if target == "claude" {
+            super::authored::validate_input(rules.as_ref(), &mut pm, &rule_root)?;
+        }
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp

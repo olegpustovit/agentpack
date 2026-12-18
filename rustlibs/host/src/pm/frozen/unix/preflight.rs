@@ -313,19 +313,31 @@ fn plan(
         authored.validate(pm)?;
     }
     if matches!(target, "claude" | "codex") {
-        for root in authored::NAMED {
+        for root in authored::NAMED.into_iter().chain((target == "claude").then_some(authored::RULES)) {
             let source_root = workspace.join(root);
             let Some(tree) = authored::Tree::read(pm, source_root.clone())? else { continue };
             let category = source_root.file_name().unwrap().to_str().unwrap();
-            let kind = if category == "commands" { "command" } else { "agent" };
+            let kind = match category {
+                "commands" => "command",
+                "rules" => "rule",
+                _ => "agent",
+            };
             for source in &tree.files {
                 let path = Path::new(category).join(source);
                 let filename = source.file_name().unwrap().to_str().unwrap();
-                if crate::launch::staging::rule::markdown_stem(filename).is_none() {
-                    continue;
-                }
+                let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else { continue };
                 let contents = super::read_artifact_file(&mut tree.open(source)?, &source_root.join(source))?;
-                let Some(projection) = named::plan(&path, &contents, ".agents", target, &mut BTreeSet::new(), &mut BTreeSet::new())? else { continue };
+                let (name, output, rendered) = if kind == "rule" {
+                    let Some(output) = authored::rule_output(source) else { continue };
+                    (stem.to_owned(), output, None)
+                } else {
+                    let Some(projection) = named::plan(&path, &contents, ".agents", target, &mut BTreeSet::new(), &mut BTreeSet::new())? else { continue };
+                    if target == "claude" {
+                        (projection.source_name, path.clone(), None)
+                    } else {
+                        (projection.source_name, projection.path, Some(projection.rendered))
+                    }
+                };
                 let disabled = std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref());
                 let reason = if disabled && target == "codex" {
                     Some("disabled by AGENTPACK_DOT_AGENTS")
@@ -337,16 +349,12 @@ fn plan(
                 let record = json!({
                     "id": format!(".agents:{}:{target}", path.display()),
                     "kind": if target == "codex" && reason.is_none() { "skill" } else { kind },
-                    "name": projection.source_name, "module": ".agents", "winner": "project",
+                    "name": name, "module": ".agents", "winner": "project",
                     "evidence": "generated", "properties": {
                         "source_digest": digest(&contents), "source_kind": kind, "target": target,
                     },
                 });
-                let (output, rendered) = if target == "claude" {
-                    (&path, contents.as_slice())
-                } else {
-                    (&projection.path, projection.rendered.as_bytes())
-                };
+                let rendered = rendered.as_deref().map_or(contents.as_slice(), str::as_bytes);
                 add_artifact(&mut plan, record, output.to_str().unwrap(), rendered, reason);
             }
             tree.validate(pm)?;

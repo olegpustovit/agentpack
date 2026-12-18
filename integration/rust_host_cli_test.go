@@ -1211,6 +1211,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		write(project, ".agents/skills/authored/SKILL.md", "---\nname: authored\ndescription: Authored skill\n---\nAuthored body\n")
 		write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n")
 		write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n")
+		write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Review workspace inputs\n---\nReview workspace inputs.\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
 		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n")
 		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
@@ -1262,6 +1263,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				if target == "claude" || target == "codex" {
 					count += 3
 				}
+				if target == "claude" {
+					count++
+				}
 				if len(want) != count || !reflect.DeepEqual(got, want) {
 					t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)
 				}
@@ -1279,7 +1283,7 @@ func TestRustCLIGoParity(t *testing.T) {
 [modes.audit]
 base = "all"
 enable = ["package-path:local/fixture:commands/inspect.md"]
-disable = ["package:local/fixture"]
+disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc"]
 `)
 					t.Cleanup(func() { write(project, "agentpack.toml", base) })
 					args = append(args, "--mode", "audit")
@@ -1288,8 +1292,8 @@ disable = ["package:local/fixture"]
 					if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 						t.Fatalf("selected path plan Rust %+v, Go %+v", got, want)
 					}
-					if got["local/fixture:commands/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted {
-						t.Fatalf("package path selector did not override the broader exclusion: %+v", got)
+					if got["local/fixture:commands/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
+						t.Fatalf("artifact selectors did not apply: %+v", got)
 					}
 				}
 			})
