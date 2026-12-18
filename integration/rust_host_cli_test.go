@@ -127,9 +127,21 @@ func TestRustCLIGoParity(t *testing.T) {
 	if db := os.Getenv("AGENTPACK_RUST_DB"); db != "" {
 		installProjectParityLibrary(t, root, "db", db)
 	}
-	claudeLibrary := os.Getenv("AGENTPACK_RUST_CLAUDE")
-	if claudeLibrary != "" {
-		appendLaunchLibrary(t, rust, "harness_claude", claudeLibrary)
+	harnessLibraries := map[string]string{}
+	for _, target := range []string{"agy", "claude", "codex", "cursor", "grok", "omp", "opencode"} {
+		library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+		harnessLibraries[target] = library
+		if library != "" {
+			appendLaunchLibrary(t, rust, "harness_"+target, library)
+		}
+	}
+	claudeLibrary := harnessLibraries["claude"]
+	if runtime.GOOS != "windows" {
+		fake := filepath.Join(root, "classic-opencode")
+		if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OPENCODE_PATH", fake)
 	}
 	assertHomes(t)
 	version, err := exec.CommandContext(t.Context(), rust, "--version").Output()
@@ -530,6 +542,11 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 	})
 	t.Run("preflight_source_identity", func(t *testing.T) {
+		for target, library := range harnessLibraries {
+			if library == "" {
+				t.Skipf("set candidate %s library for a full preflight", target)
+			}
+		}
 		setParityAgentpackHome(t, root, "source-identity-home")
 		workspace := t.TempDir()
 		const project = "description = 'Source identity fixture'\n" +
@@ -1495,30 +1512,9 @@ FIXTURE_TRACE = ''
 			recordGoParity(t, "source.json", captureStagingReplayTree(t, source, "source", strings.NewReplacer()))
 			recordGoParity(t, "cache.json", captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("cache", key), strings.NewReplacer()))
 		}
-		pinFile := filepath.Join(root, "release-manifest.json")
-		original, err := os.ReadFile(pinFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pinFile, original, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		pins := map[string]string{}
-		for _, target := range []string{"agy", "omp", "cursor", "grok", "codex", "opencode"} {
-			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
-			pins[target] = library
-			if library != "" {
-				appendLaunchLibrary(t, rust, "harness_"+target, library)
-			}
-		}
 		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
 			t.Run(target, func(t *testing.T) {
-				if target == "claude" && claudeLibrary == "" {
-					t.Skip("set candidate Claude library")
-				}
-				if library, required := pins[target]; required && library == "" {
+				if harnessLibraries[target] == "" {
 					t.Skipf("set candidate %s library", target)
 				}
 				command, agent, rule := "command", "agent", "rule"
@@ -1603,7 +1599,7 @@ FIXTURE_TRACE = ''
 						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
 					}
 				}
-				if _, supported := pins[target]; supported {
+				if target != "claude" {
 					const syntheticSecret = "fixture-remote-mcp-secret"
 					if target == "cursor" {
 						home := os.Getenv("HOME")
@@ -1723,6 +1719,11 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 			})
 		}
 		t.Run("any_target", func(t *testing.T) {
+			for target, library := range harnessLibraries {
+				if library == "" {
+					t.Skipf("set candidate %s library for a full preflight", target)
+				}
+			}
 			const local = ".agents/skills/native-skill/SKILL.md"
 			write(project, local, "---\nname: native-skill\ndescription: Overrides package skill\n---\nAuthored body.\n")
 			t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(filepath.Join(project, local))) })
@@ -1751,6 +1752,19 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 			got, rustReport := read(rust)
 			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 				t.Fatalf("targetless artifact plan Rust %+v, Go %+v, Rust contract %+v, Go contract %+v", got, want, rustReport.ContractResults, goReport.ContractResults)
+			}
+			mcpRecords := func(report environment.Report) map[string]environment.ArtifactRecord {
+				items := map[string]environment.ArtifactRecord{}
+				for _, item := range report.Artifacts {
+					if strings.HasPrefix(item.Kind, "mcp_") || strings.HasPrefix(item.Kind, "settings_") {
+						items[item.ID] = item
+					}
+				}
+				return items
+			}
+			wantMCP, gotMCP := mcpRecords(goReport), mcpRecords(rustReport)
+			if len(wantMCP) != 28 || !reflect.DeepEqual(gotMCP, wantMCP) {
+				t.Fatalf("full MCP plan differs. Rust %+v, Go %+v", gotMCP, wantMCP)
 			}
 			source := got["local/fixture:.claude/skills/native-skill/SKILL.md"]
 			if !source.Omitted || source.OutputPath != "" || source.Winner != "project" {
@@ -1809,7 +1823,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 						if target == "claude" && claudeLibrary == "" {
 							t.Skip("set candidate Claude library")
 						}
-						if target == "grok" && pins[target] == "" {
+						if target == "grok" && harnessLibraries[target] == "" {
 							t.Skip("set candidate Grok library")
 						}
 						args := []string{"--workspace", project, "preflight", "--target", target, "--policy", policy, "--json"}
@@ -1900,25 +1914,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 	})
 	t.Run("projected_hooks", func(t *testing.T) {
-		pins := filepath.Join(root, "release-manifest.json")
-		original, err := os.ReadFile(pins)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pins, original, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		if claudeLibrary == "" {
-			t.Skip("set candidate Claude library")
-		}
-		for _, target := range []string{"agy", "codex", "cursor", "omp", "opencode"} {
-			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+		for target, library := range harnessLibraries {
 			if library == "" {
 				t.Skipf("set candidate %s library", target)
 			}
-			appendLaunchLibrary(t, rust, "harness_"+target, library)
 		}
 		// Rendered commands contain the executable path, so compare both hosts at the same path.
 		executable := filepath.Join(filepath.Dir(rust), "hook-preflight-host")
@@ -2062,21 +2061,6 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		if os.Getenv("AGENTPACK_RUST_DB") == "" {
 			t.Skip("set the candidate DB library for cache restoration")
-		}
-		pinFile := filepath.Join(root, "release-manifest.json")
-		originalPins, err := os.ReadFile(pinFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.WriteFile(pinFile, originalPins, 0600); err != nil {
-				t.Error(err)
-			}
-		})
-		for target, suffix := range targets {
-			if target != "claude" {
-				appendLaunchLibrary(t, rust, "harness_"+target, os.Getenv("AGENTPACK_RUST_"+suffix))
-			}
 		}
 		fixture := filepath.Join(root, "full-staging")
 		if err := os.Mkdir(fixture, 0700); err != nil {

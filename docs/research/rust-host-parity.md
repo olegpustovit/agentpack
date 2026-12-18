@@ -298,6 +298,9 @@ redacted settings seed and a workspace server shadowed by a user definition.
 OpenCode preflight and staging both respect native server names after configuration
 substitution. The OpenCode 2 fixtures compare merged MCP scope digests and verify that
 a native definition removes the shadowed package server from the code-mode catalogue.
+Full-mode preflight prepares MCP pins and plugin paths once and reports effective records
+for all seven harnesses. The fixture compares 28 server, configuration, and settings records
+without an explicit target.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

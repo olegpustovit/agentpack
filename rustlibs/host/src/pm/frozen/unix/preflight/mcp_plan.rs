@@ -18,6 +18,52 @@ pub(super) fn artifacts(
     stage: &Path,
     target: &str,
 ) -> Result<(), Error> {
+    let mut trees = mcp::Trees::new(stage);
+    for (name, entry) in &mut entries {
+        if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
+            entry.server = server;
+        }
+    }
+    let paths = mcp_stage::project_plugin_paths(&mut entries, lock, definition, stage)?;
+    plugin_artifacts(pm, plan, cache, paths, selected)?;
+    for (path, spec) in trees.files {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let output = format!("mcp-trees/{name}");
+        plan.push(json!({
+            "id": format!("mcp-tree:{output}"), "kind": "mcp_tree", "name": name,
+            "winner": "lock", "output_path": output, "evidence": "generated",
+            "properties": {"rendered_digest": digest(spec.render()?.as_bytes())},
+        }));
+    }
+    let definitions: BTreeMap<_, _> = entries
+        .iter()
+        .map(|(name, entry)| {
+            let mut server = entry.server.clone();
+            if let Some(fields) = server.as_object_mut() {
+                fields.remove("credential");
+            }
+            (name, server)
+        })
+        .collect();
+    let config = json!({"servers": definitions});
+    let targets: Vec<_> = if target.is_empty() {
+        crate::launch::registry::HARNESSES.iter().map(|harness| harness.target()).collect()
+    } else {
+        vec![target]
+    };
+    for target in targets {
+        target_artifacts(plan, &entries, &config, workspace, target)?;
+    }
+    Ok(())
+}
+
+fn target_artifacts(
+    plan: &mut Vec<Value>,
+    entries: &BTreeMap<String, Entry>,
+    config: &Value,
+    workspace: &Path,
+    target: &str,
+) -> Result<(), Error> {
     let opencode = (target == "opencode").then(|| opencode::Profile::detect(workspace)).transpose()?;
     let relative = match target {
         "cursor" => Some(".cursor/cli-config.json"),
@@ -61,34 +107,6 @@ pub(super) fn artifacts(
         }
         return Ok(());
     }
-    let mut trees = mcp::Trees::new(stage);
-    for (name, entry) in &mut entries {
-        if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
-            entry.server = server;
-        }
-    }
-    let paths = mcp_stage::project_plugin_paths(&mut entries, lock, definition, stage)?;
-    plugin_artifacts(pm, plan, cache, paths, selected)?;
-    for (path, spec) in trees.files {
-        let name = path.file_name().unwrap().to_string_lossy();
-        let output = format!("mcp-trees/{name}");
-        plan.push(json!({
-            "id": format!("mcp-tree:{output}"), "kind": "mcp_tree", "name": name,
-            "winner": "lock", "output_path": output, "evidence": "generated",
-            "properties": {"rendered_digest": digest(spec.render()?.as_bytes())},
-        }));
-    }
-    let definitions: BTreeMap<_, _> = entries
-        .iter()
-        .map(|(name, entry)| {
-            let mut server = entry.server.clone();
-            if let Some(fields) = server.as_object_mut() {
-                fields.remove("credential");
-            }
-            (name, server)
-        })
-        .collect();
-    let config = json!({"servers": definitions});
     let mut library = library.unwrap();
     let mut omissions = BTreeMap::new();
     let mut shadowed = BTreeSet::new();
@@ -97,7 +115,7 @@ pub(super) fn artifacts(
         merge_order.insert(0, "user config (existing names win)");
     }
     let (name, scope, rendered) = if target == "claude" {
-        let projection = claude::project_mcp(&config)?
+        let projection = claude::project_mcp(config)?
             .ok_or_else(|| super::super::rejected("missing Claude MCP projection"))?;
         let [settings, rendered] = projection.render(&mut library, claude::keep_attribution())?;
         record_claude_settings(plan, &settings);
@@ -108,7 +126,7 @@ pub(super) fn artifacts(
     } else if target == "cursor" {
         let native = crate::launch::user_home()?.join(".cursor/mcp.json");
         let user = crate::launch::files::read_regular(&native)?;
-        let projection = cursor::project_mcp(&mut library, user.as_deref(), Some(&config), |name, fields| {
+        let projection = cursor::project_mcp(&mut library, user.as_deref(), Some(config), |name, fields| {
             omissions.insert(name, (fields.to_vec(), omission_warning("Cursor", name, fields)));
         })?;
         if let Some(merged) = projection.merged {
@@ -122,20 +140,20 @@ pub(super) fn artifacts(
         ("mcp.json", "mcpServers", pack.config)
     } else if let Some(mut native) = grok_config {
         let entries = config["servers"].as_object().unwrap();
-        let projection = grok::project_mcp(&mut library, &mut native, entries, &config, |name, fields| {
+        let projection = grok::project_mcp(&mut library, &mut native, entries, config, |name, fields| {
             omissions.insert(name, (fields.to_vec(), omission_warning("Grok", name, fields)));
         })?;
         shadowed = projection.shadowed;
         ("config.toml", "mcp_servers", native.to_string().into_bytes())
     } else if target == "codex" {
         let mut native = codex::parse_config(seed.as_deref().unwrap_or_default())?;
-        let projection = codex::project_mcp(&mut library, &mut native, &config, |name, fields| {
+        let projection = codex::project_mcp(&mut library, &mut native, config, |name, fields| {
             omissions.insert(name, (fields.to_vec(), omission_warning("Codex", name, fields)));
         })?;
         shadowed = projection.shadowed;
         ("config.toml", "mcp_servers", native.to_string().into_bytes())
     } else if let Some(profile) = opencode {
-        let projection = profile.project_mcp(&mut library, workspace, &config, |name, fields| {
+        let projection = profile.project_mcp(&mut library, workspace, config, |name, fields| {
             omissions.insert(name, (fields.to_vec(), omission_warning("OpenCode", name, fields)));
         })?;
         shadowed = projection.shadowed;
@@ -152,9 +170,9 @@ pub(super) fn artifacts(
             omissions.insert(name, (fields.to_vec(), omission_warning(agent, name, fields)));
         };
         let projection = if target == "agy" {
-            agy::project_mcp(&mut library, &config, omit)?
+            agy::project_mcp(&mut library, config, omit)?
         } else {
-            omp::project_mcp(&mut library, &config, omit)?
+            omp::project_mcp(&mut library, config, omit)?
         };
         let projection = projection.ok_or_else(|| super::super::rejected("missing JSON MCP projection"))?;
         (file, "mcpServers", projection.config)
@@ -170,8 +188,8 @@ pub(super) fn artifacts(
             "id": format!("mcp:{name}:{target}"), "kind": "mcp_server", "name": name,
             "winner": winner, "evidence": "generated", "properties": properties,
         });
-        if let Some(module) = entry.module {
-            record["module"] = module.into();
+        if let Some(module) = &entry.module {
+            record["module"] = module.as_str().into();
         }
         plan.push(record);
     }
