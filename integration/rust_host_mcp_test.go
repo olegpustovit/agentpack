@@ -903,6 +903,10 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		at := time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC)
+		wp14Exec(t, store, "INSERT INTO usage_hourly(hour,node_id,harness,folder_id,model,turns,input_tokens) VALUES(?,'mcp-code-node','codex','fixture','model',1,17)", at.Unix())
+		wp14Exec(t, store, "INSERT INTO limits(node_id,harness,snapshot,collected_at) VALUES('mcp-code-node','codex',?,?)",
+			`{"harness":"codex","state":"available","observed_at":"2026-01-01T03:00:00Z","windows":[{"id":"primary","label":"Primary","used_percent":12.5}]}`, time.Now().UnixMilli())
 		for _, item := range []struct{ id, directory string }{{"source", packageRoot}, {"install", filepath.Join(home, "install")}} {
 			if err := os.MkdirAll(item.directory, 0700); err != nil {
 				t.Fatal(err)
@@ -1011,6 +1015,13 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 		if res.StatusCode != 200 || json.Unmarshal(data, &out) != nil || len(out.Error) != 0 || (len(out.Result.Content) == 0 && len(out.Result.Tools) == 0) {
 			t.Fatalf("%s %s: %d %s", base, method, res.StatusCode, data)
 		}
+		for i, item := range out.Result.Content {
+			var value any
+			if json.Unmarshal([]byte(item.Text), &value) == nil {
+				canonical, _ := json.Marshal(value)
+				out.Result.Content[i].Text = string(canonical)
+			}
+		}
 		return out.Result
 	}
 	tool := func(t *testing.T, base, chat, name string, args map[string]any) toolResult {
@@ -1100,14 +1111,21 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 	})
 	t.Run("usage and limits", func(t *testing.T) {
 		const chat = "session-library-source"
-		for _, options := range []map[string]any{{}, {"node": "mcp-code-node"}} {
-			limits := both(t, chat, "get_limits", options)
-			if _, ok := limits.Structured["limits"]; limits.IsError || !ok {
-				t.Fatalf("limits: %+v", limits)
-			}
+		limits := both(t, chat, "get_limits", map[string]any{})
+		rows, _ := limits.Structured["limits"].([]any)
+		if limits.IsError || len(rows) != 1 || rows[0].(map[string]any)["harness"] != "codex" {
+			t.Fatalf("limits: %+v", limits)
+		}
+		offline := both(t, chat, "get_limits", map[string]any{"node": "offline"})
+		if !offline.IsError {
+			t.Fatalf("limits on an unknown node: %+v", offline)
 		}
 		usage := both(t, chat, "get_usage", map[string]any{"from": "2026-01-01T04:00:00+02:00", "to": "2026-01-02T00:00:00Z"})
 		report, _ := usage.Structured["usage"].(map[string]any)
+		hours, _ := report["hourly"].([]any)
+		if len(hours) != 1 || hours[0].(map[string]any)["input_tokens"] != float64(17) {
+			t.Fatalf("usage missed the fixture hour: %+v", usage)
+		}
 		for _, key := range []string{"hourly", "sessions", "samples", "coverage"} {
 			if _, ok := report[key]; usage.IsError || !ok {
 				t.Fatalf("usage has no %s: %+v", key, usage)

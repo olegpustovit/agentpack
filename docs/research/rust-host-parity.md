@@ -60,7 +60,7 @@ row; WP15 decides which of them ship.
 | routes | 238 | 188 | 45 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
 | tasks | 63 | 48 | 12 | 3 | 0 |
-| tools | 53 | 49 | 2 | 2 | 0 |
+| tools | 53 | 51 | 2 | 0 | 0 |
 | harness | 83 | 37 | 26 | 20 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
 <!-- /inventory:summary -->
@@ -896,9 +896,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `fork_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn fork` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `get_limits` | missing | — | — | WP08 |
+| `get_limits` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_limits" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `get_trace` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_trace" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `get_usage` | missing | — | — | WP08 |
+| `get_usage` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_usage" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `handoff` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"handoff"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `install_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"install_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `list_apps` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"list_apps"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
