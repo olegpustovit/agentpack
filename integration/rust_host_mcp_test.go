@@ -1381,7 +1381,7 @@ func TestRustMCPWorkerExecGoParity(t *testing.T) {
 	root := isolatedConversationHome(t)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
+	t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", filepath.Join(t.TempDir(), "unavailable-library"))
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	binary := installBrowserParity(t, root, host, db)

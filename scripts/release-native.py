@@ -104,10 +104,9 @@ def verified_library(root, target):
 
 def verified_independent_library(root, target, tag, installed=False):
     name, version = release_selection(tag)
-    if name == "pm":
-        raise ValueError("use the packaged PM qualification for PM")
     if installed:
-        manifest = json.loads((root / "libs.lock").read_text(encoding="utf-8"))["pins"][name]
+        lock = json.loads((root / "libs.lock").read_text(encoding="utf-8"))
+        manifest = lock if name == "pm" else lock["pins"][name]
     else:
         manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     library, = manifest["libraries"]

@@ -306,7 +306,7 @@ func (runner Runner) dispatch(ctx context.Context, invocation Invocation) (int, 
 			}
 		}
 	case "preflight":
-		code, preflightErr := runner.runPreflight(root, workspace, invocation)
+		code, preflightErr := runner.runPreflight(ctx, root, workspace, invocation)
 		return code, runner.reportIntegrity(preflightErr)
 	case "probe":
 		code, probeErr := runner.runProbe(ctx, root, workspace, invocation)
@@ -548,7 +548,7 @@ func (runner Runner) launch(ctx context.Context, packContext paths.Context, invo
 				break
 			}
 		}
-		report, err := runner.Service.Preflight(packContext.DefinitionRoot, options)
+		report, err := runner.Service.Preflight(ctx, packContext.DefinitionRoot, options)
 		if err != nil {
 			return 5, err
 		}

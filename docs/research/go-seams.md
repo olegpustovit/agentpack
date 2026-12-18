@@ -129,7 +129,7 @@ The optional Grok library builds the launch and device-login commands and
 adapts complete ACP frames in both directions. Go runs the processes, resolves
 machine-local paths, and retains the credential filesystem lifecycle. ABI
 major 1 and operations 1–5 remain compatible. Older libraries, unsupported
-inputs, and AGENTPACK_IMPL_HARNESS_GROK=go use the Go implementation.
+inputs and homes without a pin use the Go implementation where a compatibility path exists.
 
 Linux amd64 ran the live-load fixtures for all seven harness libraries and
 Grok's release-library and forced-Go smoke tests. The Grok release library

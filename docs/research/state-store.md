@@ -343,11 +343,11 @@ legacy incarnation lookup, and the empty-page probe. Fresh bootstrap and
 migration script dispatch have separate gates. The change leaves the schema,
 mesh wire, pinned-library discovery, and the capture trigger SQL as before.
 
-AGENTPACK_IMPL_DB=go selects the whole Go backend. The apply and capture
-overrides accept go to retain the Go path on a native connector. Their explicit
-rust mode still allows older libraries to use the operations they support.
-With neither override, incomplete native libraries retain the prior Go apply
-and capture behavior on their existing connector.
+`AGENTPACK_IMPL_DB=go` selects the whole Go backend. The apply override accepts
+`go` to use Go apply on a native connector and `rust` to use the operations older
+libraries support. Phase 7 removed the separate capture override after DB
+`v0.1.4` qualified. Capture follows the full native capability check, with the
+shared Go SQL executor available on the compatibility path.
 
 The strict lane verifies the capability set and default operation dispatch.
 The installed-pin test uses no DB environment override. A mixed gateway test

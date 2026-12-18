@@ -173,19 +173,18 @@ func checkNativePlans(t *testing.T, path string) {
 		t.Fatalf("ACP command accepted an invalid Code Mode flag: %q", got)
 	}
 	for _, candidate := range []struct {
-		name, path, impl string
-		lastOp           uint32
+		name, path string
+		lastOp     uint32
 	}{
-		{"release", path, "", opACPCommand},
-		{"published_abi_1_0", os.Getenv("AGENTPACK_TEST_GROK_LEGACY_LIBRARY"), "", 3},
-		{"abi_1_1", os.Getenv("AGENTPACK_TEST_GROK_ABI_1_1_LIBRARY"), "", 13},
-		{"forced_go", path, "go", 0},
+		{"release", path, opACPCommand},
+		{"published_abi_1_0", os.Getenv("AGENTPACK_TEST_GROK_LEGACY_LIBRARY"), 3},
+		{"abi_1_1", os.Getenv("AGENTPACK_TEST_GROK_ABI_1_1_LIBRARY"), 13},
+		{"no_library", filepath.Join(t.TempDir(), "unavailable-library"), 0},
 	} {
 		t.Run(candidate.name, func(t *testing.T) {
 			if candidate.path == "" {
 				t.Skip("rollback library was not provided")
 			}
-			t.Setenv("AGENTPACK_IMPL_HARNESS_GROK", candidate.impl)
 			t.Setenv("AGENTPACK_LIB_HARNESS_GROK", candidate.path)
 			plan := base.NativePlanFor(base.Grok)
 			switch candidate.lastOp {
@@ -212,6 +211,9 @@ func checkNativePlans(t *testing.T, path string) {
 				}
 			}
 			for _, codeMode := range []bool{false, true} {
+				if codeMode && candidate.lastOp != opACPCommand {
+					continue
+				}
 				mode := "plain"
 				if codeMode {
 					mode = "code_mode"

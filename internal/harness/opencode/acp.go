@@ -93,16 +93,8 @@ func groupedToolID(row map[string]any, plan planCall) string {
 	}
 	if result := plan(4, ids...); len(result) == 1 && len(result[0]) == 1 {
 		index := result[0][0]
-		if index == '-' {
-			return ""
-		}
 		if index >= '0' && index <= '3' {
 			return ids[index-'0']
-		}
-	}
-	for _, id := range ids {
-		if id != "" {
-			return id
 		}
 	}
 	return ""
