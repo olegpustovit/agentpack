@@ -97,6 +97,7 @@ public static class LauncherFixture
         TextWriter receipt = Console.Out;
         FreeConsole();
         Check(AllocConsole(), "allocate private test console");
+        Check(SetConsoleCtrlHandler(null, false), "enable Ctrl+C in the private console");
         ControlHandler keepController = delegate { return true; };
         Check(SetConsoleCtrlHandler(keepController, true), "protect console controller");
         // CTRL+C addresses the private console. CTRL_BREAK addresses the launcher's group.
@@ -119,8 +120,8 @@ public static class LauncherFixture
                     {
                         PinProcess(agent);
                         Check(GenerateConsoleCtrlEvent(control, control == 1 ? child.pid : 0), "send interrupt");
-                        int exit = ExpectExit(launcher, 40 + (int)control);
                         ExpectExit(agent, 40 + (int)control);
+                        int exit = ExpectExit(launcher, 40 + (int)control);
                         receipt.WriteLine(Json.Serialize(new { control = control, exit = exit }));
                     }
                     finally { Kill(agent); }
