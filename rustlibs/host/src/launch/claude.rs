@@ -1,6 +1,5 @@
 use std::{env, path::Path, process::ExitCode};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const OP_TERMINAL_PLAN: u32 = 4;
@@ -99,17 +98,6 @@ pub(super) fn companions(
     Ok((keep_attribution, companions))
 }
 
-#[derive(Deserialize, Serialize)]
-struct LocalServer {
-    command: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    args: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    env: std::collections::BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cwd: Option<String>,
-}
-
 fn stage_direct_mcp(
     library: &mut crate::libraries::Handle,
     bundle: &Path,
@@ -125,32 +113,10 @@ fn stage_direct_mcp(
     let mut servers = Map::new();
     let mut local = std::collections::BTreeMap::new();
     for (name, server) in entries {
-        let disabled = mcp["enabled"]
-            .get(name)
-            .and_then(Value::as_bool)
-            .map_or_else(
-                || server["disabled"].as_bool().unwrap_or(false),
-                |enabled| !enabled,
-            );
-        if disabled {
+        if super::mcp::disabled(mcp, name, server) == Some(true) {
             continue;
         }
-        if server.get("url").is_some()
-            || server.get("oauth").is_some()
-            || server["credential"]
-                .as_str()
-                .is_some_and(|credential| !credential.is_empty())
-            || server.get("type").is_some_and(|kind| kind != "stdio")
-        {
-            return Err(format!(
-                "Claude MCP server {name:?} requires an unsupported connection or transport"
-            ));
-        }
-        let config: LocalServer = serde_json::from_value(server.clone())
-            .map_err(|_| format!("invalid MCP command configuration for {name:?}"))?;
-        if config.command.is_empty() {
-            return Err(format!("MCP server {name:?} requires a command"));
-        }
+        let config = super::mcp::local_server(name, server)?;
         let mut projection =
             serde_json::to_value(&config).map_err(|_| "encode Claude MCP config")?;
         let object = projection.as_object_mut().unwrap();
@@ -190,13 +156,5 @@ fn stage_direct_mcp(
     std::fs::write(bundle.join("agentpack-settings.json"), settings)
         .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
         .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
-    if !local.is_empty() {
-        let value = serde_json::to_string(&std::collections::BTreeMap::from([("claude", local)]))
-            .map_err(|_| "encode Claude code-mode MCP config")?;
-        super::files::write_private(
-            &bundle.join("mcp-code-servers.json"),
-            crate::pm::go_json_escapes(&value).as_bytes(),
-        )?;
-    }
-    Ok(())
+    super::mcp::write_code_servers(bundle, "claude", local)
 }

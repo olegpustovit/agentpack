@@ -25,11 +25,12 @@
 //! finished Authorization value, delivery metadata and selected static values.
 //! Static MCP delivery (op 14) uses the same encrypted inputs and returns the
 //! projected status, updated_at JSON and static header/env maps.
+//! Credential text screening (op 15) accepts up to 32 KiB of UTF-8 and returns one byte, 0 or 1.
 //! Free on the calling thread lets the next same-sized call reuse its buffer.
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
 use chacha20poly1305::{aead::AeadInOut, KeyInit, Tag, XChaCha20Poly1305, XNonce};
-use std::{cell::RefCell, ffi::c_void, ptr, slice};
+use std::{cell::RefCell, ffi::c_void, ptr, slice, sync::Mutex};
 
 mod agent_sign_in;
 mod git_identity;
@@ -37,6 +38,7 @@ mod json_cell;
 mod mcp_headers;
 mod oauth_delivery;
 mod redact;
+mod screen;
 mod static_delivery;
 
 const KEY_LEN: usize = 32;
@@ -46,6 +48,11 @@ const MAX_MESSAGE: u64 = u32::MAX as u64 * 64;
 const MAX_PROJECTED_RECORD: usize = 64 * 1024;
 const PROJECTION_COMPAT: i32 = 3;
 const SCRATCH_SLOTS: usize = 4;
+
+#[derive(Default)]
+struct SecretsHandle {
+    screen: Mutex<Option<screen::Screen>>,
+}
 
 #[global_allocator]
 static ALLOC: ap_mem::Count = ap_mem::Count;
@@ -64,8 +71,8 @@ pub unsafe extern "C" fn libap_secrets_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = 0x7ff; // Adds sealed static MCP delivery to ABI 1.1 capabilities.
+    info.abi_minor = 3;
+    info.caps = 0xfff;
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -77,7 +84,7 @@ pub unsafe extern "C" fn libap_secrets_open(out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return ERR_FAILED;
     }
-    unsafe { out.write(ptr::dangling_mut()) };
+    unsafe { out.write(Box::into_raw(Box::<SecretsHandle>::default()).cast()) };
     ERR_OK
 }
 
@@ -99,7 +106,7 @@ pub unsafe extern "C" fn libap_secrets_call(
         2 | 6 | 7 | 8 => 2,
         3 | 12 | 13 | 14 => 4,
         4 => 3,
-        5 | 11 => 1,
+        5 | 11 | 15 => 1,
         9 | 10 => nin,
         _ => return ERR_UNSUPPORTED,
     };
@@ -140,6 +147,29 @@ pub unsafe extern "C" fn libap_secrets_call(
     let Some(payload) = (unsafe { bytes(&inputs[0]) }) else {
         return ERR_FAILED;
     };
+    if op == 15 {
+        let Some(text) = std::str::from_utf8(payload)
+            .ok()
+            .filter(|s| s.len() <= screen::MAX_TEXT)
+        else {
+            return ERR_FAILED;
+        };
+        let handle = unsafe { &*h.cast::<SecretsHandle>() };
+        let Ok(mut screen) = handle.screen.lock() else {
+            return ERR_FAILED;
+        };
+        if screen.is_none() {
+            let Ok(compiled) = screen::Screen::compile() else {
+                return ERR_FAILED;
+            };
+            *screen = Some(compiled);
+        }
+        let Some(mut output) = buffer(1) else {
+            return ERR_FAILED;
+        };
+        output[0] = u8::from(screen.as_mut().unwrap().matches(text));
+        return write_output(out, output);
+    }
     if op == 11 {
         let Some(output) = agent_sign_in::decode(payload) else {
             return ERR_FAILED;
@@ -384,8 +414,13 @@ fn wipe(bytes: &mut [u8]) {
 }
 
 #[no_mangle]
-pub extern "C" fn libap_secrets_close(_h: *mut c_void) {
-    SCRATCH.with(|pool| *pool.borrow_mut() = [const { None }; SCRATCH_SLOTS]);
+pub extern "C" fn libap_secrets_close(h: *mut c_void) {
+    if !h.is_null() {
+        // SAFETY: the ABI requires a live handle and no concurrent calls on close.
+        drop(unsafe { Box::from_raw(h.cast::<SecretsHandle>()) });
+    }
+    // A host thread-local handle can close after this thread's buffer pool drops.
+    let _ = SCRATCH.try_with(|pool| *pool.borrow_mut() = [const { None }; SCRATCH_SLOTS]);
 }
 
 #[no_mangle]

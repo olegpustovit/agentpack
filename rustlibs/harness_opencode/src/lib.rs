@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
+use ap_abi::output::{publish, reclaim, Output};
 
 mod staging;
 
@@ -13,6 +14,11 @@ const OP_ACCOUNT: u32 = 7;
 const OP_CHILD_UPDATES: u32 = 8;
 const OP_CODE_MODE_TOOLS: u32 = 9;
 const OP_STAGE_COMPANION: u32 = 10;
+const OP_STAGE_MCP: u32 = 11;
+const MCP_TAG: &[u8] = b"mcp\0";
+thread_local! {
+    static MCP_CONFIG: Output = const { Output::new() };
+}
 
 fn boolean(value: &[u8]) -> Option<bool> {
     match value {
@@ -65,8 +71,8 @@ pub unsafe extern "C" fn libap_harness_opencode_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 2;
-    info.caps = 0b111111;
+    info.abi_minor = 3;
+    info.caps = 0b111111 | (1 << (OP_STAGE_MCP - OP_LAUNCH));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -109,6 +115,19 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
     } else {
         unsafe { std::slice::from_raw_parts(inn, nin) }
     };
+    if op == OP_STAGE_MCP {
+        let [command, cwd, enabled, environment] = input else {
+            return ERR_UNSUPPORTED;
+        };
+        let fields = [command, cwd, enabled, environment].map(|buf| unsafe { input_bytes(buf) });
+        let mut config = MCP_CONFIG.with(Output::take);
+        if staging::local_mcp(fields, &mut config).is_none() {
+            MCP_CONFIG.with(|slot| slot.recycle(config));
+            return ERR_UNSUPPORTED;
+        }
+        unsafe { out.write(publish(config)) };
+        return ERR_OK;
+    }
     let output: &[u8] = match (op, input) {
         (1, []) => b"OPENCODE_CONFIG_DIR=\0OPENCODE_CONFIG_CONTENT=",
         (2, [major]) if (unsafe { input_bytes(major) }) == b"2" => b"auth\0login",
@@ -165,9 +184,15 @@ pub unsafe extern "C" fn libap_harness_opencode_call(
     ERR_OK
 }
 
-// Returned bytes are static; the caller must not modify them.
+/// # Safety
+/// buf must be an unmodified response from this library. Only tagged responses are owned.
 #[no_mangle]
-pub extern "C" fn libap_harness_opencode_free(_buf: ApBuf) {}
+pub unsafe extern "C" fn libap_harness_opencode_free(buf: ApBuf) {
+    if !buf.ptr.is_null() && unsafe { input_bytes(&buf) }.starts_with(MCP_TAG) {
+        let config = unsafe { reclaim(buf) };
+        let _ = MCP_CONFIG.try_with(|slot| slot.recycle(config));
+    }
+}
 
 #[no_mangle]
 pub extern "C" fn libap_harness_opencode_close(_h: *mut c_void) {}
@@ -207,6 +232,7 @@ fn warm_calls_do_not_allocate() {
         (OP_STAGE_COMPANION, &[input(b"config")]),
         (OP_STAGE_COMPANION, &[input(b"instructions")]),
         (OP_STAGE_COMPANION, &[input(b"plugin")]),
+        (OP_STAGE_MCP, &[input(br#"["tool","arg"]"#), input(br#""/fixture""#), input(b"false"), input(br#"{"FOO":"bar"}"#)]),
     ] {
         let call = || {
             let mut out = input(b"");
@@ -214,7 +240,7 @@ fn warm_calls_do_not_allocate() {
                 libap_harness_opencode_call(handle, op, args.as_ptr(), args.len(), &mut out, 1)
             };
             if status == ERR_OK {
-                libap_harness_opencode_free(out);
+                unsafe { libap_harness_opencode_free(out) };
             }
             status
         };

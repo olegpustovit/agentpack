@@ -7,6 +7,7 @@ use std::{
     io::{self, Read},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 // The Go definition lock precedes its per-mode publisher lock.
@@ -14,7 +15,7 @@ pub(super) struct Builder {
     pub(super) modes: PathBuf,
     pub(super) home: PathBuf,
     pub(super) state: PathBuf,
-    _definition: LockedFile,
+    _definition: Arc<LockedFile>,
     _publisher: LockedFile,
     pub(super) owner: u32,
     pub(super) component: String,
@@ -30,9 +31,10 @@ pub(super) struct LeasedPair {
 
 pub(super) const PUBLICATION_JOURNAL: &str = "staging-default.publish";
 
-pub(super) struct Reservation<'a> {
+pub(super) struct Reservation {
     pub(super) root: PathBuf,
-    builder: &'a Builder,
+    guard_path: PathBuf,
+    owner: u32,
     _lease: LockedFile,
 }
 
@@ -70,12 +72,43 @@ impl Builder {
         for path in [projects, &state] {
             directory(path)?;
         }
-        let definition = lock(&state.join("mutation.lock"))?;
+        let definition = Arc::new(lock(&state.join("mutation.lock"))?);
         check_definition_journal(&home, state.file_name().unwrap().to_str().unwrap())?;
-        let publisher = lock(&state.join(format!("staging-{component}.lock")))?;
         publication::recover(&state, owner)?;
         directory(modes.parent().unwrap())?;
         directory(&modes)?;
+        Self::open_mode(home, state, modes, definition, owner, component, create)
+    }
+
+    pub(super) fn for_mode(&self, component: &str) -> Result<Self, Error> {
+        Self::open_mode(
+            self.home.clone(),
+            self.state.clone(),
+            self.modes.clone(),
+            self._definition.clone(),
+            self.owner,
+            component,
+            true,
+        )
+    }
+
+    fn open_mode(
+        home: PathBuf,
+        state: PathBuf,
+        modes: PathBuf,
+        definition: Arc<LockedFile>,
+        owner: u32,
+        component: &str,
+        create: bool,
+    ) -> Result<Self, Error> {
+        let publisher_path = state.join(format!("staging-{component}.lock"));
+        let publisher = if create {
+            let file = open_lock_with(&publisher_path, owner, OFlags::CREATE)?;
+            file.lock().map_err(|error| io_error(&publisher_path, error))?;
+            file
+        } else {
+            exclusive(&publisher_path, owner)?
+        };
         if create {
             open_lock_with(
                 &modes.join(format!("{component}.current.lock")),
@@ -172,7 +205,7 @@ impl Builder {
         })
     }
 
-    pub(super) fn reserve(&self) -> Result<Reservation<'_>, Error> {
+    pub(super) fn reserve(&self) -> Result<Reservation, Error> {
         let guard_path = self.pointer().with_extension("current.lock");
         let guard = open_lock(&guard_path, self.owner, false)?;
         guard
@@ -207,7 +240,8 @@ impl Builder {
             }
             return Ok(Reservation {
                 root,
-                builder: self,
+                guard_path,
+                owner: self.owner,
                 _lease: lease,
             });
         }
@@ -469,17 +503,16 @@ pub(super) fn read_pointer_file(
     Ok(name.trim().to_owned())
 }
 
-impl Reservation<'_> {
+impl Reservation {
     pub(super) fn into_lease(self) -> (PathBuf, LockedFile) {
         (self.root, self._lease)
     }
 
     pub(super) fn discard(self) -> Result<(), Error> {
         fs::remove_dir_all(&self.root).map_err(|error| io_error(&self.root, error))?;
-        let guard_path = self.builder.pointer().with_extension("current.lock");
-        let guard = open_lock(&guard_path, self.builder.owner, false)?;
+        let guard = open_lock(&self.guard_path, self.owner, false)?;
         // Keep the generation lease through tree removal and unlink under the exclusive guard.
-        guard.lock().map_err(|error| io_error(&guard_path, error))?;
+        guard.lock().map_err(|error| io_error(&self.guard_path, error))?;
         let lease = self.root.with_extension("lease");
         fs::remove_file(&lease).map_err(|error| io_error(&lease, error))?;
         drop(self);

@@ -1,13 +1,14 @@
 use super::*;
 use crate::gateway::projects::snapshot::Snapshot;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Diff {
     pub add: Vec<String>,
     pub update: Vec<String>,
     pub remove: Vec<String>,
     mode: String,
-    preview_digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) preview_digest: String,
 }
 
 pub(in crate::gateway) fn restore_preview(
@@ -28,7 +29,12 @@ pub(in crate::gateway) fn restore_preview(
     super::super::json(preview(g.db, &id, &revision, &definition)?)
 }
 
-fn preview(db: &mut Handle, id: &str, revision: &str, definition: &Path) -> Result<Diff, Failure> {
+pub(super) fn preview(
+    db: &mut Handle,
+    id: &str,
+    revision: &str,
+    definition: &Path,
+) -> Result<Diff, Failure> {
     if !valid_id(id) || !valid_digest(revision) {
         return Err(MISSING);
     }
@@ -51,6 +57,42 @@ fn preview(db: &mut Handle, id: &str, revision: &str, definition: &Path) -> Resu
     diff.mode = view["mode"].as_str().unwrap_or_default().into();
     diff.preview_digest = current.digest(definition, &format!("restore:{id}:{revision}"));
     Ok(diff)
+}
+
+pub(in crate::gateway::projects) fn compare_checkout(
+    directory: &Path,
+    revision: &capture::Revision,
+) -> Result<(bool, [usize; 3]), Failure> {
+    let current = Snapshot::read(directory)?;
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| UNAVAILABLE)?;
+    let target = pins(&mut pm, revision.lock.as_bytes())?;
+    let actual = current
+        .lock
+        .as_deref()
+        .map(|bytes| pins(&mut pm, bytes))
+        .transpose()?
+        .unwrap_or_default();
+    let differences = diff(&target, &actual);
+    let same = current
+        .manifest
+        .as_deref()
+        .map(|bytes| normalize::document(bytes, "manifest:", &mut BTreeMap::new()))
+        .transpose()?
+        .is_some_and(|text| capture::same_document(&text, &revision.manifest))
+        && current.lock.is_some()
+        && differences.add.is_empty()
+        && differences.update.is_empty()
+        && differences.remove.is_empty();
+    Ok((
+        same,
+        [
+            differences.add.len(),
+            differences.update.len(),
+            differences.remove.len(),
+        ],
+    ))
 }
 
 fn diff(old: &BTreeMap<String, Value>, new: &BTreeMap<String, Value>) -> Diff {

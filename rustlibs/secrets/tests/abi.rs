@@ -498,8 +498,9 @@ fn authenticates_and_projects_only_oauth_delivery_fields() {
 fn authenticates_and_projects_only_static_mcp_delivery_fields() {
     let mut abi = ap_abi::info();
     assert_eq!(unsafe { ap_secrets::libap_secrets_abi(&mut abi) }, ERR_OK);
-    assert_eq!((abi.abi_major, abi.abi_minor), (1, 2));
-    assert_eq!(abi.caps, 0x7ff);
+    // Op 14 arrived in ABI 1.2 as cap bit 10; later ops may add bits.
+    assert!(abi.abi_major == 1 && abi.abi_minor >= 2);
+    assert_ne!(abi.caps & (1 << 10), 0);
     let mut handle = ptr::null_mut();
     assert_eq!(unsafe { libap_secrets_open(&mut handle) }, ERR_OK);
     let key = [73; 32];

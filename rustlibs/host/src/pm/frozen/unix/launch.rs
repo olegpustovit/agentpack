@@ -45,16 +45,8 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(manifest) = manifest {
-                if manifest
-                    .modes
-                    .get(mode)
-                    .is_none_or(|definition| definition.base == "all")
-                {
-                    if let Some(mcp) = &manifest.mcp {
-                        render_mcp(bundle, mcp)?;
-                    }
-                }
+            if let Some(mcp) = direct_mcp(manifest, mode) {
+                render_mcp(bundle, mcp)?;
             }
             Ok((bundle.to_owned(), ()))
         },
@@ -68,7 +60,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -80,7 +72,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
         inherited,
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
-        |root, _, pm, _| {
+        |root, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -88,7 +80,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
-            render(root)?;
+            render(root, direct_mcp(manifest, mode))?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -102,7 +94,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
@@ -115,7 +107,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, _| {
+        |root, state, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -123,10 +115,18 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state)?))
+            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, mode))?))
         },
         finish,
     )
+}
+
+fn direct_mcp<'a>(manifest: Option<&'a super::Manifest>, mode: &str) -> Option<&'a serde_json::Value> {
+    let manifest = manifest?;
+    if !super::ModeSelection(manifest.modes.get(mode)).all() {
+        return None;
+    }
+    manifest.mcp.as_ref()
 }
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
@@ -197,14 +197,13 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
     )
 }
 
-pub(in crate::pm::frozen) fn prepare_cursor<T>(
+pub(in crate::pm::frozen) fn prepare_cursor(
     project: &Path,
     workspace: &Path,
     mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -216,7 +215,7 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, state, pm, _| {
+        |root, _, pm, _| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -224,9 +223,10 @@ pub(in crate::pm::frozen) fn prepare_cursor<T>(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, pm)?))
+            render(root, pm)?;
+            Ok((root.to_owned(), ()))
         },
-        finish,
+        |()| Ok(()),
     )
 }
 
@@ -237,7 +237,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -249,7 +249,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         inherited,
         &[],
         |root, _| Ok(verify(root)),
-        |root, _, pm, _| {
+        |root, _, pm, manifest| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -257,7 +257,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root)?;
+            render(root, direct_mcp(manifest, mode))?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -388,7 +388,8 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, target == "claude")?;
+    let supports_mcp = super::supports_direct_mcp(target);
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -399,13 +400,15 @@ fn prepare_target<T>(
             project,
             raw_manifest.as_deref().unwrap(),
             false,
+            false,
         )?;
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, target == "claude")?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+    let authored = super::authored::Skills::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
@@ -413,7 +416,14 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
-        write_inventory(&mut pm, workspace, root, [(target, bundle.as_path())])?;
+        let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
+        if target == "claude" && selected.all() {
+            if let Some(authored) = &authored {
+                authored.write(&bundle)?;
+            }
+        }
+        write_inventory(&mut pm, project, root, [(target, bundle.as_path())])?;
+        super::authored::validate(authored.as_ref(), &mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
@@ -422,6 +432,13 @@ fn prepare_target<T>(
                 "project definition or cache changed during staging",
             ));
         }
+        let cursor_overlay = if target == "cursor" {
+            Some(crate::launch::cursor::Overlay::install(Some(&bundle), &builder.state, workspace)?)
+        } else if active_cursor && !strict_external {
+            Some(crate::launch::cursor::Overlay::install(None, &builder.state, workspace)?)
+        } else {
+            None
+        };
         let (materialized, launch, stamp) = records_for(root, &stamp)?;
         if target == "codex" {
             finish(staged)?;
@@ -441,8 +458,8 @@ fn prepare_target<T>(
             }
             finish(staged)?;
         }
-        if active_cursor && target != "cursor" && !strict_external {
-            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
+        if let Some(overlay) = cursor_overlay {
+            overlay.commit()?;
         }
         Ok(stamp)
     })();
@@ -467,25 +484,11 @@ fn prepare_target<T>(
 
 pub(super) fn write_inventory<'a>(
     pm: &mut crate::libraries::Handle,
-    workspace: &Path,
+    definition: &Path,
     generation: &Path,
     roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
 ) -> Result<(), Error> {
-    let mut fields = Vec::new();
-    for (target, root) in roots {
-        super::nul_field(&mut fields, target)?;
-        fields.extend_from_slice(root.as_os_str().as_encoded_bytes());
-        fields.push(0);
-    }
-    let agents = workspace.join(".agents");
-    let (status, [data]) = pm.invoke(
-        OP_PM_STAGED_MANIFEST,
-        &[agents.as_os_str().as_encoded_bytes(), &fields],
-        super::MAX_WIRE,
-    )?;
-    if status != ERR_OK {
-        return Err(rejected(format!("stage inventory: PM status {status}")));
-    }
+    let data = inventory(pm, definition, roots)?;
     let path = generation.join(".staged.json");
     OpenOptions::new()
         .create_new(true)
@@ -494,6 +497,29 @@ pub(super) fn write_inventory<'a>(
         .open(&path)
         .and_then(|mut file| file.write_all(&data))
         .map_err(|error| io_error(&path, error))
+}
+
+pub(super) fn inventory<'a>(
+    pm: &mut crate::libraries::Handle,
+    definition: &Path,
+    roots: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> Result<Vec<u8>, Error> {
+    let mut fields = Vec::new();
+    for (target, root) in roots {
+        super::nul_field(&mut fields, target)?;
+        fields.extend_from_slice(root.as_os_str().as_encoded_bytes());
+        fields.push(0);
+    }
+    let agents = definition.join(".agents");
+    let (status, [data]) = pm.invoke(
+        OP_PM_STAGED_MANIFEST,
+        &[agents.as_os_str().as_encoded_bytes(), &fields],
+        super::MAX_WIRE,
+    )?;
+    if status != ERR_OK {
+        return Err(rejected(format!("stage inventory: PM status {status}")));
+    }
+    Ok(data)
 }
 
 fn enabled(name: &str) -> bool {

@@ -206,6 +206,32 @@ pub(crate) fn canonical_mcp_url(raw: &str) -> Result<String, String> {
     Ok(format!("{}://{host}{port}{path}", parsed.scheme()))
 }
 
+pub(in crate::gateway) fn validate_project_login(
+    db: &mut Handle,
+    account: &str,
+    raw_url: &str,
+    id: &str,
+) -> Result<String, Failure> {
+    const INVALID: Failure = (400, "an http(s) MCP URL is required");
+    let parsed = url::Url::parse(raw_url.trim()).map_err(|_| INVALID)?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(INVALID);
+    }
+    let mut canonical = canonical_mcp_url(raw_url).map_err(|_| INVALID)?;
+    if let Some(query) = parsed.query().filter(|query| !query.is_empty()) {
+        canonical.push('?');
+        canonical.push_str(query);
+    }
+    if !id.is_empty() && gateway::integer_query(
+        db,
+        b"SELECT EXISTS(SELECT 1 FROM mcp_credentials WHERE id=? AND account=? AND match=? AND kind<>'env')",
+        &[&text_param(id), &text_param(account), &text_param(&canonical)],
+    ).map_err(|_| gateway::UNAVAILABLE)? != Some(1) {
+        return Err((404, "MCP credential not found"));
+    }
+    Ok(canonical)
+}
+
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {

@@ -13,13 +13,17 @@ pub(super) struct Probe {
 }
 
 pub(super) fn probe(command: &mut Command, seconds: u64) -> Result<Probe, String> {
+    run(command, seconds, Stdio::null())
+}
+
+pub(super) fn run(command: &mut Command, seconds: u64, stdin: Stdio) -> Result<Probe, String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
