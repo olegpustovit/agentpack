@@ -1,4 +1,5 @@
-use super::{finding, TARGETS};
+use super::finding;
+use crate::launch::registry::by_target;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -183,7 +184,7 @@ impl Requirement {
     fn validate(&self) -> Result<(), String> {
         let error = |message: &str| format!("requirement {:?}: {message}", self.id);
         if !matches!(self.target.as_str(), "" | "*")
-            && !TARGETS.iter().any(|target| target.name == self.target)
+            && by_target(&self.target).is_none()
         {
             return Err(error(&format!("unknown target {:?}", self.target)));
         }

@@ -1,4 +1,5 @@
 use crate::cli::definition::{lock::Package, mode::{ModeDefinition, Selection, Selector}};
+use crate::launch::registry::{by_target, HARNESSES};
 mod authored;
 mod claude;
 mod generation;
@@ -268,18 +269,19 @@ fn render_packages(
         let mut language_servers = lsp::LanguageServers::default();
         let lsp_roots = scratch.path().join("lsp-roots");
         let mut guidance = plugin::rules::Guidance::default();
-        use crate::launch::staging::{MODE_ARTIFACTS, MODE_HOOKS, TARGETS};
+        use crate::launch::staging::{MODE_ARTIFACTS, MODE_HOOKS};
         let mut hooks = Vec::new();
         match output {
             Output::ModeOverlay(_, root, codex) => {
-                for (target, relative) in TARGETS.into_iter().filter(|(target, _)| *target != "grok") {
-                    let published = if target == "codex" { codex.to_owned() } else { root.join(relative) };
+                for harness in HARNESSES.iter().filter(|harness| harness.renders_hooks()) {
+                    let target = harness.target();
+                    let published = if target == "codex" { codex.to_owned() } else { root.join(harness.bundle) };
                     hooks.push((hooks::Hooks::new(target), stage.join(MODE_HOOKS).join(target), published));
                 }
             }
             Output::CodexLaunch(_, root) => hooks.push((hooks::Hooks::new("codex"), stage.clone(), root.to_owned())),
-            _ => if let Some(target) = target.filter(|target| *target != "grok") {
-                hooks.push((hooks::Hooks::new(target), stage.clone(), destination.clone()));
+            _ => if let Some(harness) = target.and_then(by_target).filter(|harness| harness.renders_hooks()) {
+                hooks.push((hooks::Hooks::new(harness.target()), stage.clone(), destination.clone()));
             },
         }
         let mut servers = std::collections::BTreeMap::new();
@@ -368,7 +370,8 @@ fn render_packages(
         });
         match output {
             Output::ModeOverlay(_, root, _) => {
-                let targets = TARGETS.map(|(target, _)| {
+                let targets = HARNESSES.each_ref().map(|harness| {
+                    let target = harness.target();
                     (target, stage.join(crate::launch::staging::MODE_ARTIFACTS).join(target))
                 });
                 language_servers.write(&lsp_roots, project, root, &targets)?;
@@ -646,10 +649,6 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
         }
         _ => Err(rejected("invalid native pin decision")),
     }
-}
-
-fn supports_direct_mcp(target: &str) -> bool {
-    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
 fn staging_profile(

@@ -38,7 +38,7 @@ fn current_stamp(
     let target_component = crate::cli::definition::mode_component(target);
     let record = state.join(format!("launch-sync-{component}.{target_component}.state"));
     let owner = rustix::process::geteuid().as_raw();
-    let keeps_published_path = matches!(target, "agy" | "cursor")
+    let keeps_published_path = super::by_target(target).is_some_and(|harness| harness.overlay.is_some())
         || state
             .join("cursor-overlay.manifest")
             .symlink_metadata()
@@ -108,7 +108,7 @@ fn selected(
         manifest.as_ref(),
         &lock,
         mode,
-        super::supports_direct_mcp(target),
+        true,
         false,
     )?;
     super::validate_selectors(

@@ -4,6 +4,7 @@ use std::{
 };
 
 use crate::libraries::{self, Handle};
+use super::registry::HARNESSES;
 
 pub(crate) mod collisions;
 pub(crate) mod rule;
@@ -13,15 +14,6 @@ pub(crate) const MODE_HOOKS: &str = ".hook-projections";
 pub(crate) const GUIDANCE_INPUT: &str = ".agentpack-guidance";
 const GUIDANCE_BEGIN: &str = "<!-- agentpack:guidance:begin -->";
 const GUIDANCE_END: &str = "<!-- agentpack:guidance:end -->";
-pub(crate) const TARGETS: [(&str, &str); 7] = [
-    ("claude", "plugins/agentpack-bundle"),
-    ("cursor", "cursor/agentpack-bundle"),
-    ("codex", "codex-home"),
-    ("opencode", "opencode"),
-    ("grok", "grok/agentpack-bundle"),
-    ("agy", "agy/agentpack-bundle"),
-    ("omp", "omp"),
-];
 
 pub(super) fn guidance_parts(existing: &str) -> Option<(&str, &str, &str)> {
     let (before, section) = existing.split_once(GUIDANCE_BEGIN)?;
@@ -99,10 +91,11 @@ impl ModeStage<'_> {
         let component = crate::cli::definition::mode_component(self.mode);
         let mut entries = overlay_entries(overlay)?;
         entries.retain(|entry| entry != MODE_ARTIFACTS && entry != MODE_HOOKS && entry != "commands" && entry != "agents");
-        let mut roots = Vec::with_capacity(TARGETS.len());
+        let mut roots = Vec::with_capacity(HARNESSES.len());
         let mut grok = None;
-        for (target, relative) in TARGETS {
-            let root = self.root.join(relative);
+        for harness in &HARNESSES {
+            let target = harness.target();
+            let root = self.root.join(harness.bundle);
             fs::create_dir_all(&root)
                 .map_err(|error| format!("create staging directory {}: {error}", root.display()))?;
             let raw = entries.iter()

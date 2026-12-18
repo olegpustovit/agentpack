@@ -130,9 +130,10 @@ pub(super) fn stage(
             rules::project(snapshot, output, module, target, &rule_files, &raw_rules, &skills, Some(guidance))?
         }
         Layout::Mode => {
-            use crate::launch::staging::{MODE_ARTIFACTS, TARGETS};
+            use crate::launch::{registry::HARNESSES, staging::MODE_ARTIFACTS};
             let mut count = 0;
-            for (target, _) in TARGETS {
+            for harness in &HARNESSES {
+                let target = harness.target();
                 let output = output.join(MODE_ARTIFACTS).join(target);
                 render_support(target, &output)?;
                 let rules = rules::project(snapshot, &output, module, target, &rule_files, &raw_rules, &skills, (target == "claude").then_some(&mut *guidance))?;
