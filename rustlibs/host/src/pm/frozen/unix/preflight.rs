@@ -130,6 +130,17 @@ fn plan(
                     .map_err(|error| io_error(&source.join(&file.source), error))?;
                 let contents = super::read_artifact_file(&mut input, &source.join(&file.source))?;
                 let omission = omitted(&file.source);
+                let category = if path.starts_with("commands") { "command" } else { "agent" };
+                let name = path.file_stem().unwrap().to_str().unwrap();
+                let mut record = json!({
+                    "id":format!("{}:{}", package.module, file.source.display()), "kind":category,
+                    "name": name, "module":package.module, "winner":"package", "evidence":"generated",
+                    "properties":{"source_digest":digest(&contents),"source_kind":category},
+                });
+                if target.is_empty() {
+                    add_artifact(&mut plan, record, "", &[], omission);
+                    continue;
+                }
                 let reserved = omission.is_none().then_some(&mut skill_names);
                 let projection = named::render(target, path, &contents, false, false, None, reserved)
                     .map_err(super::unsupported)?;
@@ -137,14 +148,9 @@ fn plan(
                 if output.path.starts_with("agents") && output.path != *path && omission.is_none() && !flattened.insert(output.path.clone()) {
                     output.path = path.to_owned();
                 }
-                let category = if path.starts_with("commands") { "command" } else { "agent" };
-                let kind = if omission.is_none() && output.path.starts_with("skills") { "skill" } else { category };
-                let name = path.file_stem().unwrap().to_str().unwrap();
-                let mut record = json!({
-                    "id":format!("{}:{}", package.module, file.source.display()), "kind":kind,
-                    "name": name, "module":package.module, "winner":"package", "evidence":"generated",
-                    "properties":{"source_digest":digest(&contents),"source_kind":category},
-                });
+                if omission.is_none() && output.path.starts_with("skills") {
+                    record["kind"] = "skill".into();
+                }
                 if target == "codex" && category == "agent" && selected.package(&package.module, file.source.to_str().unwrap()) {
                     record["properties"]["additional_outputs"] = json!([format!("agents/{name}.toml")]);
                 }
@@ -165,26 +171,23 @@ fn plan(
                 let text = std::str::from_utf8(&contents)
                     .map_err(|_| super::unsupported("invalid rule encoding"))?;
                 let omission = omitted(&file.source);
+                let mut record = json!({
+                    "id":format!("{}:{}", package.module, file.source.display()),"kind":"rule",
+                    "name":stem,"module":package.module,"winner":"package","evidence":"generated",
+                    "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
+                });
+                if target.is_empty() {
+                    add_artifact(&mut plan, record, "", &[], omission);
+                    continue;
+                }
                 let mut unused_names = BTreeSet::new();
                 let names = if omission.is_none() { &mut skill_names } else { &mut unused_names };
                 let rule = project_rule(path, text, target, names, None).unwrap();
                 let converted = rule.path.starts_with("skills") && omission.is_none();
-                let name = if converted {
-                    rule.path
-                        .parent()
-                        .unwrap()
-                        .file_name()
-                        .unwrap()
-                        .to_str()
-                        .unwrap()
-                } else {
-                    stem
-                };
-                let mut record = json!({
-                    "id":format!("{}:{}", package.module, file.source.display()),"kind":if converted { "skill" } else { "rule" },
-                    "name":name,"module":package.module,"winner":"package","evidence":"generated",
-                    "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
-                });
+                if converted {
+                    record["kind"] = "skill".into();
+                    record["name"] = rule.path.parent().unwrap().file_name().unwrap().to_str().unwrap().into();
+                }
                 if rule.loses_scope && converted {
                     record["properties"]["scope_preserved"] = false.into();
                 }
@@ -224,7 +227,8 @@ fn plan(
         verify(pm, &source, &package.content_hash)?;
     }
     let authored = authored::Authored::read(pm, workspace)?;
-    if matches!(target, "claude" | "codex") {
+    for output in ["claude", "codex"].into_iter().filter(|output| target.is_empty() || target == *output) {
+        let target = output;
         let overlay_enabled =
             std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
         for (path, file) in authored.files(workspace) {
@@ -244,14 +248,15 @@ fn plan(
                 let contents =
                     super::read_artifact_file(&mut file?, &workspace.join(".agents").join(&path))?;
                 if target == "codex" {
-                    plan.push(json!({
+                    let record = json!({
                         "id": format!(".agents:{relative}:codex"),
                         "kind": "skill", "name": folder, "module": ".agents", "winner": "project",
                         "evidence": "declared", "properties": {
                             "source_digest": digest(&contents), "source_kind": "skill", "target": "codex",
                             "native_source_path": format!(".agents/{relative}"),
                         },
-                    }));
+                    });
+                    add_artifact(&mut plan, record, "", &[], None);
                 } else {
                     add_skill(
                         &mut plan,
@@ -367,24 +372,16 @@ fn add_skill(
     };
     let winner = if authored { "project" } else { "package" };
     let output = format!("skills/{name}/SKILL.md");
-    if authored
-        && plan.iter().any(|prior| {
-            prior["kind"] == "skill"
-                && prior["name"]
-                    .as_str()
-                    .is_some_and(|prior| prior.eq_ignore_ascii_case(name))
-        })
-    {
-        return Err(super::unsupported(
-            "authored Claude skill shadows a package skill",
-        ));
-    }
     let mut record = json!({
         "id": id, "kind": "skill", "name": name, "module": module, "winner": winner,
         "evidence": "generated", "properties": {"source_digest": digest(contents), "source_kind": "skill"},
     });
     if authored {
         record["properties"]["target"] = "claude".into();
+    }
+    if target.is_empty() {
+        add_artifact(plan, record, "", &[], omission);
+        return Ok(());
     }
     let rendered = super::plugin::named::render_skill(target, contents, name)
         .map_err(super::unsupported)?;
@@ -408,17 +405,28 @@ fn add_artifact(
         record["omitted"] = true.into();
         record["reason"] = reason.into();
     } else {
-        for prior in plan
-            .iter_mut()
-            .filter(|prior| prior["output_path"] == output && prior["omitted"] != true)
-        {
+        let target = record["properties"]["target"].as_str();
+        for prior in plan.iter_mut().filter(|prior| {
+            prior["omitted"] != true
+                && match (target, prior["properties"]["target"].as_str()) {
+                    (Some(current), Some(previous)) => current == previous,
+                    _ => true,
+                }
+                && if output.is_empty() {
+                    prior["kind"] == record["kind"] && prior["name"] == record["name"]
+                } else {
+                    prior["output_path"] == output
+                }
+        }) {
             prior["omitted"] = true.into();
             prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
             prior["winner"] = record["winner"].clone();
         }
-        record["output_path"] = output.into();
-        record["properties"]["output_path"] = output.into();
-        record["properties"]["rendered_digest"] = digest(rendered).into();
+        if !output.is_empty() {
+            record["output_path"] = output.into();
+            record["properties"]["output_path"] = output.into();
+            record["properties"]["rendered_digest"] = digest(rendered).into();
+        }
     }
     plan.push(record);
 }

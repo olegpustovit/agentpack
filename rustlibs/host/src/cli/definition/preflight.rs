@@ -546,9 +546,7 @@ strict={}
     #[cfg(not(unix))]
     let complete = false;
     #[cfg(unix)]
-    if !options.target.is_empty()
-        && !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY")
-    {
+    if !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY") {
         if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
             &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
         ).map_err(operational)? {

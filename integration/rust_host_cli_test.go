@@ -1316,6 +1316,41 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents
 				}
 			})
 		}
+		t.Run("any_target", func(t *testing.T) {
+			const local = ".agents/skills/native-skill/SKILL.md"
+			write(project, local, "---\nname: native-skill\ndescription: Overrides package skill\n---\nAuthored body.\n")
+			t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(filepath.Join(project, local))) })
+			contract := filepath.Join(project, "contract.json")
+			write(project, "contract.json", `{"schema_version":1,"requirements":[
+				{"id":"package-source","selector":{"category":"agent","name":"review"},"predicate":"present"},
+				{"id":"authored-wins","selector":{"category":"skill","name":"native-skill"},"predicate":"present"}
+			]}`)
+			args := []string{"--workspace", project, "preflight", "--contract", contract, "--json"}
+			read := func(host string) (map[string]environment.ArtifactRecord, environment.Report) {
+				response := run(t, host, args)
+				var report environment.Report
+				if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+					t.Fatalf("%s: %+v: %v", host, response, err)
+				}
+				artifacts := map[string]environment.ArtifactRecord{}
+				for _, artifact := range report.Artifacts {
+					switch artifact.Kind {
+					case "plugin", "skill", "command", "agent", "rule":
+						artifacts[artifact.ID] = artifact
+					}
+				}
+				return artifacts, report
+			}
+			want, goReport := read(goHost)
+			got, rustReport := read(rust)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+				t.Fatalf("targetless artifact plan Rust %+v, Go %+v, Rust contract %+v, Go contract %+v", got, want, rustReport.ContractResults, goReport.ContractResults)
+			}
+			source := got["local/fixture:.claude/skills/native-skill/SKILL.md"]
+			if !source.Omitted || source.OutputPath != "" || source.Winner != "project" {
+				t.Fatalf("package source was not shadowed by the authored skill: %+v", source)
+			}
+		})
 		t.Run("ambient_skills", func(t *testing.T) {
 			fakeHome := filepath.Join(root, "ambient-home")
 			if err := os.Mkdir(fakeHome, 0700); err != nil {

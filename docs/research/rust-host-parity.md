@@ -141,7 +141,9 @@ applies staged skills and direct command MCP for Claude, Cursor, Codex and Antig
 eject writes always-on and path-scoped rules and retains optional rules as skills. Each host can
 remove the other host’s eject. Rust probes the validated Claude, Codex, and OpenCode catalogs
 with isolated homes for verified skill plans, then saves evidence-bound receipts readable by both
-hosts. Broader effective artifact planning and contract evaluation remain open.
+hosts. Without `--target`, preflight reports package source artifacts and the Claude and
+Codex authored projections. The contract fixture checks that a workspace skill can shadow
+a package source in that view. Broader effective artifact planning and contract evaluation remain open.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers
