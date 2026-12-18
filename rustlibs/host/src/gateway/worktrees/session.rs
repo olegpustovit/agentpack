@@ -279,20 +279,22 @@ fn read(hub: &events::Hub, roots: &[String], info: &Local) -> SessionGit {
     result.available = true;
     result.status = status.clone();
     let mut since = "HEAD".to_owned();
-    if let Ok((main, root)) = worktree {
+    if let Ok(git::LinkedWorktree { main, root, main_head }) = worktree {
         result.worktree = true;
         result.path = root.clone();
         result.base = git::line(Path::new(&main), &["symbolic-ref", "--short", "-q", "HEAD"])
             .unwrap_or_default();
-        let main_head = git::line(Path::new(&main), &["rev-parse", "HEAD"]).unwrap_or_default();
         result.main = main;
         if !main_head.is_empty() && !status.head.is_empty() {
-            let (ahead, behind) =
-                git::ahead_behind(Path::new(&root), &main_head, &status.head).unwrap_or((0, 0));
-            let fork = git::line(Path::new(&root), &["merge-base", &main_head, &status.head])
-                .unwrap_or_default();
-            (result.status.ahead, result.status.behind, result.merged) =
-                (ahead, behind, fork == status.head);
+            let counts = git::ahead_behind(Path::new(&root), &main_head, &status.head);
+            let fork = match counts {
+                Ok((0, _)) => status.head.clone(),
+                Ok((_, 0)) => main_head,
+                _ => git::line(Path::new(&root), &["merge-base", &main_head, &status.head])
+                    .unwrap_or_default(),
+            };
+            (result.status.ahead, result.status.behind) = counts.unwrap_or_default();
+            result.merged = fork == status.head;
             if !fork.is_empty() {
                 since = fork;
             }
@@ -318,7 +320,7 @@ fn diffstat(dir: &str, since: &str, status: &git::Status) -> (i64, i64) {
         vec!["diff", "--shortstat", since]
     } else if status.dirty != 0 {
         vec!["diff", "--cached", "--shortstat", since]
-    } else if since == "HEAD" {
+    } else if since == "HEAD" || since == status.head {
         return (0, 0);
     } else {
         vec!["diff", "--shortstat", since, &status.head]
@@ -428,7 +430,7 @@ fn in_worktree(g: &mut Gateway, request: Request, call: &Call, work: Work) {
                 .ok_or(())
                 .and_then(|folder| git::worktree_main(folder, &info.directory).map_err(drop))
             {
-                Ok((main, root)) => work(&main, &root),
+                Ok(git::LinkedWorktree { main, root, .. }) => work(&main, &root),
                 Err(()) => json_error(409, WORKTREE_ONLY),
             };
             let _ = request.respond(secure_headers(reply, route.etag()));
@@ -584,18 +586,15 @@ pub(in crate::gateway) fn merge(g: &mut Gateway, request: Request, call: &Call) 
                 Ok(branch) => branch,
                 Err(reply) => return reply,
             };
-            if git::status(Path::new(root)).is_ok_and(|s| s.dirty > 0)
-                || git::status(Path::new(root)).is_err()
-            {
+            if !git::status(Path::new(root)).is_ok_and(|s| s.dirty == 0) {
                 return json_error(409, "Commit the worktree's changes before merging.");
             }
             let main = Path::new(main);
             if git::line(main, &["symbolic-ref", "-q", "HEAD"]).is_err() {
                 return json_error(409, "The main folder is not on a branch.");
             }
-            if git::line(main, &["status", "--porcelain", "--untracked-files=no"])
-                .is_ok_and(|o| !o.is_empty())
-                || git::line(main, &["status", "--porcelain", "--untracked-files=no"]).is_err()
+            if !git::line(main, &["status", "--porcelain", "--untracked-files=no"])
+                .is_ok_and(|o| o.is_empty())
             {
                 return json_error(409, "The main folder has uncommitted changes.");
             }

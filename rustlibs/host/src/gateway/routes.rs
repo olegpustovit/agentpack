@@ -54,6 +54,7 @@ pub(super) struct Route {
     pub session: bool,
     pub mesh_only: bool,
     pub no_etag: bool,
+    pub stream_socket: bool,
     pub worker: &'static str,
 }
 
@@ -76,7 +77,7 @@ macro_rules! route {
         Route { $($key: $value,)* ..Route {
             pattern: $pattern, handler: $handler, policy: Policy::Account,
             peer: PeerAccess::None, timeout: Timeout::Default, session: false,
-            mesh_only: false, no_etag: false, worker: "",
+            mesh_only: false, no_etag: false, stream_socket: false, worker: "",
         }}
     };
 }
@@ -111,7 +112,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/mesh/moves/{id}/failed", Serve(replication::moves::finish), peer: Write),
     route!("GET /api/cache/{cache_key}", Serve(replication::cache::serve), peer: Read, timeout: Long),
     route!("GET /api/sync/log", Serve(replication::sync), peer: Read, mesh_only: true),
-    route!("GET /api/sync/events", Stream(replication::events), peer: Read, no_etag: true),
+    route!("GET /api/sync/events", Stream(replication::events), peer: Read, no_etag: true, stream_socket: true),
     route!("POST /api/sync/main/release", Serve(replication::sync), policy: Policy::Machine, peer: Read),
     route!("GET /api/library/replication/peers", Serve(replication::peers), timeout: Timeout::Slow),
     route!("POST /api/library/replication/peers", Serve(replication::peers), policy: Owner, timeout: Timeout::Slow),
@@ -140,7 +141,7 @@ static ROUTES: &[Route] = &[
     route!("PUT /api/projects/app-env/{name}/binding", Serve(projects::apps), peer: Write),
     route!("GET /api/local/app-runs/{run}/env", Serve(projects::environment), policy: Policy::Cli, no_etag: true),
     route!("GET /api/projects/apps/{name}/instance", Serve(projects::apps), peer: Read, no_etag: true),
-    route!("GET /api/projects/apps/{name}/logs", Stream(projects::logs), peer: Read, no_etag: true),
+    route!("GET /api/projects/apps/{name}/logs", Stream(projects::logs), peer: Read, no_etag: true, stream_socket: true),
     route!("POST /api/projects/apps/{name}/start", Serve(projects::apps), peer: Write, timeout: Long),
     route!("POST /api/projects/apps/{name}/stop", Serve(projects::apps), peer: Write, timeout: Long),
     route!("DELETE /api/library/agentpacks/{id}", Serve(projects::delete_library_item), peer: Write, timeout: Timeout::Slow),
@@ -197,7 +198,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/logs/issues/{fingerprint}/ignore", Serve(diagnostics::issues)),
     route!("POST /api/local/sessions/{id}/presence", Serve(presence::set), policy: Policy::Cli),
     route!("DELETE /api/local/sessions/{id}/presence", Serve(presence::set), policy: Policy::Cli),
-    route!("GET /api/events", Stream(events::serve), peer: Read, no_etag: true),
+    route!("GET /api/events", Stream(events::serve), peer: Read, no_etag: true, stream_socket: true),
     route!("GET /api/identity", Serve(lifecycle::identity), peer: Read),
     route!("POST /api/node/stop", Serve(lifecycle::stop_node), policy: Owner, timeout: Long),
     route!("POST /api/node/stop-agents", Stream(sessions::stop_agents)),
@@ -313,7 +314,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/sessions/{id}/detach-shell", Serve(worker::routes::detach), peer: Write, session: true),
     route!("GET /api/sessions/{id}/blobs/{sha}", Stream(conversation::blob), peer: Read, session: true, timeout: Long),
     route!("GET /api/sessions/{id}/blobs/{sha}/held", Serve(conversation::held), peer: Read, session: true),
-    route!("GET /api/sessions/{id}/conversation", Stream(conversation::stream), peer: Read, session: true),
+    route!("GET /api/sessions/{id}/conversation", Stream(conversation::stream), peer: Read, session: true, stream_socket: true),
     route!("GET /api/sessions/{id}/conversation/file", Serve(conversation::file), peer: Write, session: true, no_etag: true),
     route!("POST /api/sessions/{id}/conversation/blobs", Serve(conversation::upload), peer: Write, session: true, timeout: Long),
     route!("POST /api/sessions/{id}/conversation/message", Serve(conversation::message), peer: Write, session: true, timeout: Long),
@@ -341,6 +342,20 @@ static ROUTES: &[Route] = &[
 // Like ServeMux, try the method first (HEAD also tries GET), then the methodless
 // subtree handlers. A wrong method under /api/ therefore goes to the JSON fallback.
 pub(super) struct Router(HashMap<&'static str, matchit::Router<&'static Route>>);
+
+pub(super) static ROUTER: std::sync::LazyLock<Router> = std::sync::LazyLock::new(Router::new);
+
+pub(super) fn stream_socket(method: &Method, url: &str) -> bool {
+    method == &Method::Get
+        && http::route_path(url)
+            .ok()
+            .and_then(|path| {
+                ROUTER
+                    .lookup(method.as_str(), &path)
+                    .map(|(route, _)| route)
+            })
+            .is_some_and(|route| route.stream_socket)
+}
 
 impl Router {
     pub(super) fn new() -> Self {

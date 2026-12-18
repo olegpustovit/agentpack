@@ -63,10 +63,10 @@ type GatewayOptions struct {
 	ReapInterval time.Duration
 	// StatePollInterval replaces the events hub's 2 s state poll; tests set it to see changes at once.
 	StatePollInterval time.Duration
-	// OnReady receives the loopback origin after the gateway publishes its node record.
-	OnReady func(string)
 	// CrewPollInterval replaces the dispatcher and turn runtime polling intervals.
 	CrewPollInterval time.Duration
+	// OnReady receives the loopback origin after the gateway publishes its node record.
+	OnReady func(string)
 
 	// ProjectMCPLogin saves the login a project uses for a remote MCP server; "" restores the first.
 	ProjectMCPLogin func(ctx context.Context, directory, url, credential string) error

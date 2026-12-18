@@ -137,6 +137,12 @@ fn direct_mcp(manifest: Option<&super::Manifest>, workspace: &Path, mode: &str) 
             }
         }
     }
+    if let Some(servers) = mcp["servers"].as_object_mut() {
+        servers.retain(|_, server| {
+            server["command"].as_str().is_some() && server["url"].is_null()
+                && server["oauth"].is_null() && server["credential"].as_str().is_none_or(str::is_empty)
+        });
+    }
     Ok(selected.filter_mcp(mcp))
 }
 
@@ -404,7 +410,7 @@ fn prepare_target<T>(
         .as_deref()
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
-    let supports_mcp = super::supports_direct_mcp(target);
+    let supports_mcp = true;
     super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
     if manifest
         .as_ref()
@@ -431,7 +437,13 @@ fn prepare_target<T>(
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let connected = bundle.join(super::mcp_stage::PENDING);
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
+        let code_servers = root.join(BUNDLE).join(super::mcp_stage::FILE);
+        if connected.is_file() {
+            fs::create_dir_all(code_servers.parent().unwrap()).map_err(|e| io_error(&code_servers, e))?;
+            fs::rename(&connected, &code_servers).map_err(|e| io_error(&code_servers, e))?;
+        }
         let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
         authored.write(target, &bundle, false, &selected)?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;

@@ -233,21 +233,29 @@ pub(super) fn entries(
         let root = home.join("cache").join(&plugin.cache_key);
         plugin_entries(&mut output, &root, &plugin.module);
     }
-    manifest_entries(&mut output, &project["mcp"]);
+    merge_project(&mut output, root, &project["mcp"]);
+    output
+}
+
+pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value) {
+    manifest_entries(output, project_mcp);
     let dot = root.join(".agents/mcp.json");
     if dot.is_file() {
         if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
             serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
         }) {
-            authored_entries(&mut output, &value);
+            authored_entries(output, &value);
         }
     }
-    for (name, enabled) in document::table(&project["mcp"]["enabled"]) {
+    apply_enabled(output, project_mcp);
+}
+
+pub(crate) fn apply_enabled(output: &mut BTreeMap<String, Entry>, project_mcp: &Value) {
+    for (name, enabled) in document::table(&project_mcp["enabled"]) {
         if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
             entry.server["disabled"] = json!(!enabled);
         }
     }
-    output
 }
 
 pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
@@ -257,7 +265,7 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
         if !relative.starts_with(canonical_root) || !relative.is_file() {
             return None;
         }
-        serde_json::from_slice(&fs::read(relative).ok()?).ok()
+        serde_json::from_slice(&crate::gateway::worker::conversation::cache::small_file(&relative, 1 << 20).ok()?).ok()
     };
     for leaf in ["mcp.json", ".mcp.json"] {
         if let Some(value) = read_json(Path::new(leaf)) {

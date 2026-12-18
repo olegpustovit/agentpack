@@ -135,7 +135,10 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
-    let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
+    let server = Arc::new(
+        Server::http_with_streams(address, routes::stream_socket)
+            .map_err(|error| error.to_string())?,
+    );
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
     let (mesh, events) = mesh::Mesh::new(&mut db, &server, managed, &logs)?;
@@ -145,7 +148,6 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     if mode != Listener::Service {
         println!("{origin}");
     }
-    let router = routes::Router::new();
     let hub = events::Hub::new(&home, logs.hook.logs());
     let mut gateway = Gateway {
         replication: replication::start(&mut db, &home, managed, &logs, mesh.sender.clone())?,
@@ -169,12 +171,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
-        crew_relay: Default::default(),
-        turns: Default::default(),
         updates: Default::default(),
         usage_limits: Default::default(),
         limits_clients: Default::default(),
         push_tests: Default::default(),
+        crew_relay: Default::default(),
+        turns: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -186,7 +188,13 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             home.clone(),
             gateway.sessions.clone(),
             gateway.logs.hook.logs(),
-            lc.stop_signal(),
+            sessions::reaper::AutoResume::new(
+                lc.stop_signal(),
+                gateway.replication.caught_up(true),
+                credentials::agent_sync::install_before_resume(Arc::clone(
+                    &gateway.credentials.agents.refresh_failed,
+                )),
+            ),
         );
         let stop = lc.stop_signal();
         push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
@@ -208,7 +216,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             gateway.logs.hook.logs(),
             gateway.sessions.clone(),
             Arc::clone(&gateway.credentials.agents.cached),
-            gateway.replication.caught_up(),
+            gateway.replication.caught_up(false),
         );
         gateway.crew_relay = crew_threads::spawn_relay(
             home.clone(),
@@ -222,7 +230,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             gateway.logs.hook.logs(),
             gateway.crew_relay.clone(),
             gateway.turns.clone(),
-            gateway.replication.caught_up(),
+            gateway.replication.caught_up(false),
         );
     }
     mcp::tasks::spawn(&mut gateway);
@@ -237,7 +245,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Err(_) if stopping() => break,
             Err(err) if err.kind() == std::io::ErrorKind::Other => {
                 if let Ok(event) = events.try_recv() {
-                    event(&mut gateway, &router);
+                    event(&mut gateway, &routes::ROUTER);
                     continue;
                 }
                 return Err(err.to_string());
@@ -247,7 +255,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         if stopping() {
             break;
         }
-        gateway.dispatch(&router, request, None);
+        gateway.dispatch(&routes::ROUTER, request, None);
     }
     Ok(())
 }
@@ -271,13 +279,13 @@ struct Gateway<'a> {
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,
-    crew_relay: crew_threads::WakeSignal,
-    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
-    turns: crew_threads::Dispatcher,
     updates: update::Updates,
     usage_limits: usage::Control,
     limits_clients: Arc<std::sync::atomic::AtomicUsize>,
     push_tests: Arc<std::sync::atomic::AtomicUsize>,
+    crew_relay: crew_threads::WakeSignal,
+    // Wakes the Crew turn dispatcher after a write that may queue or cancel a turn.
+    turns: crew_threads::Dispatcher,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }
@@ -337,7 +345,9 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
     if g.lifecycle.is_some() {
         if let Ok(id) = call.param("id") {
             if g.launches.stream(g.db, &id, &request) {
-                return g.launches.follow(g.db, request, g.archive.home, id);
+                return g
+                    .launches
+                    .follow(g.db, request, g.archive.home, id, g.logs.hook.logs());
             }
         }
     }

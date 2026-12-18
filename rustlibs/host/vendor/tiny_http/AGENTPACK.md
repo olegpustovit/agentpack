@@ -2,8 +2,17 @@
 
 Terminal WebSockets use Request::upgrade_split to send PTY output while a
 reader waits for input. Request::upgrade_socket gives the caller TCP timeout
-setters and shutdown for both halves. Only upgrade requests duplicate the
-socket. The buffered reader retains any frame bytes read with the headers.
+setters and shutdown for both halves. Upgrade requests, blob uploads and
+selected streaming GET requests duplicate the socket. The buffered reader
+retains any frame bytes read with the headers.
+
+The gateway passes its route table's socket-capture predicate to
+`Server::http_with_streams`. The client reader waits for those responses to
+finish, keeping its read half open so the gateway can peek for disconnect
+without consuming request bytes. Watched responses send `Connection: close`
+because the watcher closes the socket on exit. On EOF the gateway cancels
+its upstream HTTP client or wakes its local stream. `TestRustEventsGoParity` checks that
+closing the browser stream closes the idle worker request.
 Run the duplex regression with `cargo t -p ap-host split_upgrade` in rustlibs.
 
 Source from the crates.io release of tiny_http 0.12.0

@@ -34,6 +34,7 @@ pub struct ClientConnection {
 
     // true if the connection goes through SSL
     secure: bool,
+    stream_socket: Option<fn(&crate::Method, &str) -> bool>,
 }
 
 /// Error that can happen when reading a request.
@@ -51,6 +52,7 @@ impl ClientConnection {
     pub fn new(
         write_socket: RefinedTcpStream,
         mut read_socket: RefinedTcpStream,
+        stream_socket: Option<fn(&crate::Method, &str) -> bool>,
     ) -> ClientConnection {
         let remote_addr = read_socket.peer_addr();
         let secure = read_socket.secure();
@@ -65,6 +67,7 @@ impl ClientConnection {
             next_header_source: first_header,
             no_more_requests: false,
             secure,
+            stream_socket,
         }
     }
 
@@ -144,7 +147,13 @@ impl ClientConnection {
         std::mem::swap(&mut self.next_header_source, &mut data_source);
 
         // building the next reader
-        let upgrade_socket = if crate::request::blob_upload(&path) || headers.iter().any(|h| h.field.equiv("Upgrade")) {
+        let stream_socket = self
+            .stream_socket
+            .is_some_and(|capture| capture(&method, &path));
+        let upgrade_socket = if stream_socket
+            || crate::request::blob_upload(&path)
+            || headers.iter().any(|h| h.field.equiv("Upgrade"))
+        {
             data_source
                 .current()
                 .and_then(|r| r.get_ref().tcp())
@@ -172,6 +181,7 @@ impl ClientConnection {
             }
         })?;
 
+        request.stream_socket = stream_socket && upgrade_socket.is_some();
         request.upgrade_socket = upgrade_socket;
         Ok(request)
     }

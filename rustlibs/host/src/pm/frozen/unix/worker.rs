@@ -115,6 +115,7 @@ fn selected(
     lock.packages
         .sort_by(|left, right| left.module.cmp(&right.module));
     let disabled = &lock.config.disabled_plugins;
+    let mut servers = BTreeMap::new();
     for package in &lock.packages {
         validate_cache_key(package)?;
         let root = home.join("cache").join(&package.cache_key);
@@ -130,6 +131,10 @@ fn selected(
         {
             continue;
         }
+        if is_plugin && effective.package(&package.module, "mcp.json") {
+            let entries = servers.entry(&package.cache_key).or_default();
+            crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
+        }
         let mut files = list_files(&mut pm, &root)?;
         files.sort_by(|a, b| {
             a.as_os_str()
@@ -139,16 +144,13 @@ fn selected(
         for path in files {
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest(&root.join(&path), virtual_path, &package.module)?;
+                plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true)?;
                 continue;
             }
             if !effective.package(&package.module, virtual_path) {
                 continue;
             }
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
-                if is_plugin {
-                    return Err(unsupported("plugin MCP identity"));
-                }
                 continue;
             }
             if is_plugin
@@ -169,8 +171,8 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
     }
+    let authored = super::authored::Authored::read(&mut pm, workspace)?;
     {
-        let authored = super::authored::Authored::read(&mut pm, workspace)?;
         for (path, input) in authored.files() {
             let relative = path.to_str().unwrap();
             if !effective.authored(relative) {
@@ -184,37 +186,24 @@ fn selected(
             hash_record(&mut hash, &file)?;
         }
         authored.validate(&mut pm, workspace)?;
-        if let Some(mcp) = manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()) {
-            if let Some(servers) = mcp["servers"].as_object() {
-                for (name, server) in servers {
-                    if !effective.mcp(name) {
-                        continue;
-                    }
-                    let mut server: LocalServer = serde_json::from_value(server.clone())
-                        .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
-                    if let Some(enabled) = mcp["enabled"][name].as_bool() {
-                        server.disabled = Some(!enabled);
-                    }
-                    #[derive(Serialize)]
-                    #[serde(rename_all = "PascalCase")]
-                    struct Record<'a> {
-                        name: &'a str,
-                        server: LocalServer,
-                        #[serde(rename = "OAuth")]
-                        oauth: (),
-                    }
-                    hash_record(
-                        &mut hash,
-                        &Record {
-                            name,
-                            server,
-                            oauth: (),
-                        },
-                    )?;
-                    items.insert(format!("MCP {name}"));
-                }
-            }
+    }
+    let entries = servers.into_values().flatten().collect();
+    let servers = super::mcp_stage::finish(entries, authored.mcp().as_ref(), manifest.as_ref(), &effective);
+    for (name, entry) in servers {
+        let mut raw = entry.server;
+        let oauth = raw.as_object_mut().and_then(|object| object.remove("oauth"));
+        let server: Server = serde_json::from_value(raw)
+            .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Record<'a> {
+            name: &'a str,
+            server: Server,
+            #[serde(rename = "OAuth")]
+            oauth: Option<serde_json::Value>,
         }
+        hash_record(&mut hash, &Record { name: &name, server, oauth })?;
+        items.insert(format!("MCP {name}"));
     }
     Ok(SelectedEnvironment {
         digest: provenance::hex(&hash.finalize()),
@@ -222,13 +211,16 @@ fn selected(
     })
 }
 
-// shortcut: store the full portable server identity when staging supports remote MCP.
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
-struct LocalServer {
+struct Server {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
+    #[serde(rename = "url", skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
