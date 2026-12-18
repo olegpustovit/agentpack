@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,6 +112,11 @@ func (r *projectReadRecorder) observe(t *testing.T, method, path, input, account
 	}
 	if parts[0] == "TestRustLibraryGoParity" {
 		if object, ok := result.body.(map[string]any); ok && result.code == 200 {
+			if method == "POST" && strings.HasSuffix(path, "/resolve") {
+				if node, _ := object["source_node"].(string); node != "" {
+					object["source_node"] = "$SOURCE_NODE"
+				}
+			}
 			digest, _ := object["preview_digest"].(string)
 			bind("preview_digest", digest)
 			if method == "POST" && (strings.HasPrefix(phase, "draft_") || strings.HasPrefix(path, "/api/library/packages") || object["extracted"] == true) {
@@ -155,7 +161,7 @@ func (r *projectReadRecorder) observe(t *testing.T, method, path, input, account
 	r.phases[phase] = append(r.phases[phase], step)
 }
 
-func recordLibrarySeed(t *testing.T, db *sql.DB, file, filter string) {
+func recordLibrarySeed(t *testing.T, db *sql.DB, file string, filters ...string) {
 	t.Helper()
 	if goParityFixtureDir(t) == "" {
 		return
@@ -163,7 +169,7 @@ func recordLibrarySeed(t *testing.T, db *sql.DB, file, filter string) {
 	var seed []string
 	for _, values := range [][2]string{{"registry_objects", "digest,body"}, {"registry_names", "digest,body"}, {"registry_heads", "agentpack_id,body"}} {
 		for _, statement := range goParitySeedRows(t, db, values[0], values[1]) {
-			if filter == "" || strings.Contains(statement, filter) {
+			if len(filters) == 0 || slices.ContainsFunc(filters, func(filter string) bool { return strings.Contains(statement, filter) }) {
 				seed = append(seed, statement)
 			}
 		}

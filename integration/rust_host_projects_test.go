@@ -1828,7 +1828,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 			if base == goURL {
 				goOffer = offers[0]
 				if parity != nil {
-					recordLibrarySeed(t, library.StateStore().Reader, "saved-seed.json", "")
+					recordLibrarySeed(t, library.StateStore().Reader, "saved-seed.json", goOffer.ID, goOffer.Commit)
 				}
 			}
 			if base == rustURL {
@@ -2276,6 +2276,18 @@ func TestRustLibraryGoParity(t *testing.T) {
 				}
 				if git("diff", "--cached", "--name-status") != "D\t"+skill+"\nD\t"+script+"\nM\tunrelated\n" {
 					t.Fatalf("unexpected index after extract: %q", git("diff", "--cached", "--name-status"))
+				}
+				if tc.name == "go" && parity != nil {
+					files := []string{}
+					for _, name := range []string{paths.ManifestPath(checkout), paths.LockPath(checkout), filepath.Join(tc.store.ArtifactTransactions(checkout), op+".json")} {
+						data, err := os.ReadFile(name)
+						if err != nil {
+							t.Fatal(err)
+						}
+						files = append(files, strings.NewReplacer(checkout, "$CHECKOUT", cache.FileURL(provider), "file://$PROVIDER").Replace(string(data)))
+					}
+					recordGoParity(t, "extracted.json", files)
+					recordLibrarySeed(t, tc.store.StateStore().Reader, "extracted-seed.json", extracted["id"].(string), extracted["commit"].(string))
 				}
 				putBack := map[string]any{"directory": checkout, "operation_id": fmt.Sprintf("%032x", i+30), "receipt": op}
 				putBack["preview_digest"] = post("put-back", putBack)["preview_digest"]

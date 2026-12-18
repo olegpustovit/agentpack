@@ -18,7 +18,7 @@
       },
       "revision": {
         "agentpack_id": "a7333333333333333333333333333333",
-        "created_at": "2026-12-18T14:22:11.292165Z",
+        "created_at": "2026-12-18T14:46:14.443255Z",
         "id": "$PACK_006",
         "lock": "lockfile_version = 2\n",
         "manifest": "name = 'fixture'\n\n[mcp]\n[mcp.servers]\n[mcp.servers.fixture]\nargs = ['--token', '\u003clocal\u003e']\ncommand = 'tool-fixture'\n\n[mcp.servers.fixture.env]\nPRIVATE = ''\n",
@@ -51,7 +51,7 @@
       },
       "revision": {
         "agentpack_id": "a7333333333333333333333333333333",
-        "created_at": "2026-12-18T14:22:11.292165Z",
+        "created_at": "2026-12-18T14:46:14.443255Z",
         "id": "$PACK_006",
         "lock": "lockfile_version = 2\n",
         "manifest": "name = 'fixture'\n\n[mcp]\n[mcp.servers]\n[mcp.servers.fixture]\nargs = ['--token', '\u003clocal\u003e']\ncommand = 'tool-fixture'\n\n[mcp.servers.fixture.env]\nPRIVATE = ''\n",

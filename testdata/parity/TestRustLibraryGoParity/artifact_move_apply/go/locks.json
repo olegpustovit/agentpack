@@ -1,0 +1,4 @@
+[
+  "lockfile_version = 3\n\n[meta]\nname = 'move-go'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'companion'\nkind = 'skill'\nurl = 'file://$PROVIDER'\nowner = 'path'\nrepo = 'companion'\ncommit = '92e1e6d2586e0aedac735b1372b66621296f40b6'\ncache_key = '5194b19b1577d9697b0f7cf922e107166355254816acd74d6f1f39dafe2808b8'\ncontent_hash = 'sha256-tree-v2:6787af6caf72f9dce48ec3ff801db603570ae87f699da76f7411e224bfe6afc0'\n",
+  "lockfile_version = 3\n\n[meta]\nname = 'move-go'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'companion'\nkind = 'skill'\nurl = 'file://$PROVIDER'\nowner = 'path'\nrepo = 'build'\ncommit = '92e1e6d2586e0aedac735b1372b66621296f40b6'\ncache_key = '5194b19b1577d9697b0f7cf922e107166355254816acd74d6f1f39dafe2808b8'\ncontent_hash = 'sha256-tree-v2:6787af6caf72f9dce48ec3ff801db603570ae87f699da76f7411e224bfe6afc0'\n"
+]

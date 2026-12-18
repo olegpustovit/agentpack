@@ -1,0 +1,159 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/artifacts?directory=$ROOT%2Fmove-go",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "directory": "$ROOT/move-go",
+      "extraction": {
+        "allowed": true
+      },
+      "items": [
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:e65bf9d2550627c82a9a825e0c9a7b64116852b1b0213a6af76fd4664c887cea",
+          "duplicates": [],
+          "id": "skill:build",
+          "kind": "skill",
+          "name": "build",
+          "paths": [
+            ".agents/skills/build"
+          ],
+          "saved": []
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:e65bf9d2550627c82a9a825e0c9a7b64116852b1b0213a6af76fd4664c887cea\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 409,
+    "body": {
+      "code": "source_conflict",
+      "message": "A selected item has a packaging conflict."
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:e65bf9d2550627c82a9a825e0c9a7b64116852b1b0213a6af76fd4664c887cea\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "definition": "repo",
+      "modes": [
+        "default",
+        "review"
+      ],
+      "package_name": "extract-go",
+      "paths": [
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "preview_digest": "$PACK_023"
+    },
+    "binds": {
+      "preview_digest": "$PACK_023"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:e65bf9d2550627c82a9a825e0c9a7b64116852b1b0213a6af76fd4664c887cea\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_023\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "cache_key": "$PACK_026",
+      "changed": true,
+      "commit": "1d476459d63ffff8712bf3a7910559b3ee600e991d3c96f4a1a583664c3ca5f2",
+      "content_hash": "sha256-tree-v2:79bb2e77ffccd3c76b8b0c37d392490ea04ab4d91e5aa4ab5de110f192d77d07",
+      "extracted": true,
+      "id": "$PACK_024",
+      "module": "library/$PACK_024",
+      "name": "extract-go",
+      "receipt": "00000000000000000000000000000014",
+      "revision": "$PACK_025",
+      "spec": "library/$PACK_024@1d476459d63ffff8712bf3a7910559b3ee600e991d3c96f4a1a583664c3ca5f2"
+    },
+    "binds": {
+      "cache_key": "$PACK_026",
+      "id": "$PACK_024",
+      "revision": "$PACK_025"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"items\":[{\"content_hash\":\"sha256-tree-v2:e65bf9d2550627c82a9a825e0c9a7b64116852b1b0213a6af76fd4664c887cea\",\"id\":\"skill:build\"}],\"name\":\"extract-go\",\"operation_id\":\"00000000000000000000000000000014\",\"preview_digest\":\"$PACK_023\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "cache_key": "$PACK_026",
+      "changed": true,
+      "commit": "1d476459d63ffff8712bf3a7910559b3ee600e991d3c96f4a1a583664c3ca5f2",
+      "content_hash": "sha256-tree-v2:79bb2e77ffccd3c76b8b0c37d392490ea04ab4d91e5aa4ab5de110f192d77d07",
+      "extracted": true,
+      "id": "$PACK_024",
+      "module": "library/$PACK_024",
+      "name": "extract-go",
+      "receipt": "00000000000000000000000000000014",
+      "revision": "$PACK_025",
+      "spec": "library/$PACK_024@1d476459d63ffff8712bf3a7910559b3ee600e991d3c96f4a1a583664c3ca5f2"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "definition": "repo",
+      "modes": [
+        "default",
+        "review"
+      ],
+      "package_name": "extract-go",
+      "paths": [
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "preview_digest": "$PACK_027"
+    },
+    "binds": {
+      "preview_digest": "$PACK_027"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_027\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "paths": [
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "restored": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/move-go\",\"operation_id\":\"0000000000000000000000000000001e\",\"preview_digest\":\"$PACK_027\",\"receipt\":\"00000000000000000000000000000014\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "paths": [
+        ".agents/skills/build/SKILL.md",
+        ".agents/skills/build/bin/run.sh"
+      ],
+      "restored": true
+    }
+  }
+]

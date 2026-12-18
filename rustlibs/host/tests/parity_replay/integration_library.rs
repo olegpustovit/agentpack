@@ -1,12 +1,12 @@
 use super::super::{Deserialize, fs, recording};
-use super::integration_projects::Projects;
+use super::integration_projects::{Projects, all_harnesses};
 use super::integration_staging::unpack;
 use super::moves::git_env;
 use super::{db_value, peer_http, serve, sql};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
-const LIBRARY: &str = "library-gateway-cases";
+const LIBRARY: &str = "TestRustLibraryGoParity";
 const PACK: &str = "d3333333333333333333333333333333";
 const CONFLICT: &str = "ccc33333333333333333333333333333";
 
@@ -121,6 +121,11 @@ impl Library {
                 assert!(error.as_str().is_some_and(|text| !text.is_empty()));
                 *error = json!("MCP Registry unavailable");
             }
+        }
+        if wanted["source_node"] == "$SOURCE_NODE" {
+            let node = hostname::get().unwrap().into_string().unwrap();
+            assert!(!node.is_empty());
+            wanted["source_node"] = json!(node);
         }
         normalize(&mut wanted);
         normalize(&mut observed);
@@ -449,6 +454,192 @@ fn recorded_integration_library_go_receipt() {
     let (_server, address) = library.server();
     let steps = recording::<Step>(LIBRARY, "save_project_artifacts.json");
     library.step(address, steps.last().unwrap());
+    library.check_budget();
+}
+
+const MOVE_SKILL: &str = ".agents/skills/build/SKILL.md";
+const MOVE_SCRIPT: &str = ".agents/skills/build/bin/run.sh";
+
+struct ArtifactMove {
+    library: Library,
+    workspace: PathBuf,
+    before: String,
+    competing: String,
+    index: String,
+    steps: Vec<Step>,
+}
+
+impl ArtifactMove {
+    fn new() -> Option<Self> {
+        let mut library = Library::new()?;
+        all_harnesses(&library.test.replay.home)?;
+        unpack(
+            &library.test.root,
+            &recording(LIBRARY, "artifact_move_apply/go/files.json"),
+        );
+        unpack(
+            &library.test.replay.home,
+            &recording(LIBRARY, "artifact_move_apply/cache.json"),
+        );
+        let workspace = library.artifact_checkout("move-go");
+        sql(
+            &mut library.test.db,
+            "UPDATE sessions SET ended_at=1000000000 WHERE id='library-artifacts'",
+        );
+        let provider = library.test.root.join("provider");
+        fs::create_dir(&provider).unwrap();
+        fs::write(
+            provider.join("SKILL.md"),
+            b"---\nname: companion\ndescription: Already installed\n---\nBody\n",
+        )
+        .unwrap();
+        library
+            .names
+            .insert("$PROVIDER".into(), provider.to_str().unwrap().into());
+        library
+            .names
+            .insert("$CHECKOUT".into(), workspace.to_str().unwrap().into());
+        let locks = recording::<String>(LIBRARY, "artifact_move_apply/go/locks.json");
+        let before = library.expand(&locks[0], false);
+        let competing = library.expand(&locks[1], false);
+        fs::write(workspace.join("pack.lock"), &before).unwrap();
+        library.git(&workspace, &["add", "."]);
+        library.git(&workspace, &["commit", "-qm", "Track skill"]);
+        fs::write(workspace.join("unrelated"), "staged").unwrap();
+        library.git(&workspace, &["add", "unrelated"]);
+        let index = library.git(&workspace, &["ls-files", "--stage", "-z"]);
+        let steps = recording(LIBRARY, "artifact_move_apply.json");
+        Some(Self {
+            library,
+            workspace,
+            before,
+            competing,
+            index,
+            steps,
+        })
+    }
+
+    fn stage_go_extraction(&mut self) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use sha2::{Digest, Sha256};
+        let extracted = recording::<String>(LIBRARY, "artifact_move_apply/go/extracted.json");
+        let directory = &self.workspace;
+        let lib = &mut self.library;
+        lib.git(directory, &["rm", "-r", "--", ".agents/skills/build"]);
+        fs::write(
+            directory.join("agentpack.toml"),
+            lib.expand(&extracted[0], false),
+        )
+        .unwrap();
+        fs::write(
+            directory.join("pack.lock"),
+            lib.expand(&extracted[1], false),
+        )
+        .unwrap();
+        let mut journal: Value = serde_json::from_str(&lib.expand(&extracted[2], false)).unwrap();
+        let checkout = directory.to_str().unwrap();
+        let hash = |data: &str| {
+            Sha256::digest(data)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let identity = lib.test.identity(directory);
+        journal["Directory"]["Identity"] = json!(hash(&format!("{checkout}\0{identity}")));
+        for phase in ["Before", "After"] {
+            for file in journal[phase].as_array_mut().unwrap() {
+                if let Some(bytes) = file["bytes"].as_str() {
+                    let original = String::from_utf8(STANDARD.decode(bytes).unwrap()).unwrap();
+                    let old_url = original
+                        .lines()
+                        .find(|line| line.starts_with("url = 'file://"))
+                        .and_then(|line| line.strip_prefix("url = '"))
+                        .and_then(|line| line.strip_suffix('\''));
+                    if let Some(old_url) = old_url {
+                        let url = format!("file://{}", lib.names["$PROVIDER"]);
+                        file["bytes"] = json!(STANDARD.encode(original.replace(old_url, &url)));
+                    }
+                }
+            }
+        }
+        let path = lib
+            .test
+            .replay
+            .home
+            .join("registry/transactions/artifacts")
+            .join(hash(checkout));
+        fs::create_dir_all(&path).unwrap();
+        let op = journal["Operation"].as_str().unwrap();
+        fs::write(path.join(format!("{op}.json")), journal.to_string()).unwrap();
+        for row in recording::<String>(LIBRARY, "artifact_move_apply/go/extracted-seed.json") {
+            sql(&mut lib.test.db, &row);
+        }
+    }
+}
+
+#[test]
+fn recorded_integration_library_competing_artifact_provider() {
+    let Some(mut fixture) = ArtifactMove::new() else {
+        return;
+    };
+    let (_server, address) = fixture.library.server();
+    fixture.library.step(address, &fixture.steps[0]);
+    fs::write(fixture.workspace.join("pack.lock"), &fixture.competing).unwrap();
+    fixture.library.step(address, &fixture.steps[1]);
+    assert!(fixture.workspace.join(MOVE_SKILL).is_file());
+    fixture.library.check_budget();
+}
+
+#[test]
+fn recorded_integration_library_extract_artifact() {
+    let Some(mut fixture) = ArtifactMove::new() else {
+        return;
+    };
+    let (_server, address) = fixture.library.server();
+    let library = &mut fixture.library;
+    library.step(address, &fixture.steps[2]);
+    let extracted = library.step(address, &fixture.steps[3]);
+    assert_eq!(library.step(address, &fixture.steps[4]), extracted);
+    assert!(!fixture.workspace.join(MOVE_SKILL).exists());
+    assert_eq!(
+        library.git(&fixture.workspace, &["diff", "--cached", "--name-status"]),
+        format!("D\t{MOVE_SKILL}\nD\t{MOVE_SCRIPT}\nM\tunrelated\n")
+    );
+    library.check_budget();
+}
+
+#[test]
+fn recorded_integration_library_put_back_go_artifact() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mut fixture) = ArtifactMove::new() else {
+        return;
+    };
+    let checkout = fixture.workspace.clone();
+    let contents = fs::read(checkout.join(MOVE_SKILL)).unwrap();
+    fixture.stage_go_extraction();
+    let (_server, address) = fixture.library.server();
+    let library = &mut fixture.library;
+    library.step(address, &fixture.steps[5]);
+    let restored = library.step(address, &fixture.steps[6]);
+    assert_eq!(library.step(address, &fixture.steps[7]), restored);
+    assert_eq!(
+        library.git(&checkout, &["ls-files", "--stage", "-z"]),
+        fixture.index
+    );
+    let packages = |text: &str| toml_edit::de::from_str::<Value>(text).unwrap()["packages"].clone();
+    assert_eq!(
+        packages(&fs::read_to_string(checkout.join("pack.lock")).unwrap()),
+        packages(&fixture.before)
+    );
+    assert_eq!(fs::read(checkout.join(MOVE_SKILL)).unwrap(), contents);
+    assert_eq!(
+        fs::metadata(checkout.join(MOVE_SCRIPT))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
     library.check_budget();
 }
 

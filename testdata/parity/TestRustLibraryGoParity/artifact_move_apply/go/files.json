@@ -1,0 +1,22 @@
+[
+  {
+    "path": "move-go/.agents/skills/build/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
+  },
+  {
+    "path": "move-go/.agents/skills/build/bin/run.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\n"
+  },
+  {
+    "path": "move-go/agentpack.toml",
+    "mode": 384,
+    "body": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"
+  },
+  {
+    "path": "move-go/unrelated",
+    "mode": 384,
+    "body": "original"
+  }
+]
