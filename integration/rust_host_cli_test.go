@@ -1582,6 +1582,44 @@ FIXTURE_TRACE = ''
 						t.Fatalf("contract outcome %+v", outcome)
 					}
 				}
+				if target == "agy" {
+					const syntheticSecret = "fixture-antigravity-secret"
+					write(project, "agentpack.toml", `name = 'artifact-fixture'
+[mcp.servers.remote]
+url = "http://127.0.0.1:1/remote"
+oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", callback_port = 1222, scopes = ["read"], metadata_url = "http://127.0.0.1:1/metadata" }
+`)
+					t.Cleanup(func() { write(project, "agentpack.toml", "name = 'artifact-fixture'\n") })
+					readMCP := func(binary string) (map[string]environment.ArtifactRecord, []environment.Finding) {
+						t.Helper()
+						response := run(t, binary, args)
+						if strings.Contains(response.stdout+response.stderr, syntheticSecret) {
+							t.Fatal("preflight exposed a synthetic MCP secret")
+						}
+						var report environment.Report
+						if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+							t.Fatalf("preflight failed: %v: %+v", err, response)
+						}
+						records := map[string]environment.ArtifactRecord{}
+						for _, item := range report.Artifacts {
+							if item.Kind == "mcp_file" || item.Kind == "mcp_server" {
+								records[item.ID] = item
+							}
+						}
+						var warnings []environment.Finding
+						for _, finding := range report.Findings {
+							if finding.Code == "MCP_RENDER_WARNING" {
+								warnings = append(warnings, finding)
+							}
+						}
+						return records, warnings
+					}
+					want, wantWarnings := readMCP(goHost)
+					got, gotWarnings := readMCP(rust)
+					if len(want) != 4 || len(wantWarnings) != 1 || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotWarnings, wantWarnings) {
+						t.Fatalf("Rust Antigravity MCP plan %+v and warnings %+v, Go %+v and warnings %+v", got, gotWarnings, want, wantWarnings)
+					}
+				}
 				if target == "claude" {
 					const base = "name = 'artifact-fixture'\n"
 					write(project, "agentpack.toml", base+`
