@@ -46,13 +46,24 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
+	check(os.WriteFile(filepath.Join(main, ".gitignore"), []byte(".env\ncache/\n"), 0600))
+	check(os.WriteFile(filepath.Join(main, ".worktreeinclude"), []byte("cache/\n"), 0600))
 	git("init", "-q", "-b", "main")
+	git("config", "user.name", "Fixture")
+	git("config", "user.email", "fixture@example.com")
 	git("add", ".")
 	git("commit", "-qm", "fixture")
 	workspaces := filepath.Join(root, "workspace")
 	hash := sha256.Sum256([]byte(main))
 	checkout := filepath.Join(workspaces, "worktrees", fmt.Sprintf("%x", hash[:8]), "selected")
 	git("worktree", "add", "-qb", "ap/selected", checkout)
+	check(os.WriteFile(filepath.Join(sub, "README"), []byte("carried fixture\n"), 0600))
+	check(os.WriteFile(filepath.Join(main, ".env"), []byte("SYNTHETIC=fixture\n"), 0600))
+	check(os.Mkdir(filepath.Join(main, "cache"), 0700))
+	check(os.WriteFile(filepath.Join(main, "cache", "inside"), []byte("included fixture\n"), 0600))
+	check(os.WriteFile(filepath.Join(root, "outside"), []byte("outside fixture\n"), 0600))
+	check(os.Symlink("inside", filepath.Join(main, "cache", "local-link")))
+	check(os.Symlink(filepath.Join(root, "outside"), filepath.Join(main, "cache", "outside-link")))
 	fixture := filepath.Join(root, "replay.jsonl")
 	check(os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"fixture\"}}}\n"), 0600))
 	t.Setenv("AGENTPACK_TEST_ACP", "2")
@@ -77,10 +88,10 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 	}
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
 		home := []string{goHome, rustHome}[i]
-		startChat := func(body string, status int) string {
+		startChat := func(query, body string, status int) string {
 			t.Helper()
 			origin := "http://" + record.Address
-			req, err := http.NewRequestWithContext(t.Context(), "POST", origin+"/api/sessions", strings.NewReader(body))
+			req, err := http.NewRequestWithContext(t.Context(), "POST", origin+"/api/sessions"+query, strings.NewReader(body))
 			check(err)
 			req.Header.Set("Origin", origin)
 			req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
@@ -94,12 +105,12 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 			}
 			return string(data)
 		}
-		if invalid := startChat(payload(main, ""), 422); !strings.Contains(invalid, `"field":"worktree"`) {
+		if invalid := startChat("", payload(main, ""), 422); !strings.Contains(invalid, `"field":"worktree"`) {
 			t.Fatalf("expected a field error, got %s", invalid)
 		}
-		startChat(payload(checkout, "native-source"), 400)
+		startChat("", payload(checkout, "native-source"), 400)
 		stopAtCleanup(t, []string{home}, id)
-		body := startChat(payload(checkout, ""), 200)
+		body := startChat("", payload(checkout, ""), 200)
 		var info session.SessionInfo
 		check(json.Unmarshal([]byte(body), &info))
 		if info.ID != id || info.Directory != "" || info.FolderID != "" || info.WorktreeOf != sub || info.ConversationState != "starting" || info.ProjectKey == "" {
@@ -114,6 +125,86 @@ func TestRustWorktreeStartGoParity(t *testing.T) {
 		check(err)
 		if saved.Directory != expected || saved.FolderID != identity || saved.WorktreeOf != sub || saved.DefinitionRoot != sub || saved.ProjectKey != info.ProjectKey {
 			t.Fatalf("%s did not publish the selected checkout: %+v", filepath.Base(home), saved)
+		}
+		const newID = "session-1123456789abcdef0123456789abcdef"
+		newName := "Fixture New " + filepath.Base(home)
+		newRequest, err := json.Marshal(map[string]any{"id": newID, "directory": sub, "harness": "codex", "mode": "default", "transport": "acp", "worktree": "new", "worktree_name": newName, "carry": true})
+		check(err)
+		stopAtCleanup(t, []string{home}, newID)
+		var pending session.SessionInfo
+		check(json.Unmarshal([]byte(startChat("", string(newRequest), 200)), &pending))
+		if pending.ConversationState != "starting" || pending.Directory != "" || pending.WorktreeOf != sub {
+			t.Fatalf("new worktree start should return its pending row, got %+v", pending)
+		}
+		t.Cleanup(func() {
+			if t.Failed() {
+				var notice string
+				if store.Reader.QueryRow("SELECT body FROM conversation_events WHERE session_id=? AND kind='notice' ORDER BY seq DESC LIMIT 1", newID).Scan(&notice) == nil {
+					t.Logf("%s new-worktree notice: %s", filepath.Base(home), notice)
+				}
+			}
+		})
+		awaitStart(t, store.Reader, newID, 0)
+		created, err := session.StoredSession(t.Context(), store.Reader, newID)
+		check(err)
+		newRoot := filepath.Join(filepath.Dir(checkout), "fixture-new-"+filepath.Base(home))
+		if created.Directory != filepath.Join(newRoot, "subfolder") || created.DefinitionRoot != sub || created.ProjectKey != info.ProjectKey {
+			t.Fatalf("start selected the wrong new checkout: %+v", created)
+		}
+		for file, want := range map[string]string{"subfolder/README": "carried fixture\n", ".env": "SYNTHETIC=fixture\n", "cache/local-link": "included fixture\n"} {
+			data, err := os.ReadFile(filepath.Join(newRoot, file))
+			check(err)
+			if string(data) != want {
+				t.Fatalf("%s is %q, want %q", file, data, want)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(newRoot, "cache", "outside-link")); !os.IsNotExist(err) {
+			t.Fatalf("included a link outside the checkout: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", main, "stash", "list").CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("carry changed the stash: %v %q", err, out)
+		}
+		if out, err := exec.Command("git", "-C", newRoot, "branch", "--show-current").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "ap/"+filepath.Base(newRoot) {
+			t.Fatalf("new worktree branch: %v %q", err, out)
+		}
+
+		// Model an interrupted preparation as the reaper records it, with its original claim and notice.
+		check(network.StopWorker(t.Context(), home, id))
+		waitWorkerGone(t, home, id)
+		tx, err := store.DB.Begin()
+		check(err)
+		defer tx.Rollback()
+		var seq int64
+		now := time.Now()
+		check(tx.QueryRow("UPDATE sessions SET directory='',folder_id='',ended_at=?,last_seq=last_seq+1 WHERE id=? RETURNING last_seq", session.SessionTimestamp(now), id).Scan(&seq))
+		notice := fmt.Sprintf("{\"seq\":%d,\"ts\":%d,\"kind\":\"notice\",\"payload\":{\"code\":\"start_preparation_failed\",\"trace_id\":\"fixture-trace\",\"severity\":\"error\"}}", seq, now.UnixMilli())
+		_, err = tx.Exec("INSERT INTO conversation_events(session_id,seq,body) VALUES(?,?,?)", id, seq, notice)
+		check(err)
+		check(tx.Commit())
+		retryBody := fmt.Sprintf("{\"id\":%q}", id)
+		startChat("?retry_start=wrong-trace", retryBody, 409)
+		pending = session.SessionInfo{}
+		check(json.Unmarshal([]byte(startChat("?retry_start=fixture-trace", retryBody, 200)), &pending))
+		if pending.ID != id || pending.ConversationState != "starting" || !pending.EndedAt.IsZero() {
+			t.Fatalf("retry did not reset the failed preparation: %+v", pending)
+		}
+		awaitStart(t, store.Reader, id, 0)
+		var restarted network.WorkerRecord
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			restarted, err = network.ReadWorkerRecord(home, id)
+			if err == nil {
+				break
+			}
+			if !os.IsNotExist(err) || time.Now().After(deadline) {
+				check(err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		startChat("?retry_start=fixture-trace", retryBody, 200)
+		afterReplay, err := network.ReadWorkerRecord(home, id)
+		check(err)
+		if afterReplay.PID != restarted.PID || afterReplay.Address != restarted.Address {
+			t.Fatal("retry replay started a second worker")
 		}
 		check(store.Close())
 	}

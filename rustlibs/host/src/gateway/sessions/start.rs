@@ -75,7 +75,7 @@ struct FirstImage {
 }
 
 mod base64_bytes {
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use serde::{Deserialize, Deserializer, Serializer};
     pub(super) fn serialize<S: Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&STANDARD.encode(data))
@@ -217,19 +217,15 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
             }
         }
         check_images(&input)?;
-        if call
-            .arg("retry_start")
-            .is_some_and(|trace| !trace.is_empty())
-        {
-            // shortcut: retrying a failed workspace preparation needs Rust worktree and clone preparation.
-            return Err(START_CLAIMED);
-        }
         Ok(input)
     })();
     let mut input = match input {
         Ok(input) => input,
         Err(failure) => return call.finish(request, Err(failure)),
     };
+    if let Some(trace) = call.arg("retry_start").filter(|trace| !trace.is_empty()) {
+        return retry_start(g, request, call, &input.id, trace);
+    }
     if input.transport == "shell" {
         return shell::start(g, request, call, input);
     }
@@ -255,17 +251,86 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
     }
 }
 
+fn retry_start(g: &mut Gateway, request: Request, call: &Call, id: &str, trace: &str) {
+    let result = (|| {
+        client_token(id).ok_or((400, "invalid chat ID"))?;
+        let row = saved_sessions::lookup(g.db, id, false, "")?.ok_or(START_CLAIMED)?;
+        let viewer = account(g.db, call)?;
+        if row.node_id != mesh::node_id(g.db)?
+            || row.transport != "acp"
+            || row.archived_at.is_some()
+            || row.closed_at.is_some()
+            || !row.writable_by_account(
+                &viewer.email,
+                &viewer.incarnation,
+                call.caller == Caller::Cli,
+            )
+        {
+            return Err(START_CLAIMED);
+        }
+        if row.ended_at.is_none() {
+            return Ok((public(row)?, Launch::none()));
+        }
+        let mut stored = None;
+        bound_rows(g.db, DB_PREPARE, b"SELECT s.ended_at,r.fingerprint FROM sessions s JOIN session_start_requests r ON r.session_id=s.id WHERE s.id=? AND s.directory='' AND s.ended_at>0", &[&text_param(id)], 2, |cells| {
+            stored = Some((take_integer(cells)?, blob(cells)?));
+            Ok(())
+        }).map_err(|_| UNAVAILABLE)?;
+        let (ended, claim) = stored.ok_or(START_CLAIMED)?;
+        let plan: Input = serde_json::from_slice(
+            claim
+                .get(32..)
+                .filter(|bytes| !bytes.is_empty())
+                .ok_or(START_CLAIMED)?,
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        if plan.worktree.is_empty() || plan.github.is_some() {
+            return Err(START_CLAIMED);
+        }
+        let directory = paths::clean(&plan.directory);
+        let workspace = match workspace_start::select(g, call, &directory, &plan, "") {
+            Ok(plan) => plan.ok_or(START_CLAIMED)?,
+            Err((_, reason)) => workspace_start::Preparation::Failed(reason),
+        };
+        let mut retried = false;
+        bound_rows(g.db, DB_PREPARE, b"UPDATE sessions SET conversation_state='starting',ended_at=0,last_used=?
+            WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=? AND directory='' AND archived_at=0 AND closed_at=0
+            AND (SELECT json_extract(body,'$.payload.trace_id') FROM conversation_events WHERE session_id=? AND kind='notice'
+            AND json_extract(body,'$.payload.code')='start_preparation_failed' ORDER BY seq DESC LIMIT 1)=? RETURNING 1", &[
+                &integer(now_nanos()), &text_param(id), &integer(ended), &text_param(id), &text_param(trace)
+            ], 1, |cells| {
+                retried = take_integer(cells)? == 1;
+                Ok(())
+            }).map_err(|_| UNAVAILABLE)?;
+        if !retried {
+            return Err(START_CLAIMED);
+        }
+        let row = saved_sessions::lookup(g.db, id, false, "")?.ok_or(UNAVAILABLE)?;
+        let mut launch = Launch::new(id, g.archive.home, None);
+        launch.workspace = Some(workspace);
+        Ok((public(row)?, launch))
+    })();
+    match result {
+        Ok((reply, launch)) => {
+            launch.spawn(g);
+            call.finish(request, Ok(json_response(reply)));
+        }
+        Err(failure) => finish_start_error(request, call, failure),
+    }
+}
+
 fn finish_start_error(request: Request, call: &Call, failure: Failure) {
-    if let (422, message) = failure {
+    call.finish(request, Ok(start_error(failure)));
+}
+
+fn start_error((status, message): Failure) -> Reply {
+    if status == 422 {
         let body = saved_sessions::escape_json(
             &serde_json::json!({"error": message, "field": "worktree"}).to_string(),
         );
-        return call.finish(
-            request,
-            Ok(json_response(body + "\n").with_status_code(422)),
-        );
+        return json_response(body + "\n").with_status_code(422);
     }
-    call.finish(request, Err(failure));
+    error(status, message)
 }
 
 #[path = "shell.rs"]
@@ -398,17 +463,17 @@ fn validate_git_identity(
         }
         let known = integer_query(
             db,
-            b"SELECT 1 FROM git_identities WHERE id=? AND account=? AND deleted=0",
-            &[&text_param(identity), &text_param(&account.incarnation)],
-        );
-        if known != Ok(Some(1)) {
+            b"SELECT 1 FROM git_identities WHERE id=? AND account=?",
+            &[&text_param(identity), &text_param(&account.email)],
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        if known != Some(1) {
             return Err((400, "git identity unavailable for this account"));
         }
     }
     Ok(())
 }
 
-#[derive(Clone)]
 struct Workspace {
     folder_id: String,
     worktree_of: String,
@@ -474,12 +539,8 @@ fn claim_chat(
         return Ok(Some((existing, Launch::none())));
     }
     validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
-    if input.github.is_some()
-        || !input.packages.is_empty()
-        || !input.mcp_servers.is_empty()
-        || input.worktree == "new"
-    {
-        // shortcut: GitHub clones, package installs and new worktrees prepare their workspace in Go only.
+    if input.github.is_some() || !input.packages.is_empty() || !input.mcp_servers.is_empty() {
+        // shortcut: GitHub clones and package installs prepare their workspace in Go only.
         return Err((
             400,
             "this start needs workspace preparation the Rust gateway does not offer yet",
@@ -508,7 +569,7 @@ fn claim_chat(
     };
     authorize_resume(g.db, &actor, &input.harness, source, &directory)?;
     let home = g.archive.home.to_owned();
-    let pending = workspace_start::select(g, call, &directory, &input.worktree, &agent_session)?;
+    let pending = workspace_start::select(g, call, &directory, &input, &agent_session)?;
     let (directory, details, project_origin, project_key) = if pending.is_some() {
         let node = mesh::node_id(g.db)?;
         let main = Path::new(&directory);
@@ -588,7 +649,14 @@ fn claim_chat(
     let id = input.id.clone();
     // The transcript owns the prompt; a fork keeps its source for retries and resumes (startPlan).
     let plan = if pending.is_some() {
-        serde_json::to_vec(&serde_json::json!({"directory": input.directory, "harness": "", "mode": "", "worktree": input.worktree})).map_err(|_| UNAVAILABLE)?
+        serde_json::to_vec(&Input {
+            directory: input.directory.clone(),
+            worktree: input.worktree.clone(),
+            worktree_name: input.worktree_name.clone(),
+            carry: input.carry,
+            ..Input::default()
+        })
+        .map_err(|_| UNAVAILABLE)?
     } else if fork_session.is_empty() {
         Vec::new()
     } else {
@@ -738,7 +806,7 @@ pub(in crate::gateway) struct Launch {
     home: std::path::PathBuf,
     worker: bool,
     fork: Option<String>,
-    workspace: Option<workspace_start::Selection>,
+    workspace: Option<workspace_start::Preparation>,
 }
 
 impl Launch {
@@ -775,10 +843,13 @@ impl Launch {
         if !self.worker {
             return;
         }
-        sessions.starting.lock().unwrap().insert(self.id.clone());
+        let guard = Starting::new(&sessions, &self.id);
+        let logs_for_thread = Arc::clone(&logs);
         let spawned = std::thread::Builder::new()
             .name("start-session".into())
             .spawn(move || {
+                let _guard = guard;
+                let logs = logs_for_thread;
                 let mut event =
                     obs::Event::new(&logs.node, "gateway", "background", "start_session", "");
                 event.session_id.clone_from(&self.id);
@@ -786,8 +857,11 @@ impl Launch {
                     let row = saved_sessions::lookup(&mut db, &self.id, false, "")
                         .map_err(|(_, m)| m.to_owned())?
                         .ok_or("session not found")?;
-                    let row = if let Some(selected) = self.workspace {
-                        if let Err(message) = selected.publish(&mut db, &self.id) {
+                    let row = if let Some(plan) = self.workspace {
+                        let prepared = plan
+                            .materialize()
+                            .and_then(|selected| selected.publish(&mut db, &self.id));
+                        if let Err(message) = prepared {
                             let _ = reaper::fail_start(
                                 &mut db,
                                 &logs,
@@ -820,10 +894,39 @@ impl Launch {
                     event.fail(&message);
                 }
                 logs.record(event);
-                sessions.starting.lock().unwrap().remove(&self.id);
             });
-        if spawned.is_err() {
-            eprintln!("ap-host: could not start gateway.start_session");
+        if let Err(error) = spawned {
+            let mut event =
+                obs::Event::new(&logs.node, "gateway", "background", "start_session", "");
+            event.fail(&error.to_string());
+            logs.record(event);
+        }
+    }
+}
+
+// A retry can launch while the previous attempt finishes recording its failure.
+struct Starting(Sessions, String);
+
+impl Starting {
+    fn new(sessions: &Sessions, id: &str) -> Self {
+        *sessions
+            .starting
+            .lock()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_default() += 1;
+        Self(sessions.clone(), id.to_owned())
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let mut starting = self.0.starting.lock().unwrap();
+        if let Some(count) = starting.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                starting.remove(&self.1);
+            }
         }
     }
 }
@@ -892,9 +995,9 @@ fn respond_after_launch(
                     trace.lock().unwrap().session_id = id;
                     json_response(body)
                 }
-                Err((status, message)) => {
-                    trace.lock().unwrap().fail(message);
-                    error(status, message)
+                Err(failure) => {
+                    trace.lock().unwrap().fail(failure.1);
+                    start_error(failure)
                 }
             };
             http::respond(request, reply);

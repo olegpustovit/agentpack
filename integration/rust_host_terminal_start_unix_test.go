@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,6 +81,15 @@ if [ "$1" = --version ]; then echo 1.0.0; exit; fi
 echo test-terminal-ready
 while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 `)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"commit", "-qm", "fixture"}} {
+		command := append([]string{"-C", project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"}, args...)
+		if out, err := exec.Command("git", command...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
 	const id = "session-0123456789abcdef0123456789abcdef"
@@ -166,6 +176,19 @@ while IFS= read -r line; do [ "$line" = exit ] && exit 0; done
 		endpoint, err = network.ReadWorkerRecord(home, info.ID)
 		check(err)
 		finish(endpoint)
+
+		const newID = "session-2123456789abcdef0123456789abcdef"
+		newName := "Fixture Terminal " + filepath.Base(home)
+		newBody := strings.Replace(strings.Replace(body, id, newID, 1), "}", fmt.Sprintf(",\"worktree\":\"new\",\"worktree_name\":%q}", newName), 1)
+		stopAtCleanup(t, []string{home}, newID)
+		info = session.SessionInfo{}
+		check(json.Unmarshal([]byte(call(path, newBody, "owner", 200)), &info))
+		endpoint, err = network.ReadWorkerRecord(home, newID)
+		check(err)
+		finish(endpoint)
+		if info.ID != newID || info.WorktreeOf != project || info.DefinitionRoot != info.Directory || filepath.Base(info.Directory) != "fixture-terminal-"+filepath.Base(home) {
+			t.Fatalf("new terminal worktree start: %+v", info)
+		}
 	}
 	if !bytes.Equal(fingerprints[0], fingerprints[1]) {
 		t.Fatal("start fingerprints differ between Go and Rust")

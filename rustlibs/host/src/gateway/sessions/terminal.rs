@@ -27,11 +27,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             }
         }
         validate_git_identity(g.db, &account, input.git_identity.as_deref())?;
-        if input.github.is_some()
-            || input.worktree == "new"
-            || !input.packages.is_empty()
-            || !input.mcp_servers.is_empty()
-        {
+        if input.github.is_some() || !input.packages.is_empty() || !input.mcp_servers.is_empty() {
             // shortcut: terminal and chat starts need the same workspace preparation support.
             return Err((
                 400,
@@ -40,11 +36,11 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
         }
         let directory = paths::clean(&input.directory);
         let native = if input.agent_session_id.is_empty() {
-            input.resume
+            &input.resume
         } else {
-            input.agent_session_id
+            &input.agent_session_id
         };
-        let selected = workspace_start::select(g, call, &directory, &input.worktree, &native)?;
+        let preparation = workspace_start::select(g, call, &directory, &input, native)?;
         let slot = interactive_start_slot(g)?;
         if let Some(claim) = &claim {
             if !insert_claim(g.db, &claim.id, &claim.fingerprint, &[])? {
@@ -58,20 +54,18 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
         ) {
             return Err(UNAVAILABLE);
         }
-        let (directory, workspace) = if let Some(selected) = &selected {
-            (selected.directory.clone(), selected.workspace.clone())
-        } else {
+        let workspace = if preparation.is_none() {
             if !Path::new(&directory).is_absolute() {
                 return Err(UNKNOWN_FOLDER);
             }
-            let workspace = workspace(g, call, &directory, String::new())?;
-            (directory, workspace)
+            Some(workspace(g, call, &directory, String::new())?)
+        } else {
+            None
         };
         let mut info = serde_json::json!({
             "node_id": node,
             "reachable": true,
             "directory": directory,
-            "folder_id": workspace.folder_id,
             "harness": input.harness,
             "mode": input.mode,
             "state": saved_sessions::Terminal::default(),
@@ -82,13 +76,14 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             ("transport", input.transport),
             ("name", input.name),
             ("parent_id", input.parent_id),
-            ("definition_root", workspace.definition_root),
-            ("worktree_of", workspace.worktree_of),
-            ("agent_session_id", native),
+            ("agent_session_id", native.clone()),
         ] {
             if !value.is_empty() {
                 info[key] = value.into();
             }
+        }
+        if let Some(workspace) = workspace {
+            set_workspace(&mut info, &workspace);
         }
         if let Some(identity) = input.git_identity {
             info["git_identity"] = identity.into();
@@ -97,7 +92,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             info,
             claim,
             slot,
-            selected,
+            preparation,
         })
     })();
     match prepared {
@@ -106,11 +101,26 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             mut info,
             claim,
             slot,
-            selected,
+            preparation,
         }) => {
+            let logs = g.logs.hook.logs();
             respond_after_launch(g, request, slot, move |home| {
-                if let Some(selected) = selected {
-                    selected.validate()?;
+                if let Some(plan) = preparation {
+                    let selected = plan.materialize().map_err(|cause| {
+                        let mut event = obs::Event::new(
+                            &logs.node,
+                            "gateway",
+                            "background",
+                            "worktree_create",
+                            "",
+                        );
+                        event.fail(&cause);
+                        logs.record(event);
+                        (422, "could not prepare the worktree")
+                    })?;
+                    info["directory"] = selected.directory.clone().into();
+                    set_workspace(&mut info, &selected.workspace);
+                    selected.retain();
                 }
                 let id = launch_harness(home, &info, None).map_err(|_| UNAVAILABLE)?;
                 let body = if let Some(claim) = claim {
@@ -130,13 +140,25 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
     }
 }
 
+fn set_workspace(info: &mut Value, workspace: &Workspace) {
+    for (field, value) in [
+        ("folder_id", &workspace.folder_id),
+        ("definition_root", &workspace.definition_root),
+        ("worktree_of", &workspace.worktree_of),
+    ] {
+        if !value.is_empty() {
+            info[field] = value.clone().into();
+        }
+    }
+}
+
 enum Prepared {
     Existing(String),
     Launch {
         info: Value,
         claim: Option<Claim>,
         slot: worker_conversation::DispatchSlot,
-        selected: Option<workspace_start::Selection>,
+        preparation: Option<workspace_start::Preparation>,
     },
 }
 

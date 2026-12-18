@@ -385,7 +385,7 @@ pub(super) struct Sessions {
     retiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     interactive_starts: Arc<std::sync::atomic::AtomicUsize>,
     // Chats this gateway is launching; their rows may have no worker yet.
-    starting: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    starting: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
     pub(super) auto_resume:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     // A chat's automatic wait shows in session lists, which refresh on the sessions topic.
@@ -421,7 +421,7 @@ impl Sessions {
     }
 
     pub(super) fn starting(&self, id: &str) -> bool {
-        self.starting.lock().unwrap().contains(id)
+        self.starting.lock().unwrap().contains_key(id)
     }
 
     pub(super) fn drop_auto_resume(&self, id: &str) {

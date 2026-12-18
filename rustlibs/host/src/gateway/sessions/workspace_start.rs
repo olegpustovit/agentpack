@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "workspace_create.rs"]
+mod create;
+
 const NOT_WORKTREE: Failure = (422, "not a worktree of this project");
 const CHANGED: &str = "the selected worktree no longer has this project folder";
 
@@ -7,6 +10,30 @@ pub(super) struct Selection {
     pub directory: String,
     pub workspace: Workspace,
     trusted_root: String,
+    created: Option<create::Created>,
+}
+
+pub(super) enum Preparation {
+    Existing(Selection),
+    New(create::NewWorktree),
+    Failed(&'static str),
+}
+
+impl Preparation {
+    pub(super) fn materialize(self) -> Result<Selection, String> {
+        let mut selected = match self {
+            Self::Existing(selected) => selected,
+            Self::New(plan) => plan.create()?,
+            Self::Failed(message) => return Err(message.into()),
+        };
+        selected.validate().map_err(|(_, message)| message)?;
+        if let (Some(_), Some(pack)) =
+            projects::checkout::definition(Path::new(&selected.directory))
+        {
+            selected.workspace.definition_root = pack.to_string_lossy().into_owned();
+        }
+        Ok(selected)
+    }
 }
 
 // The requested directory chooses a relative folder in the selected checkout of the same Git repo.
@@ -14,10 +41,10 @@ pub(super) fn select(
     g: &mut Gateway,
     call: &Call,
     main: &str,
-    selected: &str,
+    input: &Input,
     native: &str,
-) -> Result<Option<Selection>, Failure> {
-    if selected.is_empty() {
+) -> Result<Option<Preparation>, Failure> {
+    if input.worktree.is_empty() {
         return Ok(None);
     }
     if !native.is_empty() {
@@ -29,7 +56,11 @@ pub(super) fn select(
     if !worktrees::git::available() {
         return Err((422, "git is not installed on this machine"));
     }
-    let selected = paths::clean(selected);
+    if input.worktree == "new" {
+        return create::plan(g, main, &input.worktree_name, input.carry)
+            .map(|plan| Some(Preparation::New(plan)));
+    }
+    let selected = paths::clean(&input.worktree);
     let roots = worktrees::trusted_workspaces(g.db, g.archive.home);
     let folder = roots
         .iter()
@@ -48,14 +79,15 @@ pub(super) fn select(
     if !startable_directory(g, call, &resolved.worktree_of) {
         return Err(NOT_WORKTREE);
     }
-    Ok(Some(Selection {
+    Ok(Some(Preparation::Existing(Selection {
         directory,
+        created: None,
         trusted_root: folder.clone(),
         workspace: Workspace {
             definition_root: worktrees::definition_root_for(g.db, main),
             ..resolved
         },
-    }))
+    })))
 }
 
 fn resolve(folder: &str, directory: &str) -> Result<Workspace, String> {
@@ -79,8 +111,13 @@ impl Selection {
         Ok(())
     }
 
+    pub(super) fn retain(mut self) {
+        if let Some(created) = self.created.take() {
+            created.retain();
+        }
+    }
+
     pub(super) fn publish(self, db: &mut Handle, id: &str) -> Result<(), String> {
-        self.validate().map_err(|(_, message)| message)?;
         let mut published = false;
         bound_rows(
             db,
@@ -104,6 +141,7 @@ impl Selection {
         if !published {
             return Err("session unavailable".into());
         }
+        self.retain();
         Ok(())
     }
 }
