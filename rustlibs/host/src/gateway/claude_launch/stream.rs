@@ -1,5 +1,6 @@
 use super::*;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -47,11 +48,12 @@ impl Events {
         *self.current.lock().unwrap()
     }
 
-    fn wait(&self, stamp: Stamp, state_only: bool) -> bool {
+    fn wait(&self, stamp: Stamp, state_only: bool, disconnected: &AtomicBool) -> bool {
         let (_guard, timeout) = self
             .changed
             .wait_timeout_while(self.current.lock().unwrap(), HEARTBEAT, |current| {
                 !current.closed
+                    && !disconnected.load(Ordering::Acquire)
                     && if state_only {
                         current.state == stamp.state
                     } else {
@@ -84,6 +86,7 @@ pub(super) fn respond(
     id: Option<String>,
     events: Arc<Events>,
     slots: &Arc<()>,
+    logs: Arc<crate::state::obs::runtime::Runtime>,
 ) {
     let prepared = (|| {
         if request.method() != &Method::Get {
@@ -154,7 +157,7 @@ pub(super) fn respond(
         .name("claude-events".into())
         .spawn(move || {
             let _slot = slot;
-            follow(access, since, request, &events);
+            follow(access, since, request, &events, &logs);
         })
         .is_err()
     {
@@ -239,7 +242,23 @@ impl Subscription {
     }
 }
 
-fn follow(mut access: Subscription, mut since: i64, request: Request, events: &Events) {
+fn follow(
+    mut access: Subscription,
+    mut since: i64,
+    mut request: Request,
+    events: &Arc<Events>,
+    logs: &crate::state::obs::runtime::Runtime,
+) {
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let _disconnect = http::watch_disconnect(&mut request, logs, {
+        let disconnected = Arc::clone(&disconnected);
+        let events = Arc::clone(events);
+        move || {
+            let _current = events.current.lock().unwrap();
+            disconnected.store(true, Ordering::Release);
+            events.changed.notify_all();
+        }
+    });
     let initialized = (|| {
         let library = libraries::load_pinned("db").map_err(|_| stream_failure())?;
         let mut db =
@@ -319,7 +338,10 @@ fn follow(mut access: Subscription, mut since: i64, request: Request, events: &E
         if ping && emit(b": ping\n\n").is_err() {
             return;
         }
-        ping = events.wait(seen, access.browser && access.id.is_empty());
+        ping = events.wait(seen, access.browser && access.id.is_empty(), &disconnected);
+        if disconnected.load(Ordering::Acquire) {
+            return;
+        }
         // Observe the signal before querying so appends during the query cannot be lost.
         seen = events.snapshot();
         match access.page(&mut db, since) {
