@@ -153,6 +153,7 @@ func TestRustMCPExecGoParity(t *testing.T) {
 		}})
 	}
 	t.Run("https_registry_redirect", func(t *testing.T) {
+		t.Setenv("NO_PROXY", "127.0.0.1")
 		tlsServer := httptest.NewTLSServer(server.Config.Handler)
 		defer tlsServer.Close()
 		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
