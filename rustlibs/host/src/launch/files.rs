@@ -93,10 +93,11 @@ pub(super) fn lock_file(path: &Path) -> Result<LockedFile, String> {
 
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().unwrap();
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("prepare {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    let file = tempfile::NamedTempFile::new_in(parent);
     #[cfg(windows)]
-    crate::platform::private_file(file.path(), false)?;
+    let file = crate::platform::staging::private_temp(parent);
+    let mut file = file.map_err(|error| format!("prepare {}: {error}", path.display()))?;
     file.write_all(data)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|error| format!("write {}: {error}", path.display()))?;

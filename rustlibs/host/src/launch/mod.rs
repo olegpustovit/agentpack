@@ -310,7 +310,7 @@ pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
     ) {
         return None;
     }
-        let result = match target {
+    let result = match target {
         "agent" => cursor::run(launch),
         "agy" => agy::run(launch),
         "claude" => claude::run(launch),

@@ -23,6 +23,7 @@ pub(super) fn command(
 ) -> Result<Command, String> {
     #[cfg(windows)]
     let executable = super::resolve_binary(variable, default)
+        .and_then(|path| std::path::absolute(path).map_err(|error| error.to_string()))
         .map_err(|error| format!("resolve {target} executable: {error}"))?;
     #[cfg(unix)]
     let executable = env::var_os(variable)
