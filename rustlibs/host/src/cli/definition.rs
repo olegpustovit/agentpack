@@ -348,7 +348,6 @@ pub(super) struct Roots {
 impl Roots {
     pub(super) fn resolve(inv: &Invocation) -> Result<Self, Failure> {
         let explicit = inv.global("definition-root");
-        let workspace = selected_workspace(inv)?;
         let env = if inv.command.path == "mcp add" {
             inv.values("env")
                 .filter(|v| !v.contains('='))
@@ -357,11 +356,21 @@ impl Roots {
         } else {
             inv.global("env")
         };
-        let definition = if !env.is_empty() {
+        let environment = if env.is_empty() {
+            None
+        } else {
             if !explicit.is_empty() {
                 return Err("use either --env or --definition-root, not both".into());
             }
-            canonical(&environment::resolve_ref(env)?)?
+            Some(environment::resolve_ref(env)?)
+        };
+        let workspace = selected_workspace(inv)?;
+        let allow_missing = matches!(
+            inv.command.path,
+            "add" | "config compare" | "support export"
+        ) || inv.command.raw || super::ancestor("env", inv.command.path);
+        let definition = if let Some(environment) = environment {
+            canonical(&environment)?
         } else if !explicit.is_empty() {
             canonical(Path::new(explicit))?
         } else {
@@ -389,23 +398,18 @@ impl Roots {
             } else if checkout.is_some() && found.is_some() {
                 found.unwrap()
             } else if !project.is_empty() {
-                let root = canonical(Path::new(project))?;
-                if has_definition(&root) {
-                    root
-                } else {
-                    workspace.clone()
+                let root = canonical(Path::new(project));
+                match root {
+                    Ok(root) if !allow_missing || has_definition(&root) => root,
+                    Err(error) if !allow_missing => return Err(error.into()),
+                    _ => workspace.clone(),
                 }
             } else {
                 found.unwrap_or_else(|| workspace.clone())
             }
         };
         if !has_definition(&definition)
-            && (!(matches!(
-                inv.command.path,
-                "add" | "config compare" | "support export"
-            ) || inv.command.raw || super::ancestor("env", inv.command.path))
-                || !explicit.is_empty()
-                || !env.is_empty())
+            && (!allow_missing || !explicit.is_empty() || !env.is_empty())
         {
             return Err(format!(
                 "no agentpack.toml or pack.lock found from {}",

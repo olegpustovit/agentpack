@@ -42,15 +42,13 @@ pub(super) fn run(
         "list" => {
             no_args(args, 1)?;
             modes.entry("default".into()).or_default();
-            if !quiet {
-                for (name, mode) in &modes {
-                    println!(
-                        "{name}: base={}, enable={}, disable={}",
-                        mode.base,
-                        mode.enable.len(),
-                        mode.disable.len()
-                    );
-                }
+            for (name, mode) in &modes {
+                println!(
+                    "{name}: base={}, enable={}, disable={}",
+                    mode.base,
+                    mode.enable.len(),
+                    mode.disable.len()
+                );
             }
             return Ok(());
         }
@@ -76,14 +74,12 @@ pub(super) fn run(
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        if !quiet {
-            println!(
-                "mode: {name}\nbase: {}\nenable: [{}]\ndisable: [{}]",
-                mode.base,
-                quote_list(&mode.enable),
-                quote_list(&mode.disable)
-            );
-        }
+        println!(
+            "mode: {name}\nbase: {}\nenable: [{}]\ndisable: [{}]",
+            mode.base,
+            quote_list(&mode.enable),
+            quote_list(&mode.disable)
+        );
         return Ok(());
     }
     match action {
@@ -222,7 +218,7 @@ pub(super) fn remove_dependency(
     document::move_sections(&manifest, "modes", &render(&modes))
 }
 
-fn selector(
+pub(super) fn selector(
     raw: &str,
     project: &Value,
     lock: Option<&Lock>,

@@ -25,9 +25,6 @@ pub(super) fn run(
         no_args(args, 1)?;
         let lock = lock.ok_or_else(|| super::package::missing_lock(root))?;
         let merged = entries(home, root, &lock, project.as_ref().unwrap_or(&Value::Null));
-        if quiet {
-            return Ok(());
-        }
         if merged.is_empty() {
             println!("No MCP servers configured.");
         }

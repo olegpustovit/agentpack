@@ -779,17 +779,24 @@ pub(super) fn sync(
         "" => "default",
         mode => mode,
     };
-    if mode != "default"
-        && project
-            .as_ref()
-            .and_then(|project| project["modes"].get(mode))
-            .is_none()
-    {
+    let selected = project.as_ref().and_then(|project| project["modes"].get(mode));
+    let dry_run = inv.flag("dry-run") == "true";
+    if dry_run && lock.is_none() {
+        return Err(missing_lock(root).into());
+    }
+    if mode != "default" && selected.is_none() {
         return Err(format!("unknown mode: {mode}").into());
     }
     let quiet = inv.global("quiet") == "true";
-    if inv.flag("dry-run") == "true" {
+    if dry_run {
         let lock = lock.as_ref().ok_or_else(|| missing_lock(root))?;
+        if let Some((project, selected)) = project.as_ref().zip(selected) {
+            for field in ["enable", "disable"] {
+                for selector in document::strings(&selected[field]) {
+                    super::mode::selector(selector, project, Some(lock), &roots.workspace, home)?;
+                }
+            }
+        }
         if !quiet {
             let skills = lock.packages.iter().filter(|p| p.kind == "skill").count();
             let plugins = lock.packages.iter().filter(|p| p.kind == "plugin").count();

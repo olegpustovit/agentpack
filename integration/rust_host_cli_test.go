@@ -172,7 +172,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		matrix := [][]string{nil, {"--version"}, {"-V"}, {"--bogus"}, {"--project-root"}, {"fffffffff"}, {"init", "--version"}, {"--proxy", "init"}, {"--quiet=maybe"}, {"help", "mcp", "add"}, {"__complete", "mo"}, {"__complete", "mcp", "add", "--u"}, {"__completeNoDesc", "co"}}
+		matrix := [][]string{nil, {"--version"}, {"-V"}, {"--bogus"}, {"--project-root"}, {"fffffffff"}, {"init", "--version"}, {"--proxy", "init"}, {"--quiet=maybe"}, {"help", "mcp", "add"}, {"ap"}, {"ap", "extra-argument"}, {"__complete", "mo"}, {"__complete", "mcp", "add", "--u"}, {"__completeNoDesc", "co"}}
 		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 			words := strings.Fields(strings.TrimSuffix(strings.TrimSuffix(line, " (hidden)"), " (alias)"))
 			if strings.HasPrefix(words[len(words)-1], "--") {
@@ -539,6 +539,10 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		if result := run(t, goHost, append(slices.Clone(roots), "lock")); result.code != 0 {
 			t.Fatalf("fixture lock: %+v", result)
+		}
+		for _, action := range []string{"preflight", "probe"} {
+			args := append(slices.Clone(roots), action, "--agent", "claude", "--mode", "unknown")
+			compare(t, args, run(t, rust, args), run(t, goHost, args))
 		}
 		fake := filepath.Join(definition, "fake-claude")
 		marker := filepath.Join(definition, ".probe-executed")
@@ -1052,6 +1056,62 @@ func TestRustCLIGoParity(t *testing.T) {
 			return result.code, result.stdout, result.stderr
 		})
 	})
+	t.Run("split_roots", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "split-roots-home")
+		definition := filepath.Join(root, "split-definition")
+		for _, dir := range []string{definition, workspace} {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := manifest.WriteStub(definition, "split-definition", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := lockfile.Init(definition, "split-definition", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		manifestPath := paths.ManifestPath(definition)
+		data, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, []byte("\n[modes.fixture]\nenable = [\".agents:skills/fixture/SKILL.md\"]\n")...)
+		if err := os.WriteFile(manifestPath, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		authored := filepath.Join(workspace, ".agents", "skills", "fixture")
+		if err := os.MkdirAll(authored, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(authored, "SKILL.md"), []byte("fixture\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(filepath.Join(workspace, ".agents")); err != nil {
+				t.Error(err)
+			}
+		})
+		empty := filepath.Join(root, "empty-definition")
+		if err := os.Mkdir(empty, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"list", "--workspace", empty, "--definition-root", definition},
+			{"list", "--definition-root", empty, "--workspace", definition},
+			{"list", "--project-root", definition, "--workspace", empty},
+			{"list", "--project-root", empty, "--workspace", definition},
+			{"list", "--env", definition, "--workspace", empty},
+			{"list", "--env", definition, "--definition-root", empty},
+			{"list", "--env", definition, "--definition-root", empty, "--workspace", filepath.Join(empty, "missing")},
+			{"sync", "--dry-run", "--mode", "absent", "--definition-root", definition},
+			{"sync", "--dry-run", "--mode", "fixture", "--definition-root", definition, "--workspace", workspace},
+			{"sync", "--dry-run", "--mode", "fixture", "--definition-root", definition, "--workspace", empty},
+			{"--strict-external", "agy", "--workspace", definition},
+			{"cursor-agent", "--strict-external", "--workspace", definition},
+		} {
+			compare(t, args, run(t, rust, args), run(t, goHost, args))
+		}
+	})
 	t.Run("definition_bytes", func(t *testing.T) {
 		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.EscapedPath() != "/@agentpack%2Ffixture/latest" {
@@ -1074,6 +1134,8 @@ func TestRustCLIGoParity(t *testing.T) {
 			{"update", "fixture"},
 			{"update"},
 			{"mode", "list"},
+			{"mode", "list", "--quiet"},
+			{"mode", "show", "default", "--quiet"},
 			{"mode", "create", "release"},
 			{"mode", "disable", "release", "package:fixture"},
 			{"mode", "enable", "release", "package-path:fixture:SKILL.md"},
@@ -1088,6 +1150,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			{"mcp", "add", "missing", "--command", "bunx", "--", "missing@latest"},
 			{"lock", "--allow-unpinned-mcp"},
 			{"mcp", "list"},
+			{"mcp", "list", "--quiet"},
 			{"mcp", "remove", "local"},
 			{"mcp", "remove", "missing"},
 			{"mcp", "remove", "npm"},
@@ -1826,6 +1889,7 @@ func TestRustCLIGoParity(t *testing.T) {
 		matrix := [][]string{
 			{"env", "list"},
 			{"env", "status"},
+			{"env", "restore", "extra-argument"},
 			{"env", "init", "--name", "Portable fixture"},
 			{"env", "init", "--dir", external, "--from", workspace},
 			{"env", "use", "Portable fixture", "--project", workspace},
@@ -1933,8 +1997,26 @@ func TestRustCLIGoParity(t *testing.T) {
 		for _, args := range [][]string{{"config", "compare", left, right}, {"config", "compare", "--json", left, right}, {"config", "compare", "latest", right}, {"support", "export", left}} {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
 		}
-		output := filepath.Join(root, "capsule.json")
-		args := []string{"support", "export", left, "--output", output, "--json"}
+		output := filepath.Join(root, "capsules", "capsule.json")
+		args := []string{"support", "export", left, "--output", output}
+		want := run(t, goHost, args)
+		if want.code != 0 {
+			t.Fatalf("Go support export: %+v", want)
+		}
+		if err := os.RemoveAll(filepath.Dir(output)); err != nil {
+			t.Fatal(err)
+		}
+		compare(t, args, run(t, rust, args), want)
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Fatalf("capsule permissions: %o", info.Mode().Perm())
+			}
+		}
+		args = append(args, "--json")
 		capsule := func(got result) string {
 			if got.code != 0 {
 				t.Fatalf("support export: %+v", got)

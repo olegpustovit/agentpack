@@ -50,7 +50,9 @@ struct ErrorReport<'a> {
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
     let report = inputs(inv, args, probe).and_then(|options| {
-        inspect(inv, roots, options).map(|(report, complete)| (options, report, complete))
+        inspect(inv, roots, options)
+            .map(|(report, complete)| (options, report, complete))
+            .map_err(|error| if probe { Failure::command(5, error.message) } else { error })
     });
     let report = match report {
         Ok((options, report, complete)) if probe => return run_probe(inv, roots, options, &report, complete),
@@ -596,7 +598,7 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     let findings = report["findings"].as_array().expect("preflight findings");
     if let Some(blocker) = findings.iter().find(|item| {
         item["severity"] == "error"
-            || item["severity"] == "violation" && item["code"] != "OBSERVATION_UNAVAILABLE"
+            || item["severity"] == "violation" && !matches!(item["code"].as_str(), Some("CONTRACT_MISMATCH" | "OBSERVATION_UNAVAILABLE"))
             || matches!(item["code"].as_str(), Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED"))
     }) {
         if inv.flag("json") == "true" {

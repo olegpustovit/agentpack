@@ -263,7 +263,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: Roots) -> Result<(), F
             }
         }
         "restore" => {
-            no_args(args, 2)?;
+            no_args(args, 1)?;
             let mode = match inv.global("mode") {
                 "" => "default",
                 mode => mode,
