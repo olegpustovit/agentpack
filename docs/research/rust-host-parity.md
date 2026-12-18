@@ -143,7 +143,10 @@ remove the other host’s eject. Rust probes the validated Claude, Codex, and Op
 with isolated homes for verified skill plans, then saves evidence-bound receipts readable by both
 hosts. Without `--target`, preflight reports package source artifacts and the Claude and
 Codex authored projections. The contract fixture checks that a workspace skill can shadow
-a package source in that view. Broader effective artifact planning and contract evaluation remain open.
+a package source in that view. Preflight reports inherited configuration paths and unset secret
+names without exposing values. For supported projections, the fixture compares readiness and exit
+codes for local and CI policy, stale staging, and receipt-backed requirements. Broader effective
+artifact planning and contract evaluation remain open.
 
 
 ### WP04 Launchers, staging publication and launch-side helpers

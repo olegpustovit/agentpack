@@ -532,13 +532,6 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "")),
         _ => {}
     }
-    // shortcut: the portable artifact plan and stage fingerprints must also match before reporting readiness.
-    findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
-    let overall_status = if findings.iter().any(|item| item["severity"] == "error") {
-        "error"
-    } else {
-        "unknown"
-    };
     let digest = |text: &str| format!("sha256:{}", super::hex(&super::Sha256::digest(text)));
     let mut report = json!({
         "schema_version": 1, "phase": "preflight", "definition_root": root, "workspace_root": workspace,
@@ -554,7 +547,7 @@ strict={}
         "inheritance": notes,
         "capabilities": TARGETS.iter().map(|target| (target.name, target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
-        "findings": findings, "overall_status": overall_status, "ok": false,
+        "findings": findings,
     });
     if !options.target.is_empty() {
         report["target"] = json!(options.target);
@@ -596,20 +589,36 @@ strict={}
         ambient::append(&mut report, workspace, &native_home, options);
     }
     append_artifact_findings(&mut report, options);
-    if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
-        report["overall_status"] = "error".into();
-    }
     if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
         freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
-        if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
-            report["overall_status"] = "error".into();
-        }
     }
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
     normalize_artifact_findings(&mut report);
+    let findings = report["findings"].as_array_mut().expect("preflight findings");
+    if !complete && !findings.iter().any(|item| item["severity"] == "error") {
+        findings.push(finding("OBSERVATION_UNAVAILABLE", "violation",
+            "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
+    }
+    let status = overall_status(findings);
+    report["overall_status"] = status.into();
+    report["ok"] = matches!(status, "ready" | "ready_with_warnings").into();
     Ok((report, complete))
+}
+
+fn overall_status(findings: &[Value]) -> &'static str {
+    if findings.iter().any(|item| item["severity"] == "error") {
+        "error"
+    } else if findings.iter().any(|item| item["severity"] == "violation" && item["evidence"] == "unknown") {
+        "unknown"
+    } else if findings.iter().any(|item| item["severity"] == "violation") {
+        "violated"
+    } else if findings.iter().any(|item| item["severity"] == "warning") {
+        "ready_with_warnings"
+    } else {
+        "ready"
+    }
 }
 
 fn append_artifact_findings(report: &mut Value, options: Options<'_>) {
@@ -754,13 +763,12 @@ lock_digest	{}",
             println!();
         }
     }
-    if field("overall_status") == "error" {
-        Err(Failure::command(5, "preflight operational failure"))
-    } else {
-        Err(Failure::command(
-            4,
-            "preflight required observation unknown",
-        ))
+    match field("overall_status") {
+        "ready" | "ready_with_warnings" => Ok(()),
+        "violated" => Err(Failure::command(3, "preflight violated policy")),
+        "unknown" => Err(Failure::command(4, "preflight required observation unknown")),
+        "error" => Err(Failure::command(5, "preflight operational failure")),
+        _ => Err(Failure::command(1, "preflight failed")),
     }
 }
 

@@ -671,6 +671,13 @@ FIXTURE_TRACE = ''
 				if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
 					t.Fatalf("decode preflight: %+v (%v)", result, err)
 				}
+				wantStatus, wantCode := "ready_with_warnings", 0
+				if policy == "ci" {
+					wantStatus, wantCode = "violated", 3
+				}
+				if report.OverallStatus != wantStatus || result.code != wantCode || report.OK != (wantCode == 0) {
+					t.Errorf("%s %s preflight status %s, ok=%t, exit %d; want %s, exit %d", filepath.Base(host), policy, report.OverallStatus, report.OK, result.code, wantStatus, wantCode)
+				}
 				for _, forbidden := range []string{syntheticValue, syntheticConfig, "fixture-missing-value", "fixture-configured-value"} {
 					if strings.Contains(result.stdout+result.stderr, forbidden) {
 						t.Fatal("preflight exposed a fixture setting or secret value")
@@ -782,11 +789,18 @@ FIXTURE_TRACE = ''
 			check := func(want string, extra ...string) {
 				t.Helper()
 				command := append(append(slices.Clone(args), "--receipt", "latest"), extra...)
+				var goReport environment.Report
+				var goCode int
 				for _, host := range []string{goHost, rust} {
 					var report environment.Report
 					result := run(t, host, command)
 					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
 						t.Fatal(err)
+					}
+					if host == goHost {
+						goReport, goCode = report, result.code
+					} else if report.OverallStatus != goReport.OverallStatus || result.code != goCode || report.OK != goReport.OK {
+						t.Fatalf("%s receipt preflight status %s, ok=%t, exit %d; Go %s, ok=%t, exit %d", want, report.OverallStatus, report.OK, result.code, goReport.OverallStatus, goReport.OK, goCode)
 					}
 					if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
 						return f.Code == want && (want != "OBSERVATION_UNAVAILABLE" || f.Severity == environment.SeverityError)
@@ -874,6 +888,16 @@ FIXTURE_TRACE = ''
 			left, right := stageFindings(got.stdout), stageFindings(want.stdout)
 			if !reflect.DeepEqual(left, right) || len(right) != 0 && !stale || stale && (len(right) != 1 || !bytes.Contains(right[0], []byte("STAGING_INPUTS_STALE"))) {
 				t.Fatalf("preflight stale=%t: Rust findings %s; Go findings %s", stale, left, right)
+			}
+			var rustReport, goReport environment.Report
+			if err := json.Unmarshal([]byte(got.stdout), &rustReport); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(want.stdout), &goReport); err != nil {
+				t.Fatal(err)
+			}
+			if got.code != want.code || rustReport.OverallStatus != goReport.OverallStatus || rustReport.OK != goReport.OK {
+				t.Fatalf("preflight stale=%t: Rust status %s, ok=%t, exit %d; Go %s, ok=%t, exit %d", stale, rustReport.OverallStatus, rustReport.OK, got.code, goReport.OverallStatus, goReport.OK, want.code)
 			}
 		}
 		args = append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
