@@ -233,8 +233,9 @@ fn recorded_windows_gateway_entrypoint() {
         .unwrap();
     assert!(
         output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        fs::read_to_string(test.replay.home.join("network/gateway.log")).unwrap_or_default()
     );
     let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
     let node = test.node().unwrap();
