@@ -17,11 +17,30 @@ const DENIED: Failure = (
 const GIT: Failure = (502, "could not prepare the git checkout");
 const LIMIT: u64 = 4 << 30;
 #[derive(Clone, Default)]
-pub(super) struct Moves {
+pub(in crate::gateway) struct Moves {
     pending: Arc<Mutex<HashMap<String, Arc<Pending>>>>,
-    incoming: Arc<Mutex<HashSet<String>>>,
+    active: Arc<Mutex<HashSet<String>>>,
 }
+
+pub(in crate::gateway) struct MoveReservation {
+    id: String,
+    active: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Drop for MoveReservation {
+    fn drop(&mut self) {
+        self.active.lock().unwrap().remove(&self.id);
+    }
+}
+
 impl Moves {
+    pub(in crate::gateway) fn reserve(&self, id: &str) -> Option<MoveReservation> {
+        self.active.lock().unwrap().insert(id.to_owned()).then(|| MoveReservation {
+            id: id.to_owned(),
+            active: self.active.clone(),
+        })
+    }
+
     pub(super) fn expire(&self, db: &mut Handle, logs: &Runtime) {
         let expired: Vec<_> = self
             .pending
@@ -467,12 +486,11 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
         Err(e) => return call.finish(request, Err(e)),
     };
     let pending = g.replication.moves.pending.clone();
-    let incoming = g.replication.moves.incoming.clone();
     let logs = g.logs.hook.logs.clone();
     let home = g.archive.home.to_owned();
-    if !incoming.lock().unwrap().insert(id.clone()) {
+    let Some(reservation) = g.replication.moves.reserve(&id) else {
         return call.finish(request, Err(BUSY));
-    }
+    };
     std::thread::spawn(move || {
         let _slot = slot;
         let setup = (|| {
@@ -487,7 +505,7 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
         let (mut db, seq) = match setup {
             Ok(state) => state,
             Err((status, message)) => {
-                incoming.lock().unwrap().remove(&id);
+                drop(reservation);
                 failure(&logs, "gateway.move_out", message);
                 let _ = request.respond(secure_headers(error(status, message), true));
                 return;
@@ -508,7 +526,7 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
                 failure(&logs, "gateway.move_out", reason);
             }
         }
-        incoming.lock().unwrap().remove(&id);
+        drop(reservation);
     });
 }
 fn pending(g: &mut Gateway, call: &Call, consume: bool) -> Result<(String, Arc<Pending>), Failure> {
@@ -1138,11 +1156,8 @@ pub(in crate::gateway) fn receive(
         return Err((503, "git is not installed on this machine"));
     }
     let slot = worker_conversation::DispatchSlot::take(&g.replication.streams, 32).ok_or(BUSY)?;
-    let incoming = g.replication.moves.incoming.clone();
     let logs = g.logs.hook.logs.clone();
-    if !incoming.lock().unwrap().insert(offer.id.clone()) {
-        return Err(BUSY);
-    }
+    let reservation = g.replication.moves.reserve(&offer.id).ok_or(BUSY)?;
     let parent = {
         let current = g.logs.hook.current.borrow();
         let event = current.lock().unwrap();
@@ -1174,7 +1189,7 @@ pub(in crate::gateway) fn receive(
             trace.lock().unwrap().fail(message);
         }
         logs.record(trace.lock().unwrap().clone());
-        incoming.lock().unwrap().remove(&offer.id);
+        drop(reservation);
     });
     Ok(Response::from_data(Vec::new()).with_status_code(202))
 }

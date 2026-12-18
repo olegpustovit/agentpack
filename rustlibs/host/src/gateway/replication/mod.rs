@@ -168,7 +168,7 @@ impl Change {
 #[derive(Default)]
 pub(super) struct Replication {
     snapshots: log::Snapshots,
-    moves: moves::Moves,
+    pub(super) moves: moves::Moves,
     contacts: Contacts,
     started_at: Option<chrono::DateTime<chrono::Utc>>,
     wake: Option<Arc<mpsc::SyncSender<Wake>>>,
