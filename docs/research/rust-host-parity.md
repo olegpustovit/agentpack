@@ -131,7 +131,8 @@ Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fix
 The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
 with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
 outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
-substitutions. Probe refuses unmaterialized or stale inputs before executing the native CLI. Eject
+substitutions. Preflight checks Go-written receipt identities and retained native evidence before
+using observations. Probe refuses unmaterialized or stale inputs before executing the native CLI. Eject
 applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Each host
 can remove the other host’s eject. Claude rule ejection, effective artifact planning, broader
 contract evaluation and native receipts remain open.

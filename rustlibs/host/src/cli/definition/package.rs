@@ -898,6 +898,16 @@ fn verify_staging(
     ))
 }
 
+const STAGED_ROOTS: [(&str, &str); 7] = [
+    ("agy", "agy/agentpack-bundle"),
+    ("claude", "plugins/agentpack-bundle"),
+    ("codex", "codex-home"),
+    ("cursor", "cursor/agentpack-bundle"),
+    ("grok", "grok/agentpack-bundle"),
+    ("omp", "omp"),
+    ("opencode", "opencode"),
+];
+
 pub(super) struct Staging {
     pub(super) generation: PathBuf,
     record: PathBuf,
@@ -906,6 +916,48 @@ pub(super) struct Staging {
 }
 
 impl Staging {
+    pub(super) fn harness_root(
+        &self,
+        state: &Path,
+        component: &str,
+        target: &str,
+    ) -> Result<PathBuf, String> {
+        let (_, dir) = STAGED_ROOTS.iter()
+            .find(|(name, _)| *name == target)
+            .ok_or("unknown staged harness")?;
+        let mut path = self.generation.join(dir);
+        if target == "codex" {
+            if let Some(selected) = read(
+                &state
+                    .join("codex-generations")
+                    .join(format!("{component}.current")),
+            )? {
+                let selected = Path::new(selected.trim());
+                if selected.is_absolute()
+                    && selected
+                        .components()
+                        .all(|part| !matches!(part, Component::ParentDir))
+                    && selected
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.strip_prefix("g-")
+                                .is_some_and(|n| n.parse::<u32>().is_ok())
+                        })
+                {
+                    path = selected.to_owned();
+                } else {
+                    return Err("invalid Codex staging generation".into());
+                }
+            }
+        }
+        Ok(path)
+    }
+
+    pub(super) fn manifest(&self) -> Result<Option<String>, String> {
+        read(&self.record)
+    }
+
     pub(super) fn read(state: &Path, component: &str) -> Result<Self, String> {
         let hash = state.file_name().unwrap().to_string_lossy();
         let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
@@ -950,46 +1002,13 @@ pub(super) fn staged_drift(
     let mut roots = Vec::new();
     let mut paths = Vec::new();
     let mut changes = Vec::new();
-    for (target, dir) in [
-        ("agy", "agy/agentpack-bundle"),
-        ("claude", "plugins/agentpack-bundle"),
-        ("codex", "codex-home"),
-        ("cursor", "cursor/agentpack-bundle"),
-        ("grok", "grok/agentpack-bundle"),
-        ("omp", "omp"),
-        ("opencode", "opencode"),
-    ] {
+    for (target, _) in STAGED_ROOTS {
         if (!selected_target.is_empty() && target != selected_target)
             || expected.get(target).is_none()
         {
             continue;
         }
-        let mut path = staging.generation.join(dir);
-        if target == "codex" {
-            if let Some(selected) = read(
-                &state
-                    .join("codex-generations")
-                    .join(format!("{component}.current")),
-            )? {
-                let selected = Path::new(selected.trim());
-                if selected.is_absolute()
-                    && selected
-                        .components()
-                        .all(|part| !matches!(part, Component::ParentDir))
-                    && selected
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            name.strip_prefix("g-")
-                                .is_some_and(|n| n.parse::<u32>().is_ok())
-                        })
-                {
-                    path = selected.to_owned();
-                } else {
-                    return Err("invalid Codex staging generation".into());
-                }
-            }
-        }
+        let path = staging.harness_root(state, &component, target)?;
         if !path.is_dir() {
             if expected[target]
                 .as_object()

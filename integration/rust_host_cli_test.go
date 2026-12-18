@@ -662,6 +662,60 @@ func TestRustCLIGoParity(t *testing.T) {
 			t.Fatalf("Go launch did not publish the targeted fixture: %v", err)
 		}
 		args = append(slices.Clone(roots), "preflight", "--target", "claude", "--json")
+		t.Run("receipt_freshness", func(t *testing.T) {
+			var goReport environment.Report
+			goPreflight := run(t, goHost, args)
+			if err := json.Unmarshal([]byte(goPreflight.stdout), &goReport); err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range []string{goHost, rust} {
+				missing := run(t, host, append(slices.Clone(args), "--receipt", "latest"))
+				if !strings.Contains(missing.stdout, "RECEIPT_MISSING") {
+					t.Fatalf("%s did not report the missing receipt: %+v", filepath.Base(host), missing)
+				}
+			}
+			evidencePath := filepath.Join(t.TempDir(), "catalog.json")
+			evidence := []byte("{\"present\":true}\n")
+			if err := os.WriteFile(evidencePath, evidence, 0600); err != nil {
+				t.Fatal(err)
+			}
+			receipt := environment.Receipt{
+				SchemaVersion: 1, Phase: "probe", ReceiptID: "fixture-receipt", CreatedAt: time.Now().UTC(),
+				SourceIdentity: goReport.SourceIdentity, LockDigest: goReport.LockDigest, Mode: goReport.Mode,
+				WorkspaceDigest: goReport.WorkspaceDigest, GenerationID: goReport.GenerationID, PolicyDigest: goReport.PolicyDigest,
+				Target: goReport.ExpectedTarget, OverallStatus: "ready", Termination: environment.Termination{Status: "completed"},
+				Properties: []environment.ObservedProperty{{
+					Category: "plugin", Scope: "controlled_projection", ArtifactID: "plugin:fixture", Property: "presence", Value: true,
+					Evidence: environment.EvidenceObserved, EvidenceRef: evidencePath, Method: "fixture catalog",
+					EvidenceDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(evidence)),
+				}},
+			}
+			if _, err := environment.SaveReceipt(definition, receipt); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want string, extra ...string) {
+				t.Helper()
+				command := append(append(slices.Clone(args), "--receipt", "latest"), extra...)
+				for _, host := range []string{goHost, rust} {
+					var report environment.Report
+					result := run(t, host, command)
+					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
+						return f.Code == want && (want != "OBSERVATION_UNAVAILABLE" || f.Severity == environment.SeverityError)
+					}) || (want == "NATIVE_OBSERVED") != (len(report.Properties) == 1) {
+						t.Fatalf("%s wanted %s with Go receipt %+v, got %+v", filepath.Base(host), want, receipt.Target, report.Findings)
+					}
+				}
+			}
+			check("NATIVE_OBSERVED")
+			check("RECEIPT_STALE", "--policy", "ci")
+			if err := os.WriteFile(evidencePath, []byte("edited evidence\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			check("OBSERVATION_UNAVAILABLE")
+		})
 		for _, stale := range []bool{false, true} {
 			if stale {
 				if err := os.WriteFile(filepath.Join(definition, "CLAUDE.md"), []byte("updated instructions\n"), 0600); err != nil {

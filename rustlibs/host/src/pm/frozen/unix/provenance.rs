@@ -295,7 +295,7 @@ fn env_string(name: &str) -> Result<String, &'static str> {
         .map_err(|_| "non-UTF-8 staging environment")
 }
 
-fn mode_input(
+pub(crate) fn mode_input(
     definition: &Path,
     manifest: Option<&[u8]>,
     mode: &str,
@@ -395,6 +395,38 @@ fn dot_agents(root: &Path) -> io::Result<String> {
 }
 
 fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<String> {
+    let (home, mut roots) = workspace_config(workspace)?;
+    if matches!(target, "" | "claude") {
+        roots.extend([
+            home.join(".claude.json"),
+            home.join(".claude/settings.json"),
+        ]);
+    }
+    roots.extend_from_slice(inherited);
+    fingerprint_files(&roots)
+}
+
+pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<String, String> {
+    let (home, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
+    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
+    let inherited = match target {
+        "claude" => vec![home.join(".claude.json"), home.join(".claude/settings.json")],
+        "opencode" => crate::launch::opencode::inputs::fingerprint(workspace)?.1,
+        _ => {
+            let mut paths = crate::launch::config_inputs(workspace, target)?;
+            match target {
+                "codex" => paths.truncate(2),
+                "cursor" => paths.truncate(3),
+                _ => {}
+            }
+            paths
+        }
+    };
+    roots.extend(inherited);
+    fingerprint_files(&roots).map_err(|error| error.to_string())
+}
+
+fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
     let home = PathBuf::from(
         std::env::var_os("HOME")
             .filter(|value| !value.is_empty())
@@ -427,14 +459,7 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
             roots.push(workspace.join(directory).join(name));
         }
     }
-    if matches!(target, "" | "claude") {
-        roots.extend([
-            home.join(".claude.json"),
-            home.join(".claude/settings.json"),
-        ]);
-    }
-    roots.extend_from_slice(inherited);
-    fingerprint_files(&roots)
+    Ok((home, roots))
 }
 
 pub(crate) fn fingerprint_files(roots: &[PathBuf]) -> io::Result<String> {

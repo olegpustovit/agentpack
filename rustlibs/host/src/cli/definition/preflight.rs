@@ -11,6 +11,7 @@ use std::{
 };
 
 mod contract;
+mod freshness;
 mod source;
 
 #[derive(Serialize)]
@@ -381,6 +382,15 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
     }
     let mut expected_target = json!({"adapter": options.target});
     if let Some(target) = target {
+        if let Some(capability) = match target.name {
+            "claude" => Some("claude-probe-v4"),
+            "codex" => Some("codex-probe-v4"),
+            "opencode" => Some("opencode-probe-v1"),
+            _ => None,
+        } {
+            expected_target["adapter_revision"] = json!(format!("{}-observe-2026-10", target.name));
+            expected_target["capability_revision"] = json!(capability);
+        }
         let mut item = match locate(target) {
             Ok(path) => {
                 if let Ok(identity) = executable_identity(&path) {
@@ -463,8 +473,8 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             }
         }
     }
-    match stage.and_then(|stage| {
-        package::staged_drift(&mut pm, &stage, &state, workspace, mode, options.target)
+    match stage.as_ref().map_err(Clone::clone).and_then(|stage| {
+        package::staged_drift(&mut pm, stage, &state, workspace, mode, options.target)
     }) {
         Ok(None) => findings.push(staging(
             "STAGING_NOT_RECORDED",
@@ -492,11 +502,6 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
         }
         Err(error) => findings.push(staging("STAGING_UNREADABLE", "error", &error, "")),
         _ => {}
-    }
-    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
-        if let Err(error) = super::receipts::load(workspace, inv.flag("receipt")) {
-            findings.push(finding("RECEIPT_STALE", "error", &error, "unknown"));
-        }
     }
     // shortcut: the portable artifact plan and stage fingerprints must also match before reporting readiness.
     findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
@@ -526,6 +531,20 @@ strict={}
         report["target"] = json!(options.target);
         if let Some(path) = target.and_then(|target| target.overlay) {
             report["planned_writes"] = json!([workspace.join(path)]);
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(stage) = &stage {
+        let (workspace, generation) = freshness::identities(
+            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(),
+        ).map_err(operational)?;
+        report["workspace_digest"] = workspace.into();
+        report["generation_id"] = generation.into();
+    }
+    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
+        freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
+        if report["findings"].as_array().unwrap().iter().any(|finding| finding["severity"] == "error") {
+            report["overall_status"] = "error".into();
         }
     }
     if let Some(contract) = contract {
