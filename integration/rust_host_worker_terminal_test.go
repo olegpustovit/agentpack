@@ -67,14 +67,17 @@ func TestRustWorkerSignalGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	runner := cli.NewRunner()
 	runner.Stdout, runner.Stderr = io.Discard, io.Discard
+	var observations []goParityCommand
 	for _, pid := range []string{"0", "+1", "4294967296", "4294967294"} {
 		args := []string{"session-signal", pid}
 		want, _ := runner.Execute(t.Context(), args)
+		observations = append(observations, goParityCommand{Args: args, ExitCode: want})
 		cmd := exec.CommandContext(t.Context(), host, args...)
 		if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want || want == 0 {
 			t.Fatalf("pid %s: Rust %v, Go status %d", pid, err, want)
 		}
 	}
+	recordGoParity(t, "commands.json", observations)
 }
 
 func TestRustWorkerTerminalGoParity(t *testing.T) {

@@ -142,6 +142,11 @@ func TestRustHookSessionStateGoParity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "worker.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	type observation struct {
+		Command goParityCommand   `json:"command"`
+		Report  map[string]string `json:"report"`
+	}
+	var observations []observation
 	for _, tc := range []struct{ target, stdin, payload, want string }{
 		{"claude", "{\"session_id\":\"from-hook\"}", "", "from-hook"},
 		{"codex", "{}", "{\"type\":\"agent-turn-complete\",\"thread-id\":\"from-notify\"}", "from-notify"},
@@ -153,9 +158,22 @@ func TestRustHookSessionStateGoParity(t *testing.T) {
 		}
 		runner := cli.NewRunner()
 		runner.Stdin, runner.Stdout, runner.Stderr = strings.NewReader(tc.stdin), io.Discard, io.Discard
-		if code, err := runner.Execute(t.Context(), args); err != nil || code != 0 {
+		code, err := runner.Execute(t.Context(), args)
+		if err != nil || code != 0 {
 			t.Fatalf("Go state hook status %d, %v", code, err)
 		}
+		item := observation{Command: goParityCommand{Args: args, Stdin: tc.stdin, ExitCode: code}}
+		if tc.want == "" {
+			if len(observed) != 0 {
+				t.Fatal("Go reported state for an unrelated notification")
+			}
+		} else {
+			if len(observed) != 1 {
+				t.Fatalf("Go sent %d state reports, want 1", len(observed))
+			}
+			item.Report = <-observed
+		}
+		observations = append(observations, item)
 		command := exec.CommandContext(t.Context(), host, args...)
 		command.Stdin = strings.NewReader(tc.stdin)
 		if output, err := command.CombinedOutput(); err != nil || len(output) != 0 {
@@ -167,14 +185,13 @@ func TestRustHookSessionStateGoParity(t *testing.T) {
 			}
 			continue
 		}
-		if len(observed) != 2 {
-			t.Fatalf("got %d state reports, want 2", len(observed))
+		if len(observed) != 1 {
+			t.Fatalf("Rust sent %d state reports, want 1", len(observed))
 		}
 		want := map[string]string{"state": "idle", "agent_session_id": tc.want}
-		for range 2 {
-			if got := <-observed; !reflect.DeepEqual(got, want) {
-				t.Fatalf("state report %v, want %v", got, want)
-			}
+		if got := <-observed; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(item.Report, want) {
+			t.Fatalf("Rust report %v, Go %v, want %v", got, item.Report, want)
 		}
 	}
+	recordGoParity(t, "worker.json", observations)
 }

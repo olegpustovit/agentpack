@@ -330,21 +330,37 @@ Repeat on the native runners and use `python3 scripts/rust-release.py assemble -
 with all five archives in one directory. For a signed macOS candidate, pass `--sign-macos` to the
 builder and `--signed` to the qualifier, using the release signing identity and team configuration.
 
-`AGENTPACK_RECORD_PARITY` writes explicit fixture observations from synthetic Go tests. Record
-selected scenarios on the current Go host, then verify the fixtures with Cargo, using the same
-pinned native PM and DB libraries. The Go recorder never copies a live home. The DB fixture files
-contain minimal committed schemas for the state cutover test.
+Record fixtures through the existing differential test. In the Go branch of a synthetic
+scenario, pass the request inputs and the observed Go outputs to `recordGoParity`. It writes
+only when `AGENTPACK_RECORD_PARITY` points to an absolute directory. Record the fields the
+transitional test compares. Normalize generated origins, addresses and temporary paths at the
+point of observation. Keep filesystem and SQLite setup synthetic. Never record a live home,
+credentials, or traffic from a running account.
 
 ```sh
-# Use isolated homes and absolute paths to a matching ap-host, PM and DB.
-AGENTPACK_RECORD_PARITY="$PWD/testdata/parity" go test -count=1 -timeout=60s ./integration -run '^TestRust(PM|StateSelfcheck|StateCutoverStatus)GoParity$'
+# From the repo root, set AGENTPACK_RUST_HOST, AGENTPACK_RUST_PM and AGENTPACK_RUST_DB
+# to absolute paths to the candidate host and native libraries.
+scripts/record-host-parity.sh '^TestRust(Static|GatewayAccounts|GatewayHeaders|HookSessionState|Main|MeshCommands|PM|StateCutoverStatus|StateInspection|StateSelfcheck|StateUpgrade|WorkerSignal|CrewAgents|CrewAnswer)GoParity$'
 (cd rustlibs && AGENTPACK_REQUIRE_PARITY_REPLAY=1 cargo t -p ap-host recorded_)
 ```
 
-The replay covers the portable PM digest and mismatch, the WAL state exchange, and status of
-empty, current, legacy and invalid databases. The live differential tests also cover platform
-links and permissions, pin precedence, and inspection while the Go writer has an uncommitted
-schema change. Preserve those cases in Rust before removing the Go parity harnesses.
+To add a case, pass its Go test regex to `scripts/record-host-parity.sh` and add a Rust `recorded_` test under
+`rustlibs/host/tests/parity_replay/`. Reuse the isolated host and fixture readers in
+`parity_replay.rs`. Drive prerequisites in the Rust test and compare the host's live
+responses with the recording. Keep tests under two seconds and make timeouts and process
+cleanup part of any loopback server driver. To verify the replay runner itself is independent
+of Go, build `cargo test --locked -p ap-host --test parity_replay --no-run` and run its printed
+executable directly with a `PATH` that contains no Go toolchain and with
+`AGENTPACK_REQUIRE_PARITY_REPLAY=1`. The host children also get a cleared environment, scratch
+homes and a `PATH` without Go. Only the transitional differential tests execute Go.
+
+The recorded suites cover static HTTP, gateway headers and account reset, worker signaling and
+state hooks, Main and archive readiness, mesh commands, PM digests and pin precedence, state
+inspection and cutover status across SQLite transactions, WAL self-check, the version-58 state
+upgrade, and Crew agent edits and answers. The Crew recorder captures the synthetic SQL setup
+and HTTP sequence with explicit normalization of generated IDs and timestamps.
+Keep the checked-in version-58 migration input when moving the remaining parity assets out
+of the Go tree. The Go test inventory still includes scenarios without Rust replay.
 
 #### Cutover checklist
 

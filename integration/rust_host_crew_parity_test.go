@@ -25,6 +25,8 @@ type crewParity struct {
 	client           *http.Client
 	ids              map[string]map[string]string // home -> random ID -> alias, in order of appearance
 	normalize        []func(string) string
+	observations     []goParityHTTP
+	input            *crewReplayInput
 }
 
 var (
@@ -51,6 +53,26 @@ func startCrewParity(t *testing.T, node string, seed func(home string)) *crewPar
 	p.ids = map[string]map[string]string{p.goHome: {}, p.rustHome: {}}
 	t.Cleanup(p.client.CloseIdleConnections)
 	return p
+}
+
+type crewReplayInput struct {
+	Node      string   `json:"node"`
+	SQL       []string `json:"sql"`
+	Normalize []string `json:"normalize,omitempty"`
+}
+
+func (p *crewParity) record(node string, seed []string, normalize ...string) {
+	p.t.Helper()
+	if goParityFixtureDir(p.t) == "" {
+		return
+	}
+	p.input = &crewReplayInput{Node: node, SQL: append(append([]string(nil), crewThreadFixtureSQL...), seed...), Normalize: normalize}
+	p.t.Cleanup(func() {
+		if !p.t.Failed() {
+			recordGoParity(p.t, "crew.json", p.input)
+			recordGoParity(p.t, "http.json", p.observations)
+		}
+	})
 }
 
 type crewReply struct {
@@ -121,6 +143,19 @@ func (p *crewParity) check(method, path, body, who string, status int, includes 
 		p.t.Fatalf("%s %s: Go %v, Rust %v", method, path, goErr, rustErr)
 	}
 	want, got = p.canonical(p.goHome, want), p.canonical(p.rustHome, got)
+	if p.input != nil {
+		request := make(map[string]string)
+		if who == "cli" {
+			request["Authorization"] = "Bearer $NODE_TOKEN"
+		} else if who != "" {
+			request["Origin"] = "$ORIGIN"
+			request["Cookie"] = "agentpack_session=" + who
+		}
+		for i := 0; i+1 < len(header); i += 2 {
+			request[header[i]] = header[i+1]
+		}
+		p.observations = append(p.observations, goParityHTTP{Method: method, Path: path, Request: request, Input: body, Status: want.status, Headers: []string{want.ctype}, Body: []string{want.body}})
+	}
 	if want.status != status || got != want || !strings.Contains(got.body, includes) {
 		p.t.Fatalf("%s %s expected %d and %q\nGo   %+v\nRust %+v", method, path, status, includes, want, got)
 	}

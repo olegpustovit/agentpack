@@ -47,7 +47,7 @@
     ],
     "exit_code": 0,
     "stdout": "current\n",
-    "state": "current"
+    "state": "uncommitted"
   },
   {
     "args": [
@@ -55,7 +55,7 @@
     ],
     "exit_code": 0,
     "stdout": "legacy\n",
-    "state": "legacy"
+    "state": "legacy_live"
   },
   {
     "args": [

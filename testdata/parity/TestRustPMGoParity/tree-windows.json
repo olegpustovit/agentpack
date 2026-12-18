@@ -1,0 +1,36 @@
+[
+  {
+    "args": [
+      "pm",
+      "digest",
+      "$PACKAGE"
+    ],
+    "exit_code": 0,
+    "stdout": "sha256-tree-v2:db2c03311e913fc521b3e8a172124bd96e0fb6533a4c9fa8cc4d68c2acbd8847\n"
+  },
+  {
+    "args": [
+      "pm",
+      "verify",
+      "$PACKAGE",
+      "sha256-tree-v2:db2c03311e913fc521b3e8a172124bd96e0fb6533a4c9fa8cc4d68c2acbd8847"
+    ],
+    "exit_code": 0,
+    "stdout": "sha256-tree-v2:db2c03311e913fc521b3e8a172124bd96e0fb6533a4c9fa8cc4d68c2acbd8847\n"
+  },
+  {
+    "args": [
+      "pm",
+      "verify",
+      "$PACKAGE",
+      "sha256-tree-v2:db2c03311e913fc521b3e8a172124bd96e0fb6533a4c9fa8cc4d68c2acbd8847"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr_contains": [
+      "sha256-tree-v2:db2c03311e913fc521b3e8a172124bd96e0fb6533a4c9fa8cc4d68c2acbd8847",
+      "sha256-tree-v2:724e2841df7aa6b573d5cc3bbd042d3e8c1e4c0f9cd7116ad97c561f747b8016"
+    ],
+    "state": "changed"
+  }
+]

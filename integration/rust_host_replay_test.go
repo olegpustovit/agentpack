@@ -43,4 +43,16 @@ type goParityCommand struct {
 	Stdout         string   `json:"stdout"`
 	StderrContains []string `json:"stderr_contains,omitempty"`
 	State          string   `json:"state,omitempty"`
+	Stdin          string   `json:"stdin,omitempty"`
+	FoldWhitespace bool     `json:"fold_whitespace,omitempty"`
+}
+
+type goParityHTTP struct {
+	Method  string            `json:"method"`
+	Path    string            `json:"path"`
+	Request map[string]string `json:"request,omitempty"`
+	Input   string            `json:"input,omitempty"`
+	Status  int               `json:"status"`
+	Headers []string          `json:"headers"`
+	Body    []string          `json:"body"`
 }

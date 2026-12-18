@@ -2,6 +2,7 @@ package integration
 
 import (
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -20,6 +21,8 @@ func TestRustMainGoParity(t *testing.T) {
 	}
 	binary := installBrowserParity(t, t.TempDir(), rustHost(t), library)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	var observations []goParityCommand
+	var recordedRoles []any
 	for _, rust := range []bool{false, true} {
 		home := t.TempDir()
 		t.Setenv("AGENTPACK_HOME", home)
@@ -31,6 +34,7 @@ func TestRustMainGoParity(t *testing.T) {
 		if err = store.BindNode(t.Context(), "new-main"); err != nil {
 			t.Fatal(err)
 		}
+		nextState := ""
 		run := func(input string, success bool, want string, args ...string) {
 			t.Helper()
 			args = append([]string{"gateway", "main"}, args...)
@@ -43,8 +47,11 @@ func TestRustMainGoParity(t *testing.T) {
 				err = cmd.Run()
 			} else {
 				runner := cli.Runner{Stdin: strings.NewReader(input), Stdout: &out, Stderr: &stderr}
-				_, err = runner.Execute(t.Context(), args)
+				var code int
+				code, err = runner.Execute(t.Context(), args)
+				observations = append(observations, goParityCommand{Args: args, ExitCode: code, Stdout: out.String(), Stdin: input, State: nextState})
 			}
+			nextState = ""
 			if (err == nil) != success || strings.TrimSpace(out.String()) != want {
 				t.Fatalf("rust=%t %v: got %q %v %s", rust, args, out.String(), err, stderr.String())
 			}
@@ -55,6 +62,7 @@ func TestRustMainGoParity(t *testing.T) {
 		if _, err = store.DB.Exec("UPDATE mesh_settings SET value='old-main' WHERE key IN ('main_node','archive_node')"); err != nil {
 			t.Fatal(err)
 		}
+		nextState = "old-main"
 		run("cancel\n", false, "", "set")
 		run("", true, "old-main · archive ready")
 		run("switch\n", true, "This machine is the main gateway.", "set")
@@ -62,15 +70,22 @@ func TestRustMainGoParity(t *testing.T) {
 		if err != nil || roles.MainNode != "new-main" || roles.ArchiveNode != "old-main" || roles.Epoch != 2 {
 			t.Fatalf("rust=%t roles=%+v %v", rust, roles, err)
 		}
+		if !rust {
+			recordedRoles = []any{roles.MainNode, roles.ArchiveNode, roles.Epoch}
+		}
+		nextState = "check-roles"
 		run("", false, "", "archive-ready")
 		run("", true, "Archive ready on the main gateway.", "archive-ready", "--empty")
 		run("", true, "Archive ready on the main gateway.", "archive-ready")
 		if _, err = store.DB.Exec("INSERT INTO sessions(id,archived_at,archived_seq) VALUES ('missing',1,2)"); err != nil {
 			t.Fatal(err)
 		}
+		nextState = "missing-session"
 		run("", false, "", "archive-ready")
 		run("", false, "", "archive-ready", "--empty")
 	}
+	recordGoParity(t, "commands.json", observations)
+	recordGoParity(t, "roles.json", recordedRoles)
 }
 
 func TestRustStateUpgradeGoParity(t *testing.T) {
@@ -94,6 +109,10 @@ func TestRustStateUpgradeGoParity(t *testing.T) {
 	defer reader.Close()
 	data, err := io.ReadAll(reader)
 	check(err)
+	const readUpgrade = `SELECT json_array((SELECT quick_check FROM pragma_quick_check),(SELECT version FROM schema_meta),
+ (SELECT title FROM sessions WHERE id='old'),(SELECT body FROM conversation_events WHERE session_id='old'),
+ (SELECT id FROM archive_edits),(SELECT hex(pk) FROM archive_event_clocks),
+ (SELECT count(*) FROM sqlite_schema WHERE name GLOB '*crsql*'),(SELECT count(*) FROM sync_log WHERE "table"='users' AND op='seed_delete'))`
 	var want string
 	for _, rust := range []bool{false, true} {
 		home := t.TempDir()
@@ -109,13 +128,14 @@ func TestRustStateUpgradeGoParity(t *testing.T) {
 		check(err)
 		defer store.Close()
 		var got string
-		check(store.Reader.QueryRow(`SELECT json_array((SELECT quick_check FROM pragma_quick_check),(SELECT version FROM schema_meta),
- (SELECT title FROM sessions WHERE id='old'),(SELECT body FROM conversation_events WHERE session_id='old'),
- (SELECT id FROM archive_edits),(SELECT hex(pk) FROM archive_event_clocks),
- (SELECT count(*) FROM sqlite_schema WHERE name GLOB '*crsql*'),(SELECT count(*) FROM sync_log WHERE "table"='users' AND op='seed_delete'))`).Scan(&got))
+		check(store.Reader.QueryRow(readUpgrade).Scan(&got))
 		if rust && got != want {
 			t.Fatalf("Go %s Rust %s", want, got)
 		}
 		want = got
 	}
+	recordGoParity(t, "state.json", struct {
+		SQL   string          `json:"sql"`
+		Value json.RawMessage `json:"value"`
+	}{readUpgrade, json.RawMessage(want)})
 }

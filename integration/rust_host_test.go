@@ -71,6 +71,7 @@ func TestRustStaticGoParity(t *testing.T) {
 	rustURL = strings.TrimSpace(rustURL)
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
+	var observations []goParityHTTP
 	for _, test := range []struct {
 		method, path string
 		header       map[string]string
@@ -92,11 +93,13 @@ func TestRustStaticGoParity(t *testing.T) {
 		{"GET", "/assets/asset.js", map[string]string{"Range": "bytes=0-2", "Accept-Encoding": "gzip"}},
 	} {
 		want := requestAsset(t, client, goServer.URL, test.method, test.path, test.header)
+		observations = append(observations, goParityHTTP{Method: test.method, Path: test.path, Request: test.header, Status: want.status, Headers: want.headers, Body: want.body})
 		got := requestAsset(t, client, rustURL, test.method, test.path, test.header)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s %s %v\nRust: %+v\nGo:   %+v", test.method, test.path, test.header, got, want)
 		}
 	}
+	recordGoParity(t, "http.json", observations)
 }
 
 type assetResponse struct {
@@ -261,6 +264,41 @@ func TestRustPMGoParity(t *testing.T) {
 	}
 	if got, err := run("verify", packageDir, "bad"); err == nil || !strings.Contains(got, "sha256-tree-v2") {
 		t.Fatalf("malformed digest got %q %v", got, err)
+	}
+	if goParityFixtureDir(t) != "" {
+		recordTree := func(kind, before, after string) {
+			t.Helper()
+			recordGoParity(t, "tree-"+kind+".json", []goParityCommand{
+				{Args: []string{"pm", "digest", "$PACKAGE"}, Stdout: before + "\n"},
+				{Args: []string{"pm", "verify", "$PACKAGE", before}, Stdout: before + "\n"},
+				{Args: []string{"pm", "verify", "$PACKAGE", before}, ExitCode: 1, State: "changed", StderrContains: []string{before, after}},
+			})
+		}
+		if runtime.GOOS != "windows" {
+			recordTree("unix", expected, mismatch.Actual)
+			// Compute the Windows tree without an executable bit or symbolic link.
+			recordDir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(recordDir, "b"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"a.txt", "b/é.txt", "b/run"} {
+				copyParityFile(t, filepath.Join(packageDir, name), filepath.Join(recordDir, name), 0600)
+			}
+			actual, err := cache.TreeDigest(recordDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(recordDir, "a.txt"), []byte("alpha\x00"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			original, err := cache.TreeDigest(recordDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordTree("windows", original, actual)
+		} else {
+			recordTree("windows", expected, mismatch.Actual)
+		}
 	}
 	lockPath := filepath.Join(home, "libs.lock")
 	if err := os.WriteFile(lockPath, []byte(`{"abi_major":0,"libraries":[],"pins":{}}`), 0600); err != nil {

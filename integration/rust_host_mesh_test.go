@@ -42,6 +42,7 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 	rustHome := os.Getenv("AGENTPACK_HOME")
 	setParityAgentpackHome(t, root, "go")
 	assertHomes(t)
+	var observations []goParityCommand
 	compare := func(code int, input string, args ...string) {
 		t.Helper()
 		argv := append([]string{"gateway"}, args...)
@@ -58,10 +59,12 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, x, y := cmd.ProcessState.ExitCode(), goOut.String(), rustOut.String()
-		if len(args) == 1 && args[0] == "sharing" {
+		usage := len(args) == 1 && args[0] == "sharing"
+		if usage {
 			// Fang pads the help text to the terminal width.
 			x, y = strings.Join(strings.Fields(x), " "), strings.Join(strings.Fields(y), " ")
 		}
+		observations = append(observations, goParityCommand{Args: argv, ExitCode: a, Stdout: x, Stdin: input, FoldWhitespace: usage})
 		if a != code || a != b || x != y {
 			t.Fatalf("%v Go %d %q Rust %d %q", args, a, x, b, y)
 		}
@@ -81,6 +84,7 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 	compare(1, "no\n", "join", "peer-a")
 	compare(0, "trust\n", "join", "peer-a")
 	compare(1, "trust\n", "join", "peer-b")
+	recordGoParity(t, "commands.json", observations)
 }
 
 func TestRustMeshSettingsGoParity(t *testing.T) {

@@ -115,6 +115,19 @@ func TestRustStateInspectionGoParity(t *testing.T) {
 	for _, position := range positions {
 		want.Positions = append(want.Positions, inspectionPosition{fmt.Sprintf("%x", position.Origin), position.Seq})
 	}
+	if goParityFixtureDir(t) != "" {
+		// Use a stable synthetic ID while keeping the observed order and sequence numbers.
+		const syntheticSite = "01010101010101010101010101010101"
+		fixture := want
+		fixture.Positions = append([]inspectionPosition(nil), want.Positions...)
+		for i := range fixture.Positions {
+			if fixture.Positions[i].Origin == want.Site {
+				fixture.Positions[i].Origin = syntheticSite
+			}
+		}
+		fixture.Site = syntheticSite
+		recordGoParity(t, "state.json", fixture)
+	}
 	assertSnapshot := func(args ...string) {
 		t.Helper()
 		output, err := run(args...)
@@ -318,11 +331,11 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	if _, err := tx.Exec("CREATE TABLE crsql_site_id(site_id BLOB); UPDATE schema_meta SET version=1"); err != nil {
 		t.Fatal(err)
 	}
-	compare("current", "current\n", 0)
+	compare("uncommitted", "current\n", 0)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	compare("legacy", "legacy\n", 0)
+	compare("legacy_live", "legacy\n", 0)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -346,23 +359,17 @@ func TestRustStateCutoverStatusGoParity(t *testing.T) {
 	}
 	compare("directory", "", 2)
 	if dir := goParityFixtureDir(t); dir != "" {
-		for name, schema := range map[string]string{
-			"current": "CREATE TABLE schema_meta(version)",
-			"view":    "CREATE VIEW crsql_site_id AS SELECT 1",
-			"legacy":  "CREATE TABLE crsql_site_id(site_id BLOB)",
-		} {
-			// Keep only the committed schema the command reads, with no machine-specific state.
-			path := filepath.Join(t.TempDir(), "input.sqlite")
-			db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.Exec("PRAGMA page_size=512; " + schema)
-			if err := errors.Join(err, db.Close()); err != nil {
-				t.Fatal(err)
-			}
-			copyParityFile(t, path, filepath.Join(dir, name+".sqlite"), 0o600)
+		// Keep only the schema the command reads, with no machine-specific state.
+		path := filepath.Join(t.TempDir(), "input.sqlite")
+		db, err := sql.Open("sqlite3", "file:"+url.PathEscape(filepath.ToSlash(path)))
+		if err != nil {
+			t.Fatal(err)
 		}
+		_, err = db.Exec("PRAGMA page_size=512; CREATE TABLE schema_meta(version); INSERT INTO schema_meta VALUES (75)")
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+		copyParityFile(t, path, filepath.Join(dir, "current.sqlite"), 0o600)
 		recordGoParity(t, "commands.json", observations)
 	}
 }
