@@ -46,6 +46,7 @@ fn plan(
     let cache = home.join("cache");
     super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     let mut plan = Vec::new();
+    let mut hooks = hooks::HookArtifacts::default();
     let mut mcp = BTreeMap::new();
     let mut agy = None;
     for (package, flags) in packages {
@@ -66,13 +67,7 @@ fn plan(
                 None
             }
         };
-        let root = rustix::fs::openat(
-            rustix::fs::CWD,
-            &source,
-            super::directory_flags(),
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|error| io_error(&source, error.into()))?;
+        let root = super::open_package_root(&source)?;
         if !package.content_hash.is_empty() {
             verify(pm, &source, &package.content_hash)?;
         }
@@ -83,7 +78,8 @@ fn plan(
                     .map_or(input.relative.as_str(), |(path, _)| path);
                 selected.package(&package.module, relative)
             });
-            hooks::planned_records(&mut plan, target, &package.module, &source, &sources);
+            let origin = hooks::Origin { module: &package.module, key: &package.cache_key, layer: if package.kind == "skill" { 2 } else { 1 }, root: &source };
+            hooks.add_origin(pm, target, &origin, &sources, &selected)?;
         }
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
@@ -366,9 +362,11 @@ fn plan(
     let dot_agents = workspace.join(".agents");
     if selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
-            hooks::planned_records(&mut plan, target, "dot-agents", &dot_agents, &[source]);
+            let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &dot_agents };
+            hooks.add_origin(pm, target, &origin, &[source], &selected)?;
         }
     }
+    plan.extend(hooks.records);
     if target == "claude" {
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
         mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, mode)?;

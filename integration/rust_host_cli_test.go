@@ -1748,7 +1748,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"}]}]}}`)
+		write(project, ".agents/scripts/support.sh", "authored support bytes")
+		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}}`)
+		write(source, "scripts/support.sh", "package support bytes")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
 		if err != nil {
 			t.Fatal(err)
@@ -1778,15 +1781,26 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					}
 					records := map[string]environment.ArtifactRecord{}
 					for _, record := range report.Artifacts {
-						if record.Kind == "hook" {
+						if record.Kind == "hook" || record.Kind == "hook_file" && strings.Contains(record.OutputPath, "/package/") {
 							records[record.ID] = record
 						}
 					}
 					return records
 				}
 				want, got := inspect(goHost), inspect(rust)
-				if len(want) != tc.count || !reflect.DeepEqual(got, want) {
-					t.Fatalf("projected hooks Rust %+v, Go %+v, want %d hooks", got, want, tc.count)
+				hooks, files := 0, 0
+				for _, record := range want {
+					if record.Kind == "hook" {
+						hooks++
+					} else {
+						files++
+						if strings.Contains(record.OutputPath, ".agentpack-bundle-fixture") {
+							t.Fatalf("preflight included generated overlay state: %+v", record)
+						}
+					}
+				}
+				if hooks != tc.count || files == 0 || !reflect.DeepEqual(got, want) {
+					t.Fatalf("projected hooks and support files Rust %+v, Go %+v, want %d hooks", got, want, tc.count)
 				}
 			})
 		}

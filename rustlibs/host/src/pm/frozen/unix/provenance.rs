@@ -618,7 +618,7 @@ pub(crate) fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
+pub(super) fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     let mut buffer = [0; 8192];
     loop {
         let count = file.read(&mut buffer)?;

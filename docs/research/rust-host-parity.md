@@ -197,9 +197,9 @@ use a verified snapshot for handlers and support files and keep their order afte
 The full-mode fixture executes both layers, checks that authored helpers outside the hook directory
 retain their execute bits, and excludes generated Antigravity overlay files from the support tree.
 It also compares each harness’s generated hook configuration.
-Preflight exposes hook origin, event and handler type from the same package and workspace
-parsers. The hook plan fixture compares a targeted plan, a full-mode plan and a mode that
-excludes authored hooks.
+Preflight exposes hook origin, event, handler type and support file digests from the same package
+and workspace inputs. The hook plan fixture compares a targeted plan, a full-mode plan and a mode
+that excludes authored hooks.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
@@ -1323,7 +1323,7 @@ recorded and has a replay.
 | `internal/harness/omp` | partial | `rustlibs/harness_omp/src/lib.rs` | `rustlibs/harness_omp/src/lib.rs#[test]` | WP04 |
 | `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn planned_records` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
 | `internal/lockfile` | partial | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | partial | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | partial | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

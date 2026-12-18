@@ -2,7 +2,7 @@ use super::{Error, Handle, digest, io_error};
 use crate::{cli::definition::mcp::Entry, launch::claude, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::PermissionsExt, path::Path};
+use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use super::super::{Lock, Selection, generation, mcp, mcp_stage, open_package_file};
 
@@ -127,13 +127,7 @@ fn plugin_artifacts(
             "name": module, "module": module, "winner": "package", "evidence": "generated",
             "properties": {"source_digest": source_digest},
         }));
-        let dir = rustix::fs::openat(
-            rustix::fs::CWD,
-            &source,
-            super::super::directory_flags(),
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|error| io_error(&source, error.into()))?;
+        let dir = super::super::open_package_root(&source)?;
         let root = destination.file_name().unwrap().to_string_lossy();
         for path in super::super::list_files(pm, &source)? {
             let relative = path.to_str().unwrap();
@@ -160,16 +154,8 @@ fn plugin_artifacts(
                 let mut input =
                     open_package_file(&dir, &path).map_err(|error| io_error(&file, error))?;
                 let mut hash = Sha256::new();
-                let mut buffer = [0; 32 * 1024];
-                loop {
-                    let count = input
-                        .read(&mut buffer)
-                        .map_err(|error| io_error(&file, error))?;
-                    if count == 0 {
-                        break;
-                    }
-                    hash.update(&buffer[..count]);
-                }
+                super::super::provenance::hash_file(&mut input, &mut hash)
+                    .map_err(|error| io_error(&file, error))?;
                 properties["rendered_digest"] =
                     format!("sha256:{}", super::super::provenance::hex(&hash.finalize())).into();
             } else {

@@ -1032,8 +1032,7 @@ fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result
 
 fn copy_package_files(source_root: &Path, files: &[PathBuf], output: &Path) -> Result<(), Error> {
     use std::{ffi::OsStr, os::unix::{ffi::OsStrExt, fs::symlink}};
-    let root = openat(CWD, source_root, directory_flags(), Mode::empty())
-        .map_err(|error| io_error(source_root, error.into()))?;
+    let root = open_package_root(source_root)?;
     for relative in files {
         let source = source_root.join(relative);
         let target = output.join(relative);
@@ -1084,6 +1083,11 @@ fn package_parent<'a>(root: &OwnedFd, path: &'a Path) -> io::Result<(Option<Owne
         directory = Some(openat(directory.as_ref().unwrap_or(root), part, directory_flags(), Mode::empty())?);
     }
     Ok((directory, name))
+}
+
+fn open_package_root(path: &Path) -> Result<OwnedFd, Error> {
+    openat(CWD, path, directory_flags(), Mode::empty())
+        .map_err(|error| io_error(path, error.into()))
 }
 
 fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {
