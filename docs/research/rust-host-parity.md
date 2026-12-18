@@ -163,12 +163,12 @@ entry per harness. The CLI parity fixture checks staged inventory and code-mode 
 verification and restore. Authored workspace
 skills remain hard-linked to the checkout where Go expects links. Publication can prepare leased
 candidates against proposed authored skill files and verify their identity after checkout changes.
-Claude and OpenCode stage direct HTTP and SSE servers and project the OAuth client settings they support.
+All seven Unix launchers also stage direct HTTP and SSE servers, with the OAuth client settings each harness supports.
 Claude terminal staging renders default packaged hooks and hooks declared inline or by path in
 Claude and OMP plugin manifests. Its pinned library wraps command hooks. The parity fixture executes
 both hosts’ staged specs and checks the support assets. The
 Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
-Remote MCP for other harnesses and the remaining staging shapes keep their partial status.
+Additional hook, credential and artifact projections keep their partial status.
 
 ### WP05 Session worker and PTY runtime
 
@@ -1037,7 +1037,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `grok/limits.go` | done | `rustlibs/harness_grok/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_grok/src/limits.rs#limit_window_matches_fixture` | — |
 | `grok/login.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `grok/lsp.go` | missing | — | — | WP04 |
-| `grok/mcp.go` | partial | `rustlibs/harness_grok/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `grok/mcp.go` | partial | `rustlibs/harness_grok/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `grok/refresh.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_grok` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `omp/artifacts.go` | missing | — | — | WP04 |

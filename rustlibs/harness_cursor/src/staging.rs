@@ -6,8 +6,12 @@ pub(super) const POLICY: &[u8] = concat!(
     r#"^(Write|Delete|Shell|WriteShellStdin|ComputerUse|MCP:(?!(execute|wait_cell|tool_search)$).*)$"#,
 ).as_bytes();
 
-pub(super) fn mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
-    let fields = [b"args".as_slice(), b"command", b"disabled", b"env", b"type"];
+pub(super) fn mcp(input: &[ApBuf], remote: bool, output: &mut Vec<u8>) -> Option<()> {
+    let fields: &[&[u8]] = if remote {
+        &[b"args", b"auth", b"command", b"disabled", b"env", b"headers", b"type", b"url"]
+    } else {
+        &[b"args", b"command", b"disabled", b"env", b"type"]
+    };
     let servers = input.chunks_exact(fields.len() + 1);
     if !servers.remainder().is_empty()
         || input.iter().try_fold(32usize, |len, field| {

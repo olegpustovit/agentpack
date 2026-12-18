@@ -19,6 +19,7 @@ use crate::libraries::{self, Handle};
 const OP_LAUNCH: u32 = 12;
 const OP_STAGE_COMPANION: u32 = 16;
 const OP_STAGE_MCP: u32 = 17;
+const OP_STAGE_REMOTE_MCP: u32 = 18;
 const PLUGIN: &str = "agentpack-bundle";
 const CONFIG: &str = "config.toml";
 const CREDENTIALS: [&str; 2] = ["auth.json", "mcp_credentials.json"];
@@ -304,42 +305,32 @@ fn write_mcp(
         if servers.contains_key(name) {
             continue;
         }
-        let projection = super::mcp::local_server(name, server)?;
         let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
-        if projection.cwd.is_some() {
-            eprintln!("agentpack: MCP server {name}: Grok has no setting for a working directory (cwd); the server is staged for it without it");
-        }
+        let (op, endpoint, args, vars, projection) = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            super::mcp::warn_unsupported("Grok", name, &[(remote.oauth.is_some(), "OAuth client settings")]);
+            let endpoint = Value::from(remote.url.as_str()).to_string();
+            let headers = super::mcp::toml_strings(&remote.headers);
+            (OP_STAGE_REMOTE_MCP, endpoint, String::new(), headers, remote.code())
+        } else {
+            let local = super::mcp::local_server(name, server)?;
+            super::mcp::warn_unsupported("Grok", name, &[(local.cwd.is_some(), "a working directory (cwd)")]);
+            let command = Value::from(local.command.as_str()).to_string();
+            let args = if local.args.is_empty() {
+                String::new()
+            } else {
+                local.args.iter().map(|arg| Value::from(arg.as_str())).collect::<Array>().to_string()
+            };
+            let env = super::mcp::toml_strings(&local.env);
+            (OP_STAGE_MCP, command, args, env, Some(local.into()))
+        };
         let name_key = Key::new(name);
         let name_key = name_key.display_repr();
-        let command = Value::from(projection.command.as_str()).to_string();
-        let args = if projection.args.is_empty() {
-            String::new()
-        } else {
-            projection
-                .args
-                .iter()
-                .map(|arg| Value::from(arg.as_str()))
-                .collect::<Array>()
-                .to_string()
-        };
-        let environment = projection
-            .env
-            .iter()
-            .flat_map(|(key, value)| {
-                [
-                    Key::new(key).display_repr().into_owned(),
-                    Value::from(value.as_str()).to_string(),
-                ]
-            })
-            .collect::<Vec<_>>();
         let mut input = vec![
-            name_key.as_bytes(),
-            command.as_bytes(),
-            args.as_bytes(),
+            name_key.as_bytes(), endpoint.as_bytes(), args.as_bytes(),
             if disabled { b"true" } else { b"false" },
         ];
-        input.extend(environment.iter().map(|value| value.as_bytes()));
-        let (status, [data]) = library.invoke(OP_STAGE_MCP, &input, 1 << 20)?;
+        input.extend(vars.iter().map(|value| value.as_bytes()));
+        let (status, [data]) = library.invoke(op, &input, 1 << 20)?;
         let data = data
             .strip_prefix(b"plan\0")
             .filter(|_| status == ap_abi::ERR_OK)
@@ -351,7 +342,7 @@ fn write_mcp(
             .ok_or("missing Grok MCP server projection")?;
         servers.insert(name, value.clone());
         if !disabled {
-            code.insert(name, projection);
+            code.extend(projection.map(|server| (name, server)));
         }
     }
     write_private(&path, config.to_string().as_bytes())?;

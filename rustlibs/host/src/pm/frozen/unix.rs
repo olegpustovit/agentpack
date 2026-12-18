@@ -137,7 +137,6 @@ fn direct_mcp(
     manifest: Option<&Manifest>,
     workspace: &Path,
     mode: &str,
-    target: &str,
     records: &[serde_json::Value],
     mut trees: Option<&mut mcp::Trees>,
 ) -> Result<Option<serde_json::Value>, Error> {
@@ -145,7 +144,7 @@ fn direct_mcp(
     let entries = mcp_stage::finish(std::collections::BTreeMap::new(), workspace, manifest, &selected);
     let mut servers = serde_json::Map::new();
     for (name, entry) in entries {
-        if mcp_stage::native_server(target, &entry) {
+        if mcp_stage::native_server(&entry) {
             let server = mcp::pin(&name, &entry.server, records, trees.as_deref_mut())?.unwrap_or(entry.server);
             servers.insert(name, server);
         }
@@ -353,7 +352,7 @@ fn render_packages(
         }
         if let Some(target) = target {
             let mut servers = mcp_stage::finish(servers, workspace, manifest.as_ref(), &effective);
-            servers.retain(|_, entry| !mcp_stage::native_server(target, entry));
+            servers.retain(|_, entry| !mcp_stage::native_server(entry));
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;

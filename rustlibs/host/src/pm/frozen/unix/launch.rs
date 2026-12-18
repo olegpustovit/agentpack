@@ -413,7 +413,7 @@ fn prepare_target<T>(
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let mut trees = super::mcp::Trees::new(root);
-        let mcp = super::direct_mcp(manifest.as_ref(), workspace, mode, target, &lock.mcp_servers, Some(&mut trees))?;
+        let mcp = super::direct_mcp(manifest.as_ref(), workspace, mode, &lock.mcp_servers, Some(&mut trees))?;
         let connected = bundle.join(super::mcp_stage::PENDING);
         let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_ref())?;
         trees.write()?;

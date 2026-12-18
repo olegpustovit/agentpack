@@ -179,7 +179,7 @@ fn write_mcp(
         let enabled = super::mcp::disabled(mcp, name, server) != Some(true);
         let (op, endpoint, options, variables, code_server) =
             if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
-                let mut client = BTreeMap::new();
+                let mut client = Map::new();
                 if let Some(oauth) = &remote.oauth {
                     client = oauth.json_client();
                     for (set, setting) in [

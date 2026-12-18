@@ -1,14 +1,11 @@
 use super::{input_bytes, ApBuf, PLAN_LIMIT};
 
-pub(super) fn mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
-    let fields = [
-        b"args".as_slice(),
-        b"command",
-        b"cwd",
-        b"enabled",
-        b"env",
-        b"type",
-    ];
+pub(super) fn mcp(input: &[ApBuf], remote: bool, output: &mut Vec<u8>) -> Option<()> {
+    let fields: &[&[u8]] = if remote {
+        &[b"args", b"command", b"cwd", b"enabled", b"env", b"headers", b"oauth", b"type", b"url"]
+    } else {
+        &[b"args", b"command", b"cwd", b"enabled", b"env", b"type"]
+    };
     let servers = input.chunks_exact(fields.len() + 1);
     if !servers.remainder().is_empty() {
         return None;

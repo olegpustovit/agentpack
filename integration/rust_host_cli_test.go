@@ -1509,7 +1509,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				"[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
 				"[mcp.servers.pinned]\ncommand = 'npx'\nargs = ['--yes', '@fixture/server@latest', '--stdio']\n" +
 				"[mcp.servers.ignored]\ncommand = 'unselected-tool'\n"
-			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), commandMCP...), 0700); err != nil {
+			const remoteMCP = "[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\n" +
+				"[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', scopes = ['read', 'write'], callback_port = 1222 }\n"
+			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), (commandMCP+remoteMCP)...), 0700); err != nil {
 				t.Fatal(err)
 			}
 			project, err := manifest.Load(fixture)
@@ -1560,7 +1562,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 			for target := range targets {
 				servers := codeTargets[target]
-				if len(servers) != 2 || servers["fixture"] == nil || servers["pinned"] == nil {
+				if len(servers) != 3 || servers["fixture"] == nil || servers["pinned"] == nil || servers["remote"] == nil {
 					t.Fatalf("%s selected the wrong code-mode MCP servers for %s: %v", candidate.name, target, servers)
 				}
 				var pin struct{ Args []string }
@@ -1570,6 +1572,9 @@ func TestRustCLIGoParity(t *testing.T) {
 				if want := []string{"--yes", "@fixture/server@1.2.3", "--stdio"}; !slices.Equal(pin.Args, want) {
 					t.Fatalf("%s %s pinned args %q, want %q", candidate.name, target, pin.Args, want)
 				}
+			}
+			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), commandMCP...), 0700); err != nil {
+				t.Fatal(err)
 			}
 			ruleKey, ruleCommit, _, ruleDigest, err := cache.CopyPackageDirToCache(ruleSource, "fixture:rules")
 			if err != nil {

@@ -7,13 +7,12 @@ use std::{collections::BTreeMap, fs, path::Path};
 pub(super) const FILE: &str = "mcp-code-servers.json";
 pub(super) const PENDING: &str = ".mcp-code-servers.json";
 
-pub(super) fn native_server(target: &str, entry: &Entry) -> bool {
+pub(super) fn native_server(entry: &Entry) -> bool {
     let server = &entry.server;
     entry.module.is_none()
         && server["credential"].as_str().is_none_or(str::is_empty)
         && (server["command"].as_str().is_some() && server["url"].is_null() && server["oauth"].is_null()
-            || matches!(target, "claude" | "opencode")
-                && server["url"].as_str().is_some() && server["command"].is_null())
+            || server["url"].as_str().is_some() && server["command"].is_null())
 }
 
 pub(super) fn finish(

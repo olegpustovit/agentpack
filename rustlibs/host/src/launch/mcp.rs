@@ -117,20 +117,30 @@ pub(crate) struct OAuth {
 
 #[cfg(unix)]
 impl OAuth {
-    pub(super) fn json_client(&self) -> BTreeMap<&'static str, String> {
-        let mut client = BTreeMap::new();
+    pub(super) fn json_client(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut client = serde_json::Map::new();
         if !self.client_id.is_empty() {
-            client.insert("clientId", self.client_id.clone());
+            client.insert("clientId".into(), self.client_id.clone().into());
         }
         if !self.client_secret.is_empty() {
-            client.insert("clientSecret", self.client_secret.clone());
+            client.insert("clientSecret".into(), self.client_secret.clone().into());
         }
         if let Some(scopes) = &self.scopes {
             if !scopes.is_empty() {
-                client.insert("scope", scopes.join(" "));
+                client.insert("scope".into(), scopes.join(" ").into());
             }
         }
         client
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
+    let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let pronoun = if missing.len() == 1 { "it" } else { "them" };
+        let fields = missing.join(", ");
+        eprintln!("warning: MCP server {name}: {agent} has no setting for {fields}; the server is staged for it without {pronoun}");
     }
 }
 
@@ -157,6 +167,13 @@ impl RemoteServer {
             url: self.url, headers: self.headers, ..Default::default()
         })
     }
+}
+
+#[cfg(unix)]
+pub(super) fn toml_strings(strings: &BTreeMap<String, String>) -> Vec<String> {
+    strings.iter().flat_map(|(key, value)| {
+        [toml_edit::Key::new(key).display_repr().into_owned(), toml_edit::Value::from(value.as_str()).to_string()]
+    }).collect()
 }
 
 #[cfg(unix)]
