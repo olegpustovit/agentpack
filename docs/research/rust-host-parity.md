@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 40 | 1 | 6 | 0 |
 | tasks | 63 | 40 | 10 | 13 | 0 |
 | tools | 53 | 17 | 2 | 34 | 0 |
-| harness | 83 | 30 | 26 | 27 | 0 |
+| harness | 83 | 30 | 28 | 25 | 0 |
 | packages | 45 | 7 | 29 | 5 | 4 |
 <!-- /inventory:summary -->
 
@@ -248,14 +248,17 @@ status fixture checks a checkout edited after folding against the Library head.
 
 `TestRustProjectsGoParity` covers account-bound MCP login settings, stale plugin selections and
 publication of supported package stages before an idle restart. Direct and plugin bindings use
-the same private files as Go. Full-mode MCP staging and runtime use of those bindings remain open.
+the same private files as Go. The scoped-plugin fixture compares the bridge command written by
+full-mode staging. The staged command references the account credential ID and leaves secret
+delivery to the bridge.
 
 `TestRustLibraryGoParity` compares exact version lookup and catalog entries through a loopback
 upstream, draft review of changed pins and unavailable package bytes, and artifact previews for
-multiple modes. The Go peer test checks that equivalent Library heads merge to the same revision
-digest. Divergent snapshots still need matching TOML encoding and linked project packs need a local
-reconciliation pass before their replicated heads merge. Artifact apply needs the reviewed future
-checkout view during staging and crash recovery for Git and publication changes. The Go
+multiple modes. The Go peer test compares the revision digest for equivalent and independently edited heads and
+checks that the merged revision materializes in a linked folded pack. Artifact extract and put-back
+apply to tracked skill trees whose projection can be verified in every mode. A process-kill test
+covers recovery of the selected Git index entries, definition files and mode pointers. Other artifact
+shapes and moves with unverified projections remain partial. The Go
 `/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
 registry tables through the required state database.
 

@@ -184,7 +184,14 @@ func TestRustCLIGoParity(t *testing.T) {
 			matrix = append(matrix, []string{"completion", shell}, []string{"completion", shell, "--no-descriptions"})
 		}
 		for _, args := range matrix {
-			compare(t, args, run(t, rust, args), run(t, goHost, args))
+			name := strings.Join(args, " ")
+			if name == "" {
+				name = "bare"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				compare(t, args, run(t, rust, args), run(t, goHost, args))
+			})
 		}
 	})
 	t.Run("pack_status", func(t *testing.T) {

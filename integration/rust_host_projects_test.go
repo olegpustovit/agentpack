@@ -1683,107 +1683,6 @@ func TestRustLibraryGoParity(t *testing.T) {
 			}
 		})
 	})
-	t.Run("artifact_move_apply", func(t *testing.T) {
-		if os.Getenv("AGENTPACK_RUST_PM") == "" {
-			t.Skip("requires pinned PM and harnesses")
-		}
-		for i, tc := range []struct {
-			name, base string
-			store      *registry.Store
-		}{{"go", goURL, library}, {"rust", rustURL, rustLibrary}} {
-			t.Run(tc.name, func(t *testing.T) {
-				checkout := filepath.Join(root, "move-"+tc.name)
-				const skill = ".agents/skills/build/SKILL.md"
-				const script = ".agents/skills/build/bin/run.sh"
-				const skillText = "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
-				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
-					t.Fatal(err)
-				}
-				for path, data := range map[string]string{skill: skillText, script: "#!/bin/sh\n", "unrelated": "original", "agentpack.toml": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"} {
-					mode := os.FileMode(0600)
-					if path == script {
-						mode = 0755
-					}
-					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
-						t.Fatal(err)
-					}
-				}
-				git := func(args ...string) string {
-					t.Helper()
-					cmd := exec.CommandContext(t.Context(), "git", args...)
-					cmd.Dir = checkout
-					out, err := cmd.CombinedOutput()
-					if err != nil {
-						t.Fatalf("git %v: %v %s", args, err, out)
-					}
-					return string(out)
-				}
-				git("init", "-q")
-				git("add", ".")
-				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Track skill")
-				if err := os.WriteFile(filepath.Join(checkout, "unrelated"), []byte("staged"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				git("add", "unrelated")
-				original := git("ls-files", "--stage", "-z")
-				identity, err := network.FolderIdentity(checkout)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := session.UpsertSession(t.Context(), tc.store.StateStore().DB, session.SessionInfo{ID: "move-" + tc.name, Directory: checkout, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), EndedAt: time.Unix(1, 0)}); err != nil {
-					t.Fatal(err)
-				}
-				inventory := projectParityRequest(t, client, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", "")
-				if inventory.code != 200 {
-					t.Fatalf("inventory: %+v", inventory)
-				}
-				items := inventory.body.(map[string]any)["items"].([]any)
-				if len(items) != 1 {
-					t.Fatalf("inventory: %+v", inventory)
-				}
-				post := func(path string, body map[string]any) map[string]any {
-					t.Helper()
-					encoded, err := json.Marshal(body)
-					if err != nil {
-						t.Fatal(err)
-					}
-					res := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
-					if res.code != 200 {
-						t.Fatalf("%s: %+v", path, res)
-					}
-					return res.body.(map[string]any)
-				}
-				op := fmt.Sprintf("%032x", i+20)
-				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": []map[string]any{{"id": "skill:build", "content_hash": items[0].(map[string]any)["content_hash"]}}}
-				extract["preview_digest"] = post("extract", extract)["preview_digest"]
-				extracted := post("extract", extract)
-				if extracted["extracted"] != true || extracted["receipt"] != op || !reflect.DeepEqual(post("extract", extract), extracted) {
-					t.Fatalf("extract receipt or retry: %+v", extracted)
-				}
-				if _, err := os.Stat(filepath.Join(checkout, skill)); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("source still present: %v", err)
-				}
-				if git("diff", "--cached", "--name-status") != "D\t"+skill+"\nD\t"+script+"\nM\tunrelated\n" {
-					t.Fatalf("unexpected index after extract: %q", git("diff", "--cached", "--name-status"))
-				}
-				putBack := map[string]any{"directory": checkout, "operation_id": fmt.Sprintf("%032x", i+30), "receipt": op}
-				putBack["preview_digest"] = post("put-back", putBack)["preview_digest"]
-				restored := post("put-back", putBack)
-				if restored["restored"] != true || !reflect.DeepEqual(post("put-back", putBack), restored) {
-					t.Fatalf("put-back receipt or retry: %+v", restored)
-				}
-				if git("ls-files", "--stage", "-z") != original {
-					t.Fatal("put-back changed the original index or unrelated entries")
-				}
-				if data, err := os.ReadFile(filepath.Join(checkout, skill)); err != nil || string(data) != skillText {
-					t.Fatalf("restored skill: %q %v", data, err)
-				}
-				if info, err := os.Stat(filepath.Join(checkout, script)); err != nil || info.Mode().Perm() != 0755 {
-					t.Fatalf("restored executable: %v %v", info, err)
-				}
-			})
-		}
-	})
 	t.Run("draft review", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
 			t.Skip("requires pinned PM")
@@ -1995,6 +1894,108 @@ func TestRustLibraryGoParity(t *testing.T) {
 		}
 		if !reflect.DeepEqual(bodies[0], bodies[1]) {
 			t.Fatalf("Go and Rust tombstone responses differ: %+v", bodies)
+		}
+	})
+	t.Run("artifact_move_apply", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_PM") == "" {
+			t.Skip("requires pinned PM and harnesses")
+		}
+		for i, tc := range []struct {
+			name, base string
+			store      *registry.Store
+		}{{"go", goURL, library}, {"rust", rustURL, rustLibrary}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				checkout := filepath.Join(root, "move-"+tc.name)
+				const skill = ".agents/skills/build/SKILL.md"
+				const script = ".agents/skills/build/bin/run.sh"
+				const skillText = "---\nname: build\ndescription: Build the fixture\n---\n\n[helper](bin/run.sh)\n"
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout, script)), 0700); err != nil {
+					t.Fatal(err)
+				}
+				for path, data := range map[string]string{skill: skillText, script: "#!/bin/sh\n", "unrelated": "original", "agentpack.toml": "name = 'move-fixture'\n[modes.review]\nbase = 'all'\n"} {
+					mode := os.FileMode(0600)
+					if path == script {
+						mode = 0755
+					}
+					if err := os.WriteFile(filepath.Join(checkout, path), []byte(data), mode); err != nil {
+						t.Fatal(err)
+					}
+				}
+				git := func(args ...string) string {
+					t.Helper()
+					cmd := exec.CommandContext(t.Context(), "git", args...)
+					cmd.Dir = checkout
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("git %v: %v %s", args, err, out)
+					}
+					return string(out)
+				}
+				git("init", "-q")
+				git("add", ".")
+				git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Track skill")
+				if err := os.WriteFile(filepath.Join(checkout, "unrelated"), []byte("staged"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git("add", "unrelated")
+				original := git("ls-files", "--stage", "-z")
+				identity, err := network.FolderIdentity(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := session.UpsertSession(t.Context(), tc.store.StateStore().DB, session.SessionInfo{ID: "move-" + tc.name, Directory: checkout, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", NodeID: "projects-node", LastUsed: time.Now(), EndedAt: time.Unix(1, 0)}); err != nil {
+					t.Fatal(err)
+				}
+				inventory := projectParityRequest(t, client, tc.base, "GET", "/api/projects/artifacts?directory="+url.QueryEscape(checkout), "", "owner", "")
+				if inventory.code != 200 {
+					t.Fatalf("inventory: %+v", inventory)
+				}
+				items := inventory.body.(map[string]any)["items"].([]any)
+				if len(items) != 1 {
+					t.Fatalf("inventory: %+v", inventory)
+				}
+				post := func(path string, body map[string]any) map[string]any {
+					t.Helper()
+					encoded, err := json.Marshal(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					res := projectParityRequest(t, client, tc.base, "POST", "/api/projects/artifacts/"+path, string(encoded), "owner", "")
+					if res.code != 200 {
+						t.Fatalf("%s: %+v", path, res)
+					}
+					return res.body.(map[string]any)
+				}
+				op := fmt.Sprintf("%032x", i+20)
+				extract := map[string]any{"directory": checkout, "operation_id": op, "name": "extract-" + tc.name, "items": []map[string]any{{"id": "skill:build", "content_hash": items[0].(map[string]any)["content_hash"]}}}
+				extract["preview_digest"] = post("extract", extract)["preview_digest"]
+				extracted := post("extract", extract)
+				if extracted["extracted"] != true || extracted["receipt"] != op || !reflect.DeepEqual(post("extract", extract), extracted) {
+					t.Fatalf("extract receipt or retry: %+v", extracted)
+				}
+				if _, err := os.Stat(filepath.Join(checkout, skill)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("source still present: %v", err)
+				}
+				if git("diff", "--cached", "--name-status") != "D\t"+skill+"\nD\t"+script+"\nM\tunrelated\n" {
+					t.Fatalf("unexpected index after extract: %q", git("diff", "--cached", "--name-status"))
+				}
+				putBack := map[string]any{"directory": checkout, "operation_id": fmt.Sprintf("%032x", i+30), "receipt": op}
+				putBack["preview_digest"] = post("put-back", putBack)["preview_digest"]
+				restored := post("put-back", putBack)
+				if restored["restored"] != true || !reflect.DeepEqual(post("put-back", putBack), restored) {
+					t.Fatalf("put-back receipt or retry: %+v", restored)
+				}
+				if git("ls-files", "--stage", "-z") != original {
+					t.Fatal("put-back changed the original index or unrelated entries")
+				}
+				if data, err := os.ReadFile(filepath.Join(checkout, skill)); err != nil || string(data) != skillText {
+					t.Fatalf("restored skill: %q %v", data, err)
+				}
+				if info, err := os.Stat(filepath.Join(checkout, script)); err != nil || info.Mode().Perm() != 0755 {
+					t.Fatalf("restored executable: %v %v", info, err)
+				}
+			})
 		}
 	})
 }

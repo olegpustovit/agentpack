@@ -30,33 +30,34 @@ func TestRustMeshCommandsGoParity(t *testing.T) {
 		t.Skip("requires AGENTPACK_RUST_DB")
 	}
 	root := t.TempDir()
+	assertHomes := isolateParityHomes(t, root)
 	binary := installBrowserParity(t, root, host, db)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("TS_SOCKET", filepath.Join(root, "absent"))
 	socket, only := mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly
 	mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = os.Getenv("TS_SOCKET"), true
 	t.Cleanup(func() { mesh.Tailscale.Socket, mesh.Tailscale.UseSocketOnly = socket, only })
-	run := func(rust bool, input string, args ...string) (int, string) {
-		t.Helper()
-		args = append([]string{"gateway"}, args...)
-		t.Setenv("AGENTPACK_HOME", filepath.Join(root, fmt.Sprintf("home-%t", rust)))
-		var out, diagnostic bytes.Buffer
-		if !rust {
-			runner := cli.Runner{Stdin: strings.NewReader(input), Stdout: &out, Stderr: &diagnostic}
-			code, _ := runner.Execute(t.Context(), args)
-			return code, out.String()
-		}
-		cmd := exec.CommandContext(t.Context(), binary, args...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &out, &diagnostic
-		if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
-			t.Fatal(err)
-		}
-		return cmd.ProcessState.ExitCode(), out.String()
-	}
+	setParityAgentpackHome(t, root, "rust")
+	assertHomes(t)
+	rustHome := os.Getenv("AGENTPACK_HOME")
+	setParityAgentpackHome(t, root, "go")
+	assertHomes(t)
 	compare := func(code int, input string, args ...string) {
 		t.Helper()
-		a, x := run(false, input, args...)
-		b, y := run(true, input, args...)
+		argv := append([]string{"gateway"}, args...)
+		var goOut, goDiagnostic, rustOut, rustDiagnostic bytes.Buffer
+		cmd := exec.CommandContext(t.Context(), binary, argv...)
+		cmd.Env = append(os.Environ(), "AGENTPACK_HOME="+rustHome)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &rustOut, &rustDiagnostic
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		runner := cli.Runner{Stdin: strings.NewReader(input), Stdout: &goOut, Stderr: &goDiagnostic}
+		a, _ := runner.Execute(t.Context(), argv)
+		if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
+			t.Fatal(err)
+		}
+		b, x, y := cmd.ProcessState.ExitCode(), goOut.String(), rustOut.String()
 		if len(args) == 1 && args[0] == "sharing" {
 			// Fang pads the help text to the terminal width.
 			x, y = strings.Join(strings.Fields(x), " "), strings.Join(strings.Fields(y), " ")
