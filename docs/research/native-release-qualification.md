@@ -254,9 +254,33 @@ the following warm-call counts in
 | 25 Normalize tree | 7 | 1,140 |
 
 The separate vendor normalization test measured nine allocations totaling
-1,312 bytes on Windows. The Windows walker, execute-stream handling, and
-marketplace cursor still rely on allocating `std::fs` paths. The current PM
-release remains `v0.1.3` and both allocation checks remain in force.
+1,312 bytes on Windows. The failed candidate used allocating filesystem paths
+for the Windows walker, execute streams and marketplace cursor.
+
+### PM 0.1.6 release
+
+`lib/pm/v0.1.6` published from `5f4d9e52` in
+[run 50282711001](https://github.com/olegpustovit/agentpack/actions/runs/50282711001).
+All five build lanes and the Linux amd64 and Windows amd64 parity jobs passed.
+Windows job 155092841914 passed the warm advertised operations, live digest
+and vendor normalization allocation checks. All three kept their strict
+zero-allocation limits. The published Windows DLL has ABI 1.28, caps
+`0x71feffdff` and SHA-256
+`e3727affe74e8ff74a4ddd9ef1b54e3dbc3dcf350987ea6044fbf26013a2e391`.
+
+The macOS arm64 asset passed strict signature and manifest verification. It has
+ABI 1.28, caps `0x47fdffdff` and SHA-256
+`c54271fb77f17dbf17ab42401daf3214824bc8a07726434591cdaadf621029e8`.
+The product from `31cb9994`, SHA-256
+`a706d70d84af2f6f04aaab5654611857fcf56581fffd540241d3e79243f10278`, installed
+it in a fresh home. Its installed Rust and forced-Go lanes both passed `sync`
+and `sync --verify-only`. Both lanes rejected an executable-bit edit and a
+file-content edit with the same expected and actual cache digests.
+
+The local macOS arm64 Rust PM release suite and all eleven build budgets
+passed. PM's clean and warm medians were 1.586 s and 0.142 s. The Linux ARM64
+host startup budgets also passed in the
+[Colima measurements](startup-performance.md#phase-7-linux-arm64-reference-2026-12-18).
 
 ### macOS arm64 installed-product evidence
 
