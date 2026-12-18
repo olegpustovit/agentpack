@@ -2558,7 +2558,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		}
 		// Go diagnoses unreadable JSON during discovery and validates the hook shape after selection.
-		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json', 'package-path:local/fixture:hooks/truncated.json', 'package-path:local/fixture:hooks/invalid.json']\n")
+		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json', 'package-path:local/fixture:hooks/truncated.json', 'package-path:local/fixture:hooks/invalid.json']\n"+
+			"[modes.no-hook-sources]\nbase = 'all'\ndisable = ['package:local/fixture', 'package-path:local/cursor-only:hooks/hooks.json', '.agents:hooks/hooks.json']\n")
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
@@ -2573,7 +2574,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		definition := lockfile.EmptyForProject(project)
 		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 		cursorSource := t.TempDir()
-		write(cursorSource, ".cursor-plugin/plugin.json", `{"name":"cursor-only"}`)
+		write(cursorSource, ".cursor-plugin/plugin.json", `{"name":"cursor-only","hooks":"hooks/hooks.json"}`)
 		write(cursorSource, "hooks/hooks.json", `{"version":1,"hooks":{"beforeReadFile":[{"command":"fixture-must-not-run"}]}}`)
 		key, commit, _, content, err = cache.CopyPackageDirToCache(cursorSource, "fixture:preflight-cursor-hooks")
 		if err != nil {
@@ -2668,6 +2669,30 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				}
 			})
 		}
+		t.Run("launch_with_disabled_hook_sources", func(t *testing.T) {
+			fake := filepath.Join(t.TempDir(), "claude")
+			if err := os.WriteFile(fake, []byte(`#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = --plugin-dir ] && [ -f "$2/hooks/hooks.json" ]; then exit 7; fi
+    shift
+done
+printf 'launched without hooks\n'
+`), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_PATH", fake)
+			for index, binary := range []string{goHost, rust} {
+				staging := filepath.Join(root, fmt.Sprintf("no-hooks-%d", index))
+				if err := os.Mkdir(staging, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+				launch := runAtPath(t, binary, []string{"--workspace", project, "--mode", "no-hook-sources", "claude"})
+				if launch.code != 0 || !strings.Contains(launch.stdout, "launched without hooks") {
+					t.Fatalf("%s could not launch with hooks disabled: %+v", binary, launch)
+				}
+			}
+		})
 	})
 	t.Run("full_frozen_staging", func(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {

@@ -308,11 +308,11 @@ fn render_packages(
                     .then(|| hooks::package_sources(snapshot.path(), module, &effective))
                     .transpose()?;
                 select_package_files(pm, snapshot.path(), entry.package, &effective, true)?;
-                let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
+                let default_hooks = sources.is_some() || target == Some("grok") || matches!(output, Output::ModeOverlay(..));
                 if let Some(sources) = sources {
                     let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 }, root: &entry.source };
                     for (hooks, path, published) in &mut hooks {
-                        default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
+                        hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
                     }
                 }
                 if entry.package.kind == "plugin" {

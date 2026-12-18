@@ -868,9 +868,9 @@ impl Hooks {
         published: &Path,
         origin: &Origin<'_>,
         sources: &[Source],
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         if sources.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         let assets = asset_root(self.target);
         let stage_assets = stage.join(assets).join(origin.key);
@@ -894,7 +894,7 @@ impl Hooks {
                 }
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn render_origin(

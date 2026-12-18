@@ -234,6 +234,7 @@ command directory and return their denial before showing a permission prompt.
 The fixture also checks that truncated and structurally invalid package hook files produce
 diagnostics while valid package and authored hooks still render in order. Disabling both files
 preserves the discovery diagnostic for truncated JSON and suppresses hook shape validation.
+The launch fixture also covers a mode that excludes every declared hook source.
 Missing, absolute,
 and parent-traversing manifest hook paths are skipped with their provenance. Cursor-only
 events render on Cursor and appear as omissions on other targets.
