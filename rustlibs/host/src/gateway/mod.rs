@@ -34,6 +34,9 @@ mod sessions;
 pub(crate) mod worker;
 mod worker_conversation;
 mod worktrees;
+mod usage;
+mod push;
+mod update;
 
 use crate::state::{
     accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
@@ -162,6 +165,10 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         sessions: sessions::Sessions::default(),
         events: hub,
         wakes: Default::default(),
+        updates: Default::default(),
+        usage_limits: Default::default(),
+        limits_clients: Default::default(),
+        push_tests: Default::default(),
         #[cfg(target_os = "linux")]
         launches: claude_launch::Launches::default(),
     };
@@ -176,6 +183,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             lc.stop_signal(),
         );
         let stop = lc.stop_signal();
+        push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
+        usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
         credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
             Arc::clone(&stop),
@@ -235,6 +244,10 @@ struct Gateway<'a> {
     sessions: sessions::Sessions,
     events: events::Hub,
     wakes: crew_threads::WakeSignal,
+    updates: update::Updates,
+    usage_limits: usage::Control,
+    limits_clients: Arc<std::sync::atomic::AtomicUsize>,
+    push_tests: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_os = "linux")]
     launches: claude_launch::Launches,
 }

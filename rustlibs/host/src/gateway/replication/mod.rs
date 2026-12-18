@@ -450,6 +450,21 @@ impl Replication {
         }
     }
 
+    pub(super) fn usage_coverage(&self, node: &str) -> Value {
+        let view = self.contacts.lock().unwrap();
+        let contact = view.get(node);
+        let last = contact.and_then(|contact| contact.get("last_sync"));
+        let state = match contact {
+            Some(contact) if contact["reachable"] != true => "offline",
+            Some(contact) if contact["error"].as_str().is_some_and(|s| !s.is_empty()) => "stale",
+            _ if last.is_some() => "current",
+            _ => "pending",
+        };
+        let mut row = json!({"node_id":node,"state":state});
+        if let Some(last) = last { row["last_sync"] = last.clone(); }
+        row
+    }
+
     // nodeContact: a peer is reachable while its last state pull answered within 90 seconds.
     pub(in crate::gateway) fn contact(&self, node: &str, local: &str) -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
         if node == local {
