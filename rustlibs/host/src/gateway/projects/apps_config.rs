@@ -48,11 +48,11 @@ pub(super) struct Entry {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-pub(super) struct Config {
+pub(crate) struct Config {
     #[serde(deserialize_with = "null_default")]
-    pub apps: BTreeMap<String, Spec>,
+    pub(super) apps: BTreeMap<String, Spec>,
     #[serde(deserialize_with = "null_default")]
-    pub env: BTreeMap<String, Entry>,
+    pub(super) env: BTreeMap<String, Entry>,
 }
 
 fn null_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
@@ -207,6 +207,7 @@ struct Manifest {
 enum ManifestEntry {
     Plain(String),
     Vault(VaultEntry),
+    Invalid(serde_json::Value),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -218,8 +219,8 @@ struct VaultEntry {
 }
 
 impl TryFrom<Manifest> for Config {
-    type Error = Failure;
-    fn try_from(manifest: Manifest) -> Result<Self, Failure> {
+    type Error = &'static str;
+    fn try_from(manifest: Manifest) -> Result<Self, Self::Error> {
         let env = manifest
             .env
             .into_iter()
@@ -229,20 +230,26 @@ impl TryFrom<Manifest> for Config {
                         value: Some(value),
                         ..Entry::default()
                     },
-                    ManifestEntry::Vault(vault) => Entry {
+                    ManifestEntry::Vault(vault) if vault.secret => Entry {
                         value: None,
                         secret: vault.secret,
                         optional: vault.optional,
                     },
+                    ManifestEntry::Vault(_) => return Err("invalid Vault declaration in [env]"),
+                    ManifestEntry::Invalid(value) => return Err(if value.is_object() {
+                        "invalid Vault declaration in [env]"
+                    } else {
+                        "invalid entry in [env]"
+                    }),
                 };
-                (name, entry)
+                Ok((name, entry))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let config = Self {
             apps: manifest.apps,
             env,
         };
-        config.validate().map_err(|_| BAD_MANIFEST)?;
+        config.validate()?;
         Ok(config)
     }
 }
@@ -282,10 +289,14 @@ pub(super) fn replace_config(
     Ok(())
 }
 
-pub(super) fn parse_config(bytes: &[u8]) -> Result<Config, Failure> {
+pub(crate) fn parse_manifest_config(bytes: &[u8]) -> Result<Config, &'static str> {
     toml_edit::de::from_slice::<Manifest>(bytes)
-        .map_err(|_| BAD_MANIFEST)?
+        .map_err(|_| "invalid app definition")?
         .try_into()
+}
+
+pub(super) fn parse_config(bytes: &[u8]) -> Result<Config, Failure> {
+    parse_manifest_config(bytes).map_err(|_| BAD_MANIFEST)
 }
 
 pub(super) fn stored_config(db: &mut Handle, key: &str) -> Result<Config, Failure> {
@@ -408,7 +419,7 @@ impl AppProject {
         let mut document = raw.parse::<DocumentMut>().map_err(|_| BAD_MANIFEST)?;
         let manifest =
             toml_edit::de::from_document::<Manifest>(document.clone()).map_err(|_| BAD_MANIFEST)?;
-        let mut config = Config::try_from(manifest)?;
+        let mut config = Config::try_from(manifest).map_err(|_| BAD_MANIFEST)?;
         let before = serde_json::to_vec(&config).map_err(|_| REFUSED)?;
         change(&mut config);
         config.validate().map_err(|error| (409, error))?;

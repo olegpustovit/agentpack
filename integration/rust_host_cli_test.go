@@ -1255,6 +1255,10 @@ func TestRustCLIGoParity(t *testing.T) {
 			{"invalid_library_field", "[dependencies]\n'library/test' = { typo = 'value' }\n", 1},
 			{"invalid_dependency_field", "[dependencies]\n'github.com/test/repo' = { typo = false }\n", 1},
 			{"invalid_dependency_type", "[dependencies]\n'github.com/test/repo' = false\n", 1},
+			{"valid_app_and_environment", "[modes.test]\n[apps.site]\nrun = 'serve'\n[env]\nLOGIN = { secret = true, optional = true }\n", 0},
+			{"invalid_app", "[modes.test]\n[apps.site]\nrun = ''\n", 1},
+			{"invalid_reserved_app_environment", "[modes.test]\n[env]\nPATH = 'no'\n", 1},
+			{"invalid_vault_declaration", "[modes.test]\n[env]\nLOGIN = { secret = false }\n", 1},
 		} {
 			t.Run(fixture.name, func(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte(fixture.manifest), 0600); err != nil {

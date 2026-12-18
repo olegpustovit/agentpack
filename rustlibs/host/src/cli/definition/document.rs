@@ -71,6 +71,10 @@ pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, Stri
             }
         }
     }
+    if value.get("apps").is_some() || value.get("env").is_some() {
+        crate::gateway::projects::apps_config::parse_manifest_config(text.as_bytes())
+            .map_err(|error| format!("parse agentpack.toml apps: {error}"))?;
+    }
     Ok(value)
 }
 
