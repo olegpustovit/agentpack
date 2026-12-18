@@ -479,3 +479,37 @@ bootstrap and transaction checks passed. The ACP deferred-row regression passed
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
 - PM 0.1.8 covers the named staging and archive cuts above. Go remains in the package-link inventory and marketplace paths, additional TOML and normalization cases, Git and resolver decisions that PM defers, and the independent warm-launch pin check. Examples include Library lock snapshots that retain v1 hashes, manifest directory names with non-UTF-8 bytes, and tied semver candidates. The forced Go qualification lanes for the remaining fallbacks remain.
+
+## Signed Rust host candidate, December 18, 2026
+
+Release workflow run **50321169548** qualified `dev2-wp15` at
+`cde77de39be95becd8c7ec18406062cc2c37a475`, which includes the `24d27338` dev2 checkpoint.
+The owner dispatched `rust-release` with `sign_snapshot=true`. It used standalone UI run
+`49238952502`, UI SHA-256 `7a45ae31b2d6d6d12589679beb56824add4719d2243848f90bc725d054c4fb26`, and these published library versions.
+
+| Library | Version | Library | Version |
+| --- | --- | --- | --- |
+| PM | 0.1.9 | Agy | 0.1.2 |
+| DB | 0.1.4 | Claude | 0.1.2 |
+| Secrets | 0.1.2 | Codex | 0.1.2 |
+| Code Mode | 0.1.1 | Cursor | 0.1.2 |
+| Grok | 0.1.2 | OMP | 0.1.1 |
+| OpenCode | 0.1.2 | | |
+
+| Target | Runner | Job | Result |
+| --- | --- | ---: | --- |
+| Linux amd64 | ubuntu-24.04 | 155224562451 | Passed |
+| Linux arm64 | ubuntu-24.04-arm | 155224562574 | Passed |
+| macOS amd64 | macos-26-intel | 155224562515 | Passed, signed |
+| macOS arm64 | macos-26 | 155224562474 | Passed, signed |
+| Windows amd64 | windows-latest | 155224562463 | Passed |
+
+Each runner checked the archive for Go build metadata, installed twice, checked the exact
+`ap --version` and eleven ABI and SHA-256 pins, exchanged state through WAL, and served the
+pinned UI from the managed gateway. Both macOS jobs also verified Developer ID, hardened
+runtime and the secure timestamp on the installed host and all eleven dylibs. Assembly job
+`155235105118` uploaded artifact `17238454356` with all five archives, both installers and
+`checksums.txt`. This was an artifact-only workflow dispatch.
+
+Run `50320280586` failed the Windows archive tests because the UI pointer was written with
+CRLF. The successful run used a canonical LF pointer on Windows and the other four runners.
