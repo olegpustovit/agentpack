@@ -917,6 +917,7 @@ func adaptAgentStdoutWithDrainTimeout(r io.ReadCloser, w io.WriteCloser, adapt f
 		if !oversized && len(line) > 0 {
 			// Everything goes down the one pipe the client reads, which logs it in wire order (P3.6).
 			lines := [][]byte{line}
+			var later func() []base.LogKind
 			if adapt != nil {
 				result := adapt(line)
 				lines = lines[:0]
@@ -928,18 +929,19 @@ func adaptAgentStdoutWithDrainTimeout(r io.ReadCloser, w io.WriteCloser, adapt f
 				} else if len(result.Forward) > 0 {
 					lines = append(lines, result.Forward)
 				}
-				if later := result.Later; later != nil {
-					obs.Go("acp.adapt_later", func() {
-						var rows [][]byte
-						for _, kind := range later() {
-							rows = append(rows, acp.AgentLogLine(kind.Kind, kind.Payload))
-						}
-						_ = write(rows) // the pipe closed: the agent is gone and so is the row's point
-					})
-				}
+				later = result.Later
 			}
 			if write(lines) != nil {
 				return
+			}
+			if later != nil {
+				obs.Go("acp.adapt_later", func() {
+					var rows [][]byte
+					for _, kind := range later() {
+						rows = append(rows, acp.AgentLogLine(kind.Kind, kind.Payload))
+					}
+					_ = write(rows) // the pipe closed: the agent is gone and so is the row's point
+				})
 			}
 		}
 		if errors.Is(err, io.EOF) {

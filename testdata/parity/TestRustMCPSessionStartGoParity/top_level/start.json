@@ -1,0 +1,17 @@
+[
+  {
+    "args": "{\"directory\":\"$WORKSPACE\",\"agent\":\"codex\",\"mode\":\"default\",\"name\":\"MCP top-level start\",\"top_level\":true}",
+    "result": {
+      "agent": "codex",
+      "chat": true,
+      "directory": "$WORKSPACE",
+      "mode": "default",
+      "name": "MCP top-level start",
+      "node_id": "fixture-mcp-start",
+      "reachable": true,
+      "state": "starting",
+      "tools": true
+    },
+    "tool": "start_session"
+  }
+]

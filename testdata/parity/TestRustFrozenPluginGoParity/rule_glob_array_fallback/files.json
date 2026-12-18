@@ -1,0 +1,37 @@
+[
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/rich-rule'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e'\nowner = 'path'\nrepo = 'rich-rule'\ncommit = '92583c28499136f42fefae83e0eba6ad0beba6ad'\ncache_key = 'f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e'\ncontent_hash = 'sha256-tree-v2:8e3d0773671dccc505938e6413760b825453392cdd2871448745e60019c9773a'\n"
+  },
+  {
+    "path": "sources/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"rich-rule\"}"
+  },
+  {
+    "path": "sources/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e/rules/review.mdc",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\nglobs: [a, b]\n---\nBody"
+  },
+  {
+    "path": "home/cache/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"rich-rule\"}"
+  },
+  {
+    "path": "home/cache/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"rich-rule\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"rich-rule\",\n  \"name\": \"rich-rule\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/f4a232525581b87dc7700343231898bd03c9680e32bc520e4bf265f9ff07a90e/rules/review.mdc",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\nglobs: [a, b]\n---\nBody"
+  }
+]

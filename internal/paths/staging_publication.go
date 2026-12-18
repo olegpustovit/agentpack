@@ -49,7 +49,7 @@ func (set GenerationSet) publicationReady() error {
 
 // LockStagingPublicationRead keeps a stage and its project-state records coherent
 // for a read-only preflight. Existing launch leases still outlive this guard.
-func LockStagingPublicationRead(project, mode string) (func(), error) {
+func LockStagingPublicationRead(project, mode string, holdsMutationLock bool) (func(), error) {
 	if runtime.GOOS != "linux" || ModePathComponent(mode) != "default" {
 		return func() {}, nil
 	}
@@ -58,6 +58,9 @@ func LockStagingPublicationRead(project, mode string) (func(), error) {
 		return nil, err
 	}
 	set := GenerationSet{journal: filepath.Join(state, stagingPublicationName)}
+	if holdsMutationLock {
+		return func() {}, set.publicationReady()
+	}
 	guard := flock.New(filepath.Join(state, "mutation.lock"), flock.SetFlag(os.O_RDWR))
 	if err := guard.RLock(); os.IsNotExist(err) {
 		// Publication requires a preexisting mutation lock.

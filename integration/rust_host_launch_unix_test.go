@@ -529,6 +529,11 @@ disable = ["package:local/fixture"]
 }
 
 func TestRustMCPStagingGoParity(t *testing.T) {
+	testRustMCPStagingGoParity(t, false)
+	t.Run("scoped_native_bridge", func(t *testing.T) { testRustMCPStagingGoParity(t, true) })
+}
+
+func testRustMCPStagingGoParity(t *testing.T, scoped bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, claude := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CLAUDE")
@@ -571,21 +576,25 @@ hidden = false
 	write(filepath.Join(project, ".agents", "mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/authored"}}`, 0600)
 	plugin := filepath.Join(root, "plugin")
 	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"fixture","mcpServers":["servers.json",{"inline":{"url":"http://127.0.0.1:8080/inline"}}]}`, 0600)
-	write(filepath.Join(plugin, ".omp-plugin", "plugin.json"), `{"name":"fixture","mcpServers":[{"local":{"command":"fixture-program","args":["${PLUGIN_ROOT}/scripts/service.sh"],"cwd":"scripts/..","env":{"CACHE":"${PLUGIN_DATA}"}}},"omp-servers.json"]}`, 0600)
-	write(filepath.Join(plugin, "scripts", "service.sh"), "#!/bin/sh\nexit 0\n", 0755)
-	write(filepath.Join(plugin, "omp-servers.json"), "{\n// Vendor file before inline settings\n\"local\":{\"command\":\"file-only\"},\n\"inline\":{\"url\":\"http://127.0.0.1:8080/omp\"},\n}\n", 0600)
 	write(filepath.Join(plugin, "servers.json"), `{"plugin":{"url":"http://127.0.0.1:8080/plugin"},"hidden":{"url":"http://127.0.0.1:8080/hidden"}}`, 0600)
-	write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"}}`, 0600)
-	index, err := paths.MCPCredentialIndexPath()
-	if err != nil {
-		t.Fatal(err)
+	if scoped {
+		write(filepath.Join(plugin, ".omp-plugin", "plugin.json"), `{"name":"fixture","mcpServers":[{"local":{"command":"fixture-program","args":["${PLUGIN_ROOT}/scripts/service.sh"],"cwd":"scripts/..","env":{"CACHE":"${PLUGIN_DATA}"}}},"omp-servers.json"]}`, 0600)
+		write(filepath.Join(plugin, "scripts", "service.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		write(filepath.Join(plugin, "omp-servers.json"), "{\n// Vendor file before inline settings\n\"local\":{\"command\":\"file-only\"},\n\"inline\":{\"url\":\"http://127.0.0.1:8080/omp\"},\n}\n", 0600)
+		write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"}}`, 0600)
+		index, err := paths.MCPCredentialIndexPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(index, `{"credentials":[{"id":"fixture-connection","label":"Fixture connection","kind":"oauth","match":"http://127.0.0.1:8080/plugin"}]}`, 0600)
+		logins, err := paths.ProjectMCPPluginLoginsPath(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(logins, `{"plugin":{"module":"local/plugin","url":"http://127.0.0.1:8080/plugin","credential":"fixture-connection"}}`, 0600)
+	} else {
+		write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"},"local":{"command":"fixture-program"}}`, 0600)
 	}
-	write(index, `{"credentials":[{"id":"fixture-connection","label":"Fixture connection","kind":"oauth","match":"http://127.0.0.1:8080/plugin"}]}`, 0600)
-	logins, err := paths.ProjectMCPPluginLoginsPath(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(logins, `{"plugin":{"module":"local/plugin","url":"http://127.0.0.1:8080/plugin","credential":"fixture-connection"}}`, 0600)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(plugin, "fixture:connected-launch")
 	if err != nil {
 		t.Fatal(err)
@@ -630,30 +639,34 @@ hidden = false
 			t.Fatalf("%s staging yielded %+v", lane, catalogue)
 		}
 		service := catalogue["local"]
-		pluginRoot, err := paths.StagingPluginRootsDirForMode(project, "default")
-		if err != nil {
-			t.Fatal(err)
-		}
-		pluginRoot = filepath.Join(pluginRoot, key[:16])
-		dataDir, err := paths.PluginDataDir(project, "local-plugin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		expected, statErr := os.Stat(filepath.Join(pluginRoot, "scripts", "service.sh"))
-		if len(service.Args) != 1 || statErr != nil || expected.Mode()&0111 == 0 {
-			t.Fatalf("%s did not stage the executable MCP package asset: %v", lane, statErr)
-		}
-		staged, err := os.Stat(service.Args[0])
-		cwd, cwdErr := filepath.EvalSymlinks(service.Cwd)
-		root, rootErr := filepath.EvalSymlinks(pluginRoot)
-		if err != nil || !os.SameFile(staged, expected) || cwdErr != nil || rootErr != nil || cwd != root || service.Env["CACHE"] != dataDir {
-			t.Fatalf("%s MCP package paths: %+v (%v, %v, %v)", lane, service, err, cwdErr, rootErr)
+		if scoped {
+			pluginRoot, err := paths.StagingPluginRootsDirForMode(project, "default")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pluginRoot = filepath.Join(pluginRoot, key[:16])
+			dataDir, err := paths.PluginDataDir(project, "local-plugin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected, statErr := os.Stat(filepath.Join(pluginRoot, "scripts", "service.sh"))
+			if len(service.Args) != 1 || statErr != nil || expected.Mode()&0111 == 0 {
+				t.Fatalf("%s did not stage the executable MCP package asset: %v", lane, statErr)
+			}
+			staged, err := os.Stat(service.Args[0])
+			cwd, cwdErr := filepath.EvalSymlinks(service.Cwd)
+			root, rootErr := filepath.EvalSymlinks(pluginRoot)
+			if err != nil || !os.SameFile(staged, expected) || cwdErr != nil || rootErr != nil || cwd != root || service.Env["CACHE"] != dataDir {
+				t.Fatalf("%s MCP package paths: %+v (%v, %v, %v)", lane, service, err, cwdErr, rootErr)
+			}
 		}
 		native, err := os.ReadFile(filepath.Join(bundle, ".mcp.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		native = bytes.ReplaceAll(native, []byte(service.Args[0]), []byte("plugin-root/scripts/service.sh"))
+		if scoped {
+			native = bytes.ReplaceAll(native, []byte(service.Args[0]), []byte("plugin-root/scripts/service.sh"))
+		}
 		var config map[string]any
 		if err := json.Unmarshal(native, &config); err != nil {
 			t.Fatal(err)
@@ -662,17 +675,27 @@ hidden = false
 		if servers["local"] == nil || servers["plugin"] == nil || servers["inline"] == nil {
 			t.Fatalf("%s native Claude MCP config omitted a plugin server: %v", lane, config)
 		}
-		bridge, _ := servers["plugin"].(map[string]any)
-		if catalogue["plugin"].Credential != "fixture-connection" || catalogue["plugin"].URL != "http://127.0.0.1:8080/plugin" ||
-			!reflect.DeepEqual(bridge["args"], []any{"mcp-bridge", "fixture-connection", "--url", "http://127.0.0.1:8080/plugin"}) {
-			t.Fatalf("%s lost the scoped plugin login: native %v, code %v", lane, bridge, catalogue["plugin"])
+		if scoped {
+			bridge, _ := servers["plugin"].(map[string]any)
+			if catalogue["plugin"].Credential != "fixture-connection" || catalogue["plugin"].URL != "http://127.0.0.1:8080/plugin" ||
+				!reflect.DeepEqual(bridge["args"], []any{"mcp-bridge", "fixture-connection", "--url", "http://127.0.0.1:8080/plugin"}) {
+				t.Fatalf("%s lost the scoped plugin login: native %v, code %v", lane, bridge, catalogue["plugin"])
+			}
+			bridge["command"] = "agentpack"
+			service.Args[0], service.Cwd = "plugin-root/scripts/service.sh", "plugin-root"
+			catalogue["local"] = service
 		}
-		bridge["command"] = "agentpack"
-		service.Args[0], service.Cwd = "plugin-root/scripts/service.sh", "plugin-root"
-		catalogue["local"] = service
 		if lane == "go" {
 			want = catalogue
 			wantNative = config
+			if !scoped && goParityFixtureDir(t) != "" {
+				paths := strings.NewReplacer(root, "$ROOT")
+				files := captureStagingReplayTree(t, project, "workspace", paths)
+				files = append(files, captureStagingReplayTree(t, plugin, "plugin", paths)...)
+				files = append(files, captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("home", "cache", key), paths)...)
+				recordGoParity(t, "files.json", files)
+				recordGoParity(t, "catalogue.json", []any{catalogue})
+			}
 		} else if !reflect.DeepEqual(want, catalogue) {
 			t.Fatalf("Rust catalogue %+v, Go %+v", catalogue, want)
 		} else if !reflect.DeepEqual(wantNative, config) {

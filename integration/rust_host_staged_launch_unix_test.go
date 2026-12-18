@@ -476,7 +476,7 @@ func assertRustPreflightMaterialization(t *testing.T, binary, project, mode, tar
 	instructions := filepath.Join(project, "AGENTS.md")
 	check := func(stale bool) {
 		t.Helper()
-		goReport, err := packsync.NewService().Preflight(project, packsync.PreflightOptions{WorkspaceRoot: project, Target: &selected, Mode: mode})
+		goReport, err := packsync.NewService().Preflight(t.Context(), project, packsync.PreflightOptions{WorkspaceRoot: project, Target: &selected, Mode: mode})
 		if err != nil {
 			t.Fatalf("Go preflight after Rust launch: %v", err)
 		}

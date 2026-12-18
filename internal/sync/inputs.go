@@ -272,7 +272,7 @@ func selectLaunchGeneration(projectRoot, modeName string, target base.Target) er
 // RecordedStagingRoots finds the most recent full sync and target launch generations,
 // newest record first. Callers must acquire a lease before using a root.
 func RecordedStagingRoots(projectRoot, modeName string, target base.Target) ([]string, error) {
-	releaseStage, err := paths.LockStagingPublicationRead(projectRoot, modeName)
+	releaseStage, err := paths.LockStagingPublicationRead(projectRoot, modeName, false)
 	if err != nil {
 		return nil, err
 	}

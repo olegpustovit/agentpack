@@ -1,0 +1,80 @@
+[
+  {
+    "installer_path": "/olegpustovit/agentpack/releases/download/v98.1.2/agentpack-installer.",
+    "metadata": "{\"tag_name\":\"v98.1.2\",\"html_url\":\"https://github.com/olegpustovit/agentpack/releases/tag/v98.1.2\"}",
+    "metadata_path": "/repos/olegpustovit/agentpack/releases/latest",
+    "steps": [
+      {
+        "method": "GET",
+        "path": "/api/version/latest",
+        "response": {
+          "url": "https://github.com/olegpustovit/agentpack/releases/tag/v98.1.2",
+          "version": "98.1.2"
+        },
+        "status": 200,
+        "user": "owner"
+      },
+      {
+        "method": "GET",
+        "path": "/api/version/latest",
+        "response": {
+          "url": "https://github.com/olegpustovit/agentpack/releases/tag/v98.1.2",
+          "version": "98.1.2"
+        },
+        "status": 200,
+        "user": "owner"
+      },
+      {
+        "method": "GET",
+        "path": "/api/node/update",
+        "response": {
+          "error": "",
+          "state": "idle"
+        },
+        "status": 200,
+        "user": "owner"
+      },
+      {
+        "method": "POST",
+        "path": "/api/node/update",
+        "response": null,
+        "status": 403,
+        "user": "member"
+      },
+      {
+        "method": "POST",
+        "path": "/api/node/update",
+        "response": {
+          "started": true,
+          "version": "98.1.2"
+        },
+        "status": 200,
+        "user": "owner"
+      },
+      {
+        "method": "GET",
+        "path": "/api/node/update",
+        "response": {
+          "error": "",
+          "phase": "downloading",
+          "state": "running",
+          "version": "98.1.2"
+        },
+        "status": 200,
+        "user": "owner"
+      },
+      {
+        "method": "GET",
+        "path": "/api/node/update",
+        "response": {
+          "error": "could not download the release installer",
+          "phase": "downloading",
+          "state": "failed",
+          "version": "98.1.2"
+        },
+        "status": 200,
+        "user": "owner"
+      }
+    ]
+  }
+]

@@ -12,7 +12,9 @@ func UpgradeLibrary(context.Context, string, string) error {
 	return errors.New("native library releases are unavailable for this platform")
 }
 
-func TreeDigest(string) (string, error) { return "", nil }
+func TreeDigest(string) (string, error) {
+	return "", errors.New("libap_pm is unavailable for this platform")
+}
 
 func PrepareCacheTree(string, string, func() (string, string, string, error)) (PreparedCacheTree, bool, error) {
 	return PreparedCacheTree{}, false, nil

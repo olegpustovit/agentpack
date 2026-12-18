@@ -1,3 +1,5 @@
+//go:build (linux || darwin || windows) && (amd64 || arm64)
+
 package agy
 
 import (
@@ -7,6 +9,7 @@ import (
 )
 
 func TestSupportsPromptSteeringVersionAndIdentityFence(t *testing.T) {
+	plan := loadTestNativePlan(t)
 	antigravityMeta := map[string]any{"antigravity": map[string]any{"tier": true}}
 	tests := []struct {
 		name string
@@ -61,7 +64,7 @@ func TestSupportsPromptSteeringVersionAndIdentityFence(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := supportsPromptSteering(tc.info); got != tc.want {
+			if got := promptSteering(tc.info, plan); got != tc.want {
 				t.Fatalf("supportsPromptSteering(%+v) = %t, want %t", tc.info, got, tc.want)
 			}
 		})

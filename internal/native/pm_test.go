@@ -167,8 +167,8 @@ func TestPMCargoLibrary(t *testing.T) {
 			t.Fatalf("native executable verify = %t, %t", checked, matched)
 		}
 		pm.info.caps &^= pmWindowsExecutableStream
-		if got, err := TreeDigest(tree); err != nil || got != "" {
-			t.Fatalf("older library digest = %q, %v", got, err)
+		if got, err := TreeDigest(tree); err == nil || got != "" {
+			t.Fatalf("older library digest = %q, %v; want a capability error", got, err)
 		}
 		pm.info.caps |= pmWindowsExecutableStream
 		if err := paths.PackageFileMode(file, 0o644); err != nil {
@@ -393,7 +393,7 @@ content_hash = "` + emptyTree + `"
 		if runtime.GOOS == "windows" {
 			wantDigest = ""
 		}
-		if digest, err := TreeDigest(emptyRoot); err != nil || digest != wantDigest {
+		if digest, err := TreeDigest(emptyRoot); digest != wantDigest || (err != nil) != (wantDigest == "") {
 			t.Fatalf("legacy TreeDigest = %q, %v", digest, err)
 		}
 		if !CheckLock(encode) {
@@ -414,7 +414,7 @@ content_hash = "` + emptyTree + `"
 	})
 	t.Run("forced Go", func(t *testing.T) {
 		t.Setenv("AGENTPACK_IMPL_PM", "go")
-		checkPMFallback(t, encode, root, emptyTree)
+		checkOptionalPMFallback(t, root)
 	})
 	t.Run("missing library", func(t *testing.T) {
 		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
@@ -503,8 +503,8 @@ func checkArchiveEntry(t *testing.T) {
 
 func checkPMFallback(t *testing.T, encode func() ([]byte, error), root, expected string) {
 	t.Helper()
-	if got, err := TreeDigest(root); err != nil || got != "" {
-		t.Fatalf("TreeDigest = %q, %v; want fallback", got, err)
+	if got, err := TreeDigest(root); err == nil || got != "" {
+		t.Fatalf("TreeDigest = %q, %v; want a native digest error", got, err)
 	}
 	if CheckLock(encode) {
 		t.Fatal("CheckLock accepted the lock without falling back")

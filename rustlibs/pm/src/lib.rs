@@ -19,6 +19,8 @@ mod sha256;
 mod staged_manifest;
 mod staging;
 mod tree;
+#[cfg(windows)]
+mod windows_fs;
 
 pub use lock::{check_lock_pin, project_hash, LockPin, LockPinError, ProjectHash};
 #[cfg(any(unix, windows))]

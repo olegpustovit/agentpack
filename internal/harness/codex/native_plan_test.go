@@ -126,7 +126,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 	})
 	t.Run("release_facade", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 		plan := base.NativePlanFor(base.Codex)
 		checkCodexBoundary(t, func(op uint32, args ...string) []string {
@@ -148,7 +147,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 			return call(op, args...)
 		}
 		if path := os.Getenv("AGENTPACK_TEST_CODEX_LEGACY_LIBRARY"); path != "" {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			legacy = base.NativePlanFor(base.Codex)
 			if legacy(1) == nil || legacy(opTerminal, "false") != nil {
@@ -157,9 +155,8 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkCodexBoundary(t, legacy, false)
 	})
-	t.Run("go_rollback", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "go")
-		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
+	t.Run("no_library", func(t *testing.T) {
+		t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", filepath.Join(t.TempDir(), "unavailable-library"))
 		plan := base.NativePlanFor(base.Codex)
 		if got := plan(1); got != nil {
 			t.Fatalf("Go rollback returned %q", got)
@@ -181,7 +178,6 @@ func TestNativePlansMatchGo(t *testing.T) {
 			continue
 		}
 		t.Run(previous.name, func(t *testing.T) {
-			t.Setenv("AGENTPACK_IMPL_HARNESS_CODEX", "")
 			t.Setenv("AGENTPACK_LIB_HARNESS_CODEX", path)
 			call := base.NativePlanFor(base.Codex)
 			if call(previous.oldOp, previous.oldInput...) == nil || call(previous.newOp, previous.newInput...) != nil {
@@ -413,6 +409,7 @@ console.log(` + strconv.Quote(capacityRetryLine) + `);
 	if got := plan(opLogin, "status"); got != nil && !slices.Equal(got, []string{"login", "status"}) {
 		t.Fatalf("account probe argv = %q", got)
 	}
+	hasAuthExit := len(plan(opAuthExit, "logout")) == 1
 	for _, test := range []struct {
 		args   []string
 		logout bool
@@ -423,11 +420,11 @@ console.log(` + strconv.Quote(capacityRetryLine) + `);
 		{[]string{"--", "mcp", "logout"}, true},
 		{nil, true},
 	} {
-		if got := missingAuthMeansLogout(test.args, plan); got != test.logout {
-			t.Fatalf("missing staged auth after %q: logout=%t, want %t", test.args, got, test.logout)
+		if got, want := missingAuthMeansLogout(test.args, plan), test.logout && hasAuthExit; got != want {
+			t.Fatalf("missing staged auth after %q: logout=%t, want %t", test.args, got, want)
 		}
-		if missingAuthMeansLogout(test.args, goOnly) != test.logout {
-			t.Fatalf("forced Go chose a different action for %q", test.args)
+		if missingAuthMeansLogout(test.args, goOnly) {
+			t.Fatalf("logout without a native decision for %q", test.args)
 		}
 	}
 	for _, command := range []string{"exec", "logout"} {
@@ -451,12 +448,12 @@ console.log(` + strconv.Quote(capacityRetryLine) + `);
 				t.Fatal(err)
 			}
 			_, err := os.Stat(nativeAuth)
-			if command == "logout" {
+			if command == "logout" && hasAuthExit {
 				if !os.IsNotExist(err) {
 					t.Fatalf("logout left native credentials: %v", err)
 				}
 			} else if err != nil {
-				t.Fatalf("exec removed native credentials: %v", err)
+				t.Fatalf("%s removed native credentials: %v", command, err)
 			} else if err := verifyAuth(staged); err != nil {
 				t.Fatal(err)
 			}

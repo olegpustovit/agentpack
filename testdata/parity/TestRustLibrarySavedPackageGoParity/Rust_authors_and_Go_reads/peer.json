@@ -1,0 +1,10 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/identity",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "{\"saved_packages\":true}"
+  }
+]

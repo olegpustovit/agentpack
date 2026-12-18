@@ -1,0 +1,12 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/mesh/moves/session-move2/failed",
+    "request": {
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"reason\":\"mkdir $CHECKOUT/README.md: not a directory\"}",
+    "status": 200,
+    "body": "{\"failed\":true}"
+  }
+]

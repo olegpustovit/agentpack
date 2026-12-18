@@ -1,0 +1,13 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/mcp/credentials/delegated/refresh",
+    "request": {
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"generation\":1}",
+    "status": 200,
+    "body": "{\"connect_url\":\"$CONNECT\",\"expires_at\":\"$EXPIRY\",\"generation\":2,\"headers\":{\"Authorization\":\"Bearer fixture-new-access\"},\"kind\":\"oauth\",\"label\":\"\",\"status\":\"connected\"}"
+  }
+]

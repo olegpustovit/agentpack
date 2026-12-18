@@ -1,0 +1,17 @@
+[
+  {
+    "complete": 1,
+    "held": 3,
+    "clocks": 2
+  },
+  {
+    "seq": 3,
+    "ts": 0,
+    "kind": "agent_message_chunk",
+    "payload": {
+      "text": {
+        "text": "saved history"
+      }
+    }
+  }
+]

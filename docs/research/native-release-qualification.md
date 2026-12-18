@@ -214,7 +214,201 @@ passes from the candidate, four rebuilt libraries, published ABI 1.0 and
 forced Go. Each subprocess checks its staged home and Code Mode settings
 and sends a retry frame through the host adapter.
 
+### Phase 7 candidate comparison on December 18, 2026
+
+The candidate baseline is `66e3f7a4`. The previous ABI and capability bits below
+come from the published Darwin arm64 libraries after SHA-256 verification against
+each release manifest. The candidate values come from the Rust ABI exports at
+that revision. PM capabilities vary by platform.
+
+| Library | Previous tag | Published macOS arm64 ABI and caps | Candidate macOS arm64 ABI and caps |
+| --- | --- | --- | --- |
+| PM | `lib/pm/v0.1.3` | 1.21, `0xdffdff` | 1.30, `0x47fdffdff` |
+| DB | `lib/db/v0.1.0` | 1.0, `0x3ff` | 1.19, `0x3fffffff` |
+| Secrets | `lib/secrets/v0.1.0` | 1.0, `0x1` | 1.3, `0xfff` |
+| Code Mode | First release | — | 1.0, `0x1` |
+| Antigravity | `lib/harness/agy/v0.1.0` | 1.0, `0x0` | 1.4, `0x101f` |
+| Claude | `lib/harness/claude/v0.1.0` | 1.0, `0x0` | 1.6, `0x81e00` |
+| Codex | `lib/harness/codex/v0.1.0` | 1.0, `0x0` | 1.8, `0x7c00` |
+| Cursor | `lib/harness/cursor/v0.1.0` | 1.0, `0x0` | 1.5, `0x407f` |
+| Grok | `lib/harness/grok/v0.1.0` | 1.0, `0x0` | 1.4, `0x9e000` |
+| OMP | `lib/harness/omp/v0.1.0` | 1.0, `0x0` | 1.5, `0x201f` |
+| OpenCode | `lib/harness/opencode/v0.1.0` | 1.0, `0x0` | 1.4, `0x807f` |
+
+PM adds tree normalization (25), peer archive entry classification (26), Git
+ref, cache key and tag handling (27–29), and staged manifests and seeds (30–31).
+After serializing the process-wide allocator tests, PM 0.1.5 passed both Linux
+and both macOS build lanes. On Windows amd64 the strict allocation test reported
+the following warm-call counts in
+[run 50260212324](https://github.com/olegpustovit/agentpack/actions/runs/50260212324).
+
+| PM operation | Allocations | Bytes |
+| --- | ---: | ---: |
+| 1 Tree digest | 14 | 1,435 |
+| 3 Cache verification | 14 | 1,435 |
+| 4 Stage files | 8 | 624 |
+| 18 Prepare tree | 21 | 2,575 |
+| 19 Prepare project tree | 74 | 8,491 |
+| 20 Marketplace | 68 | 12,585 |
+| 22 Windows linked marketplace | 70 | 12,815 |
+| 25 Normalize tree | 7 | 1,140 |
+
+The separate vendor normalization test measured nine allocations totaling
+1,312 bytes on Windows. The failed candidate used allocating filesystem paths
+for the Windows walker, execute streams and marketplace cursor.
+
+### PM 0.1.6 release
+
+`lib/pm/v0.1.6` published from `5f4d9e52` in
+[run 50282711001](https://github.com/olegpustovit/agentpack/actions/runs/50282711001).
+All five build lanes and the Linux amd64 and Windows amd64 parity jobs passed.
+Windows job 155092841914 passed the warm advertised operations, live digest
+and vendor normalization allocation checks. All three kept their strict
+zero-allocation limits. The published Windows DLL has ABI 1.28, caps
+`0x71feffdff` and SHA-256
+`e3727affe74e8ff74a4ddd9ef1b54e3dbc3dcf350987ea6044fbf26013a2e391`.
+
+The macOS arm64 asset passed strict signature and manifest verification. It has
+ABI 1.28, caps `0x47fdffdff` and SHA-256
+`c54271fb77f17dbf17ab42401daf3214824bc8a07726434591cdaadf621029e8`.
+The product from `31cb9994`, SHA-256
+`a706d70d84af2f6f04aaab5654611857fcf56581fffd540241d3e79243f10278`, installed
+it in a fresh home. Its installed Rust and forced-Go lanes both passed `sync`
+and `sync --verify-only`. Both lanes rejected an executable-bit edit and a
+file-content edit with the same expected and actual cache digests.
+
+The complete local `qualify-product-native.sh` run passed with the clean
+product from `c80b2984`, SHA-256
+`3d23bc8a0dbcec770df8a3a1f5df379b44fd2f1124f2ec26ea5f3ac71a277a64`.
+The product installed the signed release, discovered the verified top-level
+PM pin, passed the installed checksum and ABI smoke, and passed the project,
+cache, marketplace, Git, and staging fixtures. The binary, pin, and dylib
+hashes matched before and after the suite. A private Go build cache avoided
+missing objects observed in the shared cache.
+
+Tree hashing and package verification now require the native PM. The Go
+filesystem digest, its read-ahead test, and the forced-Go product digest lane
+were removed. The installed-product test still checks the exact mismatch hashes
+against an independent in-memory digest. The Go build, `go vet ./...`, seven PM
+consumer suites, the PM ABI test, and installed-product regression passed after
+the cutover on macOS arm64.
+
+The local macOS arm64 Rust PM release suite and all eleven build budgets
+passed. PM's clean and warm medians were 1.586 s and 0.142 s. The Linux ARM64
+host startup budgets also passed in the
+[Colima measurements](startup-performance.md#phase-7-linux-arm64-reference-2026-12-18).
+
+### macOS arm64 installed-product evidence
+
+The product executable from `77d440c60dbd5d13c9fe6da9d8d150ac0089c4f1`
+had SHA-256 `2d755f4d8f0b4aeea47b7e22d4f7efd3b91842035e95d8b9b901d390bca6fd64`.
+For both lanes the executable, pin and library hashes matched at the start and
+end. The product installed each release in a fresh home and the integration
+test discovered and verified its pin.
+
+| Tag | Successful release run | Installed dylib SHA-256 | Product qualification |
+| --- | --- | --- | --- |
+| `lib/harness/agy/v0.1.2` | [50263406100](https://github.com/olegpustovit/agentpack/actions/runs/50263406100) | `c063d9ad42f8bfaefc2b0e99fa928c0df2f380c2b8403491d61f748ad286b915` | ABI 1.4, `0x101f`. Native facade, published ABI 1.0 facade and forced Go all passed. |
+| `lib/secrets/v0.1.2` | [50259617405](https://github.com/olegpustovit/agentpack/actions/runs/50259617405) | `ab3c90999d62de8d7092c52531ed7ef183490212a9735906d3ba5d5f9a3c3c66` | ABI 1.3, `0xfff`. Required ops 6–15, Keychain metadata, envelope interoperability and installed pin parity passed. |
+
+Secrets now uses the native Keychain modification-time parser and normal
+pin discovery. The Go envelope and delivery code still supports the optional
+library when there is no installed pin.
+
+The product executable from `e684e40ddbbd763b493df9bc5e51b6ff193d7b0a`
+had SHA-256 `feea6a2a9fa41c32d6db848536cd4d09a19ca3ae585e70a6a6217a31a52257a6`.
+The following installed-product lanes each passed pin discovery and the named
+parity checks. Claude also passed the rebuilt ABI 1.1 and 1.2 stdio lanes.
+
+| Tag | Successful release run | Installed dylib SHA-256 |
+| --- | --- | --- |
+| `lib/harness/omp/v0.1.1` | [50258935262](https://github.com/olegpustovit/agentpack/actions/runs/50258935262) | `25f7ae44dc6d40e7ab27b9caa5afd07b95e7bd747ffc40c05a898b53d2033f73` |
+| `lib/harness/cursor/v0.1.2` | [50261449710](https://github.com/olegpustovit/agentpack/actions/runs/50261449710) | `9bd03f07cb086b3c5d767aa0c47ba6964e6c95a7b1071c6f076d591a3274137c` |
+| `lib/harness/claude/v0.1.2` | [50259626745](https://github.com/olegpustovit/agentpack/actions/runs/50259626745) | `f3d92164d7cdec4d3268fcaf70973d298e856506d79abfef949d1a6d151e78ff` |
+
+OMP now uses native op 6 for steering classification. The Go adapter still
+owns ACP envelopes and preserves the user's prompt content. Antigravity uses
+native quota and prompt-steering decisions.
+
+Grok `lib/harness/grok/v0.1.2` published in [run 50259635851](https://github.com/olegpustovit/agentpack/actions/runs/50259635851).
+The product from `409ec51295bd36955e5e95692736313e13017074` had SHA-256
+`283bc47eab8d2fff3a6840b9c31732256c7c9e70f53b33c82f6225423bec23fd`. The installed
+Grok library had SHA-256 `5beb1ec707b7d23de2bf23d8c915188ac74f9da8eaaeb86da34b23238d0cc9cf`,
+ABI 1.4 and caps `0x9e000`. Plain ACP and Code Mode passed with the published
+candidate, published ABI 1.0, locally rebuilt ABI 1.1 and forced Go. Grok now
+uses the native decision for MCP permission requests in Code Mode and denies
+requests when the policy is unavailable. Cursor uses the native run-error
+classifier.
+
+The same product qualified Code Mode `lib/codemode/v0.1.1` from
+[run 50260153518](https://github.com/olegpustovit/agentpack/actions/runs/50260153518)
+and Codex `lib/harness/codex/v0.1.2` from
+[run 50264816384](https://github.com/olegpustovit/agentpack/actions/runs/50264816384).
+Code Mode's installed dylib SHA-256 was
+`4dfe373fea742354177636605716e87758892708ece402370a31e39032637fac`. The Go broker
+selected the native guest and passed reentrant calls, memory limits,
+cancellation and cell isolation. Codex's installed dylib SHA-256 was
+`55a626806a44bf25c1b28979949ddb4cc593e5b4e3359bae4591647a793671b9`.
+The candidate, published ABI 1.0, four rebuilt intermediate ABIs and forced Go
+passed the seven ACP stdio lanes.
+
+When a verified Code Mode guest is present, cells now use it and surface guest
+startup failures. The Go host retains its embedded guest for homes without a
+native pin.
+
+Claude logout now requires the native auth plan. Codex requires a native
+logout decision before clearing synchronized credentials after a terminal exit.
+
+OpenCode `lib/harness/opencode/v0.1.2` published on attempt 2 of
+[run 50262416894](https://github.com/olegpustovit/agentpack/actions/runs/50262416894).
+The first attempt's macOS arm64 job expired before a runner started it. The
+published macOS arm64 dylib passed signature verification, the manifest hash
+check and the ABI smoke with SHA-256
+`3cd226991d4f4784729b9e4718599a43a656dae700928a4918d6449f0b87f99b`, ABI 1.4 and
+caps `0x807f`. The local arm64 product from `5629a91713c383c02474a3d2706aa59b16f98593`
+had SHA-256 `22852c34b393c6dfe9d54ba0536cf7d077f3cdfd0108015fa3d9679c1df604ac`.
+It installed the release and passed pin discovery. The release façade,
+published ABI 1.0 and forced-Go parity fixtures passed. OpenCode now uses the
+native grouping decision for child-session tool updates. If that operation is
+unavailable, the adapter forwards the original update.
+
+The seven harnesses now use normal pin discovery. The Go-only environment
+overrides are gone. Compatibility fixtures exercise an absent library and
+selected older published ABIs.
+
+DB `v0.1.1` timed out in strict-launch preflight while taking a second lock on
+the project mutation file. `v0.1.2` hit a transient Apple certificate DNS failure.
+`v0.1.3` passed all build lanes and the strict-launch regression. Its Linux
+parity run then found that the network steering fixture needed to supply the
+now-native Antigravity steering capability. DB `v0.1.4` includes that fixture
+fix in [run 50268818506](https://github.com/olegpustovit/agentpack/actions/runs/50268818506).
+It published on attempt 2 after the first macOS arm64 job expired before a
+runner started it. All five build lanes and the Linux native and Go parity
+suites passed.
+
+The arm64 product from `63ba5bcb383d7657d4f9abfd6d06fbfb2e5286be` had SHA-256
+`6ec7e95ab02bcf2524363e13d921084408f9f98409cddbff00d17515473abbf1`. The verified
+DB asset had SHA-256
+`0181ebce5c8b9e53e353c2dee74eb248b9d60c9f8d4ae555fe4e001a774f395d`, ABI 1.19
+and caps `0x3fffffff`. Pin discovery, both product WAL and replication
+self-checks, and both ten-package parity suites passed. The first local suite
+found an ACP retry ordering race. The worker now writes the triggering frame
+before it schedules deferred retry rows.
+
+DB capture now follows the capability check without a separate implementation
+override. The Go backend shares its SQL executor with migrations and migration
+policy.
+
+On the shared Mac mini, the Rust release tests passed for PM, Secrets and all
+seven harnesses. The build budget script passed for all eleven crates. The
+slowest clean median was Secrets at 4.790 s, and the slowest warm median was
+0.147 s for PM. After the Go changes, all seven harness packages passed with
+the signed release libraries. The Code Mode broker and scoped DB capture,
+bootstrap and transaction checks passed. The ACP deferred-row regression passed
+100 repetitions. A clean Go product build and `go vet ./...` passed at
+`3919e83f547b0ddd05a877ec910e265448f86ba0`.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- Phase 7 still requires one clean product release for each library over the operations whose Go implementations would be deleted. Archive PM coverage is limited to the published capabilities and the exercised operations. DB, Secrets, harnesses and the prospective code-mode library still need product-release evidence.
+- Phase 7's local Go product evidence covers the installed-pin path and the fallback removals above. PM still uses Go for inputs and platforms the released ABI declines, including Windows staged manifests and stage seeds and staging snapshots outside Linux. Keep those paths until a released library covers the same inputs.

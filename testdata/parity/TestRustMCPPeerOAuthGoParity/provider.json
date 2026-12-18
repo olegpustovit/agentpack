@@ -1,0 +1,78 @@
+[
+  {
+    "method": "POST",
+    "path": "/token",
+    "request": {},
+    "input": "client_id=fixture\u0026grant_type=refresh_token\u0026refresh_token=fixture-refresh",
+    "status": 200,
+    "body": "{\"access_token\":\"fixture-new-access\",\"refresh_token\":\"fixture-new-refresh\",\"token_type\":\"Bearer\",\"expires_in\":3600}"
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Authorization": "new-access"
+    },
+    "input": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{\"capabilities\":{},\"clientInfo\":{\"name\":\"agentpack\",\"version\":\"1\"},\"protocolVersion\":\"2025-11-25\"}}",
+    "status": 200,
+    "body": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}}"
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Authorization": "new-access"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+    "status": 202,
+    "body": ""
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Authorization": "new-access"
+    },
+    "input": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"params\":{}}",
+    "status": 200,
+    "body": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\"}}]}}"
+  },
+  {
+    "method": "POST",
+    "path": "/token",
+    "request": {},
+    "input": "grant_type=refresh_token\u0026refresh_token=fixture-refresh\u0026client_id=fixture",
+    "status": 200,
+    "body": "{\"access_token\":\"fixture-new-access\",\"refresh_token\":\"fixture-new-refresh\",\"token_type\":\"Bearer\",\"expires_in\":3600}"
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Authorization": "new-access"
+    },
+    "input": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{\"capabilities\":{},\"clientInfo\":{\"name\":\"agentpack\",\"version\":\"1\"},\"protocolVersion\":\"2025-11-25\"}}",
+    "status": 200,
+    "body": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}}"
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Authorization": "new-access"
+    },
+    "input": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+    "status": 202,
+    "body": ""
+  },
+  {
+    "method": "POST",
+    "path": "/mcp",
+    "request": {
+      "Authorization": "new-access"
+    },
+    "input": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"params\":{}}",
+    "status": 200,
+    "body": "{\"id\":\"$RPC_ID\",\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\"}}]}}"
+  }
+]

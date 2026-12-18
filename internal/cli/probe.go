@@ -39,7 +39,7 @@ func (runner Runner) runProbe(ctx context.Context, definitionRoot, workspaceRoot
 		return 2, fmt.Errorf("probe currently supports claude, codex and opencode only (got %s)", target)
 	}
 
-	report, err := runner.Service.Preflight(definitionRoot, packSync.PreflightOptions{
+	report, err := runner.Service.Preflight(ctx, definitionRoot, packSync.PreflightOptions{
 		Mode: mode, Target: &target, Policy: policy, WorkspaceRoot: workspaceRoot, StrictExternal: strict,
 	})
 	if err != nil {
@@ -103,7 +103,7 @@ func (runner Runner) runProbe(ctx context.Context, definitionRoot, workspaceRoot
 			}
 		}
 	}
-	after, err := runner.Service.Preflight(definitionRoot, packSync.PreflightOptions{Mode: mode, Target: &target, Policy: policy, WorkspaceRoot: workspaceRoot, StrictExternal: strict})
+	after, err := runner.Service.Preflight(ctx, definitionRoot, packSync.PreflightOptions{Mode: mode, Target: &target, Policy: policy, WorkspaceRoot: workspaceRoot, StrictExternal: strict})
 	if err != nil {
 		return 5, err
 	}

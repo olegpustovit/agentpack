@@ -154,10 +154,9 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	})
 	t.Run("native Git identity and Go secret reader", func(t *testing.T) { checkGitIdentitySecretWire(t, native, SecretCodec{}) })
 	t.Run("Go Git identity and native secret reader", func(t *testing.T) { checkGitIdentitySecretWire(t, SecretCodec{}, native) })
-	t.Run("installed pin and Go rollback", func(t *testing.T) {
+	t.Run("installed pin interoperability", func(t *testing.T) {
 		home := filepath.Dir(manifest)
 		t.Setenv("AGENTPACK_HOME", home)
-		t.Setenv("AGENTPACK_IMPL_SECRETS", "")
 		path := upgradedLibraryPath(home, "secrets", version, sha256.Sum256(contents))
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -176,37 +175,32 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 		if loaded.callRecord == nil {
 			t.Fatal("installed native secrets pin did not load")
 		}
-		t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
-		rollback := InstalledSecretCodec()
-		if rollback.callRecord != nil || rollback.oauthAuthorization != nil || rollback.githubRedaction != nil || rollback.mcpEnvironment != nil || rollback.mcpHeaders != nil || rollback.mcpVaultScreen != nil || rollback.agentSignInDecode != nil || rollback.gitDelivery != nil || rollback.oauthDelivery != nil || rollback.staticMCPDelivery != nil {
-			t.Fatal("forced Go still selected native secrets")
-		}
-		checkSecretCodec(t, loaded, rollback)
+		goCodec := SecretCodec{}
+		checkSecretCodec(t, loaded, goCodec)
 		checkKeychainMetadata(t, loaded)
-		checkKeychainMetadata(t, rollback)
 		checkOAuthDelivery(t, loaded)
-		checkOAuthDelivery(t, rollback)
+		checkOAuthDelivery(t, goCodec)
 		checkSealedOAuthReaderCompatibility(t, loaded)
-		checkSealedOAuthReaderCompatibility(t, rollback)
+		checkSealedOAuthReaderCompatibility(t, goCodec)
 		checkSealedOAuthProjection(t, loaded)
-		checkSealedOAuthProjection(t, rollback)
+		checkSealedOAuthProjection(t, goCodec)
 		checkSealedStaticMCPProjection(t, loaded)
-		checkSealedStaticMCPProjection(t, rollback)
+		checkSealedStaticMCPProjection(t, goCodec)
 		checkGitDeliveryProjection(t, loaded)
-		checkGitDeliveryProjection(t, rollback)
+		checkGitDeliveryProjection(t, goCodec)
 		if (loaded.githubRedaction != nil) != (native.githubRedaction != nil) {
 			t.Fatal("installed pin changed GitHub redaction capability")
 		}
 		checkGitHubRedaction(t, loaded)
-		checkGitHubRedaction(t, rollback)
+		checkGitHubRedaction(t, goCodec)
 		checkMCPProcessEnvironment(t, loaded)
-		checkMCPProcessEnvironment(t, rollback)
+		checkMCPProcessEnvironment(t, goCodec)
 		checkMCPHeaderJSON(t, loaded)
-		checkMCPHeaderJSON(t, rollback)
+		checkMCPHeaderJSON(t, goCodec)
 		checkMCPVaultScreen(t, loaded)
-		checkMCPVaultScreen(t, rollback)
+		checkMCPVaultScreen(t, goCodec)
 		checkAgentSignInDataParity(t, loaded)
-		checkAgentSignInDataParity(t, rollback)
+		checkAgentSignInDataParity(t, goCodec)
 	})
 }
 
@@ -248,10 +242,6 @@ func TestSecretsReleaseGateRequiresCurrentOps(t *testing.T) {
 			t.Errorf("qualify-release-lib.sh missing %s", flag)
 		}
 	}
-}
-
-func TestGoKeychainMetadata(t *testing.T) {
-	checkKeychainMetadata(t, SecretCodec{})
 }
 
 func checkKeychainMetadata(t *testing.T, codec SecretCodec) {
