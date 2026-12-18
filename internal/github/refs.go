@@ -224,7 +224,7 @@ func listTagsWithGit(ctx context.Context, owner, repo string) ([]Tag, error) {
 	if err != nil {
 		return nil, err
 	}
-	return tagPairsFromLSRemote(output), nil
+	return tagPairsFromLSRemote(output)
 }
 
 func gitLSRemote(ctx context.Context, owner, repo, _ string) (string, error) {
@@ -262,62 +262,26 @@ func gitLSRemote(ctx context.Context, owner, repo, _ string) (string, error) {
 }
 
 func resolveSHAFromLSRemote(output, gitRef string) (string, error) {
-	if sha, handled := native.GitRemoteRef(output, gitRef); handled {
-		if sha != "" {
-			return sha, nil
-		}
+	sha, handled := native.GitRemoteRef(output, gitRef)
+	if !handled {
+		return "", fmt.Errorf("resolve Git ref %s: libap_pm is required", gitRef)
+	}
+	if sha == "" {
 		return "", fmt.Errorf("git protocol fallback could not resolve ref %s", gitRef)
 	}
-	refs := parseLSRemote(output)
-	wanted := []string{gitRef, "refs/heads/" + gitRef, "refs/tags/" + gitRef + "^{}", "refs/tags/" + gitRef}
-	if gitRef == "HEAD" {
-		wanted = []string{"HEAD"}
-	}
-	for _, name := range wanted {
-		if sha := refs[name]; isFullCommit(sha) {
-			return strings.ToLower(sha), nil
-		}
-	}
-	return "", fmt.Errorf("git protocol fallback could not resolve ref %s", gitRef)
+	return sha, nil
 }
 
-func tagPairsFromLSRemote(output string) []Tag {
-	if fields, handled := native.GitRemoteTags(output); handled {
-		tags := make([]Tag, 0, len(fields)/2)
-		for i := 0; i < len(fields); i += 2 {
-			tags = append(tags, Tag{Name: fields[i], SHA: fields[i+1]})
-		}
-		return tags
+func tagPairsFromLSRemote(output string) ([]Tag, error) {
+	fields, handled := native.GitRemoteTags(output)
+	if !handled {
+		return nil, fmt.Errorf("list Git tags: libap_pm is required")
 	}
-	refs := parseLSRemote(output)
-	byName := make(map[string]string)
-	for ref, sha := range refs {
-		if !strings.HasPrefix(ref, "refs/tags/") {
-			continue
-		}
-		name := strings.TrimPrefix(ref, "refs/tags/")
-		peeled := strings.TrimSuffix(name, "^{}")
-		if strings.HasSuffix(name, "^{}") || byName[peeled] == "" {
-			byName[peeled] = strings.ToLower(sha)
-		}
+	tags := make([]Tag, 0, len(fields)/2)
+	for i := 0; i < len(fields); i += 2 {
+		tags = append(tags, Tag{Name: fields[i], SHA: fields[i+1]})
 	}
-	tags := make([]Tag, 0, len(byName))
-	for name, sha := range byName {
-		tags = append(tags, Tag{Name: name, SHA: sha})
-	}
-	sort.Slice(tags, func(i, j int) bool { return tags[i].Name < tags[j].Name })
-	return tags
-}
-
-func parseLSRemote(output string) map[string]string {
-	refs := make(map[string]string)
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 {
-			refs[fields[1]] = fields[0]
-		}
-	}
-	return refs
+	return tags, nil
 }
 
 func isFullCommit(value string) bool {

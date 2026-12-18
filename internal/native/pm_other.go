@@ -60,8 +60,8 @@ func ResolveWave(iter.Seq[string]) ([]string, bool) { return nil, false }
 
 func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, false }
 
-func PackageInventory(string, string, ...string) ([]string, bool, error) {
-	return nil, false, nil
+func PackageInventory(string, string, ...string) ([]string, error) {
+	return nil, errors.New("package inventory requires libap_pm")
 }
 
 func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }

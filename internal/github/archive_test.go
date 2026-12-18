@@ -153,15 +153,6 @@ func TestExtractTarballSkipsDirectoryEntryAtSelectedPrefix(t *testing.T) {
 
 func TestArchivePathHelpers(t *testing.T) {
 	t.Parallel()
-	paths := map[string]struct{}{"plugins/demo/.claude-plugin/plugin.json": {}}
-	root := func(paths map[string]struct{}, directory string) bool {
-		_, ok := paths[directory+"/.claude-plugin/plugin.json"]
-		return ok
-	}
-	prefix, ok := ChoosePackagePrefix(paths, "plugins/demo/agents/a.md", root)
-	if !ok || prefix != "plugins/demo" {
-		t.Fatalf("ChoosePackagePrefix() = %q, %v", prefix, ok)
-	}
 	if !PathLooksLikeFile("plugins/demo/agents/a.md") || PathLooksLikeFile("skills/demo/SKILL.md") {
 		t.Fatal("file path detection mismatch")
 	}

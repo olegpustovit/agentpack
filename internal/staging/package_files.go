@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/olegpustovit/agentpack/internal/artifacts"
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/native"
 )
@@ -37,10 +35,7 @@ type packageWalk struct {
 	module string
 	files  []PackageFile
 	seen   map[string]bool
-	// open holds the directories being followed, so a link back to one of
-	// them is not followed again.
-	open map[string]bool
-	err  error
+	err    error
 }
 
 // PackageFiles lists the files of a cache entry. A plugin gets its tree as it
@@ -49,20 +44,16 @@ type packageWalk struct {
 // links followed. A link or a declared path that leaves the package is skipped
 // with a warning that names it.
 func PackageFiles(sourceRoot, module string, plugin bool) ([]PackageFile, error) {
-	return packageFiles(sourceRoot, module, plugin, nil, true)
+	return packageFiles(sourceRoot, module, plugin, nil)
 }
 
-func packageFiles(sourceRoot, module string, plugin bool, listing []string, tryNativeListing bool) ([]PackageFile, error) {
+func packageFiles(sourceRoot, module string, plugin bool, listing []string) ([]PackageFile, error) {
 	root, err := filepath.EvalSymlinks(sourceRoot)
 	if err != nil {
 		return nil, err
 	}
-	walk := &packageWalk{root: root, module: module, seen: make(map[string]bool), open: make(map[string]bool)}
-	listed := listing != nil
-	if !listed && tryNativeListing {
-		listing, listed = native.StageFiles(root)
-	}
-	if listed {
+	walk := &packageWalk{root: root, module: module, seen: make(map[string]bool)}
+	if listing != nil {
 		for _, file := range listing {
 			walk.add(filepath.Join(root, filepath.FromSlash(file)), file)
 		}
@@ -71,33 +62,10 @@ func packageFiles(sourceRoot, module string, plugin bool, listing []string, tryN
 		if plugin {
 			mode = "plugin"
 		}
-		if !walk.nativeInventory(mode) {
-			err = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				if entry.IsDir() {
-					return nil
-				}
-				relative, err := filepath.Rel(root, current)
-				if err != nil {
-					return err
-				}
-				relative = filepath.ToSlash(relative)
-				if entry.Type()&os.ModeSymlink != 0 {
-					if plugin && !underComponentDir(relative) {
-						return nil
-					}
-					walk.follow(current, relative, 0)
-					return nil
-				}
-				walk.add(current, relative)
-				return nil
-			})
-		}
-		if err != nil {
-			return nil, err
-		}
+		walk.nativeInventory(mode)
+	}
+	if walk.err != nil {
+		return nil, walk.err
 	}
 	if plugin {
 		walk.declared()
@@ -109,18 +77,21 @@ func packageFiles(sourceRoot, module string, plugin bool, listing []string, tryN
 	return walk.files, nil
 }
 
-func (walk *packageWalk) nativeInventory(mode string, component ...string) bool {
-	fields, handled, err := native.PackageInventory(walk.root, mode, component...)
+func (walk *packageWalk) nativeInventory(mode string, component ...string) {
+	if walk.err != nil {
+		return
+	}
+	fields, err := native.PackageInventory(walk.root, mode, component...)
 	if err != nil {
 		walk.err = err
-		return true
+		return
 	}
 	var warnings []string
 	for i := 0; i < len(fields); i++ {
 		field := fields[i]
 		if field == "" {
 			walk.err = fmt.Errorf("list package %s: empty libap_pm inventory record", walk.root)
-			return true
+			return
 		}
 		if field[0] != 'f' {
 			warnings = append(warnings, field)
@@ -129,7 +100,7 @@ func (walk *packageWalk) nativeInventory(mode string, component ...string) bool 
 		i++
 		if i == len(fields) || !filepath.IsLocal(filepath.FromSlash(fields[i])) {
 			walk.err = fmt.Errorf("list package %s: invalid libap_pm inventory path", walk.root)
-			return true
+			return
 		}
 		walk.add(filepath.Join(walk.root, filepath.FromSlash(fields[i])), field[1:])
 	}
@@ -157,20 +128,9 @@ func (walk *packageWalk) nativeInventory(mode string, component ...string) bool 
 			walk.warn("skipping %s: it is nested more than %d directories deep", virtual, maxFollowDepth)
 		default:
 			walk.err = fmt.Errorf("list package %s: invalid libap_pm inventory record", walk.root)
-			return true
+			return
 		}
 	}
-	return handled
-}
-
-func underComponentDir(relative string) bool {
-	parts := strings.Split(artifacts.StripHarnessPrefix(relative), "/")
-	for _, directory := range componentDirs {
-		if len(parts) > 1 && parts[0] == directory {
-			return true
-		}
-	}
-	return false
 }
 
 func (walk *packageWalk) warn(format string, arguments ...any) {
@@ -191,57 +151,8 @@ func (walk *packageWalk) add(absolute, virtual string) {
 	walk.files = append(walk.files, PackageFile{Path: absolute, Virtual: virtual, Real: filepath.ToSlash(real)})
 }
 
-// follow adds what a symbolic link or directory at path holds under the
-// virtual prefix, following further links while they stay inside the package.
-func (walk *packageWalk) follow(current, virtual string, depth int) {
-	if depth == 0 && walk.nativeInventory("follow", current, virtual) {
-		return
-	}
-	resolved, err := filepath.EvalSymlinks(current)
-	if err != nil {
-		walk.warn("skipping %s: its link target does not exist in the package", virtual)
-		return
-	}
-	if !cache.Inside(walk.root, resolved) {
-		walk.warn("skipping %s: it links outside the package", virtual)
-		return
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return
-	}
-	if !info.IsDir() {
-		if info.Mode().IsRegular() {
-			walk.add(resolved, virtual)
-		}
-		return
-	}
-	if walk.open[resolved] {
-		walk.warn("skipping %s: it links back to a directory that contains it", virtual)
-		return
-	}
-	if depth >= maxFollowDepth {
-		walk.warn("skipping %s: it is nested more than %d directories deep", virtual, maxFollowDepth)
-		return
-	}
-	entries, err := os.ReadDir(resolved)
-	if err != nil {
-		return
-	}
-	walk.open[resolved] = true
-	defer delete(walk.open, resolved)
-	for _, entry := range entries {
-		if entry.Name() == ".git" {
-			continue
-		}
-		child, childVirtual := filepath.Join(resolved, entry.Name()), path.Join(virtual, entry.Name())
-		switch {
-		case entry.Type()&os.ModeSymlink != 0 || entry.IsDir():
-			walk.follow(child, childVirtual, depth+1)
-		case entry.Type().IsRegular():
-			walk.add(child, childVirtual)
-		}
-	}
+func (walk *packageWalk) follow(current, virtual string) {
+	walk.nativeInventory("follow", current, virtual)
 }
 
 // declared adds the component paths the plugin manifests name. Claude Code,
@@ -309,7 +220,7 @@ func (walk *packageWalk) component(component, resolved string, manifest cache.Pl
 		return
 	}
 	if component != "skills" {
-		walk.follow(resolved, component, 0)
+		walk.follow(resolved, component)
 		return
 	}
 	// A skills path is a directory of skill directories, or one skill.
@@ -322,7 +233,7 @@ func (walk *packageWalk) component(component, resolved string, manifest cache.Pl
 				return
 			}
 		}
-		walk.follow(resolved, "skills/"+name, 0)
+		walk.follow(resolved, "skills/"+name)
 		return
 	}
 	entries, err := os.ReadDir(resolved)
@@ -342,7 +253,7 @@ func (walk *packageWalk) component(component, resolved string, manifest cache.Pl
 			continue
 		}
 		if regular(filepath.Join(child, "SKILL.md")) {
-			walk.follow(child, "skills/"+entry.Name(), 0)
+			walk.follow(child, "skills/"+entry.Name())
 		}
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"testing"
 
@@ -18,18 +17,16 @@ func TestNativePackageInventory(t *testing.T) {
 		"core/demo/.git/skip":        "followed directories exclude .git",
 		".claude-plugin/plugin.json": "{\"name\":\"demo\",\"skills\":\"core/demo\"}",
 	})
-	if _, handled, err := native.PackageInventory(root, "plugin"); err != nil || !handled {
-		if err == nil && os.Getenv("AGENTPACK_TEST_PM_REQUIRE_CURRENT") != "1" {
-			t.Skip("requires PM ABI 1.31")
-		}
-		t.Fatalf("native inventory handled=%v error=%v", handled, err)
+	if _, err := native.PackageInventory(root, "plugin"); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(root, ".agents", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("..", "..", "core", "demo"), filepath.Join(root, ".agents", "skills", "alias")); err != nil {
+	aliasErr := os.Symlink(filepath.Join("..", "..", "core", "demo"), filepath.Join(root, ".agents", "skills", "alias"))
+	if aliasErr != nil {
 		if runtime.GOOS != "windows" {
-			t.Fatal(err)
+			t.Fatal(aliasErr)
 		}
 	} else {
 		if err := os.Symlink(root, filepath.Join(root, "core", "demo", "cycle")); err != nil {
@@ -54,16 +51,25 @@ func TestNativePackageInventory(t *testing.T) {
 		}
 	}
 	for _, plugin := range []bool{false, true} {
-		got, err := packageFiles(root, "demo", plugin, nil, false)
+		got, err := packageFiles(root, "demo", plugin, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Run(map[bool]string{true: "plugin", false: "bare"}[plugin], func(t *testing.T) {
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			want, err := packageFiles(root, "demo", plugin, nil, false)
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("native %#v\nGo %#v (%v)", got, want, err)
+		inventory := make(map[string]string, len(got))
+		for _, file := range got {
+			inventory[file.Virtual] = file.Real
+		}
+		const real = "core/demo/SKILL.md"
+		if inventory[real] != real || (inventory["skills/demo/SKILL.md"] == real) != plugin {
+			t.Fatalf("plugin=%v: unexpected inventory %v", plugin, inventory)
+		}
+		if aliasErr == nil {
+			if inventory[".agents/skills/alias/SKILL.md"] != real || inventory[".agents/skills/alias/.git/skip"] != "" || inventory[".agents/skills/alias/outside"] != "" || inventory[".agents/skills/alias/dangling"] != "" {
+				t.Fatalf("linked inventory %v", inventory)
 			}
-		})
+			if runtime.GOOS != "windows" && inventory[".agents/skills/alias/chain-0"] != real {
+				t.Fatalf("long link chain missing: %v", inventory)
+			}
+		}
 	}
 }

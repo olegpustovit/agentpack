@@ -473,10 +473,10 @@ func StageFiles(root string) ([]string, bool) {
 
 // PackageInventory describes native file and warning records. An optional
 // source and virtual prefix enumerate one declared component instead.
-func PackageInventory(root, mode string, component ...string) ([]string, bool, error) {
-	pm := enabledPM()
+func PackageInventory(root, mode string, component ...string) ([]string, error) {
+	pm := processPM()
 	if pm == nil || pm.info.minor < pmByteFieldsABI {
-		return nil, false, nil
+		return nil, fmt.Errorf("list package %s: libap_pm ABI 1.31 or newer is required", root)
 	}
 	inputs := [][]byte{[]byte(root), []byte(mode)}
 	for _, field := range component {
@@ -488,23 +488,23 @@ func PackageInventory(root, mode string, component ...string) ([]string, bool, e
 		defer pm.free(output)
 	}
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	if status != pmOK || output.ptr == nil {
 		if output.ptr != nil && output.len != 0 {
-			return nil, true, fmt.Errorf("list package %s: %s", root, unsafe.Slice(output.ptr, output.len))
+			return nil, fmt.Errorf("list package %s: %s", root, unsafe.Slice(output.ptr, output.len))
 		}
-		return nil, true, fmt.Errorf("list package %s: libap_pm status %d", root, status)
+		return nil, fmt.Errorf("list package %s: libap_pm status %d", root, status)
 	}
 	if output.len == 0 {
-		return nil, true, nil
+		return nil, nil
 	}
 	wire := string(unsafe.Slice(output.ptr, output.len))
 	fields, ok := strings.CutSuffix(wire, "\x00")
 	if !ok {
-		return nil, true, fmt.Errorf("list package %s: invalid libap_pm result", root)
+		return nil, fmt.Errorf("list package %s: invalid libap_pm result", root)
 	}
-	return strings.Split(fields, "\x00"), true, nil
+	return strings.Split(fields, "\x00"), nil
 }
 
 // StageSnapshot returns the Go metadata fingerprint and regular-file listing
@@ -617,9 +617,9 @@ func StageOverlay(count int, packages iter.Seq[StagePackage], disabled []string)
 }
 
 // ResolveCandidate returns the highest eligible version's index, or -1 for no
-// eligible versions. Equal versions retain feed order on ABI 1.31 and newer.
+// eligible versions. Equal versions retain feed order.
 func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil || pm.info.caps&(1<<(pmOpResolveCandidate-1)) == 0 {
 		return -1, false
 	}
@@ -636,11 +636,7 @@ func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) 
 		input = append(input, 0)
 	}
 	var output apBuf
-	inputs := [][]byte{input}
-	if pm.info.minor >= pmByteFieldsABI {
-		inputs = append(inputs, []byte("first-on-tie"))
-	}
-	status, err := pm.invoke(pmOpResolveCandidate, &output, inputs...)
+	status, err := pm.invoke(pmOpResolveCandidate, &output, input, []byte("first-on-tie"))
 	if output.ptr != nil {
 		defer pm.free(output)
 	}
@@ -659,33 +655,23 @@ func ResolveCandidate(count int, eligible iter.Seq[ResolveVersion]) (int, bool) 
 
 // ResolveWave removes duplicate pending modules in first-seen order.
 func ResolveWave(pending iter.Seq[string]) ([]string, bool) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil {
 		return nil, false
 	}
 	var wire []byte
-	if pm.info.minor >= pmByteFieldsABI {
-		for module := range pending {
-			if uint64(len(module)) > uint64(^uint32(0)) {
-				return nil, false
-			}
-			wire = binary.LittleEndian.AppendUint32(wire, uint32(len(module)))
-			wire = append(wire, module...)
-		}
-		return pm.sizedList(pmOpResolveWave, wire)
-	}
 	for module := range pending {
-		if module == "" || strings.IndexByte(module, 0) >= 0 {
+		if uint64(len(module)) > uint64(^uint32(0)) {
 			return nil, false
 		}
+		wire = binary.LittleEndian.AppendUint32(wire, uint32(len(module)))
 		wire = append(wire, module...)
-		wire = append(wire, 0)
 	}
-	return pm.list(pmOpResolveWave, wire)
+	return pm.sizedList(pmOpResolveWave, wire)
 }
 
 func ResolveEdge(flags byte, exact, current string) (ResolveEdgeAction, bool) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil {
 		return 0, false
 	}
@@ -799,7 +785,7 @@ func findPM() *pmLibrary {
 		if err != nil {
 			return false
 		}
-		if loaded.info.minor < pmProjectDocumentsABI {
+		if loaded.info.minor < pmByteFieldsABI {
 			loaded.unload()
 			return false
 		}
@@ -880,7 +866,7 @@ func GitHubPackageCacheKey(owner, repo, path, commit string) (string, bool) {
 }
 
 func pmGitText(op uint32, size uintptr, inputs ...[]byte) (string, bool) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil {
 		return "", false
 	}
@@ -903,35 +889,12 @@ func pmGitText(op uint32, size uintptr, inputs ...[]byte) (string, bool) {
 
 // GitRemoteTags returns alternating names and hashes from host-provided refs.
 func GitRemoteTags(listing string) ([]string, bool) {
-	pm := enabledPM()
+	pm := processPM()
 	if pm == nil {
 		return nil, false
 	}
-	if pm.info.minor >= pmByteFieldsABI {
-		fields, ok := pm.sizedList(pmOpGitTags, []byte(listing))
-		return fields, ok && len(fields)%2 == 0
-	}
-	var output apBuf
-	status, err := pm.invoke(pmOpGitTags, &output, []byte(listing))
-	if output.ptr != nil {
-		defer pm.free(output)
-	}
-	if err != nil || status != pmOK {
-		return nil, false
-	}
-	if output.len == 0 {
-		return nil, true
-	}
-	if output.ptr == nil {
-		return nil, false
-	}
-	encoded := string(unsafe.Slice(output.ptr, output.len))
-	pairs, terminated := strings.CutSuffix(encoded, "\x00")
-	if !terminated {
-		return nil, false
-	}
-	fields := strings.Split(pairs, "\x00")
-	return fields, len(fields)%2 == 0
+	fields, ok := pm.sizedList(pmOpGitTags, []byte(listing))
+	return fields, ok && len(fields)%2 == 0
 }
 
 func (pm *pmLibrary) sizedList(op uint32, input []byte) ([]string, bool) {
