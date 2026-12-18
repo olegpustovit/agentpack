@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -321,25 +320,7 @@ func seedCrewThreadReads(t *testing.T, home string) []string {
 			{"crew_items", "thread_id,seq,id,account,at,author_kind,author_id,kind,body,targets,reply_to,op_id"},
 			{"crew_turns", "id,account,thread_id,agent_id,trigger_seq,execution"},
 		} {
-			columns := strings.Split(table.fields, ",")
-			for i, column := range columns {
-				columns[i] = "quote(" + column + ")"
-			}
-			query := fmt.Sprintf("SELECT %s FROM %s ORDER BY %s", strings.Join(columns, " || ',' || "), table.name, table.fields)
-			rows, err := store.Reader.Query(query)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for rows.Next() {
-				var values string
-				if err := rows.Scan(&values); err != nil {
-					t.Fatal(err)
-				}
-				seed = append(seed, fmt.Sprintf("INSERT INTO %s(%s) VALUES (%s)", table.name, table.fields, values))
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatal(err)
-			}
+			seed = append(seed, goParitySeedRows(t, store.Reader, table.name, table.fields)...)
 		}
 	}
 	if err := store.Close(); err != nil {

@@ -1,9 +1,12 @@
 package integration
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -59,4 +62,32 @@ type goParityHTTP struct {
 	BodyB64   string            `json:"body_b64,omitempty"`
 	BeforeSQL string            `json:"before_sql,omitempty"`
 	Denied    bool              `json:"denied,omitempty"`
+}
+
+// goParitySeedRows exports only named rows from a test's synthetic SQLite store.
+// SQLite quotes JSON strings and blobs without changing the bytes under test.
+func goParitySeedRows(t *testing.T, db *sql.DB, table, fields string) []string {
+	t.Helper()
+	columns := strings.Split(fields, ",")
+	for i, column := range columns {
+		columns[i] = "quote(" + column + ")"
+	}
+	query := fmt.Sprintf("SELECT %s FROM %s ORDER BY %s", strings.Join(columns, " || ',' || "), table, fields)
+	rows, err := db.Query(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var seed []string
+	for rows.Next() {
+		var values string
+		if err := rows.Scan(&values); err != nil {
+			t.Fatal(err)
+		}
+		seed = append(seed, fmt.Sprintf("INSERT INTO %s(%s) VALUES (%s)", table, fields, values))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return seed
 }

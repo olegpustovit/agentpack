@@ -6,6 +6,9 @@ use std::fs;
 use std::io::Write;
 
 #[cfg(unix)]
+#[path = "parity_replay/bootstrap.rs"]
+mod bootstrap;
+#[cfg(unix)]
 #[path = "parity_replay/crew.rs"]
 mod crew;
 #[path = "parity_replay/db.rs"]
@@ -18,6 +21,8 @@ mod logs;
 mod pm;
 #[path = "parity_replay/state.rs"]
 mod state;
+#[path = "parity_replay/usage.rs"]
+mod usage;
 #[path = "parity_replay/worker.rs"]
 mod worker;
 use std::path::{Path, PathBuf};
