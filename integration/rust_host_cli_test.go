@@ -2025,14 +2025,15 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			t.Run(candidate.name+"_mcp_mode_gate", func(t *testing.T) {
-				const modes = "\n[modes.mcp-authored]\nbase = 'none'\nenable = ['mcp:fixture', '.agents:mcp.json']\n" +
+				const modes = "\n[modes.mcp-authored]\nbase = 'none'\nenable = ['mcp:fixture', 'mcp:authored-oauth', '.agents:mcp.json']\n" +
 					"[modes.mcp-manifest-only]\nbase = 'none'\nenable = ['mcp:fixture']\n" +
 					"[modes.mcp-missing]\nenable = ['mcp:absent']\n"
 				if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(priorManifest), (commandMCP+modes)...), 0600); err != nil {
 					t.Fatal(err)
 				}
 				file := filepath.Join(fixture, ".agents", "mcp.json")
-				if err := os.WriteFile(file, []byte("{ // authored server\n \"mcpServers\": { \"fixture\": { \"command\": \"authored-tool\", }, }, }"), 0600); err != nil {
+				const authoredMCP = "{ // authored servers\n\"mcpServers\":{\"fixture\":{\"command\":\"authored-tool\"},\"authored-oauth\":{\"url\":\"http://127.0.0.1:1/mcp\",\"auth\":{\"CLIENT_ID\":\"fixture-client\",\"scopes\":\"read write\"}},},}"
+				if err := os.WriteFile(file, []byte(authoredMCP), 0600); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = os.Remove(file) })
@@ -2058,6 +2059,13 @@ func TestRustCLIGoParity(t *testing.T) {
 					got := run(t, candidate.executable, args)
 					if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "unknown MCP selector target: absent") {
 						t.Fatalf("unknown MCP selector %v: %+v", flags, got)
+					}
+					if mode == "mcp-authored" {
+						data, err := os.ReadFile(filepath.Join(stage, "plugins", "agentpack-bundle", ".mcp.json"))
+						var native map[string]map[string]struct{ OAuth struct{ ClientID string } }
+						if err != nil || json.Unmarshal(data, &native) != nil || native["mcpServers"]["authored-oauth"].OAuth.ClientID != "fixture-client" {
+							t.Fatalf("authored OAuth client: %s (%v)", data, err)
+						}
 					}
 				}
 			})

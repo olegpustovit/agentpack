@@ -329,15 +329,49 @@ fn merge_file(
         if !kinds.iter().any(|(_, val)| val.is_some()) {
             continue;
         }
+        let oauth = decode_oauth(server);
+        let mut server = server.as_object().unwrap().clone();
+        server.retain(|key, _| matches!(key.as_str(), "type" | "command" | "args" | "env" | "url" | "disabled" | "headers" | "cwd" | "credential"));
+        if let Some(oauth) = oauth {
+            server.insert("oauth".into(), oauth);
+        }
         entries.insert(
             name.into(),
             Entry {
                 source,
                 module: module.map(str::to_owned),
-                server: server.clone(),
+                server: Value::Object(server),
             },
         );
     }
+}
+
+fn decode_oauth(server: &Value) -> Option<Value> {
+    let scopes = |value: &Value| match value {
+        Value::String(text) => text.split_whitespace().map(|text| Value::String(text.into())).collect(),
+        Value::Array(values) => values.iter().filter(|value| value.is_string()).cloned().collect(),
+        _ => Vec::new(),
+    };
+    let mut oauth = serde_json::Map::new();
+    for field in ["oauth", "auth"] {
+        for (key, value) in document::table(&server[field]) {
+            let key = key.to_ascii_lowercase().replace('_', "");
+            let (field, value) = match key.as_str() {
+                "clientid" => ("client_id", json!(value.as_str().unwrap_or_default())),
+                "clientsecret" => ("client_secret", json!(value.as_str().unwrap_or_default())),
+                "callbackport" => ("callback_port", json!(value.as_f64().unwrap_or_default() as i64)),
+                "scope" | "scopes" => ("scopes", Value::Array(scopes(value))),
+                "authservermetadataurl" | "metadataurl" => ("metadata_url", json!(value.as_str().unwrap_or_default())),
+                _ => continue,
+            };
+            oauth.insert(field.into(), value);
+        }
+    }
+    let top = scopes(&server["scopes"]);
+    if !top.is_empty() {
+        oauth.insert("scopes".into(), Value::Array(top));
+    }
+    (!oauth.is_empty()).then_some(Value::Object(oauth))
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> &'a str {
