@@ -98,6 +98,9 @@ func TestRustWorktreesGoParity(t *testing.T) {
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedLifecycleState(t, goHome, "fixture-worktree-node")
 	store := openCrewThreadStore(t, goHome)
+	if _, err := store.DB.Exec(`INSERT INTO node_settings(node_id,key,value) VALUES('fixture-worktree-node','sharing','{"enabled":false}')`); err != nil {
+		t.Fatal(err)
+	}
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
 	identity, err := network.FolderIdentity(main)
 	if err != nil {
@@ -129,22 +132,43 @@ func TestRustWorktreesGoParity(t *testing.T) {
 		origin := "http://" + record.Address
 		request, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
 		if err != nil {
-			t.Fatal(err)
+			return 0, err.Error()
 		}
 		request.Header.Set("Origin", origin)
 		request.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
 		response, err := client.Do(request)
 		if err != nil {
-			t.Fatalf("%s (Go %s, Rust %s): %v", path, goRecord.Address, rustRecord.Address, err)
+			return 0, err.Error()
 		}
 		defer response.Body.Close()
-		data, _ := io.ReadAll(response.Body)
+		data, err := io.ReadAll(response.Body)
+		if err != nil {
+			return 0, err.Error()
+		}
 		return response.StatusCode, string(data)
 	}
 	compare := func(t *testing.T, method, path, body string, status int) string {
 		t.Helper()
-		goStatus, goBody := call(t, goRecord, method, path, body)
-		rustStatus, rustBody := call(t, rustRecord, method, path, body)
+		type reply struct {
+			status int
+			body   string
+		}
+		fetch := func(record network.NodeRecord) reply {
+			status, body := call(t, record, method, path, body)
+			return reply{status, body}
+		}
+		var goReply, rustReply reply
+		if method == "GET" {
+			goReply, rustReply = parityReplies(
+				func() reply { return fetch(goRecord) },
+				func() reply { return fetch(rustRecord) },
+			)
+		} else {
+			// Both gateways use the same local remote; pushes must complete in order.
+			goReply, rustReply = fetch(goRecord), fetch(rustRecord)
+		}
+		goStatus, goBody := goReply.status, goReply.body
+		rustStatus, rustBody := rustReply.status, rustReply.body
 		if goStatus != status || goStatus != rustStatus || goBody != rustBody {
 			at := 0
 			for at < len(goBody) && at < len(rustBody) && goBody[at] == rustBody[at] {

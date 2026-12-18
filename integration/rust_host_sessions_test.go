@@ -58,13 +58,14 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	type reply struct {
 		status     int
 		body, mime string
+		err        error
 	}
 	call := func(record network.NodeRecord, method, path, body, who, key string) reply {
 		t.Helper()
 		origin := "http://" + record.Address
 		r, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
 		if err != nil {
-			t.Fatal(err)
+			return reply{err: err}
 		}
 		r.Header.Set("Origin", origin)
 		if who != "" {
@@ -75,18 +76,29 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		}
 		response, err := client.Do(r)
 		if err != nil {
-			t.Fatal(err)
+			return reply{err: err}
 		}
 		defer response.Body.Close()
 		data, err := io.ReadAll(response.Body)
 		if err != nil {
-			t.Fatal(err)
+			return reply{err: err}
 		}
-		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}
+		return reply{status: response.StatusCode, body: string(data), mime: response.Header.Get("Content-Type")}
+	}
+	both := func(method, path, body, who, key string) (reply, reply) {
+		t.Helper()
+		want, got := parityReplies(
+			func() reply { return call(goRecord, method, path, body, who, key) },
+			func() reply { return call(rustRecord, method, path, body, who, key) },
+		)
+		if want.err != nil || got.err != nil {
+			t.Fatalf("%s %s: Go %v, Rust %v", method, path, want.err, got.err)
+		}
+		return want, got
 	}
 	compare := func(method, path, body, who, key string, status int) string {
 		t.Helper()
-		want, got := call(goRecord, method, path, body, who, key), call(rustRecord, method, path, body, who, key)
+		want, got := both(method, path, body, who, key)
 		if want.status != status || got != want {
 			t.Fatalf("%s %s %s: expected %d, Go %d %q, Rust %d %q", method, path, body, status, want.status, want.body, got.status, got.body)
 		}
@@ -166,7 +178,7 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	}
 	same := func(path string, status int) string {
 		t.Helper()
-		want, got := call(goRecord, "GET", path, "", "owner", ""), call(rustRecord, "GET", path, "", "owner", "")
+		want, got := both("GET", path, "", "owner", "")
 		var wantJSON, gotJSON any
 		_ = json.Unmarshal([]byte(want.body), &wantJSON)
 		_ = json.Unmarshal([]byte(got.body), &gotJSON)

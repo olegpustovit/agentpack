@@ -186,6 +186,14 @@ func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) 
 	return goRecord, rustRecord
 }
 
+// Both gateways keep their own state, so comparing a request can overlap their work.
+func parityReplies[T any](fromGo, fromRust func() T) (T, T) {
+	ready := make(chan T, 1)
+	go func() { ready <- fromGo() }()
+	rust := fromRust()
+	return <-ready, rust
+}
+
 func seedCrewThreadReads(t *testing.T, home string) {
 	t.Helper()
 	store, err := state.Open(home)
