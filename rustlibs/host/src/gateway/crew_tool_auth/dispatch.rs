@@ -1,8 +1,9 @@
 use super::*;
+use crate::gateway::crew_threads::memory;
 use std::sync::Mutex;
 use worker_conversation::{crew_attempt_id, WorkerRecord};
 
-pub(super) struct Dispatch<'a> {
+pub(in crate::gateway) struct Dispatch<'a> {
     attempt: Attempt<'a>,
     worker: WorkerRecord,
     operation: String,
@@ -11,11 +12,12 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
-    pub(super) fn admit(
+    pub(in crate::gateway) fn admit(
         db: &mut Handle,
         home: &Path,
         attempt: Attempt<'a>,
         receipt: &serde_json::Map<String, Value>,
+        selection: Option<&memory::MemorySelection>,
     ) -> Result<Self, Failure> {
         if attempt.attempt <= 0
             || attempt.revoked.load(Ordering::Acquire)
@@ -34,7 +36,6 @@ impl<'a> Dispatch<'a> {
                 None => false,
             };
             // The prepared receipt and running attempt become visible together.
-            // shortcut: root turns only, until native handoff admission lands.
             exec(db, &[br#"
                 UPDATE crew_turns AS t SET execution=CASE WHEN ?10=1 THEN json_set(execution,
                     '$.status','canceled','$.ended_at',?2,'$.rev',json_extract(execution,'$.rev')+1)
@@ -46,9 +47,11 @@ impl<'a> Dispatch<'a> {
                     AND json_extract(execution,'$.status')='queued'
                     AND json_type(execution,'$.attempt')='integer' AND json_extract(execution,'$.attempt')=?1-1
                     AND json_type(execution,'$.rev')='integer' AND json_extract(execution,'$.rev') BETWEEN 1 AND 9223372036854775805
-                    AND chain_depth=1 AND chain_root=t.id
                     AND EXISTS (SELECT 1 FROM crew_items i WHERE i.account=t.account AND i.thread_id=t.thread_id
-                        AND i.seq=t.trigger_seq AND ((?9=0 AND t.id='route:'||i.id AND i.author_kind='owner' AND i.kind='message')
+                        AND i.seq=t.trigger_seq AND ((?9=0 AND t.id='route:'||i.id
+                            AND ((i.author_kind='owner' AND i.kind IN ('message','answer'))
+                                OR (i.author_kind IN ('system','agent') AND i.kind='handoff')
+                                OR (i.author_kind='system' AND i.kind='build' AND i.op_id LIKE 'result:%')))
                             OR (?9=1 AND t.id=i.op_id AND i.author_kind='system' AND i.kind='wake')))
                     AND CASE WHEN ?10=1 THEN EXISTS (
                         SELECT 1 FROM crew_threads h JOIN local_node n ON n.id=1 AND n.node_id<>'' AND n.node_id=h.node_id
@@ -69,6 +72,15 @@ impl<'a> Dispatch<'a> {
                 return Ok(None);
             }
             attempt.trigger(db, true)?;
+            if let Some(selection) = selection {
+                memory::validate_selection(
+                    db,
+                    attempt.account,
+                    attempt.thread,
+                    attempt.agent,
+                    selection,
+                )?;
+            }
             WorkerRecord::load(home, attempt.session).map(Some)
         })?;
         let worker = worker.ok_or(NO_ATTEMPT)?;
@@ -82,17 +94,22 @@ impl<'a> Dispatch<'a> {
         })
     }
 
-    pub(super) fn submit(&self, prompt: &str) -> Result<(), Failure> {
+    pub(in crate::gateway) fn submit(&self, prompt: &str, images: &[Value]) -> Result<(), Failure> {
         if self.attempt.revoked.load(Ordering::Acquire)
             || self.submitted.swap(true, Ordering::AcqRel)
         {
             return Err(NO_ATTEMPT);
         }
-        let body = serde_json::json!({"text": prompt}).to_string();
-        if let Err(failure) = self
-            .worker
-            .submit_crew_prompt(&self.operation, body.as_bytes())
-        {
+        let body = if images.is_empty() {
+            serde_json::json!({"text": prompt})
+        } else {
+            serde_json::json!({"text": prompt, "images": images})
+        };
+        if let Err(failure) = self.worker.submit_crew_prompt(
+            &self.operation,
+            !images.is_empty(),
+            body.to_string().as_bytes(),
+        ) {
             // A missing response cannot tell us whether the worker queued the prompt.
             self.stop()?;
             return Err(failure);
@@ -100,6 +117,7 @@ impl<'a> Dispatch<'a> {
         Ok(())
     }
 
+    #[cfg(all(test, unix))]
     pub(super) fn read<T>(
         &self,
         db: &mut Handle,
@@ -124,7 +142,7 @@ impl<'a> Dispatch<'a> {
         self.attempt.read(db, session, read)
     }
 
-    pub(super) fn finish(&self, db: &mut Handle) -> Result<bool, Failure> {
+    pub(in crate::gateway) fn finish(&self, db: &mut Handle) -> Result<bool, Failure> {
         let stopped = self.stopped.lock().map_err(|_| UNAVAILABLE)?;
         if *stopped || !self.submitted.load(Ordering::Acquire) {
             return Err(NO_ATTEMPT);
@@ -140,7 +158,7 @@ impl<'a> Dispatch<'a> {
         })
     }
 
-    pub(super) fn stop(&self) -> Result<(), Failure> {
+    pub(in crate::gateway) fn stop(&self) -> Result<(), Failure> {
         {
             let mut stopped = self.stopped.lock().map_err(|_| UNAVAILABLE)?;
             *stopped = true;
@@ -149,7 +167,7 @@ impl<'a> Dispatch<'a> {
         self.worker.cancel_crew_prompt(&self.operation)
     }
 
-    pub(super) fn interrupt(&self, db: &mut Handle) -> Result<(), Failure> {
+    pub(in crate::gateway) fn interrupt(&self, db: &mut Handle) -> Result<(), Failure> {
         transaction(db, false, |db| self.attempt.trigger(db, false))?;
         // The worker must acknowledge draining before the slot can be released.
         self.stop()?;

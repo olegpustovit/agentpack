@@ -3,7 +3,7 @@
 // Mirrors internal/gateway/mcp/oauth.go and oauth_store.go.
 use super::super::*;
 use crate::state::take_cell;
-use base64::{engine::general_purpose, Engine};
+use base64::{Engine, engine::general_purpose};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
@@ -13,6 +13,7 @@ const FORM_LIMIT: u64 = 16384;
 
 #[derive(Default)]
 pub(in crate::gateway) struct Limits {
+    pub(super) code: std::sync::Arc<super::code::Engine>,
     pub(super) active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     window: Window,
     fetches: Window,
@@ -713,7 +714,13 @@ fn render_consent(status: u16, page: Consent) -> Reply {
     let reply = add(reply, "Cache-Control", "no-store");
     // Browsers send Origin: null for form posts under no-referrer.
     let reply = add(reply, "Referrer-Policy", "same-origin");
-    add(reply, "Content-Security-Policy", &format!("default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-{style}'"))
+    add(
+        reply,
+        "Content-Security-Policy",
+        &format!(
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-{style}'"
+        ),
+    )
 }
 
 // http.Redirect with 303 See Other.
@@ -941,7 +948,7 @@ fn authorize_request(g: &mut Gateway, request: &mut Request) -> Result<Reply, Fa
                     action: &action,
                     ..Consent::default()
                 },
-            ))
+            ));
         }
         Err(_) => {
             g.logs.hook.fail_msg("record OAuth consent failed");

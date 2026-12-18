@@ -2,8 +2,12 @@
 // JSON transport of the Go SDK (StreamableHTTPOptions{Stateless, JSONResponse}), and the tools.
 // Tool names, schemas and descriptions come from tools.json, which TestToolInventory writes from
 // the Go servers, so both hosts publish the same list. Mirrors internal/gateway/mcp.
+mod apps;
+pub(super) mod code;
 pub(super) mod oauth;
+pub(super) mod tasks;
 mod tools;
+mod chats;
 mod transcript;
 
 use super::*;
@@ -41,6 +45,9 @@ pub(super) struct Actor {
     pub incarnation: String,
     pub owner: bool,
     pub chat: String,
+    // A person's client on this machine's loopback origin may attach images by absolute path.
+    pub local_paths: bool,
+    pub crew_delivery: Option<(zeroize::Zeroizing<String>, zeroize::Zeroizing<String>)>,
 }
 
 fn owner(db: &mut Handle, email: &str, incarnation: &str) -> Result<bool, Failure> {
@@ -71,6 +78,7 @@ pub(super) fn serve(g: &mut Gateway, request: Request, call: &Call) {
         email: verified.email,
         incarnation: verified.incarnation,
         owner,
+        local_paths: browser_auth::client_address(&request).1 && !request.secure,
         ..Actor::default()
     };
     start(g, request, actor, "std", |request, reply| {
@@ -106,12 +114,16 @@ fn start(
     let Some(slot) = worker_conversation::DispatchSlot::take(&g.mcp.active, MAX_ACTIVE) else {
         return respond(request, text(503, "too many MCP requests"));
     };
-    let sender = g.mesh.sender.clone();
+    // The request's own obs event: obs.From(ctx) of the Go handler.
+    let link = Link {
+        sender: g.mesh.sender.clone(),
+        event: g.logs.hook.current.borrow().clone(),
+    };
     let spawned = std::thread::Builder::new()
         .name("mcp".into())
         .spawn(move || {
             let _slot = slot;
-            let reply = transport(&sender, &mut request, &actor, flavour);
+            let reply = transport(&link, &mut request, &actor, flavour);
             respond(request, reply);
         });
     if spawned.is_err() {
@@ -119,15 +131,35 @@ fn start(
     }
 }
 
+// Link is how an MCP thread reaches the gateway: the event channel, and the obs event of the
+// request it serves, so a step's failures land on that request's trace and no other.
+#[derive(Clone)]
+pub(super) struct Link {
+    sender: mesh::Sender,
+    event: Arc<std::sync::Mutex<crate::state::obs::Event>>,
+}
+
+impl Link {
+    // The W3C traceparent of the request, for the calls it makes in-process.
+    fn traceparent(&self) -> String {
+        let event = self.event.lock().unwrap();
+        format!("00-{}-{}-01", event.trace_id, event.span_id)
+    }
+}
+
 // on_gateway runs one step of an MCP request on the receiver thread, which owns the database
 // and the route table, and waits for its result. Never call it on the receiver thread.
 fn on_gateway<T: Send + 'static>(
-    sender: &mesh::Sender,
+    link: &Link,
     work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
 ) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    sender.post(Box::new(move |g, _| {
-        let _ = tx.send(work(g));
+    let event = Arc::clone(&link.event);
+    link.sender.post(Box::new(move |g, _| {
+        let previous = g.logs.hook.current.replace(event);
+        let out = work(g);
+        g.logs.hook.current.replace(previous);
+        let _ = tx.send(out);
     }));
     rx.recv().ok()
 }
@@ -157,14 +189,10 @@ fn chat_caller(
     if !worker::valid_id(id) {
         return Ok(None);
     }
-    let stored = std::fs::read(
-        g.archive
-            .home
-            .join("network/sessions")
-            .join(id)
-            .join("tools.token"),
-    )
-    .unwrap_or_default();
+    let stored = zeroize::Zeroizing::new(
+        worker_conversation::read_private_session_file(g.archive.home, id, "tools.token")
+            .unwrap_or_default(),
+    );
     if stored.is_empty()
         || !bool::from(subtle::ConstantTimeEq::ct_eq(
             stored.as_slice(),
@@ -187,6 +215,17 @@ fn chat_caller(
         incarnation: started.incarnation.clone(),
         owner,
         chat: id.to_owned(),
+        local_paths: false,
+        crew_delivery: row.turn_chat().then(|| {
+            let proof = unique_header(request, "Agentpack-Crew-Delivery")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (
+                zeroize::Zeroizing::new(token.to_owned()),
+                zeroize::Zeroizing::new(proof.to_owned()),
+            )
+        }),
     };
     let flavour = match (row.crew(), row.code_mode()) {
         (true, true) => "crew_code",
@@ -202,7 +241,7 @@ fn text(status: u16, message: &str) -> Reply {
 }
 
 // The stateless streamable HTTP transport with JSON responses.
-fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
+fn transport(sender: &Link, request: &mut Request, actor: &Actor, flavour: &str) -> Reply {
     let version = unique_header(request, "Mcp-Protocol-Version")
         .ok()
         .flatten()
@@ -300,7 +339,12 @@ fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavou
         message => (vec![message], false),
     };
     if batch && version.as_str() >= "2025-06-18" {
-        return text(400, &format!("JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"));
+        return text(
+            400,
+            &format!(
+                "JSON-RPC batching is not supported in 2025-06-18 and later (request version: {version})"
+            ),
+        );
     }
     if messages.is_empty() {
         return text(400, "malformed payload: empty batch");
@@ -314,14 +358,14 @@ fn transport(sender: &mesh::Sender, request: &mut Request, actor: &Actor, flavou
         let call = CALLS.contains(&method);
         match message.get("id") {
             None | Some(Value::Null) if call => {
-                return text(400, &format!("invalid request: missing id for {method:?}"))
+                return text(400, &format!("invalid request: missing id for {method:?}"));
             }
             None | Some(Value::Null) => continue,
             Some(_) if !call => {
                 return text(
                     400,
                     &format!("JSON RPC not handled: {method:?} unsupported"),
-                )
+                );
             }
             Some(id) => calls.push((id, method, message.get("params").unwrap_or(&Value::Null))),
         }
@@ -362,13 +406,7 @@ const CALLS: [&str; 7] = [
 ];
 
 // answer is one call's result or error object.
-fn answer(
-    sender: &mesh::Sender,
-    actor: &Actor,
-    flavour: &str,
-    method: &str,
-    params: &Value,
-) -> Value {
+fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Value) -> Value {
     let server = &SERVERS[flavour];
     let error =
         |code: i64, message: &str| serde_json::json!({"error": {"code": code, "message": message}});
@@ -422,7 +460,7 @@ fn answer(
                     "validating \"arguments\": validating root: {problem}"
                 )));
             }
-            result(call_tool(sender, actor, name, arguments))
+            result(call_tool(sender, actor, flavour, name, arguments))
         }
         _ => result(serde_json::json!({})), // ping, logging/setLevel
     }
@@ -433,30 +471,22 @@ fn tool_error(message: &str) -> Value {
 }
 
 // guardToolCalls: the chat's tools switch, then the tool, then the result bound.
-fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value) -> Value {
+fn call_tool(sender: &Link, actor: &Actor, flavour: &str, name: &str, arguments: Value) -> Value {
     let ctx = Ctx { sender, actor };
-    if !actor.chat.is_empty() {
-        let chat = actor.chat.clone();
-        let on = ctx.gateway(move |g| {
-            integer_query(
-                g.db,
-                b"SELECT tools FROM sessions WHERE id=?",
-                &[&text_param(&chat)],
-            )
-        });
-        match on {
-            Ok(Ok(Some(1))) => (),
-            Ok(Ok(_)) => return tool_error("agentpack tools are off for this chat"),
-            _ => return tool_error("gateway operation failed"),
-        }
+    if let Err(message) = ctx.tools_enabled() {
+        return tool_error(&message);
     }
-    let result = match tools::call(&ctx, name, arguments) {
-        Ok(out) => {
-            let text =
-                saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
-            serde_json::json!({"content": [{"type": "text", "text": text}], "structuredContent": out})
+    let result = if matches!(name, "execute" | "wait_cell" | "tool_search") {
+        code::call(&ctx, flavour, name, arguments).unwrap_or_else(|e| tool_error(&e))
+    } else {
+        match tools::call(&ctx, name, arguments) {
+            Ok(out) => {
+                let text =
+                    saved_sessions::escape_json(&serde_json::to_string(&out).unwrap_or_default());
+                serde_json::json!({"content": [{"type": "text", "text": text}], "structuredContent": out})
+            }
+            Err(message) => tool_error(&message),
         }
-        Err(message) => tool_error(&message),
     };
     if serde_json::to_string(&result).map_or(true, |data| data.len() > RESULT_LIMIT) {
         return tool_error("result exceeds 1 MB; narrow the request or follow next_cursor");
@@ -466,7 +496,7 @@ fn call_tool(sender: &mesh::Sender, actor: &Actor, name: &str, arguments: Value)
 
 // What a tool runs with on its MCP thread: the caller, and steps on the gateway.
 pub(super) struct Ctx<'a> {
-    sender: &'a mesh::Sender,
+    sender: &'a Link,
     pub actor: &'a Actor,
 }
 
@@ -476,6 +506,73 @@ const RESPONSE_LIMIT: usize = 4 << 20;
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl Ctx<'_> {
+    fn tools_enabled(&self) -> Result<(), String> {
+        self.crew_delivery()?;
+        if self.actor.chat.is_empty() {
+            return Ok(());
+        }
+        let chat = self.actor.chat.clone();
+        match self.gateway(move |g| {
+            integer_query(
+                g.db,
+                b"SELECT tools FROM sessions WHERE id=?",
+                &[&text_param(&chat)],
+            )
+        })? {
+            Ok(Some(1)) => Ok(()),
+            Ok(_) => Err("agentpack tools are off for this chat".into()),
+            Err(_) => Err("gateway operation failed".into()),
+        }
+    }
+
+    fn crew_delivery(&self) -> Result<(), String> {
+        let Some((bearer, proof)) = self.actor.crew_delivery.clone() else {
+            return Ok(());
+        };
+        let denied = "crew tool call denied";
+        if proof.is_empty() || !self.actor.owner {
+            return Err(denied.into());
+        }
+        let chat = self.actor.chat.clone();
+        let account = self.actor.incarnation.clone();
+        let authorized = self.gateway(move |g| {
+            let Some((operation, _)) = proof.split_once('.') else { return false; };
+            if !worker_conversation::WorkerRecord::load(g.archive.home,&chat).is_ok_and(|rec|rec.proves_crew_delivery(g.archive.home,&bearer,operation,&proof)) {
+                return false;
+            }
+            let mut active = false;
+            let result = bound_rows(g.db,DB_PREPARE,br#"
+                SELECT t.id, json_extract(t.execution,'$.attempt')
+                FROM crew_turns t JOIN sessions s ON s.id=?1 JOIN users u ON u.incarnation=t.account
+                JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
+                JOIN crew_members m ON m.thread_id=t.thread_id AND m.account=t.account AND m.agent_id=t.agent_id
+                JOIN crew_agents a ON a.id=t.agent_id AND a.account=t.account
+                WHERE u.incarnation=?2 AND u.disabled=0 AND u.role='owner'
+                AND json_extract(t.execution,'$.status')='running' AND json_type(t.execution,'$.attempt')='integer'
+                AND json_extract(t.execution,'$.session_id')=s.id AND json_type(t.execution,'$.receipt')='object'
+                AND s.archived_at=0 AND s.ended_at=0 AND s.closed_at=0 AND s.tools=1 AND s.transport='acp'
+                AND s.node_id=(SELECT node_id FROM local_node WHERE id=1) AND s.node_id=h.node_id
+                AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0
+                AND coalesce(json_extract(a.spec,'$.retired_at'),0)=0 AND json_extract(m.spec,'$.active')=1
+                AND json_extract(s.started_by,'$.incarnation')=u.incarnation AND json_extract(s.started_by,'$.user')=u.email
+                AND json_extract(s.crew_link,'$.turn_chat')=1
+                AND json_extract(s.crew_link,'$.thread_id')=t.thread_id AND json_extract(s.crew_link,'$.agent_id')=t.agent_id
+            "#,&[&text_param(&chat),&text_param(&account)],2,|row| {
+                let turn = db_string(row)?;
+                let attempt = take_integer(row)?;
+                if attempt > 0 && worker_conversation::crew_attempt_id(&turn,attempt) == operation { active = true; }
+                Ok(())
+            });
+            if result.is_err() { g.logs.hook.fail_msg("read Crew tool delivery failed"); }
+            result.is_ok() && active
+        })?;
+        if authorized {
+            Ok(())
+        } else {
+            Err(denied.into())
+        }
+    }
+
     pub(super) fn gateway<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Gateway) -> T + Send + 'static,
@@ -509,8 +606,9 @@ impl Ctx<'_> {
         };
         let data = Arc::clone(&capture.data);
         let (actor, target) = (self.actor.clone(), target.to_owned());
+        let parent = self.sender.traceparent();
         let refused = self
-            .gateway(move |g| dispatch(g, &actor, method, &target, body, capture))
+            .gateway(move |g| dispatch(g, &actor, method, &target, body, capture, &parent))
             .map_err(|e| (503, e))?;
         if let Some((status, message)) = refused {
             return Err(failure(status, &message));
@@ -580,6 +678,7 @@ fn dispatch(
     target: &str,
     body: Vec<u8>,
     capture: Capture,
+    parent: &str,
 ) -> Option<(u16, String)> {
     let path = target.split('?').next().unwrap_or_default().to_owned();
     let Some((route, params)) = ROUTER.lookup(method.as_str(), &path) else {
@@ -599,9 +698,11 @@ fn dispatch(
         .with_path(target)
         .with_body_bytes(body)
         .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())
+        .with_header(tiny_http::Header::from_bytes("traceparent", parent).unwrap())
         .with_writer(Box::new(capture))
         .into();
-    let request = Request::start(raw, route.pattern, None);
+    // Observed like any request, as a child of the MCP request's trace (Go's do and ServeAPI).
+    let request = Request::start(raw, route.pattern, g.diagnostics.as_deref());
     let query = target.split_once('?').map_or(Vec::new(), |(_, q)| {
         url::form_urlencoded::parse(q.as_bytes())
             .into_owned()
@@ -684,10 +785,26 @@ mod schema {
         check(schema, value, "")
     }
 
-    // Go's %v of a decoded JSON value: strings bare, the rest as JSON.
+    // Go's %v of a decoded JSON value: strings bare, maps as map[k:v] with sorted keys.
     fn go_value(value: &Value) -> String {
         match value {
             Value::String(text) => text.clone(),
+            Value::Null => "<nil>".into(),
+            Value::Array(items) => format!(
+                "[{}]",
+                items.iter().map(go_value).collect::<Vec<_>>().join(" ")
+            ),
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                format!(
+                    "map[{}]",
+                    keys.iter()
+                        .map(|k| format!("{k}:{}", go_value(&map[*k])))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            }
             other => other.to_string(),
         }
     }
@@ -738,6 +855,53 @@ mod schema {
                 "type: {} has type {actual:?}, want {want}",
                 go_value(value)
             )));
+        }
+        if let Some(any) = schema["anyOf"].as_array() {
+            let errors: Vec<String> = any
+                .iter()
+                .enumerate()
+                .filter_map(|(i, sub)| check(sub, value, &format!("{at}/anyOf/{i}")).err())
+                .collect();
+            if errors.len() == any.len() {
+                let names = vec!["<anonymous schema>"; any.len()].join(" ");
+                return Err(inner(format!(
+                    "anyOf: did not validate against any of [{names}]:\n{}",
+                    errors.join("\n")
+                )));
+            }
+        }
+        if let Some(text) = value.as_str() {
+            let count = text.chars().count() as u64;
+            if let Some(min) = schema["minLength"].as_u64().filter(|m| count < *m) {
+                return Err(inner(format!(
+                    "minLength: {text:?} contains {count} Unicode code points, fewer than {min}"
+                )));
+            }
+            if let Some(max) = schema["maxLength"].as_u64().filter(|m| count > *m) {
+                return Err(inner(format!(
+                    "maxLength: {text:?} contains {count} Unicode code points, more than {max}"
+                )));
+            }
+            if let Some(pattern) = schema["pattern"].as_str() {
+                if !regex::Regex::new(pattern).is_ok_and(|re| re.is_match(text)) {
+                    return Err(inner(format!(
+                        "pattern: {text:?} does not match regular expression {pattern:?}"
+                    )));
+                }
+            }
+        }
+        if let Some(items) = value.as_array() {
+            let length = items.len() as u64;
+            if let Some(min) = schema["minItems"].as_u64().filter(|m| length < *m) {
+                return Err(inner(format!(
+                    "minItems: array length {length} is less than {min}"
+                )));
+            }
+            if let Some(max) = schema["maxItems"].as_u64().filter(|m| length > *m) {
+                return Err(inner(format!(
+                    "maxItems: array length {length} is greater than {max}"
+                )));
+            }
         }
         if let Some(options) = schema["enum"].as_array() {
             if !options.contains(value) {

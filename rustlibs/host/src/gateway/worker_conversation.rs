@@ -331,6 +331,22 @@ impl WorkerRecord {
         Ok(record)
     }
 
+    pub(super) fn restart_when_idle(&self, operation: &str) -> Result<(), Failure> {
+        lifecycle::local_client(Duration::from_secs(10))
+            .post(format!("http://{}/restart?when=idle", self.address))
+            .header("Authorization", format!("Bearer {}", self.secret))
+            .header("Idempotency-Key", operation)
+            .send_empty()
+            .map_err(|_| RESTART_UNAVAILABLE)
+            .and_then(|response| {
+                if response.status().as_u16() == 200 {
+                    Ok(())
+                } else {
+                    Err(RESTART_UNAVAILABLE)
+                }
+            })
+    }
+
     fn forward(&self, request: Request, action: Action, operation: Option<&str>, body: &[u8]) {
         let reply = self
             .send(action, operation, body)
@@ -432,16 +448,32 @@ pub(super) fn crew_attempt_id(turn: &str, attempt: i64) -> String {
 }
 
 impl WorkerRecord {
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn submit_crew_prompt(&self, operation: &str, body: &[u8]) -> Result<(), Failure> {
+    pub(super) fn steer_prompt(&self, operation: &str, body: &[u8]) -> Result<Vec<u8>, Failure> {
         let response = self.send(Action::Prompt, Some(operation), body)?;
+        if response.status_code() != StatusCode(200) {
+            return Err(WORKER_FAILED);
+        }
+        Ok(response.into_reader().into_inner())
+    }
+
+    pub(super) fn submit_crew_prompt(
+        &self,
+        operation: &str,
+        images: bool,
+        body: &[u8],
+    ) -> Result<(), Failure> {
+        let action = if images {
+            Action::PromptImages
+        } else {
+            Action::Prompt
+        };
+        let response = self.send(action, Some(operation), body)?;
         if response.status_code() != StatusCode(200) {
             return Err(WORKER_FAILED);
         }
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn proves_crew_delivery(
         &self,
         home: &Path,
@@ -474,6 +506,12 @@ impl WorkerRecord {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         bool::from(expected.as_bytes().ct_eq(tag.as_bytes()))
+    }
+
+    // POST /conversation/config with a ConfigSelection; false when the agent refused it.
+    pub(super) fn configure(&self, selection: &[u8]) -> Result<bool, Failure> {
+        let response = self.send(Action::Control("/config"), None, selection)?;
+        Ok(response.status_code() == StatusCode(200))
     }
 
     pub(super) fn cancel_crew_prompt(&self, operation: &str) -> Result<(), Failure> {

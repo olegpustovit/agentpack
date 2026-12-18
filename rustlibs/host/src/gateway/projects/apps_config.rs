@@ -320,10 +320,11 @@ impl AppProject {
             return Err((400, "Checkout unavailable"));
         }
         let key = checkout::key(&directory, node).ok_or((400, "Cannot identify project"))?;
-        let (root, _) = checkout::definition(&directory);
+        let (root, definition) = checkout::definition(&directory);
         let checkout = root.unwrap_or(&directory).to_owned();
+        // Outside Git the folder's own definition holds the manifest (Go's PackIdentity).
         let manifest = root
-            .and_then(|root| checkout::definition(root).1)
+            .map_or(definition, |root| checkout::definition(root).1)
             .map(|p| p.join("agentpack.toml"))
             .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
         let folder_id = folder_identity(&checkout).ok_or((400, "Cannot verify app checkout"))?;

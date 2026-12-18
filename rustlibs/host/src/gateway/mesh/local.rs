@@ -120,6 +120,8 @@ pub(in crate::gateway) struct Peer {
     #[serde(rename = "ID")]
     pub id: String,
     pub host_name: String,
+    #[serde(rename = "DNSName")]
+    pub dns_name: String,
     #[serde(rename = "OS")]
     pub os: String,
     #[serde(rename = "UserID")]

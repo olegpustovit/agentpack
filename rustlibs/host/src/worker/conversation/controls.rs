@@ -12,6 +12,8 @@ fn body(req: &mut Request, path: &str) -> Api<Value> {
     let mut bytes = Vec::new();
     let limit = if path == "/conversation/cancel" {
         4096
+    } else if path == "/exec/script" {
+        7 << 20
     } else {
         1 << 20
     };
@@ -94,6 +96,20 @@ impl Chat<'_> {
                 Err((s, msg)) => return fail(req, s, msg),
             }
         };
+        if method == "POST" && matches!(path.as_str(), "/exec" | "/exec/ask") {
+            return self.exec_command(req, p, path == "/exec/ask");
+        }
+        if method == "POST"
+            && matches!(path.as_str(), "/exec/script" | "/exec/start" | "/exec/done")
+        {
+            return match self.exec_log(&path, &p) {
+                Ok(value) => reply(req, value),
+                Err((status, message)) => {
+                    failure("worker.exec", status.into(), header(&req, "traceparent"));
+                    fail(req, status, message);
+                }
+            };
+        }
         if method == "POST" && path == "/conversation/config" {
             if fields(&p, &["key", "value"]).is_err() {
                 return fail(req, 400, "invalid request");
@@ -152,6 +168,21 @@ impl Chat<'_> {
             return;
         }
         match self.action(&req, &method, &path, &p) {
+            Ok(value)
+                if method == "POST"
+                    && path == "/conversation/prompt"
+                    && self.steer_wait.is_none()
+                    && value["queued"].as_str().is_some_and(|key| {
+                        key.starts_with("crew-followup-")
+                            && self
+                                .steer
+                                .as_ref()
+                                .is_some_and(|(_, item)| item["queueId"] == key)
+                    }) =>
+            {
+                let key = value["queued"].as_str().unwrap_or_default().to_owned();
+                self.steer_wait = Some((req, key, Instant::now() + Duration::from_secs(19)));
+            }
             Ok(v) => reply(req, v),
             Err((s, msg)) if s < 300 => respond(req, s, "text/plain", msg.into()),
             Err((s, msg)) => fail(req, s, msg),
@@ -230,10 +261,7 @@ impl Chat<'_> {
                 return Ok(json!({"cancelled":true}));
             }
             ("DELETE", ["conversation", "crew-attempts", attempt]) => {
-                if !attempt
-                    .strip_prefix("crew-")
-                    .is_some_and(|s| blobs::sha(s).as_deref() == Some(s))
-                {
+                if !prompt::is_crew_attempt(attempt) {
                     return Err((400, "invalid crew attempt"));
                 }
                 if self.current.as_ref().is_some_and(|(_, key)| key == attempt) {

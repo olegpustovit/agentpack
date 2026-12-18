@@ -9,36 +9,41 @@ struct Input {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Transfer {
+pub(in crate::gateway::crew_threads) struct Transfer {
     #[serde(deserialize_with = "nullable")]
-    to: String,
+    pub to: String,
     #[serde(deserialize_with = "nullable")]
-    from: String,
+    pub from: String,
     #[serde(deserialize_with = "nullable")]
-    objective: String,
+    pub objective: String,
     #[serde(
         deserialize_with = "nullable",
         skip_serializing_if = "String::is_empty"
     )]
-    done_when: String,
+    pub done_when: String,
     #[serde(
         deserialize_with = "nullable",
         skip_serializing_if = "String::is_empty"
     )]
-    question: String,
+    pub question: String,
     #[serde(deserialize_with = "nullable")]
-    mode: String,
+    pub mode: String,
     #[serde(deserialize_with = "nullable")]
-    turn_id: String,
+    pub turn_id: String,
     #[serde(
         deserialize_with = "nullable",
         skip_serializing_if = "String::is_empty"
     )]
-    text: String,
+    pub text: String,
 }
 
 fn valid_op(op: &str) -> bool {
     !op.is_empty() && op.len() <= 256 && op.trim() == op && !op.contains(':')
+}
+
+pub(in crate::gateway::crew_threads) enum Answer {
+    Thread(String),
+    Build(String, builds::Reservation),
 }
 
 // An owner's answer completes the waiting question turn and routes back to its agent.
@@ -48,7 +53,7 @@ pub(in super::super) fn answer(
     call: &Call,
     thread_id: &str,
     seq: &str,
-) -> Result<String, Failure> {
+) -> Result<Answer, Failure> {
     let (account, raw) = write_body(db, request, call)?;
     let id = text_param(thread_id);
     transaction(db, true, |db| {
@@ -71,9 +76,13 @@ pub(in super::super) fn answer(
             .filter(|seq| *seq > 0)
             .ok_or(INVALID)?;
         let question = item(db, &account, &id, "seq", &integer(seq))?.ok_or(NOT_FOUND)?;
-        // shortcut: Build approvals start a Build through the turn runtime, which stays in Go until WP13 lands it.
         if question.kind == "build_request" || question.kind == "build" {
-            return Err(CONFLICT);
+            let owner = std::str::from_utf8(&account[1..])
+                .map_err(|_| crew_failure())?
+                .to_owned();
+            adopt(db, &account, &id, &text_param(&node), &thread)?;
+            return builds::answer(db, &account, &id, question, &op_id, &value)
+                .map(|build| Answer::Build(owner, build));
         }
         if question.kind != "question" {
             return Err(NOT_FOUND);
@@ -91,7 +100,7 @@ pub(in super::super) fn answer(
             {
                 return Err(CONFLICT);
             }
-            return routed(db, &account, &id, prior);
+            return routed(db, &account, &id, prior).map(Answer::Thread);
         }
         if thread.archived_ms != 0 {
             return Err(CONFLICT);
@@ -127,9 +136,10 @@ pub(in super::super) fn answer(
             &text_param(&format!("route:{item_id}")),
             &text_param(&turn.agent_id),
             &seq_param,
+            None,
         )?;
         let saved = item(db, &account, &id, "op_id", &op)?.ok_or_else(crew_failure)?;
-        routed(db, &account, &id, saved)
+        routed(db, &account, &id, saved).map(Answer::Thread)
     })
 }
 
@@ -199,6 +209,7 @@ pub(in super::super) fn resume(
             &text_param(&format!("route:{item_id}")),
             &text_param(&transfer.to),
             &seq,
+            None,
         )?;
         let saved = item(db, &account, &id, "op_id", &op)?.ok_or_else(crew_failure)?;
         routed(db, &account, &id, saved)
@@ -222,7 +233,12 @@ fn item(
     .pop())
 }
 
-fn routed(db: &mut Handle, account: &[u8], thread: &[u8], item: Item) -> Result<String, Failure> {
+pub(in crate::gateway::crew_threads) fn routed(
+    db: &mut Handle,
+    account: &[u8],
+    thread: &[u8],
+    item: Item,
+) -> Result<String, Failure> {
     let turn = rows(
         db,
         &format!("{TURN} AND id=?"),

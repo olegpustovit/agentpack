@@ -42,6 +42,7 @@ GET /api/crew/threads
 GET /api/crew/threads/{id}
 GET /api/crew/threads/{id}/blobs/{sha}
 GET /api/crew/threads/{id}/items
+GET /api/crew/threads/{id}/progress
 GET /api/crew/threads/{id}/turns/{turn}/receipt
 GET /api/crew/wakes
 GET /api/crew/wakes/{id}/runs
@@ -136,6 +137,7 @@ POST /api/crew/threads/{id}/stop
 POST /api/crew/wakes
 POST /api/crew/wakes/{id}/run
 POST /api/debug/timings
+POST /api/exec
 POST /api/folders
 POST /api/git-identities
 POST /api/git-identities/github/login
@@ -169,6 +171,7 @@ POST /api/mcp/credentials/{id}/seal
 POST /api/mcp/logins
 POST /api/mcp/logins/{login}/finish
 POST /api/mcp/servers
+POST /api/mesh/crew-builds
 POST /api/mesh/moves
 POST /api/mesh/moves/{id}/failed
 POST /api/mesh/moves/{id}/ready

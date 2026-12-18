@@ -95,7 +95,7 @@ pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option
     (None, pack)
 }
 
-pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let real = path.canonicalize()?;
     #[cfg(windows)]
     {
@@ -165,7 +165,7 @@ pub(super) fn origin(directory: &Path) -> Option<String> {
         .and_then(normalize_origin)
 }
 
-pub(super) fn key(directory: &Path, node: &str) -> Option<String> {
+pub(in crate::gateway) fn key(directory: &Path, node: &str) -> Option<String> {
     if let Some(origin) = origin(directory) {
         return Some(origin);
     }

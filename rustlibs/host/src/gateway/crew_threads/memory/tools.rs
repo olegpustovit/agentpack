@@ -112,7 +112,7 @@ pub(in crate::gateway) struct MemorySelection {
     pub(in crate::gateway) tokens: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(in crate::gateway) struct MemoryReceiptEntry {
     pub(in crate::gateway) id: String,
     pub(in crate::gateway) scope: String,
@@ -129,7 +129,7 @@ pub(in crate::gateway) fn select(
     agent: &str,
     query: &str,
 ) -> Result<MemorySelection, Failure> {
-    transaction(db, false, |db| {
+    (|| {
         let audience = Audience::load(db, &text_param(account), thread, agent)?;
         let bound = audience.params(account, thread, agent, "")?;
         let params = params(&bound);
@@ -173,7 +173,7 @@ pub(in crate::gateway) fn select(
             selected.prompt = prompt;
         }
         Ok(selected)
-    })
+    })()
     .map_err(memory_failure)
 }
 
@@ -184,7 +184,7 @@ pub(in crate::gateway) fn validate_selection(
     agent: &str,
     selection: &MemorySelection,
 ) -> Result<(), Failure> {
-    transaction(db, false, |db| {
+    (|| {
         let audience = Audience::load(db, &text_param(account), thread, agent)?;
         let bound = audience.params(account, thread, agent, "")?;
         let sql = format!("SELECT EXISTS(SELECT 1 FROM crew_memories WHERE {VISIBLE} AND id=?7)");
@@ -197,7 +197,7 @@ pub(in crate::gateway) fn validate_selection(
             }
         }
         Ok(())
-    })
+    })()
     .map_err(memory_failure)
 }
 
@@ -253,7 +253,7 @@ pub(in crate::gateway) fn call(
     tool: &str,
     input: Value,
 ) -> Result<Value, Failure> {
-    transaction(db, true, |db| {
+    (|| {
         if binding.attempt <= 0 || binding.revoked.load(Ordering::Acquire) {
             return Err(CONFLICT);
         }
@@ -276,7 +276,7 @@ pub(in crate::gateway) fn call(
             return Err(CONFLICT);
         }
         result
-    })
+    })()
     .map_err(memory_failure)
 }
 

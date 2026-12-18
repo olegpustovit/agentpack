@@ -311,31 +311,33 @@ pub(in super::super) fn run(
         Ok(caller) => caller,
         Err(failure) => return respond(Err(failure)),
     };
-    reply(
-        transaction(g.db, true, |db| {
-            write::same_account(db, call, &account)?;
-            let wake = wake(db, &account, &id)?;
-            let node = write::local_node(db)?;
-            write::local_thread(db, &account, &text_param(&wake.thread_id), &node)?;
-            if key.len() > 128 {
-                return Err(INVALID);
-            }
-            let key = if key.is_empty() { new_id()? } else { key };
-            let slot = Slot {
-                key: format!("manual:{key}"),
-                status: "queued",
-                manual: true,
-                ..Slot::default()
-            };
-            claim(db, &account, &wake, &slot, now_ms()?).map(|_| None)
-        }),
-        202,
-    )
+    let result = transaction(g.db, true, |db| {
+        write::same_account(db, call, &account)?;
+        let wake = wake(db, &account, &id)?;
+        let node = write::local_node(db)?;
+        write::local_thread(db, &account, &text_param(&wake.thread_id), &node)?;
+        if key.len() > 128 {
+            return Err(INVALID);
+        }
+        let key = if key.is_empty() { new_id()? } else { key };
+        let slot = Slot {
+            key: format!("manual:{key}"),
+            status: "queued",
+            manual: true,
+            ..Slot::default()
+        };
+        claim(db, &account, &wake, &slot, now_ms()?)
+    });
+    if result == Ok(true) {
+        g.crew_relay.notify();
+        g.turns.notify();
+    }
+    reply(result.map(|_| None), 202)
 }
 
 /// Wakes the scheduler early after a wake edit or manual run, as Go's notify does.
-#[derive(Default)]
-pub(in crate::gateway) struct Signal(Option<std::sync::mpsc::SyncSender<()>>);
+#[derive(Clone, Default)]
+pub(in crate::gateway) struct Signal(pub(super) Option<std::sync::mpsc::SyncSender<()>>);
 
 impl Signal {
     pub(in crate::gateway) fn notify(&self) {
@@ -351,6 +353,8 @@ pub(in crate::gateway) fn spawn_scheduler(
     home: std::path::PathBuf,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     logs: std::sync::Arc<crate::state::obs::runtime::Runtime>,
+    relay: Signal,
+    turns: Dispatcher,
     mut caught_up: impl FnMut(&mut Handle) -> bool + Send + 'static,
 ) -> Signal {
     use std::sync::atomic::Ordering;
@@ -368,7 +372,10 @@ pub(in crate::gateway) fn spawn_scheduler(
             }
             let ready = db.as_mut().is_some_and(&mut caught_up);
             if let Some(db) = db.as_mut().filter(|_| ready) {
-                match tick(db, &home, &logs) {
+                match tick(db, &home, &logs, || {
+                    relay.notify();
+                    turns.notify();
+                }) {
                     Ok(next) => delay = next,
                     Err(_) => {
                         replication::failure(&logs, "gateway.crew_wakes", "list scheduled wakes")
@@ -407,6 +414,7 @@ fn tick(
     db: &mut Handle,
     home: &std::path::Path,
     logs: &crate::state::obs::runtime::Runtime,
+    on_claim: impl Fn(),
 ) -> Result<std::time::Duration, Failure> {
     let wakes = transaction(db, false, |db| rows(db, SCHEDULED, &[], 4, scan))?;
     let mut delay = HEARTBEAT;
@@ -425,7 +433,8 @@ fn tick(
             transaction(db, true, |db| schedule(db, wake, now))
         };
         match result {
-            Ok(()) | Err(write::CONFLICT | NOT_FOUND | BUSY | write::OFFLINE) => {}
+            Ok(true) => on_claim(),
+            Ok(false) | Err(write::CONFLICT | NOT_FOUND | BUSY | write::OFFLINE) => {}
             Err(_) => replication::failure(logs, "gateway.crew_wakes", "schedule wake"),
         }
     }
@@ -437,21 +446,21 @@ fn wake_account(db: &mut Handle, wake: &Wake) -> Result<String, Failure> {
         &[&text_param(&wake.id)], 1, db_string)?.pop().ok_or(NOT_FOUND)
 }
 
-fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<(), Failure> {
+fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<bool, Failure> {
     let expired = wake.expires_at != 0 && wake.expires_at <= now;
     if !expired && wake.next_due > now {
-        return Ok(());
+        return Ok(false);
     }
     let account = text_param(&wake_account(db, wake)?);
     if expired {
-        return observe(db, &account, wake, now, 0, "");
+        return observe(db, &account, wake, now, 0, "").map(|()| false);
     }
     let mut slot = Slot {
         status: "queued",
         ..Slot::default()
     };
     match wake.kind.as_str() {
-        "once" | "daily" if wake.next_due == 0 => return Ok(()),
+        "once" | "daily" if wake.next_due == 0 => return Ok(false),
         "once" => slot.due_at = wake.next_due,
         "daily" => {
             slot.due_at = wake.next_due;
@@ -459,7 +468,7 @@ fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<(), Failure> {
         }
         "build_finished" | "build_needs_you" => {
             let Some((session, at)) = build_signal(db, &account, wake, now)? else {
-                return Ok(());
+                return Ok(false);
             };
             slot.key = format!("event:{session}:{at}");
             slot.source_since = at;
@@ -467,7 +476,7 @@ fn schedule(db: &mut Handle, wake: &Wake, now: i64) -> Result<(), Failure> {
         }
         _ => return Err(INVALID),
     }
-    claim(db, &account, wake, &slot, now).map(|_| ())
+    claim(db, &account, wake, &slot, now)
 }
 
 const POLL_MS: i64 = 5 * 60 * 1000;
@@ -479,7 +488,7 @@ fn poll_ci(
     logs: &crate::state::obs::runtime::Runtime,
     wake: &Wake,
     now: i64,
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
     let incarnation = transaction(db, false, |db| wake_account(db, wake))?;
     let account = text_param(&incarnation);
     let next = now + POLL_MS;
@@ -487,7 +496,8 @@ fn poll_ci(
     let now = now_ms()?;
     if let Ok(state) = &current {
         if wake.ci_state.is_empty() || *state == wake.ci_state {
-            return transaction(db, true, |db| observe(db, &account, wake, now, next, state));
+            return transaction(db, true, |db| observe(db, &account, wake, now, next, state))
+                .map(|()| false);
         }
     }
     let mut slot = Slot {
@@ -507,8 +517,9 @@ fn poll_ci(
         // Keep the last dispatched state so a persistent change can wake at the next eligible poll.
         Err(BUSY) => transaction(db, true, |db| {
             observe(db, &account, wake, now, next, &wake.ci_state)
-        }),
-        result => result.map(|_| ()),
+        })
+        .map(|()| false),
+        result => result,
     }
 }
 
@@ -812,6 +823,7 @@ fn claim(
             &op_param,
             &text_param(&w.agent_id),
             &seq,
+            None,
         )?;
         w.active_turn = op;
     }
