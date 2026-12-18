@@ -15,7 +15,7 @@ Options:
 
 Environment:
   AGENTPACK_VERSION, AGENTPACK_DOWNLOAD_URL, AGENTPACK_INSTALL_DIR,
-  AGENTPACK_GITHUB_TOKEN, AGENTPACK_RESTART_SERVICE=1
+  AGENTPACK_INSTALL_ARCHIVES, AGENTPACK_GITHUB_TOKEN, AGENTPACK_RESTART_SERVICE=1
 "@
     exit 0
 }
@@ -47,9 +47,14 @@ try {
     New-Item -ItemType Directory -Path $Temporary | Out-Null
     $ArchivePath = Join-Path $Temporary $Archive
     $ChecksumsPath = Join-Path $Temporary 'checksums.txt'
-    Write-Output "Downloading agentpack $Version (windows/amd64)"
-    Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath
-    Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri "$BaseUrl/checksums.txt" -OutFile $ChecksumsPath
+    if ($env:AGENTPACK_INSTALL_ARCHIVES) {
+        Copy-Item -LiteralPath (Join-Path $env:AGENTPACK_INSTALL_ARCHIVES $Archive) -Destination $ArchivePath
+        Copy-Item -LiteralPath (Join-Path $env:AGENTPACK_INSTALL_ARCHIVES 'checksums.txt') -Destination $ChecksumsPath
+    } else {
+        Write-Output "Downloading agentpack $Version (windows/amd64)"
+        Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath
+        Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri "$BaseUrl/checksums.txt" -OutFile $ChecksumsPath
+    }
     $ChecksumLine = Get-Content $ChecksumsPath | Where-Object { $_ -match "\s\*?$([regex]::Escape($Archive))$" } | Select-Object -First 1
     if (-not $ChecksumLine) { throw "checksum for $Archive is missing" }
     $Expected = ($ChecksumLine -split '\s+')[0].ToLowerInvariant()

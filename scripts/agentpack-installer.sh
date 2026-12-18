@@ -16,6 +16,7 @@ Usage: agentpack-installer.sh [-q|--quiet] [-h|--help]
 Environment:
   AGENTPACK_VERSION          release version (default: ${APP_VERSION})
   AGENTPACK_DOWNLOAD_URL     release asset base URL
+  AGENTPACK_INSTALL_ARCHIVES local directory containing the archive and checksums
   AGENTPACK_INSTALL_DIR      binary destination (default: $HOME/.local/bin)
   AGENTPACK_GITHUB_TOKEN     token for private GitHub/GHE downloads
   AGENTPACK_RESTART_SERVICE=1 restarts an installed gateway after updating it
@@ -116,9 +117,13 @@ download() {
     fi
 }
 
-say "Downloading agentpack ${APP_VERSION} (${os}/${arch})"
-download "$base_url/$archive" "$temporary/$archive"
-download "$base_url/checksums.txt" "$temporary/checksums.txt"
+if [ -n "${AGENTPACK_INSTALL_ARCHIVES:-}" ]; then
+    cp "$AGENTPACK_INSTALL_ARCHIVES/$archive" "$AGENTPACK_INSTALL_ARCHIVES/checksums.txt" "$temporary/"
+else
+    say "Downloading agentpack ${APP_VERSION} (${os}/${arch})"
+    download "$base_url/$archive" "$temporary/$archive"
+    download "$base_url/checksums.txt" "$temporary/checksums.txt"
+fi
 expected=$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1; exit }' "$temporary/checksums.txt")
 [ -n "$expected" ] || fail "checksum for $archive is missing"
 sha256() {

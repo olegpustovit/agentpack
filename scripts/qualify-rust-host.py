@@ -219,11 +219,14 @@ def qualify_candidate(output, version, signed=False):
             thread.start()
             try:
                 env['AGENTPACK_DOWNLOAD_URL'] = f'http://127.0.0.1:{server.server_port}'
-                for _ in range(2):
-                    subprocess.run(installer, cwd=home, env=env, check=True, timeout=60)
+                subprocess.run(installer, cwd=home, env=env, check=True, timeout=60)
             finally:
                 server.shutdown()
                 thread.join()
+        env.pop('AGENTPACK_DOWNLOAD_URL')
+        env['AGENTPACK_INSTALL_ARCHIVES'] = str(output.resolve())
+        subprocess.run(installer, cwd=home, env=env, check=True, timeout=60)
+        env.pop('AGENTPACK_INSTALL_ARCHIVES')
         if profile.read_bytes() != b'keep profile intact\n':
             raise ValueError('installer modified the shell profile')
         binary = destination / binary_name(target)
@@ -260,7 +263,13 @@ def build_host(target, version):
     triple = {'arm64': 'aarch64', 'amd64': 'x86_64'}[arch] + {
         'linux': '-unknown-linux-gnu', 'darwin': '-apple-darwin', 'windows': '-pc-windows-msvc',
     }[system]
-    build = ['zigbuild', '--target', triple + '.2.17'] if system == 'linux' else ['build', '--target', triple]
+    if system == 'linux':
+        build = ['zigbuild', '--target', triple + '.2.17']
+    elif system == 'windows' and platform.system() != 'Windows':
+        triple = 'x86_64-pc-windows-gnu'
+        build = ['zigbuild', '--target', triple]
+    else:
+        build = ['build', '--target', triple]
     workspace = ROOT / 'rustlibs'
     subprocess.run(['cargo', *build, '--locked', '--release', '-p', 'ap-host', '--target-dir', 'target'],
                    cwd=workspace, env=dict(os.environ, AGENTPACK_VERSION=version), check=True)
