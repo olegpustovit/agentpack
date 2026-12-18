@@ -348,11 +348,10 @@ pub(super) fn stage_mode(
         let mut library = crate::libraries::load_pinned("harness_codex")?.allocate()?;
         crate::launch::codex::merge_seeded_hooks(&mut library, &path, &seed, path.is_file())?;
     }
-    let named = super::list_files(pm, &overlay)?.into_iter()
-        .filter(|path| path.starts_with("commands") || path.starts_with("agents")
-            || path.starts_with("skills") && path.components().count() == 3 && path.file_name().is_some_and(|name| name == "SKILL.md"))
+    let skills = super::list_files(pm, &overlay)?.into_iter()
+        .filter(|path| path.starts_with("skills") && path.components().count() == 3 && path.ends_with("SKILL.md"))
         .collect::<Vec<_>>();
-    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &named, codex, |root, companions| {
+    let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &skills, codex, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
     trees.write(None)?;

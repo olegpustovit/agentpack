@@ -61,8 +61,8 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 63 | 0 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 79 | 4 | 0 | 0 |
-| packages | 45 | 36 | 5 | 0 | 4 |
+| harness | 83 | 80 | 3 | 0 | 0 |
+| packages | 45 | 37 | 4 | 0 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -156,7 +156,8 @@ a package source in that view. Preflight reports inherited configuration paths a
 names without exposing values. For supported projections, the fixture compares readiness and exit
 codes for local and CI policy, stale staging, and receipt-backed requirements. A verified empty
 plan resolves generated absence and presence checks, while observed-only checks still require
-evidence. Strict launches
+evidence. The receipt fixture compares observation findings, including the remedy command,
+evidence property, and related contract requirements. Strict launches
 accept fresh receipts and refuse changed evidence before spawning the harness. Claude preflight
 uses the pinned MCP renderer to report configuration and package asset digests before staging.
 Claude's native probe parity includes version gates, malformed and absent plugin catalogs,
@@ -214,6 +215,7 @@ warm launch. The live OpenCode check runs the 60-sample catalog probe with a syn
 native executable and compares the receipt properties. The Rust replay checks those properties through
 the same observer with the synthetic command output supplied in-process.
 Claude terminal staging renders default plugin and bare skill hooks and manifest declarations.
+The launch fixture covers declared paths and inline hooks in a JSONC plugin manifest.
 It prefers a package’s Claude hooks, with Cursor and Codex fallbacks that preserve spec indices.
 The pinned Claude library wraps command hooks, preserving their timeouts and options.
 The parity fixture executes both hosts’ staged specs and checks support assets and
@@ -238,7 +240,10 @@ and omitted diagnostics, summary counts, and skips for unsupported events and ha
 The code-mode worker fixture and replay verify that pre-tool hooks use the requested
 command directory and return their denial before showing a permission prompt.
 The fixture also checks that truncated and structurally invalid package hook files produce
-diagnostics while valid package and authored hooks still render in order. Missing, absolute,
+diagnostics while valid package and authored hooks still render in order. Disabling both files
+preserves the discovery diagnostic for truncated JSON and suppresses hook shape validation.
+The launch fixture also covers a mode that excludes every declared hook source.
+Missing, absolute,
 and parent-traversing manifest hook paths are skipped with their provenance. Cursor-only
 events render on Cursor and appear as omissions on other targets.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
@@ -298,6 +303,12 @@ under artifact roots. The fixture checks the resulting files and execute bits ag
 Go. Harness-prefixed skill, command and agent directories in a package feed the same
 artifact pipeline in full-mode staging and targeted launches. The artifact contract fixture
 checks the original native-prefixed source paths alongside rendered outputs.
+Package rules, agents, and commands reserve converted skill names in source order.
+Launch and full-sync fixtures compare the resulting paths and file digests with Go.
+Two Codex agents with the same basename keep their distinct generated skills and
+publish the final source to their shared TOML path. The seven-harness preflight
+fixture checks retained rule and skill metadata, dropped fields, and recovery from
+malformed YAML frontmatter. The launch and projection fixtures replay with Go absent.
 Preflight and worker selection apply mode selectors to each reference’s actual package path. Package path selectors apply to the staged files, hook and server sources, and preflight
 contracts. A selected file can override a broader package exclusion. The MCP catalogue
 fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP commands
@@ -1318,7 +1329,7 @@ recorded and has a replay.
 | `claude/probe.go` | done | `rustlibs/host/src/cli/definition/preflight/probe/claude.rs` | `integration/rust_host_cli_test.go#native_probe`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_cli_test.go#claude_native_cases`; `rustlibs/host/tests/parity_replay/integration_cli.rs#fn claude_native_case` | WP03 |
 | `claude/settings.go` | done | `rustlibs/harness_claude/src/staging.rs#fn empty_companions`; `rustlibs/harness_claude/src/staging.rs#fn mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksProfile` | WP04 |
 | `codex/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
-| `codex/artifacts.go` | partial | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP04 |
+| `codex/artifacts.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_codex_launch_unix_test.go#testRustCodexLaunchGoParity`; `integration/rust_host_cli_test.go#codex_agent_output_collisions`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_codex` | WP04 |
 | `codex/auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_codex` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/auth_keyring_other.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/auth_keyring_windows.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
@@ -1391,7 +1402,7 @@ recorded and has a replay.
 | `cmd/agentpack` | drop | `scripts/rust-release.py` | `scripts/qualify-rust-host.py#qualify_candidate` | WP15 |
 | `internal/acp` | done | `rustlibs/host/src/worker/conversation/reduce.rs`; `rustlibs/host/src/worker/conversation/agent.rs` | `rustlibs/host/src/worker/conversation/reduce.rs#fn go_reducer_fixtures`; `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `rustlibs/host/tests/parity_replay/integration_harness_controls.rs#recorded_integration_harness_controls_agy` | — |
 | `internal/acp/acptest` | drop | — | — | WP06 |
-| `internal/artifacts` | partial | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP04 |
+| `internal/artifacts` | done | `rustlibs/host/src/pm/frozen/unix/plugin.rs#fn project_artifacts`; `rustlibs/host/src/launch/staging/rule.rs#fn split_frontmatter`; `rustlibs/host/src/gateway/projects/artifacts/inventory.rs#fn references` | `integration/rust_host_cli_test.go#projected_artifact_contract`; `integration/rust_host_cli_test.go#full_frozen_staging`; `rustlibs/host/tests/parity_replay/integration_cli.rs#fn projected_contract`; `rustlibs/host/tests/parity_replay/integration_cli_frozen.rs#recorded_cli_frozen_sync_inventory`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity` | WP04 |
 | `internal/cache` | done | `rustlibs/host/src/cli/definition/package.rs` | `integration/rust_host_cli_test.go#cache_integrity`; `integration/rust_host_cli_test.go#full_frozen_staging`; `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/cache/indexdb` | done | `rustlibs/host/src/cli/definition/github.rs#fn index` | `integration/rust_host_marketplace_test.go#named_plugin_and_shared_refs` | WP03 |
 | `internal/cli` | done | `rustlibs/host/src/cli/mod.rs#fn dispatch` | `integration/rust_host_cli_test.go#front_end`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

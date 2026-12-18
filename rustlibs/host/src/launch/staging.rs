@@ -80,7 +80,7 @@ impl ModeStage<'_> {
         pm: &mut Handle,
         overlay: &Path,
         mcp: Option<&serde_json::Value>,
-        named: &[PathBuf],
+        skills: &[PathBuf],
         codex: super::codex::LaunchHome,
         mut claude: impl FnMut(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<StagedHarnesses, String> {
@@ -90,7 +90,7 @@ impl ModeStage<'_> {
             .ok_or("cannot find the user home")?;
         let component = crate::cli::definition::mode_component(self.mode);
         let mut entries = overlay_entries(overlay)?;
-        entries.retain(|entry| entry != MODE_ARTIFACTS && entry != MODE_HOOKS && entry != "commands" && entry != "agents");
+        entries.retain(|entry| entry != MODE_ARTIFACTS && entry != MODE_HOOKS);
         let mut roots = Vec::with_capacity(HARNESSES.len());
         let mut grok = None;
         for harness in &HARNESSES {
@@ -124,8 +124,7 @@ impl ModeStage<'_> {
                 super::copy_seed_using(pm, &rules, &root, &overlay_entries(&rules)?)?;
             }
             let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
-            crate::pm::frozen::stage_named(overlay, &root, named, target,
-                (target == "codex").then_some(&mut library))?;
+            crate::pm::frozen::stage_mode_skills(overlay, &root, skills, target)?;
             let inventory = match target {
                 "claude" => {
                     let (attribution, companions) = super::claude::companions(&mut library)?;

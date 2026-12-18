@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 pub(crate) struct Rule<'a> {
     pub(crate) name: String,
@@ -7,6 +8,7 @@ pub(crate) struct Rule<'a> {
     pub(crate) globs: Vec<String>,
     pub(crate) description: String,
     disable_model_invocation: bool,
+    extras: Map<String, Value>,
 }
 
 impl<'a> Rule<'a> {
@@ -46,27 +48,31 @@ impl<'a> Rule<'a> {
                 .collect(),
             _ => Vec::new(),
         };
+        let always = fields.remove("alwaysApply") == Some(Value::Bool(true));
+        let disable_model_invocation = fields.remove("disable-model-invocation") == Some(Value::Bool(true));
+        fields.remove("name");
+        fields.remove("description");
         Self {
             name,
             body,
             globs,
             description,
-            always: fields.get("alwaysApply") == Some(&Value::Bool(true)),
-            disable_model_invocation: fields.get("disable-model-invocation")
-                == Some(&Value::Bool(true)),
+            always,
+            disable_model_invocation,
+            extras: fields,
         }
     }
 
-    pub(crate) fn skill(&self, renamed: Option<&str>) -> String {
-        let mut output = format!(
-            "---\nname: {}\ndescription: {}\n",
-            scalar(renamed.unwrap_or(&self.name)),
-            scalar(&self.description)
-        );
+    pub(crate) fn skill(&self, renamed: Option<&str>, keys: &[&str]) -> Result<String, String> {
+        let mut fields = vec![
+            ("name", Value::from(renamed.unwrap_or(&self.name))),
+            ("description", Value::from(self.description.as_str())),
+        ];
         if self.disable_model_invocation {
-            output.push_str("disable-model-invocation: true\n");
+            fields.push(("disable-model-invocation", Value::Bool(true)));
         }
-        output.push_str("---\n\n");
+        fields.extend(keys.iter().filter_map(|&key| Some((key, self.extras.get(key)?.clone()))));
+        let mut output = render_frontmatter(fields)?;
         if self.always || !self.globs.is_empty() {
             output.push_str("## Original rule scope\n");
             if self.always {
@@ -82,7 +88,7 @@ impl<'a> Rule<'a> {
             }
             output.push('\n');
         }
-        self.finish(output)
+        Ok(self.finish(output))
     }
 
     pub(crate) fn native(&self) -> String {
@@ -111,6 +117,27 @@ impl<'a> Rule<'a> {
         }
         output
     }
+}
+
+pub(crate) fn render_frontmatter(fields: Vec<(&str, Value)>) -> Result<String, String> {
+    let mut output = String::from("---\n");
+    let mut options = serde_saphyr::SerializerOptions::default();
+    options.folded_wrap_chars = usize::MAX;
+    for (key, value) in fields {
+        if let Some(value) = value.as_str().filter(|value| !value.contains(char::from(10))) {
+            use std::fmt::Write as _;
+            writeln!(output, "{key}: {}", scalar(value)).unwrap();
+            continue;
+        }
+        let yaml = serde_saphyr::to_string_with_options(
+            &BTreeMap::from([(key, value)]),
+            options.clone(),
+        )
+        .map_err(|_| "could not encode artifact frontmatter")?;
+        output.push_str(&yaml);
+    }
+    output.push_str("---\n\n");
+    Ok(output)
 }
 
 pub(crate) fn split_frontmatter(text: &str) -> (Map<String, Value>, &str) {
@@ -157,7 +184,10 @@ fn frontmatter(header: &str) -> Map<String, Value> {
     let blocks = normalized
         .split_inclusive('\n')
         .fold(Vec::<String>::new(), |mut blocks, line| {
-            if !line.starts_with([' ', '\t', '#', '-'])
+            if line.trim().is_empty() || line.trim_start().starts_with('#') && !line.starts_with(' ') {
+                return blocks;
+            }
+            if !line.starts_with([' ', '\t']) && !line.starts_with("- ")
                 && line.split_once(':').is_some_and(|(key, _)| {
                     !key.is_empty() && !key.contains([' ', '\t', '"', '\'', '[', ']', '{', '}'])
                 })
@@ -170,7 +200,9 @@ fn frontmatter(header: &str) -> Map<String, Value> {
             blocks
         });
     for block in blocks {
-        if let Ok(parsed) = serde_saphyr::from_str::<Map<String, Value>>(&block) {
+        if let Some(parsed) = serde_saphyr::from_str::<Map<String, Value>>(&block)
+            .ok().filter(|parsed| parsed.len() == 1)
+        {
             fields.extend(parsed);
         } else if let Some((key, value)) = block.split_once(':') {
             let value = value.lines().map(str::trim).collect::<Vec<_>>().join(" ");

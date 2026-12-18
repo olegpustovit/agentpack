@@ -24,7 +24,7 @@
     ],
     "exit_code": 0,
     "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 0 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
-    "stderr": ""
+    "stderr": "warning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule\n"
   },
   {
     "args": [
@@ -51,8 +51,8 @@
       "--update-lock"
     ],
     "exit_code": 0,
-    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 0 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
-    "stderr": ""
+    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 1 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
+    "stderr": "warning: 1 staged file(s) changed since the last sync and were replaced from the verified cache: modified $STAGED_FILE\nwarning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule\n"
   },
   {
     "args": [
@@ -79,7 +79,7 @@
     ],
     "exit_code": 0,
     "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 1 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
-    "stderr": "warning: repaired local/fixture: re-fetched commit 590a7e7246b69b6043cdeec81c7fb11279b4691e into $ROOT/go-stage-home/cache/5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611 and verified sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b (the entry was sha256-tree-v2:2d5aa1ffe30f64f831f4f6ff2143314259990b4906f0d9c57b34ff8ba264d02a)\n"
+    "stderr": "warning: repaired local/fixture: re-fetched commit 590a7e7246b69b6043cdeec81c7fb11279b4691e into $ROOT/go-stage-home/cache/5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611 and verified sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b (the entry was sha256-tree-v2:2d5aa1ffe30f64f831f4f6ff2143314259990b4906f0d9c57b34ff8ba264d02a)\nwarning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule\n"
   },
   {
     "args": [
@@ -93,6 +93,6 @@
     ],
     "exit_code": 0,
     "stdout": "Restored locked cache + staging for $ROOT/full-staging (pack.lock unchanged)\n",
-    "stderr": ""
+    "stderr": "warning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule\n"
   }
 ]

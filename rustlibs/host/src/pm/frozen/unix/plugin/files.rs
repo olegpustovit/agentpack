@@ -202,11 +202,7 @@ pub(in crate::pm::frozen::unix) fn stage_overlay(
     let mut native = Vec::new();
     for file in files {
         let canonical = component_path(&file.output);
-        if canonical != file.output
-            && ["skills", "commands", "agents"]
-                .iter()
-                .any(|kind| canonical.starts_with(kind))
-        {
+        if canonical != file.output && canonical.starts_with("skills") {
             native.push(File {
                 output: canonical.to_owned(),
                 source: file.output,

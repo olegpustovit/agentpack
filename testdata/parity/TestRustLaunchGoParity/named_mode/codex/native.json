@@ -8,5 +8,10 @@
     "path": "HOME/.codex/auth.json",
     "mode": 384,
     "body": "{\"OPENAI_API_KEY\":\"fixture\"}"
+  },
+  {
+    "path": "HOME/.codex/hooks.json",
+    "mode": 384,
+    "body": "{\"SessionStart\":[{\"matcher\":\"startup\",\"type\":\"command\",\"command\":\"true\",\"timeout\":2,\"async\":true}],\"PreToolUse\":[{\"matcher\":\"Read\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo user-hook\"}]}],\"PostToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\"},{\"type\":\"prompt\",\"prompt\":\"Synthetic fixture\"}]}]}"
   }
 ]

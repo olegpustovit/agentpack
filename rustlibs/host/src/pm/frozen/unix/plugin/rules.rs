@@ -1,4 +1,4 @@
-use super::super::{io_error, required_document, stage_member, unsupported, write_rendered, Error, Handle};
+use super::super::{io_error, required_document, unsupported, write_rendered, Error, Handle};
 use crate::launch::staging::rule::{markdown_stem, Rule};
 use serde_json::{json, Value};
 use std::{
@@ -170,72 +170,48 @@ pub(in crate::pm::frozen::unix) fn project_rule(
     }
     Ok(Projection {
         path: Path::new("skills").join(&folder).join("SKILL.md"),
-        rendered: rule.skill((folder != stem).then_some(&folder)),
+        rendered: rule.skill((folder != stem).then_some(&folder), super::extras::SKILL).map_err(unsupported)?,
         loses_scope: !rule.globs.is_empty(),
     })
 }
 
-pub(super) fn project(
+pub(super) fn stage(
     snapshot: &Path,
     output: &Path,
     module: &str,
     target: &str,
-    files: &[&Path],
-    raw_files: &BTreeSet<PathBuf>,
-    skills: &BTreeSet<String>,
-    mut guidance: Option<&mut Guidance>,
-) -> Result<usize, Error> {
-    if files.is_empty() {
-        return Ok(0);
+    source: &Path,
+    raw: bool,
+    names: &mut BTreeSet<String>,
+    guidance: Option<&mut Guidance>,
+    agy: &mut Option<Handle>,
+) -> Result<(), Error> {
+    let filename = source.file_name().unwrap().to_str().unwrap();
+    let original = snapshot.join(source);
+    let parsed = if let Some(stem) = markdown_stem(filename) {
+        let data = required_document(&original)?;
+        let text = std::str::from_utf8(&data)
+            .map_err(|_| unsupported(format!("rule encoding in {}", source.display())))?;
+        let rule = project_rule(source, stem, text, target, names, guidance, agy)?;
+        super::warn_skill_rename(module, target, "rule", stem, &rule.path);
+        Some(rule)
+    } else {
+        None
+    };
+    if raw && !matches!(target, "codex" | "opencode")
+        && !parsed.as_ref().is_some_and(|rule| rule.path == source)
+        && original.symlink_metadata().map_err(|error| io_error(&original, error))?.is_file()
+    {
+        let destination = output.join(source);
+        let parent = destination.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        fs::copy(&original, &destination).map_err(|error| io_error(&destination, error))?;
     }
-    let scratch = tempfile::tempdir_in(snapshot.parent().unwrap())
-        .map_err(|error| io_error(snapshot, error))?;
-    let mut members = BTreeSet::new();
-    let mut names = skills.clone();
-    let native = matches!(target, "agy" | "cursor" | "omp");
-    let raw = !matches!(target, "codex" | "opencode");
-    let mut agy = None;
-    for &source in files {
-        let direct = raw_files.contains(source);
-        let filename = source.file_name().unwrap().to_str().unwrap();
-        let parsed = if let Some(stem) = markdown_stem(filename) {
-            let data = required_document(&snapshot.join(source))?;
-            let text = std::str::from_utf8(&data)
-                .map_err(|_| unsupported(format!("rule encoding in {filename} for {module}")))?;
-            let result =
-                project_rule(source, stem, text, target, &mut names, guidance.as_deref_mut(), &mut agy)?;
-            members.insert(if native {
-                result.path.clone()
-            } else {
-                result.path.parent().unwrap().to_owned()
-            });
-            Some((result.path, result.rendered))
-        } else {
-            None
-        };
-        if raw && direct && !parsed.as_ref().is_some_and(|(path, _)| path == source) {
-            let original = snapshot.join(source);
-            if original
-                .symlink_metadata()
-                .map_err(|error| io_error(&original, error))?
-                .is_file()
-            {
-                let target = scratch.path().join(source);
-                let parent = target.parent().unwrap();
-                fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-                fs::copy(&original, &target).map_err(|error| io_error(&target, error))?;
-                members.insert(source.to_owned());
-            }
-        }
-        if let Some((relative, rendered)) = parsed {
-            let target = scratch.path().join(relative);
-            let parent = target.parent().unwrap();
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-            write_rendered(&target, rendered)?;
-        }
+    if let Some(rule) = parsed {
+        let destination = output.join(rule.path);
+        let parent = destination.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        write_rendered(&destination, rule.rendered)?;
     }
-    for member in members {
-        stage_member(&scratch.path().join(&member), &output.join(&member))?;
-    }
-    Ok(names.len() - skills.len())
+    Ok(())
 }

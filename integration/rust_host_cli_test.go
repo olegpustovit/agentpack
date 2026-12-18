@@ -1369,6 +1369,16 @@ FIXTURE_TRACE = ''
 				command := append(append(slices.Clone(args), "--receipt", "latest"), extra...)
 				var goReport environment.Report
 				var goCode int
+				observationFindings := func(report environment.Report) string {
+					selected := slices.DeleteFunc(slices.Clone(report.Findings), func(f environment.Finding) bool {
+						return f.Code != "RECEIPT_STALE" && f.Code != "OBSERVATION_UNAVAILABLE"
+					})
+					data, err := json.Marshal(selected)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(data)
+				}
 				for _, host := range []string{goHost, rust} {
 					var report environment.Report
 					result := run(t, host, command)
@@ -1379,6 +1389,9 @@ FIXTURE_TRACE = ''
 						goReport, goCode = report, result.code
 					} else if report.OverallStatus != goReport.OverallStatus || result.code != goCode || report.OK != goReport.OK {
 						t.Fatalf("%s receipt preflight status %s, ok=%t, exit %d; Go %s, ok=%t, exit %d", want, report.OverallStatus, report.OK, result.code, goReport.OverallStatus, goReport.OK, goCode)
+					}
+					if got, want := observationFindings(report), observationFindings(goReport); got != want {
+						t.Fatalf("observation findings differ: Rust %s; Go %s", got, want)
 					}
 					if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
 						return f.Code == want && (want != "OBSERVATION_UNAVAILABLE" || f.Severity == environment.SeverityError)
@@ -2255,10 +2268,11 @@ FIXTURE_TRACE = ''
 		write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Review workspace inputs\n---\nReview workspace inputs.\n")
 		write(project, ".agents/mcp.json", "{\n// Workspace MCP source\n\"authored\":{\"url\":\"http://127.0.0.1:1/sse\",\"type\":\"sse\",\"credential\":\"fixture-login-reference\"},\n}\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","commands":"command-variants/*.md"}`)
-		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
+		write(source, "command-variants/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\nallowed-tools: [Read, Grep]\nargument-hint: [revision] [path]\n# Comment outside the malformed field.\narguments:\n  revision: HEAD\n---\nInspect the changes.\n")
 		write(source, ".opencode/agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
-		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
-		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
+		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\nlicense: MIT\nfixture-only: ignored\n---\nUse native guidance.\n")
+		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\nlicense: MIT\nfixture-only: ignored\n---\nCheck the changed code.\n")
+		write(source, ".cursor/rules/review.mdc", "---\ndescription: Review rule before the agent\n---\nApply the review rule.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
 		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"},"restartOnCrash":true},"incomplete":{"command":"node"}}`)
 		write(source, "lsp.js", "fixture server input")
@@ -2331,7 +2345,7 @@ FIXTURE_TRACE = ''
 					recordGoParity(t, "report.json", []json.RawMessage{json.RawMessage(strings.NewReplacer(project, "$ROOT/project", source, "$ROOT/source").Replace(string(value)))})
 				}
 				got, rustReport := inspect(rust)
-				count := 5
+				count := 6
 				if target == "claude" || target == "codex" {
 					count += 3
 				}
@@ -2811,7 +2825,9 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				t.Fatal(err)
 			}
 		}
-		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
+		// Go diagnoses unreadable JSON during discovery and validates the hook shape after selection.
+		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json', 'package-path:local/fixture:hooks/truncated.json', 'package-path:local/fixture:hooks/invalid.json']\n"+
+			"[modes.no-hook-sources]\nbase = 'all'\ndisable = ['package:local/fixture', 'package-path:local/cursor-only:hooks/hooks.json', '.agents:hooks/hooks.json']\n")
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"},{"type":"fixture-unsupported"}]}],"UnknownEvent":[]}}`)
 		write(project, ".agents/scripts/support.sh", "authored support bytes")
 		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
@@ -2826,7 +2842,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		definition := lockfile.EmptyForProject(project)
 		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
 		cursorSource := t.TempDir()
-		write(cursorSource, ".cursor-plugin/plugin.json", `{"name":"cursor-only"}`)
+		write(cursorSource, ".cursor-plugin/plugin.json", `{"name":"cursor-only","hooks":"hooks/hooks.json"}`)
 		write(cursorSource, "hooks/hooks.json", `{"version":1,"hooks":{"beforeReadFile":[{"command":"fixture-must-not-run"}]}}`)
 		key, commit, _, content, err = cache.CopyPackageDirToCache(cursorSource, "fixture:preflight-cursor-hooks")
 		if err != nil {
@@ -2921,6 +2937,30 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				}
 			})
 		}
+		t.Run("launch_with_disabled_hook_sources", func(t *testing.T) {
+			fake := filepath.Join(t.TempDir(), "claude")
+			if err := os.WriteFile(fake, []byte(`#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = --plugin-dir ] && [ -f "$2/hooks/hooks.json" ]; then exit 7; fi
+    shift
+done
+printf 'launched without hooks\n'
+`), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_PATH", fake)
+			for index, binary := range []string{goHost, rust} {
+				staging := filepath.Join(root, fmt.Sprintf("no-hooks-%d", index))
+				if err := os.Mkdir(staging, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+				launch := runAtPath(t, binary, []string{"--workspace", project, "--mode", "no-hook-sources", "claude"})
+				if launch.code != 0 || !strings.Contains(launch.stdout, "launched without hooks") {
+					t.Fatalf("%s could not launch with hooks disabled: %+v", binary, launch)
+				}
+			}
+		})
 	})
 	t.Run("full_frozen_staging", func(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
@@ -2980,6 +3020,8 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		for path, contents := range map[string]string{
 			".claude-plugin/plugin.json":     "{\"name\":\"fixture-plugin\"}",
 			"skills/fixture-plugin/SKILL.md": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\nPlugin body\n",
+			"agents/team/shared.md":          "---\ndescription: Check shared resources\n---\nReview shared resources.\n",
+			"rules/shared.mdc":               "---\ndescription: Share resources\n---\nApply shared guidance.\n",
 		} {
 			path := filepath.Join(pluginSource, filepath.FromSlash(path))
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -3007,6 +3049,22 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		normalize := strings.NewReplacer(cache.FileURL(source), "file://$ROOT/source", cache.FileURL(pluginSource), "file://$ROOT/plugin-source", cache.FileURL(ruleSource), "file://$ROOT/rule-source", root, "$ROOT")
 		var observations []cliRecording
+		observeStage := func(args []string, result result, changedFile string) cliRecording {
+			aliases := []string{source, "$ROOT/source"}
+			if changedFile != "" {
+				aliases = append(aliases, changedFile, "$STAGED_FILE")
+			}
+			step := observe(args, result, aliases...)
+			lines := strings.Split(step.Stderr, "\n")
+			for index, line := range lines {
+				const timePrefixSize = len("2006/01/02 15:04:05 ")
+				if strings.Index(line, "warning: local/plugin: codex stages ") == timePrefixSize {
+					lines[index] = line[timePrefixSize:]
+				}
+			}
+			step.Stderr = strings.Join(lines, "\n")
+			return step
+		}
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpSnapshots := map[string]map[string]map[string]map[string]any{}
 		mcpCode := map[string][]byte{}
@@ -3120,7 +3178,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					}
 					refused := run(t, candidate.executable, append(slices.Clone(args), "sync"))
 					if candidate.name == "go" {
-						observations = append(observations, observe(append(slices.Clone(args), "sync"), refused, source, "$ROOT/source"))
+						observations = append(observations, observeStage(append(slices.Clone(args), "sync"), refused, ""))
 					}
 					actual, err := cache.TreeDigest(cacheEntry)
 					if err != nil {
@@ -3133,6 +3191,15 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 					if err := os.RemoveAll(cacheEntry); err != nil {
 						t.Fatal(err)
 					}
+				}
+				// The repair and restore replays begin without a published generation.
+				cold := slices.Equal(command, []string{"sync", "--repair"}) || slices.Equal(command, []string{"env", "restore"})
+				if cold {
+					coldStage, err := os.MkdirTemp(root, "recovery-")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("AGENTPACK_STAGING_ROOT", coldStage)
 				}
 				got := run(t, candidate.executable, invocation)
 				if got.code != 0 {
@@ -3170,7 +3237,7 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 				key := strings.Join(command, " ")
 				if candidate.name == "go" {
 					wantOutput[key] = got.stdout
-					observations = append(observations, observe(invocation, got, source, "$ROOT/source"))
+					observations = append(observations, observeStage(invocation, got, changedFile))
 				} else if got.stdout != wantOutput[key] {
 					t.Errorf("%q: Rust stdout %q, Go stdout %q", command, got.stdout, wantOutput[key])
 				}
@@ -3225,6 +3292,11 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			for _, files := range inventory {
 				for _, metadata := range files {
 					delete(metadata, "mtime")
+				}
+			}
+			for _, artifact := range []string{"skills/shared/SKILL.md", "skills/shared-rule/SKILL.md", "agents/shared.toml"} {
+				if inventory["codex"][artifact] == nil {
+					t.Fatalf("%s omitted generated Codex artifact %s", candidate.name, artifact)
 				}
 			}
 			stageSnapshots[candidate.name] = inventory

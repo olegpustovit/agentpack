@@ -1,7 +1,7 @@
 use super::{super::Handle, extras};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
-use crate::launch::staging::rule::{scalar, split_frontmatter};
+use std::collections::BTreeSet;
+use crate::launch::staging::rule::{render_frontmatter, split_frontmatter};
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs,
@@ -197,23 +197,7 @@ impl<'a> Markdown<'a> {
                 fields.push((key, value.clone()));
             }
         }
-        let mut output = String::from("---\n");
-        let mut options = serde_saphyr::SerializerOptions::default();
-        options.folded_wrap_chars = usize::MAX;
-        for (key, value) in fields {
-            if let Some(value) = value.as_str().filter(|value| !value.contains(char::from(10))) {
-                use std::fmt::Write as _;
-                writeln!(output, "{key}: {}", scalar(value)).unwrap();
-                continue;
-            }
-            let yaml = serde_saphyr::to_string_with_options(
-                &BTreeMap::from([(key, value)]),
-                options.clone(),
-            )
-            .map_err(|_| "could not encode artifact frontmatter")?;
-            output.push_str(&yaml);
-        }
-        output.push_str("---\n\n");
+        let mut output = render_frontmatter(fields)?;
         output.push_str(self.body.trim_start_matches('\n'));
         if !output.ends_with('\n') {
             output.push('\n');

@@ -112,12 +112,36 @@ impl Frozen {
 
 #[test]
 fn recorded_cli_frozen_sync_inventory() {
-    let Some(frozen) = Frozen::new() else { return };
+    let Some(mut frozen) = Frozen::new() else { return };
     let lock = frozen.lock();
-    for step in &fixture::<CliOutput>("commands")[..4] {
+    let commands = fixture::<CliOutput>("commands");
+    for step in &commands[..2] {
         frozen.cli.run(step, frozen.command("review"));
         assert_eq!(frozen.lock(), lock);
     }
+    let cache = cache_path(&frozen, &lock);
+    fs::remove_dir_all(cache.parent().unwrap()).unwrap();
+    frozen.cli.run(&commands[2], frozen.command("review"));
+    assert_eq!(frozen.lock(), lock);
+
+    let skill = frozen.stage("review").join("plugins/agentpack-bundle/skills/fixture/SKILL.md");
+    let replacement = skill.with_extension("replacement");
+    fs::write(&replacement, b"changed staged skill\n").unwrap();
+    fs::rename(replacement, &skill).unwrap();
+    frozen.cli.names.insert("$STAGED_FILE".into(), skill.to_str().unwrap().into());
+    let updated = frozen.command("review").args(["sync", "--update-lock"]).output().unwrap();
+    let want = &commands[3];
+    assert_eq!(updated.status.code(), Some(want.exit_code));
+    assert_eq!(String::from_utf8_lossy(&updated.stdout), want.stdout);
+    let stderr = frozen.cli.normalize(&String::from_utf8_lossy(&updated.stderr));
+    // The drift and rename diagnostics prove independent parts of the rebuild.
+    let lines = |text: &str| {
+        let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+        lines.sort_unstable();
+        lines
+    };
+    assert_eq!(lines(&stderr), lines(&want.stderr));
+    assert_eq!(frozen.lock(), lock);
     let want = fixture::<Value>("inventory").pop().unwrap();
     assert_eq!(frozen.inventory("review"), want);
     assert_eq!(want.as_object().unwrap().len(), 7);

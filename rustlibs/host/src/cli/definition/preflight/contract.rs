@@ -146,13 +146,6 @@ impl Contract {
             findings.push(item);
             outcomes.push(outcome);
         }
-        for added in &mut findings {
-            added["related_refs"] = json!(outcomes
-                .iter()
-                .filter(|outcome| added["code"] == outcome.finding_code)
-                .map(|outcome| format!("contract:{}", outcome.requirement_id))
-                .collect::<Vec<_>>());
-        }
         report["findings"]
             .as_array_mut()
             .expect("preflight report has a findings array")
