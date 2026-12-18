@@ -300,7 +300,7 @@ jobs:
             $env:GOCACHE = go env GOCACHE
             $env:GOMODCACHE = go env GOMODCACHE
           }
-          $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'gateway-parity-home'
+          $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'ap-parity'
           foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME',
               'XDG_CACHE_HOME','XDG_STATE_HOME','XDG_RUNTIME_DIR','CODEX_HOME','CLAUDE_CONFIG_DIR',
               'GROK_HOME','OPENCODE_DATA_DIR','AGENTPACK_HOME','AGENTPACK_STAGING_ROOT','TEMP','TMP') {
@@ -335,6 +335,9 @@ jobs:
             $env:AGENTPACK_REQUIRE_DB_BOOTSTRAP = '1'
             $env:AGENTPACK_RUST_HOST = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug/ap-host.exe'
             $env:AGENTPACK_RECORD_PARITY = Join-Path $env:GITHUB_WORKSPACE '.release-assets/windows-gateway-parity'
+            $env:AGENTPACK_GO_ENTRYPOINT = Join-Path $env:AGENTPACK_TEST_HOME 'agentpack-go.exe'
+            go build -tags agentpack_integration -o $env:AGENTPACK_GO_ENTRYPOINT ./cmd/agentpack
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             go test -count=1 -timeout=90s -v -run '^TestRustGateway(EntrypointWindows|TaskScheduler)GoParity$' ./integration
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             foreach ($file in 'TestRustGatewayEntrypointWindowsGoParity/entrypoint.json','TestRustGatewayTaskSchedulerGoParity/scheduler.json') {
