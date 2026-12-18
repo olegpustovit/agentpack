@@ -5,6 +5,7 @@
                                      without a Rust counterpart or work package, or a stale ref
     scripts/host-parity.py --write   regenerate the Go goldens and the inventory tables,
                                      keeping every existing row's status
+    scripts/host-parity.py --replays check recording and replay coverage before removing Go
 
 Items come from the Go source: Cobra commands and flags (internal/cli/testdata/commands.txt),
 gateway routes (internal/gateway/testdata/registered-routes.txt), side listeners, obs.Go
@@ -151,7 +152,38 @@ def check(doc, rows, rust_routes):
     return errors
 
 
+
+def replay_coverage(root):
+    go_tests = set()
+    pattern = re.compile(r"^func (TestRust\w*GoParity)\(", re.MULTILINE)
+    for directory in ("cmd", "integration", "internal"):
+        for path in (root / directory).rglob("*_test.go"):
+            go_tests.update(pattern.findall(path.read_text()))
+    fixtures = {p.name for p in (root / "testdata/parity").iterdir()
+                if p.is_dir() and any(p.rglob("*.json"))}
+    rust_tests = set()
+    tests = root / "rustlibs/host/tests"
+    for path in [*tests.glob("parity_replay.rs"), *tests.glob("parity_replay/**/*.rs")]:
+        rust_tests.update(re.findall(r'"(TestRust\w*GoParity)"', path.read_text()))
+    converted = go_tests & fixtures & rust_tests
+    return len(converted), len(go_tests), sorted(go_tests - converted), sorted((fixtures | rust_tests) - go_tests)
+
+
+def check_replay_coverage():
+    converted, total, missing, stale = replay_coverage(ROOT)
+    print(f"host parity replays: {converted}/{total}")
+    for name in missing:
+        print(f"missing recording or replay: {name}")
+    for name in stale:
+        print(f"recording or replay has no Go test: {name}")
+    if missing or stale or total == 0:
+        sys.exit(1)
+
+
 def main():
+    if sys.argv[1:] == ["--replays"]:
+        check_replay_coverage()
+        return
     if sys.argv[1:] not in ([], ["--write"]):
         sys.exit(__doc__)
     write = sys.argv[1:] == ["--write"]

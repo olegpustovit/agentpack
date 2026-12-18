@@ -340,7 +340,7 @@ credentials, or traffic from a running account.
 ```sh
 # From the repo root, set AGENTPACK_RUST_HOST, AGENTPACK_RUST_PM and AGENTPACK_RUST_DB
 # to absolute paths to the candidate host and native libraries.
-scripts/record-host-parity.sh '^TestRust(Static|GatewayAccounts|GatewayHeaders|HookSessionState|Main|MeshCommands|PM|StateCutoverStatus|StateInspection|StateSelfcheck|StateUpgrade|WorkerSignal|CrewAgents|CrewAnswer)GoParity$'
+scripts/record-host-parity.sh '^TestRust(Static|GatewayAccounts|GatewayHeaders|HookExec|HookSessionState|Main|MeshCommands|PM|StageInventory|StateCutoverStatus|StateInspection|StateSelfcheck|StateUpgrade|WorkerSignal|CrewAgents|CrewAnswer|LogsUsage)GoParity$'
 (cd rustlibs && AGENTPACK_REQUIRE_PARITY_REPLAY=1 cargo t -p ap-host recorded_)
 ```
 
@@ -355,12 +355,14 @@ executable directly with a `PATH` that contains no Go toolchain and with
 homes and a `PATH` without Go. Only the transitional differential tests execute Go.
 
 The recorded suites cover static HTTP, gateway headers and account reset, worker signaling and
-state hooks, Main and archive readiness, mesh commands, PM digests and pin precedence, state
-inspection and cutover status across SQLite transactions, WAL self-check, the version-58 state
-upgrade, and Crew agent edits and answers. The Crew recorder captures the synthetic SQL setup
+state hooks, hook dispatch, Main and archive readiness, mesh commands, PM digests and pin
+precedence, staged inventory, state inspection and cutover status across SQLite transactions, WAL self-check, the version-58 state
+upgrade, Crew agent edits and answers, and usage reporting across nodes. The Crew recorder captures the synthetic SQL setup
 and HTTP sequence with explicit normalization of generated IDs and timestamps.
 Keep the checked-in version-58 migration input when moving the remaining parity assets out
-of the Go tree. The Go test inventory still includes scenarios without Rust replay.
+of the Go tree. `scripts/host-parity.py --replays` checks the Go test names against fixture
+directories and Rust test references. It reports incomplete coverage until every scenario is
+recorded and has a replay.
 
 #### Cutover checklist
 

@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location("host_parity", pathlib.Path(__file__).with_name("host-parity.py"))
@@ -45,6 +46,22 @@ class HostParityTest(unittest.TestCase):
             "routes c: no such text not found in scripts/host-parity.py",
             "routes d: unknown status 'later'",
         ])
+
+    def test_replay_coverage_requires_recording_and_rust_case(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sources = {
+                "integration/parity_test.go": "func TestRustOneGoParity(t *testing.T) {}\nfunc TestRustTwoGoParity(t *testing.T) {}",
+                "internal/gateway/parity_test.go": "func TestRustThreeGoParity(t *testing.T) {}",
+                "testdata/parity/TestRustOneGoParity/case.json": "{}",
+                "testdata/parity/TestRustTwoGoParity/case.json": "{}",
+                "rustlibs/host/tests/parity_replay/http.rs": 'replay("TestRustOneGoParity"); replay("TestRustThreeGoParity"); replay("TestRustRemovedGoParity");',
+            }
+            for name, text in sources.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            self.assertEqual(parity.replay_coverage(root), (1, 3, ["TestRustThreeGoParity", "TestRustTwoGoParity"], ["TestRustRemovedGoParity"]))
 
 
 if __name__ == "__main__":
