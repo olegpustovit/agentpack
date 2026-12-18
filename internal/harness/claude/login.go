@@ -148,7 +148,7 @@ func logoutWithPlan(ctx context.Context, plan planCall) error {
 	}
 	argv := plan(opAuth, "logout")
 	if len(argv) != 2 {
-		argv = []string{"auth", "logout"}
+		return errors.New("Claude logout requires libap_harness_claude with auth support; run ap lib upgrade harness_claude 0.1.2")
 	}
 	return base.RunLogout(ctx, exe, argv...)
 }

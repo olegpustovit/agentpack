@@ -273,8 +273,9 @@ esac
 		if got, want := accountWithPlan(t.Context(), plan), accountWithPlan(t.Context(), goOnly); !reflect.DeepEqual(got, want) || !got.SignedIn {
 			t.Errorf("account = %+v, want %+v", got, want)
 		}
-		if err := logoutWithPlan(t.Context(), plan); err != nil {
-			t.Fatal(err)
+		hasLogout := len(plan(opAuth, "logout")) == 2
+		if err := logoutWithPlan(t.Context(), plan); (err == nil) != hasLogout {
+			t.Fatalf("Claude logout with native support=%t: %v", hasLogout, err)
 		}
 	}
 }
