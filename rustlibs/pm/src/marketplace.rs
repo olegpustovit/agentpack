@@ -1,8 +1,12 @@
-use crate::prepare::{copy_mode, copy_package_file, create_directory, is_link};
+use crate::prepare::{copy_mode, copy_package_file, create_directory, is_link, symlink_metadata};
+#[cfg(windows)]
+use crate::windows_fs::{self, Directory, Metadata};
+#[cfg(not(windows))]
+use std::fs::Metadata;
 use std::{
     cell::RefCell,
     ffi::OsStr,
-    fs, io,
+    io,
     ops::Range,
     path::{Component, Path, PathBuf},
 };
@@ -29,13 +33,16 @@ struct Entry {
 #[derive(Clone, Copy, Default)]
 struct LinkWalk {
     links: u8,
-    parents: u8,
 }
 
 #[derive(Default)]
 struct MarketplaceScratch {
     source: PathBuf,
     destination: PathBuf,
+    #[cfg(windows)]
+    canonical_root: PathBuf,
+    #[cfg(windows)]
+    canonical_destination: PathBuf,
     plan: Plan,
 }
 
@@ -80,15 +87,15 @@ pub fn materialize_linked_marketplace(
     materialize(root, destination, sources.iter().copied(), true)
 }
 
-pub(crate) fn materialize<'a>(
+pub(crate) fn materialize(
     root: &Path,
     destination: &Path,
-    sources: impl Iterator<Item = &'a Path>,
+    sources: impl Iterator<Item = impl AsRef<Path>>,
     follow_links: bool,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
     for path in [root, destination] {
-        let meta = fs::symlink_metadata(path)?;
+        let meta = symlink_metadata(path)?;
         if is_link(&meta) || !meta.is_dir() {
             return Err(Unsupported);
         }
@@ -113,6 +120,7 @@ pub(crate) fn materialize<'a>(
         crate::tree::unix::canonical(destination, &mut destination_buffer)?,
     );
     #[cfg(not(any(
+        windows,
         target_os = "macos",
         all(
             target_os = "linux",
@@ -121,20 +129,33 @@ pub(crate) fn materialize<'a>(
     )))]
     let (root, destination) = (&*root.canonicalize()?, &*destination.canonicalize()?);
     let mut sources = sources.peekable();
-    if sources.peek().is_none() || destination.starts_with(root) || !directory_empty(destination)? {
-        return Err(Unsupported);
-    }
     SCRATCH.with_borrow_mut(|scratch| {
         let MarketplaceScratch {
             source,
             destination: target,
+            #[cfg(windows)]
+            canonical_root,
+            #[cfg(windows)]
+            canonical_destination,
             plan,
         } = scratch;
+        #[cfg(windows)]
+        let (root, destination) = {
+            windows_fs::canonical(root, canonical_root)?;
+            windows_fs::canonical(destination, canonical_destination)?;
+            (canonical_root.as_path(), canonical_destination.as_path())
+        };
+        if sources.peek().is_none()
+            || destination.starts_with(root)
+            || !directory_empty(destination)?
+        {
+            return Err(Unsupported);
+        }
         plan.used = 0;
         for provider in sources {
             source.clear();
             source.push(root);
-            for component in provider.components() {
+            for component in provider.as_ref().components() {
                 let Component::Normal(name) = component else {
                     return Err(Unsupported);
                 };
@@ -144,8 +165,8 @@ pub(crate) fn materialize<'a>(
                 {
                     return Err(Unsupported);
                 }
-                source.push(name);
-                let meta = fs::symlink_metadata(&source)?;
+                push_component(source, name);
+                let meta = symlink_metadata(&source)?;
                 if is_link(&meta) || !meta.is_dir() {
                     return Err(Unsupported);
                 }
@@ -159,87 +180,135 @@ pub(crate) fn materialize<'a>(
                 root,
                 plan,
                 follow_links,
-                seed_permissions: false,
+                seed_destination: None,
             }
             .entry(source, target, 0, LinkWalk::default())?;
         }
-        plan.apply()
+        plan.apply(false)
     })
 }
 
 #[cfg(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
-pub(crate) fn seed<'a>(
+pub(crate) fn seed(
     root: &Path,
     destination: &Path,
-    entries: impl Iterator<Item = &'a Path>,
+    entries: impl Iterator<Item = impl AsRef<Path>>,
 ) -> Result<(), MarketplaceError> {
     use MarketplaceError::Unsupported;
     if !root.is_absolute() || !destination.is_absolute() {
         return Err(Unsupported);
     }
-    let source_meta = match fs::symlink_metadata(root) {
+    let source_meta = match symlink_metadata(root) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if !source_meta.is_dir() || !fs::symlink_metadata(destination).is_ok_and(|meta| meta.is_dir()) {
+    if !is_link(&source_meta) && !source_meta.is_dir() {
         return Err(Unsupported);
     }
+    let destination_exists = match symlink_metadata(destination) {
+        Ok(meta) if !is_link(&meta) && meta.is_dir() => true,
+        Ok(_) => return Err(Unsupported),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
     let (mut root_buffer, mut destination_buffer) = ([0; 4096], [0; 4096]);
-    let root = crate::tree::unix::canonical(root, &mut root_buffer)?;
-    let destination = crate::tree::unix::canonical(destination, &mut destination_buffer)?;
-    if destination.starts_with(root) || root.starts_with(destination) {
-        return Err(Unsupported);
-    }
+    #[cfg(unix)]
+    let root = match crate::tree::unix::canonical(root, &mut root_buffer) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    let destination = if destination_exists {
+        crate::tree::unix::canonical(destination, &mut destination_buffer)?
+    } else {
+        destination
+    };
     SCRATCH.with_borrow_mut(|scratch| {
         let MarketplaceScratch {
             source,
             destination: target,
+            #[cfg(windows)]
+            canonical_root,
+            #[cfg(windows)]
+            canonical_destination,
             plan,
         } = scratch;
+        #[cfg(windows)]
+        let (root, destination) = {
+            match windows_fs::canonical(root, canonical_root) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+            let destination = if destination_exists {
+                windows_fs::canonical(destination, canonical_destination)?;
+                canonical_destination.as_path()
+            } else {
+                destination
+            };
+            (canonical_root.as_path(), destination)
+        };
+        if destination.starts_with(root) || root.starts_with(destination) {
+            return Err(Unsupported);
+        }
         plan.used = 0;
         for entry in entries {
-            let mut components = entry.components();
+            let mut components = entry.as_ref().components();
             let (Some(Component::Normal(name)), None) = (components.next(), components.next())
             else {
                 return Err(Unsupported);
             };
+            if cfg!(windows) && !windows_name(name) {
+                return Err(Unsupported);
+            }
             source.clear();
             source.push(root);
-            source.push(name);
-            let meta = match fs::symlink_metadata(&source) {
+            push_component(source, name);
+            match symlink_metadata(&source) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
-                Ok(meta) if meta.is_symlink() => return Err(Unsupported),
-                Ok(meta) => meta,
-            };
+                Ok(_) => {}
+            }
             target.clear();
             target.push(destination);
-            target.push(name);
+            push_component(target, name);
             Planner {
                 root,
                 plan,
                 follow_links: false,
-                seed_permissions: true,
+                seed_destination: Some(destination),
             }
-            .resolved(source, target, 0, LinkWalk::default(), meta)?;
+            .entry(source, target, 0, LinkWalk::default())?;
         }
         for entry in &plan.entries[..plan.used] {
-            match fs::symlink_metadata(&entry.destination) {
+            match symlink_metadata(&entry.destination) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
-                Ok(meta) if entry.file_mode.is_some() && meta.is_file() => {}
-                Ok(meta) if entry.file_mode.is_none() && meta.is_dir() => {}
+                Ok(meta) if !is_link(&meta) && entry.file_mode.is_some() && meta.is_file() => {}
+                Ok(meta) if !is_link(&meta) && entry.file_mode.is_none() && meta.is_dir() => {}
                 Ok(_) => return Err(Unsupported),
             }
         }
-        plan.apply()
+        if !destination_exists && plan.used != 0 {
+            let mut create = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                create.mode(0o755);
+            }
+            create.recursive(true).create(destination)?;
+        }
+        plan.apply(true)
     })
 }
 
@@ -247,7 +316,7 @@ struct Planner<'a> {
     root: &'a Path,
     plan: &'a mut Plan,
     follow_links: bool,
-    seed_permissions: bool,
+    seed_destination: Option<&'a Path>,
 }
 
 impl Planner<'_> {
@@ -259,12 +328,11 @@ impl Planner<'_> {
         mut walk: LinkWalk,
     ) -> Result<(), MarketplaceError> {
         use MarketplaceError::Unsupported;
-        // Bound stack use and open directory descriptors when following nested providers.
-        if depth == 64 {
-            return Err(Unsupported);
-        }
-        let meta = fs::symlink_metadata(&source)?;
+        let meta = symlink_metadata(&source)?;
         if is_link(&meta) {
+            if let Some(seed_root) = self.seed_destination {
+                return self.seed_link(seed_root, source, destination, depth);
+            }
             if !self.follow_links {
                 return Err(Unsupported);
             }
@@ -287,23 +355,66 @@ impl Planner<'_> {
         self.resolved(source, destination, depth, walk, meta)
     }
 
+    fn seed_link(
+        &mut self,
+        seed_root: &Path,
+        source: &Path,
+        destination: &mut PathBuf,
+        depth: usize,
+    ) -> Result<(), MarketplaceError> {
+        if self.plan.link_paths.len() <= depth {
+            self.plan.link_paths.resize_with(depth + 1, PathBuf::new);
+        }
+        let mut resolved = std::mem::take(&mut self.plan.link_paths[depth]);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let canonical = {
+            let mut buffer = [0; 4096];
+            crate::tree::unix::canonical(source, &mut buffer).map(|path| {
+                resolved.clear();
+                resolved.push(path);
+            })
+        };
+        #[cfg(windows)]
+        let canonical = windows_fs::canonical(source, &mut resolved);
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let canonical = source.canonicalize().map(|path| resolved = path);
+        let result = match canonical {
+            Ok(()) if resolved.starts_with(seed_root) || seed_root.starts_with(&resolved) => {
+                Err(MarketplaceError::Unsupported)
+            }
+            Ok(()) => symlink_metadata(&resolved)
+                .map_err(MarketplaceError::Io)
+                .and_then(|meta| {
+                    self.resolved(&mut resolved, destination, depth, LinkWalk::default(), meta)
+                }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        };
+        self.plan.link_paths[depth] = resolved;
+        result
+    }
+
     fn resolved(
         &mut self,
         source: &mut PathBuf,
         destination: &mut PathBuf,
         depth: usize,
         walk: LinkWalk,
-        meta: fs::Metadata,
+        meta: Metadata,
     ) -> Result<(), MarketplaceError> {
         use MarketplaceError::Unsupported;
         if meta.is_file() {
-            let mode = if self.seed_permissions {
+            let mode = if self.seed_destination.is_some() {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt;
                     meta.mode() & 0o777 | 0o600
                 }
-                #[cfg(not(unix))]
+                #[cfg(windows)]
+                {
+                    0o666
+                }
+                #[cfg(not(any(unix, windows)))]
                 return Err(Unsupported);
             } else {
                 copy_mode(source, &meta)?
@@ -315,40 +426,77 @@ impl Planner<'_> {
             return Err(Unsupported);
         }
         #[cfg(any(unix, windows))]
-        if self.follow_links {
+        if self.follow_links || self.seed_destination.is_some() {
             #[cfg(unix)]
-            let identity = {
+            {
                 use std::os::unix::fs::MetadataExt;
-                (meta.dev(), meta.ino())
-            };
+                let identity = (meta.dev(), meta.ino());
+                self.plan.ancestors.truncate(depth);
+                if self.plan.ancestors.contains(&identity) {
+                    return self.cycle();
+                }
+                self.plan.ancestors.push(identity);
+            }
             #[cfg(windows)]
-            let identity = {
+            {
                 // Canonical Windows paths normalize directory case and short names.
-                let canonical = source.canonicalize().map_err(|_| Unsupported)?;
-                if !canonical.starts_with(self.root) {
+                if self.plan.ancestors.len() <= depth {
+                    self.plan.ancestors.resize_with(depth + 1, PathBuf::new);
+                }
+                let (parents, remaining) = self.plan.ancestors.split_at_mut(depth);
+                let canonical = &mut remaining[0];
+                windows_fs::canonical(source, canonical).map_err(|_| Unsupported)?;
+                if self.follow_links && !canonical.starts_with(self.root) {
                     return Err(Unsupported);
                 }
-                canonical
-            };
-            self.plan.ancestors.truncate(depth);
-            if self.plan.ancestors.contains(&identity) {
-                return Ok(());
+                if parents.contains(canonical) {
+                    return self.cycle();
+                }
             }
-            self.plan.ancestors.push(identity);
         }
         self.plan.add(source, destination, None);
-        let mut directory = Directory::open(source)?;
-        while let Some(name) = directory.next_name()? {
-            if cfg!(windows) && self.follow_links && !windows_name(name) {
-                return Err(Unsupported);
+        if depth >= 64 {
+            // Close the directory before descending into unusually deep trees.
+            let names = std::fs::read_dir(source.as_path())?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            for name in &names {
+                self.child(source, destination, name, depth, walk)?;
             }
-            source.push(name);
-            destination.push(name);
-            self.entry(source, destination, depth + 1, walk)?;
-            source.pop();
-            destination.pop();
+        } else {
+            let mut directory = Directory::open(source)?;
+            while let Some(name) = directory.next_name()? {
+                self.child(source, destination, name, depth, walk)?;
+            }
         }
         Ok(())
+    }
+
+    fn child(
+        &mut self,
+        source: &mut PathBuf,
+        destination: &mut PathBuf,
+        name: &OsStr,
+        depth: usize,
+        walk: LinkWalk,
+    ) -> Result<(), MarketplaceError> {
+        if cfg!(windows) && self.follow_links && !windows_name(name) {
+            return Err(MarketplaceError::Unsupported);
+        }
+        push_component(source, name);
+        push_component(destination, name);
+        let result = self.entry(source, destination, depth + 1, walk);
+        source.pop();
+        destination.pop();
+        result
+    }
+
+    fn cycle(&self) -> Result<(), MarketplaceError> {
+        if self.seed_destination.is_some() {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "cyclic configuration seed").into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -366,15 +514,26 @@ impl Plan {
         entry.file_mode = file_mode;
     }
 
-    fn apply(&self) -> Result<(), MarketplaceError> {
+    fn apply(&self, seed: bool) -> Result<(), MarketplaceError> {
+        #[cfg(not(windows))]
+        let _ = seed;
         for entry in &self.entries[..self.used] {
             let result = if let Some(mode) = entry.file_mode {
+                #[cfg(windows)]
+                if seed {
+                    // Seed files use normal OS permissions, independent of package executable records.
+                    let mut input = windows_fs::open_read(&entry.source)?;
+                    let mut output = windows_fs::create_file(&entry.destination, true)?;
+                    io::copy(&mut input, &mut output)?;
+                    continue;
+                }
                 copy_package_file(&entry.source, &entry.destination, mode, true)
             } else {
                 match create_directory(&entry.destination) {
                     Err(error)
                         if error.kind() == io::ErrorKind::AlreadyExists
-                            && entry.destination.is_dir() =>
+                            && symlink_metadata(&entry.destination)
+                                .is_ok_and(|meta| meta.is_dir()) =>
                     {
                         Ok(())
                     }
@@ -400,6 +559,14 @@ fn directory_empty(path: &Path) -> io::Result<bool> {
     Ok(Directory::open(path)?.next_name()?.is_none())
 }
 
+#[cfg(windows)]
+use windows_fs::push_component;
+
+#[cfg(not(windows))]
+fn push_component(path: &mut PathBuf, name: &OsStr) {
+    path.push(name);
+}
+
 #[cfg(any(
     target_os = "macos",
     all(
@@ -410,6 +577,7 @@ fn directory_empty(path: &Path) -> io::Result<bool> {
 use crate::tree::unix::Directory;
 
 #[cfg(not(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
@@ -417,11 +585,12 @@ use crate::tree::unix::Directory;
     )
 )))]
 struct Directory {
-    entries: fs::ReadDir,
+    entries: std::fs::ReadDir,
     name: std::ffi::OsString,
 }
 
 #[cfg(not(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
@@ -431,7 +600,7 @@ struct Directory {
 impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
-            entries: fs::read_dir(path)?,
+            entries: std::fs::read_dir(path)?,
             name: std::ffi::OsString::new(),
         })
     }
@@ -465,7 +634,7 @@ impl LinkScratch {
         source: &Path,
         directory: &mut PathBuf,
         walk: &mut LinkWalk,
-    ) -> Result<Option<fs::Metadata>, MarketplaceError> {
+    ) -> Result<Option<Metadata>, MarketplaceError> {
         use MarketplaceError::Unsupported;
         self.names.clear();
         self.pending.clear();
@@ -479,15 +648,14 @@ impl LinkScratch {
                 continue;
             }
             if name == ".." {
-                if directory == root || walk.parents == 8 {
+                if directory == root {
                     return Err(Unsupported);
                 }
                 directory.pop();
-                walk.parents += 1;
                 continue;
             }
-            directory.push(name);
-            let meta = match fs::symlink_metadata(&directory) {
+            push_component(directory, name);
+            let meta = match symlink_metadata(&directory) {
                 Ok(meta) => meta,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(error.into()),
@@ -508,11 +676,17 @@ impl LinkScratch {
                 return Err(Unsupported);
             }
         }
-        Ok(Some(fs::symlink_metadata(directory)?))
+        Ok(Some(symlink_metadata(directory)?))
     }
 
+    #[cfg(windows)]
     fn push_target(&mut self, path: &Path) -> Result<(), MarketplaceError> {
-        use MarketplaceError::Unsupported;
+        windows_fs::with_link_target(path, |target| self.push_target_components(target))
+            .map_err(|_| MarketplaceError::Unsupported)?
+    }
+
+    #[cfg(not(windows))]
+    fn push_target(&mut self, path: &Path) -> Result<(), MarketplaceError> {
         #[cfg(any(
             target_os = "macos",
             all(
@@ -542,13 +716,12 @@ impl LinkScratch {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )
         )))]
-        let target = &*fs::read_link(path).map_err(|error| {
-            if cfg!(windows) {
-                Unsupported
-            } else {
-                error.into()
-            }
-        })?;
+        let target = &*fs::read_link(path)?;
+        self.push_target_components(target)
+    }
+
+    fn push_target_components(&mut self, target: &Path) -> Result<(), MarketplaceError> {
+        use MarketplaceError::Unsupported;
         let bytes = target.as_os_str().as_encoded_bytes();
         if bytes.is_empty() {
             return Err(Unsupported);
@@ -557,6 +730,26 @@ impl LinkScratch {
             if !windows_relative_target(target) {
                 return Err(Unsupported);
             }
+            // Windows collapses name/.. before opening any component of the target.
+            let start = self.pending.len();
+            for component in target.components() {
+                match component {
+                    Component::Normal(name) => self.push(name),
+                    Component::ParentDir => {
+                        if self.pending.len() > start
+                            && self.names[self.pending.last().unwrap().clone()] != *b".."
+                        {
+                            self.pending.pop();
+                        } else {
+                            self.push(OsStr::new(".."));
+                        }
+                    }
+                    Component::CurDir => {}
+                    _ => return Err(Unsupported),
+                }
+            }
+            self.pending[start..].reverse();
+            return Ok(());
         } else if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
             // Path components discard terminal separators that require a directory.
             self.push(OsStr::new("."));
@@ -574,13 +767,10 @@ impl LinkScratch {
 }
 
 fn windows_relative_target(target: &Path) -> bool {
-    let mut leading = true;
     for component in target.components() {
         match component {
-            Component::Normal(name) if windows_name(name) => leading = false,
-            Component::CurDir => (),
-            Component::ParentDir if leading => (),
-            // Windows collapses name/.. before opening name. Leave those paths to Go.
+            Component::Normal(name) if windows_name(name) => (),
+            Component::CurDir | Component::ParentDir => (),
             _ => return false,
         }
     }
@@ -590,25 +780,31 @@ fn windows_relative_target(target: &Path) -> bool {
 fn windows_name(name: &std::ffi::OsStr) -> bool {
     let bytes = name.as_encoded_bytes();
     if bytes.is_empty()
-        || bytes.starts_with(b" ")
-        || bytes.ends_with(b" ")
-        || bytes.ends_with(b".")
-        || bytes
-            .iter()
-            .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.' | b' '))
+        || bytes.iter().any(|byte| {
+            matches!(
+                byte,
+                0..=31 | b':' | b'?' | b'"' | b'*' | b'<' | b'>' | b'|' | b'/' | b'\\'
+            )
+        })
     {
         return false;
     }
-    let stem = bytes
-        .split(|&byte| matches!(byte, b'.' | b' '))
-        .next()
-        .unwrap_or_default();
-    ![b"CON", b"PRN", b"AUX", b"NUL"]
-        .iter()
-        .any(|reserved| stem.eq_ignore_ascii_case(*reserved))
-        && !(stem.len() == 4
-            && stem[3].is_ascii_digit()
-            && (stem[..3].eq_ignore_ascii_case(b"COM") || stem[..3].eq_ignore_ascii_case(b"LPT")))
+    #[cfg(windows)]
+    return !windows_fs::is_dos_device(name);
+    #[cfg(not(windows))]
+    {
+        let stem = bytes
+            .split(|&byte| matches!(byte, b'.' | b' '))
+            .next()
+            .unwrap_or_default();
+        ![b"CON", b"PRN", b"AUX", b"NUL"]
+            .iter()
+            .any(|reserved| stem.eq_ignore_ascii_case(*reserved))
+            && !(stem.len() == 4
+                && stem[3].is_ascii_digit()
+                && (stem[..3].eq_ignore_ascii_case(b"COM")
+                    || stem[..3].eq_ignore_ascii_case(b"LPT")))
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -619,6 +815,9 @@ fn windows_links_require_plain_relative_components() {
         r".\assets\",
         r"assets\.",
         r"docs\my notes.txt",
+        r"missing\..\assets",
+        r"assets\café (logo).svg",
+        r"dir.\file",
     ] {
         assert!(windows_relative_target(Path::new(path)), "{path}");
     }
@@ -627,10 +826,8 @@ fn windows_links_require_plain_relative_components() {
         r"C:\assets",
         r"\assets",
         r"\\?\C:\assets",
-        r"missing\..\assets",
         r"note.txt:stream",
-        r"dir.\file",
-        r"CoM1.txt",
+        r"CoM1",
     ] {
         assert!(!windows_relative_target(Path::new(path)), "{path}");
     }

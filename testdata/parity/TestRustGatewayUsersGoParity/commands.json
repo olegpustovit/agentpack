@@ -1,0 +1,158 @@
+[
+  {
+    "args": [
+      "gateway",
+      "user",
+      "list"
+    ],
+    "exit_code": 0,
+    "inputs": [],
+    "message": "",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "add",
+      "Member@Example.COM"
+    ],
+    "exit_code": 1,
+    "inputs": [],
+    "message": "password entry requires an interactive terminal",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "add",
+      "Member@Example.COM"
+    ],
+    "exit_code": 1,
+    "inputs": [
+      "initial",
+      "initial"
+    ],
+    "message": "claim the gateway before adding users",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "add",
+      "Member@Example.COM"
+    ],
+    "exit_code": 0,
+    "inputs": [
+      "initial",
+      "initial"
+    ],
+    "message": "",
+    "stdout": "Saved account Member@Example.COM\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "add",
+      "Member@Example.COM"
+    ],
+    "exit_code": 1,
+    "inputs": [
+      "initial",
+      "initial"
+    ],
+    "message": "unique constraint failed: users.email",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "list"
+    ],
+    "exit_code": 0,
+    "inputs": [],
+    "message": "",
+    "stdout": "member@example.com\tmember\tdisabled=false\nowner@example.com\towner\tdisabled=false\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "passwd",
+      "MEMBER@example.com"
+    ],
+    "exit_code": 1,
+    "inputs": [
+      "replacement",
+      "initial"
+    ],
+    "message": "passwords do not match",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "passwd",
+      "MEMBER@example.com"
+    ],
+    "exit_code": 1,
+    "inputs": [
+      "short",
+      "short"
+    ],
+    "message": "password must contain 12 to 72 bytes",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "passwd",
+      "MEMBER@example.com"
+    ],
+    "exit_code": 0,
+    "inputs": [
+      "replacement",
+      "replacement"
+    ],
+    "message": "",
+    "stdout": "Saved account MEMBER@example.com\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "disable",
+      "mEmBer@example.com"
+    ],
+    "exit_code": 0,
+    "inputs": [],
+    "message": "",
+    "stdout": "Disabled mEmBer@example.com\n"
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "disable",
+      "missing@example.com"
+    ],
+    "exit_code": 1,
+    "inputs": [],
+    "message": "user not found",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "gateway",
+      "user",
+      "list"
+    ],
+    "exit_code": 0,
+    "inputs": [],
+    "message": "",
+    "stdout": "member@example.com\tmember\tdisabled=true\nowner@example.com\towner\tdisabled=false\n"
+  }
+]

@@ -1,0 +1,296 @@
+{
+  "events": [
+    "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"fixture-message\"}}",
+    "{\"type\":\"response.output_text.delta\",\"item_id\":\"fixture-message\",\"delta\":\"hello fixture\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\"}}",
+    "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"name\":\"Read\",\"call_id\":\"read-fixture\"}}",
+    "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\\\"file_path\\\":\\\"fixture.md\\\",\\\"pages\\\":\\\"\\\"}\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\"}}",
+    "{\"type\":\"response.completed\",\"response\":{\"id\":\"fixture\",\"usage\":{\"input_tokens\":9,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":3}}}}"
+  ],
+  "files": {
+    "agentpack.toml": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+    "pack.lock": "lockfile_version = 2\n\n[meta]\nname = '003'\nversion = '0.0.1'\n"
+  },
+  "output": [
+    {
+      "data": [
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Claude Opus via Codex (gpt-5.5)",
+          "id": "claude-opus-4-7",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Claude Opus via Codex (gpt-5.5)",
+          "id": "claude-opus-4-8",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Claude Sonnet via Codex (gpt-5.4)",
+          "id": "claude-sonnet-4-6",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Claude Haiku via Codex (gpt-5.4-mini)",
+          "id": "claude-haiku-4-5",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.2)",
+          "id": "gpt-5.2",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.2-fast)",
+          "id": "gpt-5.2-fast",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.3-codex)",
+          "id": "gpt-5.3-codex",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.3-codex-fast)",
+          "id": "gpt-5.3-codex-fast",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.3-codex-spark)",
+          "id": "gpt-5.3-codex-spark",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.3-codex-spark-fast)",
+          "id": "gpt-5.3-codex-spark-fast",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.4)",
+          "id": "gpt-5.4",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.4-fast)",
+          "id": "gpt-5.4-fast",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.4-mini)",
+          "id": "gpt-5.4-mini",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.4-mini-fast)",
+          "id": "gpt-5.4-mini-fast",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.5)",
+          "id": "gpt-5.5",
+          "type": "model"
+        },
+        {
+          "created_at": "2026-01-01T00:00:00Z",
+          "display_name": "Codex (gpt-5.5-fast)",
+          "id": "gpt-5.5-fast",
+          "type": "model"
+        }
+      ],
+      "has_more": false
+    },
+    {
+      "input_tokens": 4
+    },
+    {
+      "content": [
+        {
+          "text": "hello fixture",
+          "type": "text"
+        },
+        {
+          "id": "read-fixture",
+          "input": {
+            "file_path": "fixture.md"
+          },
+          "name": "Read",
+          "type": "tool_use"
+        }
+      ],
+      "model": "gpt-5.4-fast",
+      "role": "assistant",
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "type": "message",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 3,
+        "input_tokens": 6,
+        "output_tokens": 4
+      }
+    },
+    "event: message_start",
+    {
+      "message": {
+        "content": [],
+        "model": "gpt-5.4-fast",
+        "role": "assistant",
+        "stop_reason": null,
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      "type": "message_start"
+    },
+    "event: ping",
+    {
+      "type": "ping"
+    },
+    "event: content_block_start",
+    {
+      "content_block": {
+        "text": "",
+        "type": "text"
+      },
+      "index": 0,
+      "type": "content_block_start"
+    },
+    "event: content_block_delta",
+    {
+      "delta": {
+        "text": "hello fixture",
+        "type": "text_delta"
+      },
+      "index": 0,
+      "type": "content_block_delta"
+    },
+    "event: content_block_stop",
+    {
+      "index": 0,
+      "type": "content_block_stop"
+    },
+    "event: content_block_start",
+    {
+      "content_block": {
+        "id": "read-fixture",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+      },
+      "index": 1,
+      "type": "content_block_start"
+    },
+    "event: content_block_delta",
+    {
+      "delta": {
+        "partial_json": "{\"file_path\":\"fixture.md\"}",
+        "type": "input_json_delta"
+      },
+      "index": 1,
+      "type": "content_block_delta"
+    },
+    "event: content_block_stop",
+    {
+      "index": 1,
+      "type": "content_block_stop"
+    },
+    "event: message_delta",
+    {
+      "delta": {
+        "stop_reason": "tool_use",
+        "stop_sequence": null
+      },
+      "type": "message_delta",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 3,
+        "input_tokens": 6,
+        "output_tokens": 4
+      }
+    },
+    "event: message_stop",
+    {
+      "type": "message_stop"
+    },
+    "[DONE]"
+  ],
+  "requests": [
+    {
+      "input": [
+        {
+          "content": [
+            {
+              "text": "Review fixture",
+              "type": "input_text"
+            }
+          ],
+          "role": "user",
+          "type": "message"
+        }
+      ],
+      "instructions": "fixture",
+      "model": "gpt-5.4",
+      "parallel_tool_calls": true,
+      "prompt_cache_key": "fixture-session",
+      "service_tier": "priority",
+      "store": false,
+      "stream": true,
+      "text": {
+        "verbosity": "low"
+      },
+      "tool_choice": "auto"
+    },
+    {
+      "input": [
+        {
+          "content": [
+            {
+              "text": "Review fixture",
+              "type": "input_text"
+            }
+          ],
+          "role": "user",
+          "type": "message"
+        }
+      ],
+      "instructions": "fixture",
+      "model": "gpt-5.4",
+      "parallel_tool_calls": true,
+      "prompt_cache_key": "fixture-session",
+      "service_tier": "priority",
+      "store": false,
+      "stream": true,
+      "text": {
+        "verbosity": "low"
+      },
+      "tool_choice": "auto"
+    }
+  ],
+  "script": "#!/bin/sh\nset -e\n[ -z \"$ANTHROPIC_API_KEY\" ]\n[ \"$ANTHROPIC_DEFAULT_OPUS_MODEL\" = existing-model ]\n[ \"$CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY\" = 1 ]\nprintf '%s\\n' \"$ANTHROPIC_BASE_URL\"\nstatus=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' \"$ANTHROPIC_BASE_URL/v1/models\")\n[ \"$status\" = 401 ]\ncurl --noproxy '*' -sf -H \"Authorization: Bearer $ANTHROPIC_AUTH_TOKEN\" \"$ANTHROPIC_BASE_URL/v1/models\"\ncurl --noproxy '*' -sf -H \"x-api-key: $ANTHROPIC_AUTH_TOKEN\" -d '{\"system\":\"fixture\",\"messages\":[{\"content\":\"12345678\"}]}' \"$ANTHROPIC_BASE_URL/v1/messages/count_tokens\"\nfor stream in false true; do\n  curl --noproxy '*' -sf -H \"Authorization: Bearer $ANTHROPIC_AUTH_TOKEN\" -H 'x-claude-code-session-id: fixture-session' -d '{\"model\":\"gpt-5.4-fast\",\"system\":[{\"type\":\"text\",\"text\":\"x-anthropic-billing-header: hidden\"},{\"type\":\"text\",\"text\":\"fixture\"}],\"messages\":[{\"role\":\"user\",\"content\":\"Review fixture\"}],\"stream\":'\"$stream\"'}' \"$ANTHROPIC_BASE_URL/v1/messages\"\ndone\n",
+  "transport": [
+    "websocket",
+    "http",
+    "websocket",
+    "http"
+  ]
+}

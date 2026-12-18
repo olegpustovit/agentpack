@@ -36,10 +36,7 @@ func TestPackageRootDetectorsRecognizeEveryManifest(t *testing.T) {
 			if !IsPackageRoot(root) {
 				t.Fatalf("IsPackageRoot() missed %s", relative)
 			}
-			paths := map[string]struct{}{relative: {}}
-			if !RepoDirIsPackageRoot(paths, "") {
-				t.Fatalf("RepoDirIsPackageRoot() missed %s", relative)
-			}
+
 		})
 	}
 }

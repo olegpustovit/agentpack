@@ -1,0 +1,169 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects/artifacts?directory=$ROOT%2Fartifact-checkout",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "directory": "$ROOT/artifact-checkout",
+      "extraction": {
+        "allowed": true
+      },
+      "items": [
+        {
+          "blockers": [
+            {
+              "code": "outside_reference",
+              "path": ".agents/agents/reviewer.md",
+              "target": "../missing.md"
+            }
+          ],
+          "duplicates": [],
+          "id": "agent:reviewer",
+          "kind": "agent",
+          "name": "reviewer",
+          "paths": [
+            ".agents/agents/reviewer.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [
+            {
+              "code": "divergent_mirrors",
+              "path": ".claude/commands/ops/check.md"
+            }
+          ],
+          "duplicates": [],
+          "id": "command:ops/check",
+          "kind": "command",
+          "name": "ops/check",
+          "paths": [
+            ".agents/commands/ops/check.md",
+            ".claude/commands/ops/check.md"
+          ],
+          "saved": []
+        },
+        {
+          "blockers": [],
+          "content_hash": "sha256-tree-v2:705f41f526d9161239f7d21fbba3bfc782194e097facc51a9fe00dbc9306e734",
+          "duplicates": [],
+          "id": "skill:build",
+          "kind": "skill",
+          "name": "build",
+          "paths": [
+            ".claude/skills/build"
+          ],
+          "saved": []
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/extract",
+    "input": "{\"directory\":\"$ROOT/artifact-checkout\",\"items\":[{\"content_hash\":\"sha256-tree-v2:705f41f526d9161239f7d21fbba3bfc782194e097facc51a9fe00dbc9306e734\",\"id\":\"skill:build\"}],\"name\":\"move-fixture\",\"operation_id\":\"dddddddddddddddddddddddddddddddd\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "definition": "repo",
+      "modes": [
+        "default",
+        "review"
+      ],
+      "package_name": "move-fixture",
+      "paths": [
+        ".claude/skills/build/SKILL.md",
+        ".claude/skills/build/bin/run.sh"
+      ],
+      "preview_digest": "$PACK_007"
+    },
+    "binds": {
+      "preview_digest": "$PACK_007"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/artifact-checkout\",\"operation_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"receipt\":\"ffffffffffffffffffffffffffffffff\"}",
+    "account": "owner",
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "message": "The Library package was not found."
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/packages",
+    "input": "{\"directory\":\"$ROOT/artifact-checkout\",\"items\":[{\"content_hash\":\"sha256-tree-v2:705f41f526d9161239f7d21fbba3bfc782194e097facc51a9fe00dbc9306e734\",\"id\":\"skill:build\"}],\"name\":\"build-fixture\",\"operation_id\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\"}",
+    "account": "member",
+    "status": 404,
+    "body": "404 page not found\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/packages",
+    "input": "{\"directory\":\"$ROOT/artifact-checkout\",\"items\":[{\"content_hash\":\"sha256-tree-v2:705f41f526d9161239f7d21fbba3bfc782194e097facc51a9fe00dbc9306e734\",\"id\":\"skill:build\"}],\"name\":\"build-fixture\",\"operation_id\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "cache_key": "$PACK_010",
+      "changed": true,
+      "commit": "3c364f8904ecebd65173fd36186fecfc8c9c90c30efaafb937406e397297ce22",
+      "content_hash": "sha256-tree-v2:943fe24ee753b106e3eb6be4950791d1db7b5f3cd5972dbf73712412c9730cf8",
+      "id": "$PACK_008",
+      "module": "library/$PACK_008",
+      "name": "build-fixture",
+      "revision": "$PACK_009",
+      "spec": "library/$PACK_008@3c364f8904ecebd65173fd36186fecfc8c9c90c30efaafb937406e397297ce22"
+    },
+    "binds": {
+      "cache_key": "$PACK_010",
+      "id": "$PACK_008",
+      "revision": "$PACK_009"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/packages",
+    "input": "{\"directory\":\"$ROOT/artifact-checkout\",\"items\":[{\"content_hash\":\"sha256-tree-v2:705f41f526d9161239f7d21fbba3bfc782194e097facc51a9fe00dbc9306e734\",\"id\":\"skill:build\"}],\"name\":\"build-fixture\",\"operation_id\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "cache_key": "$PACK_010",
+      "changed": true,
+      "commit": "3c364f8904ecebd65173fd36186fecfc8c9c90c30efaafb937406e397297ce22",
+      "content_hash": "sha256-tree-v2:943fe24ee753b106e3eb6be4950791d1db7b5f3cd5972dbf73712412c9730cf8",
+      "id": "$PACK_008",
+      "module": "library/$PACK_008",
+      "name": "build-fixture",
+      "revision": "$PACK_009",
+      "spec": "library/$PACK_008@3c364f8904ecebd65173fd36186fecfc8c9c90c30efaafb937406e397297ce22"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/artifacts/put-back",
+    "input": "{\"directory\":\"$ROOT/artifact-checkout\",\"operation_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"receipt\":\"dddddddddddddddddddddddddddddddd\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "definition": "repo",
+      "modes": [
+        "default",
+        "review"
+      ],
+      "package_name": "build-fixture",
+      "paths": [
+        ".claude/skills/build/SKILL.md",
+        ".claude/skills/build/bin/run.sh"
+      ],
+      "preview_digest": "$PACK_011"
+    },
+    "binds": {
+      "preview_digest": "$PACK_011"
+    }
+  }
+]

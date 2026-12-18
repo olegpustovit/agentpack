@@ -267,7 +267,7 @@ fn seed_shape(path: &Path, bytes: &[u8]) -> Result<Value, Error> {
         if text.is_empty() {
             return Ok(Value::Null);
         }
-        crate::cli::definition::mcp::parse_jsonc(text)
+        crate::cli::definition::mcp::parse_mcp_json(text.as_bytes())
             .ok_or_else(|| super::super::rejected("invalid JSON settings seed"))
     }
 }

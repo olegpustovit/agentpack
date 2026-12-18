@@ -1,0 +1,76 @@
+[
+  {
+    "method": "GET",
+    "path": "/user",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "{\"login\":\"octo\"}"
+  },
+  {
+    "method": "GET",
+    "path": "/user/orgs?per_page=100\u0026page=1",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "[{\"login\":\"ACME\"},{\"login\":\"octo\"}]"
+  },
+  {
+    "method": "GET",
+    "path": "/user/repos?sort=pushed\u0026direction=desc\u0026per_page=100\u0026page=1\u0026affiliation=owner,collaborator,organization_member",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "[{\"owner\":{\"login\":\"octo\"},\"name\":\"alpha\",\"private\":true,\"default_branch\":\"dev\",\"clone_url\":\"https://github.com/octo/alpha.git\",\"pushed_at\":\"2026-01-02T03:04:05Z\"}]",
+    "link": "\u003chttps://irrelevant.invalid/page\u003e; rel=\"next\""
+  },
+  {
+    "method": "GET",
+    "path": "/user/repos?sort=pushed\u0026direction=desc\u0026per_page=100\u0026page=2\u0026affiliation=owner,collaborator,organization_member",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "[{\"owner\":{\"login\":\"ACME\"},\"name\":\"beta\",\"private\":false,\"default_branch\":\"main\",\"clone_url\":\"https://github.com/ACME/beta.git\",\"pushed_at\":null}]"
+  },
+  {
+    "method": "GET",
+    "path": "/user/repos?sort=pushed\u0026direction=desc\u0026per_page=100\u0026page=1\u0026affiliation=owner,collaborator,organization_member",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "[{\"owner\":{\"login\":\"octo\"},\"name\":\"alpha\",\"private\":true,\"default_branch\":\"dev\",\"clone_url\":\"https://github.com/octo/alpha.git\",\"pushed_at\":\"2026-01-02T03:04:05Z\"}]",
+    "link": "\u003chttps://irrelevant.invalid/page\u003e; rel=\"next\""
+  },
+  {
+    "method": "GET",
+    "path": "/user/repos?sort=pushed\u0026direction=desc\u0026per_page=100\u0026page=2\u0026affiliation=owner,collaborator,organization_member",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "[{\"owner\":{\"login\":\"ACME\"},\"name\":\"beta\",\"private\":false,\"default_branch\":\"main\",\"clone_url\":\"https://github.com/ACME/beta.git\",\"pushed_at\":null}]"
+  },
+  {
+    "method": "GET",
+    "path": "/repos/octo/alpha",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "{\"default_branch\":\"dev\"}"
+  },
+  {
+    "method": "GET",
+    "path": "/repos/octo/alpha/branches?per_page=100\u0026page=1",
+    "request": {},
+    "input": "",
+    "status": 200,
+    "body": "[{\"name\":\"main\"},{\"name\":\"dev\"},{\"name\":\"release/1\"},{\"name\":\"dev\"}]"
+  },
+  {
+    "method": "GET",
+    "path": "/repos/octo/missing",
+    "request": {},
+    "input": "",
+    "status": 404,
+    "body": "{\"message\":\"access denied ($TOKEN)\"}"
+  }
+]

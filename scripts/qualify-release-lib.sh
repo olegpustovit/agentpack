@@ -55,33 +55,37 @@ case "$library" in
         linked_tests=(TestMarketplaceLinkedAssetsParity TestMarketplaceRefusesLinksLeavingCatalog)
         if [[ $host_os == windows ]]; then
             built_library=$(cygpath -am "$built_library")
-            linked_tests+=(TestMarketplaceWindowsReparseFallback)
+            linked_tests+=(TestMarketplaceWindowsRejectsReparse)
         fi
         if [[ $host_os != windows && ${AGENTPACK_TEST_PACKAGED_PM:-} == '' ]]; then
             require_tests pm-abi ./internal/native TestPMCargoLibrary
-            require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
+            AGENTPACK_LIB_PM="$built_library" require_tests pm-cache ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
         fi
         export AGENTPACK_LIB_PM="$built_library"
+        if [[ ${AGENTPACK_TEST_PM_REQUIRE_CURRENT:-0} == 1 ]]; then
+            AGENTPACK_TEST_PM_GIT=native require_tests pm-git ./internal/github TestNativeGitRefsAndCacheKeyParity
+            if [[ $host_os != windows ]]; then
+                AGENTPACK_TEST_PM_NORMALIZE_TREE=native require_tests pm-normalize ./internal/cache TestTreeDigestOfNormalizedPluginIsPinned
+            fi
+            AGENTPACK_TEST_PM_STAGE_SNAPSHOT=native require_tests pm-stage-snapshot ./internal/native TestNativeStageSnapshotParity
+            require_tests pm-staged-manifest ./internal/staging TestNativeStagedManifestHardLinksAndSymlinks
+            require_tests pm-seed ./internal/harness TestNativeCopyStageSeed
+            require_tests pm-package-inventory ./internal/staging TestNativePackageInventory
+        fi
         if [[ $host_os == windows ]]; then
             AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native require_tests pm-windows-abi ./internal/native TestPMWindowsLinkedMarketplaceABI
         fi
-        for dispatch in native fallback; do
-            export AGENTPACK_IMPL_PM=
-            if [[ $dispatch == fallback ]]; then
-                export AGENTPACK_IMPL_PM=go
-            fi
-            AGENTPACK_TEST_PM_LINKED_MARKETPLACE="$dispatch" require_tests "pm-linked-marketplace-$dispatch" ./internal/cache "${linked_tests[@]}"
-            if [[ $host_os == windows ]]; then
-                continue
-            fi
-            AGENTPACK_TEST_PM_STAGE_OVERLAY="$dispatch" require_tests "pm-overlay-$dispatch" ./internal/staging TestPackOverlayParity
-            AGENTPACK_TEST_PM_LOCK_PINS="$dispatch" require_tests "pm-lock-pins-$dispatch" ./internal/cache TestNativeLockPinsParity
-            AGENTPACK_TEST_PM_PREPARE_TREE="$dispatch" require_tests "pm-prepare-tree-$dispatch" ./internal/cache TestPrepareCacheTreeParity
-            AGENTPACK_TEST_PM_PROJECT_PREPARE="$dispatch" require_tests "pm-prepare-project-$dispatch" ./internal/cache TestNormalizeProjectManifestParity
-            AGENTPACK_TEST_PM_MARKETPLACE="$dispatch" require_tests "pm-marketplace-$dispatch" ./internal/cache TestMarketplaceMergesProvidersInDeterministicPriority
-            AGENTPACK_TEST_PM_PROJECT_LOCK="$dispatch" require_tests "pm-project-lock-$dispatch" ./internal/lockfile TestNativeProjectLockParity
-            AGENTPACK_TEST_PM_PROJECT_MANIFEST="$dispatch" require_tests "pm-project-manifest-$dispatch" ./internal/manifest TestNativeProjectManifestParity
-        done
+        AGENTPACK_TEST_PM_LINKED_MARKETPLACE=native require_tests pm-linked-marketplace-native ./internal/cache "${linked_tests[@]}"
+        if [[ $host_os != windows ]]; then
+            require_tests pm-overlay-native ./internal/staging TestPackOverlayParity
+            require_tests pm-lock-pins-native ./internal/cache TestNativeLockPinsParity
+            require_tests pm-prepare-tree-native ./internal/cache TestPrepareCacheTreeParity
+            require_tests pm-normalize-json-native ./internal/cache TestNormalizePluginManifestParity
+            require_tests pm-prepare-project-native ./internal/cache TestNormalizeProjectManifestParity
+            require_tests pm-marketplace-native ./internal/cache TestMarketplaceMergesProvidersInDeterministicPriority
+            AGENTPACK_TEST_PM_PROJECT_LOCK=native require_tests pm-project-lock-native ./internal/lockfile TestNativeProjectLockParity
+            AGENTPACK_TEST_PM_PROJECT_MANIFEST=native require_tests pm-project-manifest-native ./internal/manifest TestNativeProjectManifestParity
+        fi
         ;;
     db)
         ./scripts/check-db-backends.sh "$reports" "$built_library"
@@ -114,7 +118,7 @@ case "$library" in
         agent=${library#harness_}
         tests=(TestNativePlansMatchGo)
         if [[ $agent == omp ]]; then
-            tests+=(TestNativeSteeringMetaRewriteMatchesGo TestNativeTypedSteeringParity)
+            tests+=(TestRewriteClientLine TestNativeTypedSteering)
         fi
         if [[ -n $built_library ]]; then
             export "AGENTPACK_TEST_$(tr '[:lower:]' '[:upper:]' <<< "$agent")_LIBRARY=$built_library"

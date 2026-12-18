@@ -1,0 +1,87 @@
+[
+  {
+    "path": "project/.agents/AGENTS.md",
+    "mode": 448,
+    "body": "Authored worker guidance.\n"
+  },
+  {
+    "path": "project/.agents/hooks/hooks.json",
+    "mode": 448,
+    "body": "{\"hooks\":{\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf authored\"}]}]}}"
+  },
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = 'workspace'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22'\nowner = 'path'\nrepo = 'fixture'\ncommit = '278236f88c32113a300dd24b4bd4a8245de8344c'\ncache_key = '108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22'\ncontent_hash = 'sha256-tree-v2:a0cdb9cd02ae5d142adf87aae02db766b04e60782a88c7e1dfbf317a02a4bbb6'\n"
+  },
+  {
+    "path": "sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/.claude-plugin/plugin.json",
+    "mode": 448,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/.cursor-plugin/plugin.json",
+    "mode": 448,
+    "body": "{\"name\":\"fixture\",\"hooks\":\"cursor-hooks.json\",\"mcpServers\":\"definitions/mcp.json\"}"
+  },
+  {
+    "path": "sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/cursor-hooks.json",
+    "mode": 448,
+    "body": "{\"version\":1,\"hooks\":{\"beforeReadFile\":[{\"command\":\"printf cursor\",\"timeout\":3,\"matcher\":\"*.md\"}]}}"
+  },
+  {
+    "path": "sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/definitions/mcp.json",
+    "mode": 448,
+    "body": "{\"mcpServers\":{\"available\":{\"url\":\"http://127.0.0.1:17901/mcp\",\"type\":\"sse\"},\"unavailable\":{\"url\":\"http://127.0.0.1:17901/mcp\"}}}"
+  },
+  {
+    "path": "sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/hooks/hooks.json",
+    "mode": 448,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Read\",\"parallel\":false,\"hooks\":[{\"type\":\"command\",\"command\":\"printf fixture\",\"timeout\":8,\"async\":true}]}]}}"
+  },
+  {
+    "path": "sources/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/skills/fixture/SKILL.md",
+    "mode": 448,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/.claude-plugin/plugin.json",
+    "mode": 484,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/.cursor-plugin/plugin.json",
+    "mode": 484,
+    "body": "{\"name\":\"fixture\",\"hooks\":\"cursor-hooks.json\",\"mcpServers\":\"definitions/mcp.json\"}"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/cursor-hooks.json",
+    "mode": 484,
+    "body": "{\"version\":1,\"hooks\":{\"beforeReadFile\":[{\"command\":\"printf cursor\",\"timeout\":3,\"matcher\":\"*.md\"}]}}"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/definitions/mcp.json",
+    "mode": 484,
+    "body": "{\"mcpServers\":{\"available\":{\"url\":\"http://127.0.0.1:17901/mcp\",\"type\":\"sse\"},\"unavailable\":{\"url\":\"http://127.0.0.1:17901/mcp\"}}}"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/hooks/hooks.json",
+    "mode": 484,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Read\",\"parallel\":false,\"hooks\":[{\"type\":\"command\",\"command\":\"printf fixture\",\"timeout\":8,\"async\":true}]}]}}"
+  },
+  {
+    "path": "home/cache/108a8a2ddfa7a6d70a1b76ee4e43362c6aecbaad51b05e10c2a65263aff8ac22/skills/fixture/SKILL.md",
+    "mode": 484,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  }
+]

@@ -17,6 +17,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -159,20 +160,8 @@ func codexOptionTakesValue(argument string) bool {
 }
 
 func missingAuthMeansLogout(arguments []string, plan planCall) bool {
-	if action := plan(opAuthExit, arguments...); len(action) == 1 {
-		switch action[0] {
-		case "logout":
-			return true
-		case "restore":
-			return false
-		}
-	}
-	command, _ := codexCommand(arguments)
-	switch command {
-	case "agents", "exec", "e", "review", "login", "mcp", "plugin", "app-server", "remote-control", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts", "unarchive", "cloud", "exec-server", "features", "help", "tcp-tunnel":
-		return false
-	}
-	return true
+	action := plan(opAuthExit, arguments...)
+	return len(action) == 1 && action[0] == "logout"
 }
 
 // finishLaunch runs after the agent exits: it installs a finished isolated login, shares
@@ -372,11 +361,11 @@ func prepare(ctx base.StageContext) error {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		native := filepath.Join(home, ".codex")
-		if err := base.CopySelectedEntries(native, targetDir, []string{"config.toml", "hooks.json", "skills", "themes"}); err != nil {
+		configHome := filepath.Join(home, ".codex")
+		if err := native.CopyStageSeed(configHome, targetDir, []string{"config.toml", "hooks.json", "skills", "themes"}); err != nil {
 			return err
 		}
-		if err := prepareAuth(native, targetDir); err != nil {
+		if err := prepareAuth(configHome, targetDir); err != nil {
 			return err
 		}
 	}

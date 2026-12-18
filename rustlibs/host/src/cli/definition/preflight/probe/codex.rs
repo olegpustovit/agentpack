@@ -1,7 +1,7 @@
 use super::Probe;
 use regex_lite::Regex;
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 const CONTROLLED: &str = "controlled_projection";
 const SESSION: &str = "workspace_session";
@@ -119,6 +119,14 @@ pub(super) fn observe(probe: &mut Probe<'_>, source: &Path, plan: &Value) -> Res
     probe.receipt["coverage"] = serde_json::json!([]);
     probe.coverage(CONTROLLED, "skill", "partial", "positive names in native prompt input from copied static skills only; excludes user config, auth/history/hooks and cloud skills; no absence or model use proof");
     probe.coverage(SESSION, "skill", "partial", "prompt input built in the checkout with the staged skills and an empty user home; user-level and cloud skills excluded");
+    let converted = ["command", "agent"].map(|category| {
+        let names = plan["artifacts"].as_array().into_iter().flatten()
+            .filter(|item| !matches!(item["module"].as_str(), Some("user" | "project")))
+            .filter(|item| item["kind"] == category || item["kind"] == "skill" && item["properties"]["source_kind"] == category)
+            .filter_map(|item| item["name"].as_str())
+            .collect::<BTreeSet<_>>();
+        (category, names)
+    });
     let managed = fs::canonicalize(home.join("skills")).ok();
     let mut tallies = BTreeMap::<_, (usize, bool)>::new();
     let mut order = Vec::new();
@@ -146,11 +154,10 @@ pub(super) fn observe(probe: &mut Probe<'_>, source: &Path, plan: &Value) -> Res
         let (count, managed) = tallies[&name];
         if managed {
             let winner = if count > 1 { "ambiguous" } else { "package" };
-            let categories = std::iter::once("skill").chain(converted.iter().filter_map(|(kind, names)| names.contains(&name).then_some(*kind)));
-            for category in categories {
-                for (property, value) in [("presence", true.into()), ("winner", winner.into())] {
-                    probe.property(SESSION, category, &id, property, value, "native_catalog", &evidence);
-                }
+            for category in std::iter::once("skill").chain(converted.iter()
+                .filter(|(_, names)| names.contains(name.as_str())).map(|(category, _)| *category)) {
+                probe.property(SESSION, category, &id, "presence", true.into(), "native_catalog", &evidence);
+                probe.property(SESSION, category, &id, "winner", winner.into(), "native_catalog", &evidence);
             }
         }
     }

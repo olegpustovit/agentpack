@@ -1,0 +1,14 @@
+[
+  {
+    "args": [
+      "--",
+      "--arg",
+      "space value"
+    ],
+    "exit_code": 1,
+    "stderr_contains": [
+      "locked tree has digest"
+    ],
+    "stdout": ""
+  }
+]

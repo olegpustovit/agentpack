@@ -1,0 +1,13 @@
+[
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/eject",
+      "eject",
+      "--remove"
+    ],
+    "exit_code": 0,
+    "stdout": "Removed the eject: 2 file(s) and every setting it added.\n",
+    "stderr": ""
+  }
+]

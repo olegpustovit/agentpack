@@ -1,0 +1,7 @@
+[
+  {
+    "code": "{\"omp\":{\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
+    "config": ".mcp.json",
+    "native": "{\n  \"mcpServers\": {\n    \"disabled\": {\n      \"command\": \"disabled-tool\",\n      \"enabled\": false\n    },\n    \"fixture\": {\n      \"args\": [\n        \"\\u003cvalue\\u003e\"\n      ],\n      \"command\": \"tool\",\n      \"cwd\": \"/fixture\",\n      \"env\": {\n        \"EXAMPLE\": \"\\u003cfixture\\u003e\"\n      }\n    },\n    \"oauth\": {\n      \"oauth\": {\n        \"callbackPort\": 1222,\n        \"clientId\": \"fixture-client\",\n        \"clientSecret\": \"fixture-private\",\n        \"scope\": \"read write\"\n      },\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:1/mcp\"\n    },\n    \"offline\": {\n      \"enabled\": false,\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:1/disabled\"\n    },\n    \"remote\": {\n      \"headers\": {\n        \"X-Fixture\": \"\\u003cfixture\\u003e\"\n      },\n      \"type\": \"sse\",\n      \"url\": \"http://127.0.0.1:1/sse\"\n    }\n  }\n}"
+  }
+]

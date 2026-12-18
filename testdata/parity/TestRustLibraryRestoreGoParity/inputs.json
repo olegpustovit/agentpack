@@ -1,0 +1,10 @@
+[
+  {
+    "edited": "name = 'changed'\n[dependencies]\n",
+    "guidance": "## Fixture guidance\n\n_Check restored rules_\n\nRead the fixture carefully.",
+    "lock": "lockfile_version = 2\n",
+    "manifest": "name = 'restored'\n[dependencies]\n[modes.review]\nbase = 'all'\n",
+    "pointer": "review-c97ace4c.current",
+    "rule": "---\nname: Fixture guidance\ndescription: Check restored rules\nalwaysApply: true\n---\nRead the fixture carefully.\n"
+  }
+]

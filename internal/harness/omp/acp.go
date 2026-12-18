@@ -8,10 +8,6 @@ import (
 	base "github.com/olegpustovit/agentpack/internal/harness"
 )
 
-const sessionSteeringMethod = "_session/steering"
-
-const opSteeringMetaSource uint32 = 5
-
 func acpLaunch(ctx base.LaunchContext) (base.ACPLaunch, error) {
 	return acpLaunchWithPlan(ctx, nativePlan)
 }
@@ -76,39 +72,6 @@ func rewriteClientLineWithPlan(line []byte, plan planCall) []byte {
 			return mergeSteeringMetaPrompt(envelope, params, meta, message)
 		case "unchanged":
 			return line
-		}
-	}
-	decision := ""
-	if result := plan(4, method); len(result) == 1 {
-		decision = result[0]
-	} else {
-		switch method {
-		case sessionSteeringMethod:
-			decision = "steer"
-		case "session/prompt":
-			decision = "prompt"
-		}
-	}
-	switch decision {
-	case "steer":
-		if rewritten := rewriteSteeringToPrompt(envelope, params); rewritten != nil {
-			return rewritten
-		}
-	case "prompt":
-		// Legacy ABI chooses the source using only presence. Go retains all prompt text.
-		source := plan(opSteeringMetaSource, strconv.FormatBool(text != ""), strconv.FormatBool(message != ""))
-		if len(source) == 1 {
-			switch source[0] {
-			case "message":
-				text = message
-			case "none":
-				return line
-			}
-		} else if text == "" {
-			text = message
-		}
-		if text != "" {
-			return mergeSteeringMetaPrompt(envelope, params, meta, text)
 		}
 	}
 	return line

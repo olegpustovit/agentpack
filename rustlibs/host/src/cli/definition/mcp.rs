@@ -7,7 +7,7 @@ use super::{
 };
 use serde_json::json;
 use sha2::Digest;
-use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, time::Duration};
 
 pub(super) fn run(
     inv: &Invocation,
@@ -202,13 +202,14 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
     Ok(format!("{{ {} }}", fields.join(", ")))
 }
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) source: &'static str,
     pub(crate) module: Option<String>,
     pub(crate) server: Value,
 }
 
-pub(super) fn entries(
+pub(crate) fn entries(
     home: &Path,
     root: &Path,
     lock: &Lock,
@@ -244,12 +245,16 @@ pub(crate) fn merge_project(
     manifest_entries(output, project_mcp);
     let dot = root.join(".agents/mcp.json");
     if include_authored && dot.is_file() {
-        if let Some(value) = read_jsonc(&dot) {
+        if let Some(value) = read_mcp_json(&dot) {
             merge_file(output, &value, ".agents", None, ".agents/mcp.json", &mut warn);
         } else {
             warn(".agents/mcp.json", "invalid MCP definition");
         }
     }
+    apply_enabled(output, project_mcp);
+}
+
+pub(crate) fn apply_enabled(output: &mut BTreeMap<String, Entry>, project_mcp: &Value) {
     for (name, enabled) in document::table(&project_mcp["enabled"]) {
         if let (Some(entry), Some(enabled)) = (output.get_mut(name), enabled.as_bool()) {
             entry.server["disabled"] = json!(!enabled);
@@ -257,12 +262,13 @@ pub(crate) fn merge_project(
     }
 }
 
-fn read_jsonc(path: &Path) -> Option<Value> {
-    let input = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
-    parse_jsonc(std::str::from_utf8(&input).ok()?)
+fn read_mcp_json(path: &Path) -> Option<Value> {
+    let data = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
+    parse_mcp_json(&data)
 }
 
-pub(crate) fn parse_jsonc(input: &str) -> Option<Value> {
+pub(crate) fn parse_mcp_json(data: &[u8]) -> Option<Value> {
+    let input = std::str::from_utf8(data).ok()?;
     jsonc_parser::cst::CstRootNode::parse(input, &jsonc_parser::ParseOptions {
         allow_comments: true,
         allow_trailing_commas: true,
@@ -277,24 +283,31 @@ pub(crate) fn parse_jsonc(input: &str) -> Option<Value> {
     }).ok()?.to_serde_value()
 }
 
-pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
-    let Ok(root) = root.canonicalize() else { return };
-    let inside = |relative: &Path| {
+pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) -> BTreeSet<PathBuf> {
+    let Ok(root) = root.canonicalize() else { return BTreeSet::new() };
+    let resolve = |relative: &str| {
+        let relative = relative.replace('\\', "/");
+        if relative.starts_with('/') || relative.contains(':') || relative.split('/').any(|part| part == "..") {
+            return None;
+        }
         let path = root.join(relative).canonicalize().ok()?;
         (path.starts_with(&root) && path.is_file()).then_some(path)
     };
-    let mut read = BTreeSet::new();
-    let mut file = |relative: &Path, output: &mut BTreeMap<String, Entry>| {
-        if let Some(path) = inside(relative).filter(|path| read.insert(path.clone())) {
-            if let Some(value) = read_jsonc(&path) {
-                merge_file(output, &value, "plugin", Some(module), &format!("{module} {}", relative.display()), &mut mcp_warning);
-            } else {
-                mcp_warning(&format!("{module} {}", relative.display()), "invalid MCP definition");
+    let mut seen = BTreeSet::new();
+    let mut definitions = BTreeSet::new();
+    let mut merge_file_source = |output: &mut BTreeMap<String, Entry>, path: PathBuf| {
+        let label = format!("{module} {}", path.strip_prefix(&root).unwrap().display());
+        if seen.insert(path.clone()) {
+            match read_mcp_json(&path) {
+                Some(value) => merge_file(output, &value, "plugin", Some(module), &label, &mut mcp_warning),
+                None => mcp_warning(&label, "invalid MCP definition"),
             }
         }
     };
     for leaf in ["mcp.json", ".mcp.json"] {
-        file(Path::new(leaf), output);
+        if let Some(path) = resolve(leaf) {
+            merge_file_source(output, path);
+        }
     }
     for leaf in [
         ".omp-plugin/plugin.json",
@@ -302,23 +315,30 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
         ".cursor-plugin/plugin.json",
         ".claude-plugin/plugin.json",
     ] {
-        let Some(manifest) = inside(Path::new(leaf)).and_then(|path| read_jsonc(&path)) else {
+        let Some(manifest) = resolve(leaf).and_then(|path| read_mcp_json(&path)) else {
             continue;
         };
         let declared = &manifest["mcpServers"];
-        let items = declared.as_array().map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
-        for path in items.iter().filter_map(Value::as_str) {
-            let path = path.replace('\\', "/");
-            if !path.contains("://") && !path.contains(':') && !path.starts_with('/') && !path.split('/').any(|part| part == "..")
-                && path.to_ascii_lowercase().ends_with(".json")
-            {
-                file(Path::new(&path), output);
+        let items = declared
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
+        for declaration in items.iter().filter_map(Value::as_str) {
+            if let Some(path) = resolve(declaration) {
+                definitions.insert(path.strip_prefix(&root).unwrap().to_owned());
+                if declaration.to_ascii_lowercase().ends_with(".json") {
+                    merge_file_source(output, path);
+                }
             }
         }
-        for inline in items.iter().filter(|item| item.is_object()) {
-            merge_file(output, inline, "plugin", Some(module), &format!("{module} {leaf} mcpServers"), &mut mcp_warning);
+        for item in items.iter().filter(|item| item.is_object()) {
+            merge_file(output, item, "plugin", Some(module), &format!("{module} {leaf} mcpServers"), &mut mcp_warning);
         }
     }
+    definitions
+}
+
+pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
+    merge_file(output, mcp, ".agents", None, ".agents/mcp.json", &mut mcp_warning);
 }
 
 pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
@@ -532,7 +552,7 @@ pub(super) fn report_unpinned(lock: &Lock) {
     }
 }
 
-fn describe(name: &str, entry: &Entry) -> Value {
+pub(crate) fn describe(name: &str, entry: &Entry) -> Value {
     let server = &entry.server;
     let mut record =
         json!({"name": name, "source": entry.source, "definition": definition(server)});

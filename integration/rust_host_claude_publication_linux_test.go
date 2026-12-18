@@ -46,7 +46,6 @@ func testRustClaudePublicationRecovery(t *testing.T, backend string) {
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_STAGING_ROOT", staging)
 	t.Cleanup(func() { _ = paths.ReleaseStagingSelections(staging) })
 	write := func(t *testing.T, path, text string) {
@@ -198,7 +197,7 @@ func testRustClaudePublicationRecovery(t *testing.T, backend string) {
 			} else {
 				killClaudePublisher(t, crashHost, project, candidate, executable, pointer, point, tc.pending)
 				if tc.pending {
-					if _, err := service.Preflight(project, packsync.PreflightOptions{Target: &target}); !errors.Is(err, paths.ErrStagingPublicationPending) {
+					if _, err := service.Preflight(t.Context(), project, packsync.PreflightOptions{Target: &target}); !errors.Is(err, paths.ErrStagingPublicationPending) {
 						t.Fatalf("preflight read interrupted publication: %v", err)
 					}
 					if _, err := packsync.RecordedStagingRoots(project, "default", target); !errors.Is(err, paths.ErrStagingPublicationPending) {
@@ -210,7 +209,7 @@ func testRustClaudePublicationRecovery(t *testing.T, backend string) {
 					write(t, materialized, string(oldMaterialized))
 					// The durable journal stays visible when the next Go process uses another staging root.
 					t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
-					if _, err := service.Preflight(project, packsync.PreflightOptions{Target: &target}); !errors.Is(err, paths.ErrStagingPublicationPending) {
+					if _, err := service.Preflight(t.Context(), project, packsync.PreflightOptions{Target: &target}); !errors.Is(err, paths.ErrStagingPublicationPending) {
 						t.Fatalf("alternate staging root ignored a pending publication: %v", err)
 					}
 				}

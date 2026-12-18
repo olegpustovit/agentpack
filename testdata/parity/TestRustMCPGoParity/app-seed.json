@@ -1,0 +1,3 @@
+[
+  "INSERT INTO sessions(id,directory,folder_id,harness,mode,transport,started_at,last_used,started_by,node_id) VALUES ('session-app','$APPDIR','$APPID','codex','dev','acp',1797601136534159000,1797601136534159000,'{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}','mcp-node')"
+]

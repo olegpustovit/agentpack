@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
@@ -28,7 +29,6 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 	}
 	binary := installFrozenHost(t, host, library)
 	goHome, rustHome, project := t.TempDir(), t.TempDir(), t.TempDir()
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_HOME", goHome)
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
@@ -46,6 +46,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 	}
 	frontmatter := "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+	sources := map[string]string{}
 	seed := func(t *testing.T, source, name string, kind lockfile.PackageKind, missing bool) lockfile.Package {
 		t.Helper()
 		t.Setenv("AGENTPACK_HOME", goHome)
@@ -53,6 +54,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		sources[key] = source
 		entry := lockfile.Package{
 			Module: "local/" + name, Kind: kind, Owner: "path", Repo: name,
 			URL: cache.FileURL(source), CacheKey: key, Commit: commit, ContentHash: digest,
@@ -182,8 +184,25 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 	}
 
+	var replayBase []stagingReplayFile
+	if goParityFixtureDir(t) != "" {
+		replayBase = recordFrozenInputs(t, project, rustHome, sources, nil)
+		var overlay []stagingReplayFile
+		digests := map[string]string{}
+		for _, directory := range []string{"skills", "utils", "commands", "agents", "rules"} {
+			overlay = append(overlay, captureStagingReplayTree(t, filepath.Join(goBundle, directory), directory, strings.NewReplacer())...)
+			digests[directory] = treeDigest(filepath.Join(goBundle, directory))
+		}
+		recordGoParity(t, "overlay.json", overlay)
+		recordGoParity(t, "details.json", []any{map[string]any{"digests": digests, "warm": warm.CacheKey,
+			"content_hash": warm.ContentHash, "restore": restore.CacheKey}})
+	}
 	assertFailure := func(t *testing.T, status int, diagnostic string) {
 		t.Helper()
+		if goParityFixtureDir(t) != "" {
+			recordFrozenInputs(t, project, rustHome, sources, replayBase)
+			recordGoParity(t, "refusal.json", []any{map[string]any{"status": status, "diagnostic": diagnostic}})
+		}
 		parent := t.TempDir()
 		out, err := command(filepath.Join(parent, "published")).CombinedOutput()
 		if failure, ok := err.(*exec.ExitError); !ok || failure.ExitCode() != status || !bytes.Contains(out, []byte(diagnostic)) {
@@ -192,6 +211,35 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 			t.Fatalf("failed plugin sync left output or scratch: %v %v", entries, err)
 		}
+	}
+	assertProjection := func(t *testing.T, directories ...string) string {
+		t.Helper()
+		t.Setenv("AGENTPACK_HOME", goHome)
+		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		published := filepath.Join(t.TempDir(), "published")
+		if out, err := command(published).CombinedOutput(); err != nil {
+			t.Fatalf("stage projection: %v: %s", err, out)
+		}
+		digests := map[string]string{}
+		for _, dir := range directories {
+			want := treeDigest(filepath.Join(bundle, dir))
+			if got := treeDigest(filepath.Join(published, dir)); got != want {
+				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
+			}
+			digests[dir] = want
+		}
+		if goParityFixtureDir(t) != "" {
+			recordFrozenInputs(t, project, rustHome, sources, replayBase)
+			recordGoParity(t, "digests.json", []map[string]string{digests})
+		}
+		return published
 	}
 	t.Run("changed local plugin", func(t *testing.T) {
 		path := filepath.Join(restoreSource, "skills", "restore", "SKILL.md")
@@ -206,10 +254,19 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(path, frontmatter, 0755) })
 		assertFailure(t, 1, disabled.ContentHash)
 	})
-	t.Run("declared component fallback", func(t *testing.T) {
+	t.Run("declared components", func(t *testing.T) {
 		source := t.TempDir()
-		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"declared","skills":"alternate"}`, 0600)
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"declared","skills":"alternate/n*","commands":"tasks/*.md","agents":"team","rules":"policy/*.mdc"}`, 0600)
 		write(filepath.Join(source, "alternate", "new", "SKILL.md"), frontmatter, 0600)
+		write(filepath.Join(source, "alternate", "new", "script.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		write(filepath.Join(source, "tasks", "inspect.md"), frontmatter, 0600)
+		write(filepath.Join(source, "team", "review.md"), frontmatter, 0600)
+		write(filepath.Join(source, "policy", "scope.mdc"), frontmatter, 0600)
+		write(filepath.Join(source, ".claude", "skills", "native", "SKILL.md"), frontmatter+" from a native prefix", 0600)
+		write(filepath.Join(source, ".claude", "skills", "native", "helper.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		write(filepath.Join(source, ".cursor", "commands", "native.md"), frontmatter, 0600)
+		write(filepath.Join(source, ".opencode", "agents", "native.md"), frontmatter, 0600)
+		write(filepath.Join(source, "commands", "native.md"), frontmatter+" top-level command wins", 0600)
 		entry := seed(t, source, "declared", lockfile.PackagePlugin, false)
 		t.Setenv("AGENTPACK_HOME", rustHome)
 		declared := lock
@@ -218,12 +275,49 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "plugin manifest field skills")
+		published := assertProjection(t, "skills", "commands", "agents")
+		if _, err := os.Lstat(filepath.Join(published, "rules")); !os.IsNotExist(err) {
+			t.Fatalf("declared rules contributed unexpected verbatim files: %v", err)
+		}
 	})
-	t.Run("rich command fallback", func(t *testing.T) {
+	t.Run("linked package artifacts", func(t *testing.T) {
+		source := t.TempDir()
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"linked"}`, 0600)
+		write(filepath.Join(source, "definitions", "guide.md"), frontmatter, 0600)
+		write(filepath.Join(source, "assets", "tool.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		entry := seed(t, source, "linked", lockfile.PackagePlugin, false)
+		goCache := filepath.Join(goHome, "cache", entry.CacheKey)
+		rustCache := filepath.Join(rustHome, "cache", entry.CacheKey)
+		// Archive packages preserve links that path dependencies leave out.
+		for _, tree := range []string{goCache, rustCache} {
+			root := filepath.Join(tree, "skills", "linked")
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, target := range map[string]string{"SKILL.md": "../../definitions/guide.md", "tools": "../../assets"} {
+				if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		entry.ContentHash = treeDigest(goCache)
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		linked := lock
+		linked.Packages = []lockfile.Package{entry}
+		if err := linked.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+		published := assertProjection(t, "skills")
+		file := filepath.Join(published, "skills", "linked", "tools", "tool.sh")
+		if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			t.Fatalf("linked support file permissions = %v, %v", info, err)
+		}
+	})
+	t.Run("rich command", func(t *testing.T) {
 		source := t.TempDir()
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich"}`, 0600)
-		frontmatter := "---\nname: Review\ndescription: Tests the command path\nallowed-tools: Read\n---\nBody"
+		frontmatter := "---\nname: Review\ndescription: Tests the command path\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nBody"
 		write(filepath.Join(source, "commands", "review.md"), frontmatter, 0600)
 		entry := seed(t, source, "rich", lockfile.PackagePlugin, false)
 		t.Setenv("AGENTPACK_HOME", rustHome)
@@ -233,9 +327,9 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "frontmatter in review.md")
+		assertProjection(t, "commands")
 	})
-	t.Run("rich agent fallback", func(t *testing.T) {
+	t.Run("rich agent", func(t *testing.T) {
 		source := t.TempDir()
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich-agent"}`, 0600)
 		write(filepath.Join(source, "agents", "team", "review.md"), "---\nname: Review\ndescription: Tests the agent path\ntools: Read\n---\nBody", 0600)
@@ -247,7 +341,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "frontmatter in review.md")
+		assertProjection(t, "agents")
 	})
 	t.Run("rule glob array", func(t *testing.T) {
 		source := t.TempDir()
@@ -261,24 +355,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		t.Setenv("AGENTPACK_HOME", goHome)
-		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
-			t.Fatal(err)
-		}
-		bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		published := filepath.Join(t.TempDir(), "published")
-		if out, err := command(published).CombinedOutput(); err != nil {
-			t.Fatalf("stage rule with glob array: %v: %s", err, out)
-		}
-		for _, dir := range []string{"skills", "rules"} {
-			if got, want := treeDigest(filepath.Join(published, dir)), treeDigest(filepath.Join(bundle, dir)); got != want {
-				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
-			}
-		}
+		assertProjection(t, "skills", "rules")
 	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock

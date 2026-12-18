@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 
-	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -75,7 +74,11 @@ func (files peerTarFS) ReadLink(name string) (string, error) {
 		return "", err
 	}
 	target = filepath.ToSlash(target)
-	if !githubsource.LinkStaysInside(name, target) {
+	action, err := native.PeerArchiveEntry(tar.TypeSymlink, name, target)
+	if err != nil {
+		return "", err
+	}
+	if action != native.PeerArchiveSymlink {
 		return "", fmt.Errorf("cache link %s leaves its package", name)
 	}
 	return target, nil
@@ -113,9 +116,9 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 			return err
 		}
 		name := strings.TrimSuffix(header.Name, "/")
-		action, handled := native.PeerArchiveEntry(header.Typeflag, name, header.Linkname)
-		if !handled {
-			action = peerArchiveEntry(header, name)
+		action, err := native.PeerArchiveEntry(header.Typeflag, name, header.Linkname)
+		if err != nil {
+			return err
 		}
 		if action == native.PeerArchiveInvalidPath || seen[name] {
 			return errors.New("invalid or duplicate peer archive path")
@@ -158,24 +161,5 @@ func ExtractPeerTar(input io.Reader, destination string) error {
 		default:
 			return errors.New("unsupported peer archive entry")
 		}
-	}
-}
-
-func peerArchiveEntry(header *tar.Header, name string) native.PeerArchiveAction {
-	if !fs.ValidPath(name) || name == "." || strings.ContainsRune(name, '\\') || !filepath.IsLocal(filepath.FromSlash(name)) {
-		return native.PeerArchiveInvalidPath
-	}
-	switch header.Typeflag {
-	case tar.TypeDir:
-		return native.PeerArchiveDirectory
-	case tar.TypeReg, tar.TypeRegA:
-		return native.PeerArchiveFile
-	case tar.TypeSymlink:
-		if githubsource.LinkStaysInside(name, header.Linkname) {
-			return native.PeerArchiveSymlink
-		}
-		return native.PeerArchiveInvalidLink
-	default:
-		return native.PeerArchiveUnsupported
 	}
 }

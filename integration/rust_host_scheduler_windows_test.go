@@ -3,6 +3,9 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/network"
@@ -131,7 +135,17 @@ function Invoke-CimMethod {
         $Arguments.CommandLine -notmatch ' -EncodedCommand ([A-Za-z0-9+/=]+)$') { throw 'unexpected launcher' }
     $launch = $Matches[1]
     Add-Content -LiteralPath $calls -Value 'launch'
-    Start-Process -FilePath $ps -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $launch" -WindowStyle Hidden
+    if ($env:AGENTPACK_TEST_SCHEDULER_BINARY) {
+        $program = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($launch))
+        $line = $program.Split([char]10) | Where-Object { $_.StartsWith('$binary = ') }
+        $parts = ([string]$line).Split([char]39)
+        if ($parts.Length -ne 3) { throw 'missing launcher binary' }
+        $binary = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($parts[1]))
+        if ($binary -cne $env:AGENTPACK_TEST_SCHEDULER_BINARY) { throw 'unexpected launcher binary' }
+        Start-Process -FilePath $binary -ArgumentList 'service', 'run' -WindowStyle Hidden -RedirectStandardOutput (Join-Path $PSScriptRoot 'service.stdout') -RedirectStandardError (Join-Path $PSScriptRoot 'service.stderr')
+    } else {
+        Start-Process -FilePath $ps -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $launch" -WindowStyle Hidden
+    }
     @{ ReturnValue = 0 }
 }
 function Disable-ScheduledTask {
@@ -150,6 +164,69 @@ function Unregister-ScheduledTask {
 }
 & ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))))
 `
+
+func recordSchedulerTask(t *testing.T, name string, data []byte, home, binaryPath string) {
+	t.Helper()
+	if goParityFixtureDir(t) == "" {
+		return
+	}
+	decode := func(encoded string) string {
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(decoded)%2 != 0 {
+			t.Fatalf("decode scheduler command: %v", err)
+		}
+		words := make([]uint16, len(decoded)/2)
+		for i := range words {
+			words[i] = binary.LittleEndian.Uint16(decoded[2*i:])
+		}
+		return string(utf16.Decode(words))
+	}
+	var task struct {
+		TaskName string
+		TaskPath string
+		Enabled  bool
+		Actions  []struct{ Execute, Arguments string }
+	}
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &task); err != nil || len(task.Actions) != 1 || !strings.HasPrefix(task.TaskName, "Agentpack Gateway-S-") {
+		t.Fatalf("unexpected registered task: %v", err)
+	}
+	action := task.Actions[0]
+	prefix, encoded, ok := strings.Cut(action.Arguments, " -EncodedCommand ")
+	if !ok || !strings.EqualFold(filepath.Base(action.Execute), "powershell.exe") {
+		t.Fatal("unexpected scheduler task action")
+	}
+	bootstrap := decode(encoded)
+	_, launch, ok := strings.Cut(bootstrap, " -EncodedCommand ")
+	if !ok {
+		t.Fatal("scheduler bootstrap has no nested launcher")
+	}
+	launch, _, ok = strings.Cut(launch, "'")
+	if !ok {
+		t.Fatal("scheduler bootstrap has no quoted launcher")
+	}
+	launcher := decode(launch)
+	for _, binding := range []struct{ value, symbol string }{
+		{filepath.Join(home, "network", "gateway-service.log"), "$LOG"},
+		{binaryPath, "$BINARY"}, {home, "$HOME"},
+	} {
+		words := utf16.Encode([]rune(binding.value))
+		encoded := make([]byte, len(words)*2)
+		for i, word := range words {
+			binary.LittleEndian.PutUint16(encoded[i*2:], word)
+		}
+		launcher = strings.NewReplacer(
+			strings.ReplaceAll(binding.value, "'", "''"), binding.symbol,
+			base64.StdEncoding.EncodeToString(encoded), binding.symbol+"_UTF16",
+		).Replace(launcher)
+		if !strings.Contains(launcher, binding.symbol) {
+			t.Fatalf("launcher is missing %s", binding.symbol)
+		}
+	}
+	recordGoParity(t, name+".json", []map[string]any{{
+		"path": task.TaskPath, "enabled": task.Enabled, "argument_prefix": prefix,
+		"bootstrap": strings.Replace(bootstrap, launch, "$LAUNCH_UTF16", 1), "launcher": launcher,
+	}})
+}
 
 func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	host := rustHost(t)
@@ -199,6 +276,7 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 		}
 	})
 
+	var replay []map[string]string
 	run := func(binary, action, wantError string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -209,6 +287,20 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 		if wantError == "" && err != nil || wantError != "" && (err == nil || !strings.Contains(strings.ToLower(string(out)), strings.ToLower(wantError))) {
 			log, _ := os.ReadFile(filepath.Join(home, "network", "gateway-service.log"))
 			t.Fatalf("gateway %s (%s): %v %s (gateway log %s)", action, filepath.Base(binary), err, out, log)
+		}
+		if goParityFixtureDir(t) != "" {
+			engine := "rust"
+			if binary == goBinary {
+				engine = "go"
+			}
+			step := map[string]string{"engine": engine, "action": action, "error": wantError}
+			if wantError == "" {
+				step["output"] = string(out)
+				if origin, err := gateway.GatewayURL(home); err == nil {
+					step["output"] = strings.ReplaceAll(step["output"], origin, "$ORIGIN")
+				}
+			}
+			replay = append(replay, step)
 		}
 		return string(out)
 	}
@@ -239,11 +331,14 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	missing(definition)
 	t.Setenv("AGENTPACK_TEST_SCHEDULER_OFFLINE", "")
 	assertStarted(run(goBinary, "install", ""))
+	recordSchedulerTask(t, "go-installed", read(definition), home, goBinary)
 	run(rust, "stop", "")
+	recordSchedulerTask(t, "go-stopped", read(definition), home, goBinary)
 	missing(filepath.Join(home, "network", "node.json"))
 	assertStarted(run(rust, "install", ""))
 
 	before := read(definition)
+	recordSchedulerTask(t, "rust-installed", before, home, rust)
 	foreign := filepath.Join(root, "other home")
 	t.Setenv("AGENTPACK_HOME", foreign)
 	run(rust, "uninstall", "different or unverifiable home")
@@ -284,6 +379,9 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	}
 	calls := strings.Fields(strings.TrimPrefix(string(read(filepath.Join(root, "calls"))), "\ufeff"))
 	want := "register start launch disable register start launch disable register start launch unregister"
+	recordGoParity(t, "scheduler-script.json", []string{fakeSchedulerScript})
+	recordGoParity(t, "observations.json", replay)
+	recordGoParity(t, "calls.json", calls)
 	if strings.Join(calls, " ") != want {
 		t.Fatalf("Task Scheduler calls: got %q want %q", calls, want)
 	}

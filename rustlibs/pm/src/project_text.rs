@@ -1,4 +1,5 @@
 use crate::lock::quoted_into;
+use std::fmt::Write;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,21 @@ impl TextScratch {
     pub(crate) fn clear(&mut self) {
         erase(&mut self.decoded);
         self.array.clear();
+    }
+
+    pub(crate) fn store(&mut self, value: &str) -> Text {
+        let start = self.decoded.len();
+        self.decoded.push_str(value);
+        Text::Decoded(start, self.decoded.len())
+    }
+
+    pub(crate) fn store_strings(&mut self, array: &toml_edit::Array) -> Option<Range<usize>> {
+        let start = self.array.len();
+        for value in array {
+            let text = self.store(value.as_str()?);
+            self.array.push(text);
+        }
+        Some(start..self.array.len())
     }
 }
 
@@ -98,4 +114,25 @@ pub(crate) fn erase(value: &mut String) {
     // Zero bytes are UTF-8. Reused storage can contain an MCP credential.
     unsafe { value.as_mut_vec().fill(0) };
     value.clear();
+}
+
+pub(crate) fn syntax_error(data: &[u8], out: &mut String) {
+    let location = std::str::from_utf8(data)
+        .ok()
+        .and_then(|text| toml_edit::Document::parse(text).err())
+        .and_then(|error| error.span())
+        .map(|span| span.start);
+    out.push_str(r#"{"error":"invalidToml""#);
+    if let Some(offset) = location {
+        let before = &data[..offset.min(data.len())];
+        let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+        let column = before
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte != b'\n')
+            .count()
+            + 1;
+        write!(out, r#","line":{line},"column":{column}"#).unwrap();
+    }
+    out.push('}');
 }

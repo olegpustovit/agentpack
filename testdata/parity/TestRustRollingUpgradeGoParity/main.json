@@ -1,0 +1,12 @@
+[
+  [
+    "rust-node",
+    2,
+    "go-node"
+  ],
+  [
+    "rust-node",
+    2,
+    "rust-node"
+  ]
+]

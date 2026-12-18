@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -65,7 +67,8 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(root, "claude")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexec sleep 30\n"), 0700); err != nil {
+	const launcherScript = "#!/bin/sh\nexec /bin/sleep 30\n"
+	if err := os.WriteFile(fake, []byte(launcherScript), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDE_CODE_PATH", fake)
@@ -74,6 +77,24 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	t.Run("go_launch_rust_gateway", func(t *testing.T) {
+		end, err := gateway.RegisterPresence(rustHome, "fixture", session.SessionInfo{
+			Directory: workspace, DefinitionRoot: workspace, Harness: "claude", Mode: "default",
+		}, child.Process)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(end)
+		worker := activePresence(t, rustHome)
+		row := storedPresence(t, rustHome, worker.ID)
+		if row.Directory != workspace || row.Harness != "claude" || row.Mode != "default" || !row.State.Running {
+			t.Fatalf("Rust gateway stored a different Go launch: %+v", row)
+		}
+		end()
+		if row := storedPresence(t, rustHome, worker.ID); row.State.Running || row.EndedAt.IsZero() {
+			t.Fatalf("Rust gateway kept the finished Go launch active: %+v", row)
+		}
+	})
 	end, err := gateway.RegisterPresence(goHome, "fixture", session.SessionInfo{Directory: workspace, DefinitionRoot: workspace, Harness: "claude"}, child.Process)
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +139,7 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 	}
 	goWorker := activePresence(t, goHome)
 	rustWorker := activePresence(t, rustHome)
+	var observations []map[string]any
 	for _, tc := range []struct {
 		method, path string
 		auth, origin bool
@@ -131,6 +153,8 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 		if want.Status != tc.status || got != want {
 			t.Errorf("%s %s: Go %+v, Rust %+v", tc.method, tc.path, want, got)
 		}
+		observations = append(observations, map[string]any{"method": tc.method, "path": tc.path, "auth": tc.auth, "origin": tc.origin,
+			"status": want.Status, "body": want.Body, "content_type": want.Type})
 	}
 	if err := launcher.Wait(); err == nil {
 		t.Fatal("presence stop left the launch successful")
@@ -145,6 +169,33 @@ func TestRustLaunchPresenceGoParity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(goRow, rustRow) {
 		t.Fatalf("Go presence row %+v differs from Rust row %+v", goRow, rustRow)
+	}
+	if goParityFixtureDir(t) != "" {
+		manifest, err := os.ReadFile(filepath.Join(workspace, "agentpack.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := gateway.NodeRequest(t.Context(), goHome, "GET", "/api/sessions/"+goWorker.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var details map[string]any
+		if err := json.Unmarshal(body, &details); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"id", "started_at", "last_used", "ended_at", "folder_id", "last_event_at"} {
+			delete(details, key)
+		}
+		if actor, ok := details["started_by"].(map[string]any); ok && actor["node"] == session.LocalHostname() {
+			actor["node"] = "$HOSTNAME"
+		}
+		reply, err := json.Marshal(details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordGoParity(t, "worker.json", observations)
+		recordGoParity(t, "launch.json", []any{map[string]any{"script": launcherScript, "manifest": string(manifest),
+			"row": json.RawMessage(strings.ReplaceAll(string(reply), workspace, "$WORKSPACE"))}})
 	}
 	if _, err := network.ReadWorkerRecord(rustHome, rustWorker.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("worker record still exists or unreadable: %v", err)

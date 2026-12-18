@@ -118,8 +118,15 @@ impl HttpReply {
 
 impl HttpObservation {
     pub(super) fn request(&self, address: std::net::SocketAddr) -> HttpReply {
+        self.request_with_timeout(address, Duration::from_secs(1))
+    }
+
+    pub(super) fn request_with_timeout(
+        &self,
+        address: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> HttpReply {
         use std::io::Read;
-        let timeout = Duration::from_secs(1);
         let mut stream = std::net::TcpStream::connect_timeout(&address, timeout).unwrap();
         stream.set_read_timeout(Some(timeout)).unwrap();
         stream.set_write_timeout(Some(timeout)).unwrap();

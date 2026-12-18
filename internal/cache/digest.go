@@ -4,19 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -116,20 +111,7 @@ func CheckLockEntries(lock lockfile.PackLock) error {
 		}
 		return &LockEntryError{Package: pkg, Expected: decision.Expected}
 	}
-	if native.CheckLock(func() ([]byte, error) {
-		for _, pkg := range lock.Packages {
-			// Go and Rust lowercase non-ASCII cache identities differently.
-			for _, field := range [...]string{pkg.Owner, pkg.Repo, pkg.Commit} {
-				if strings.IndexFunc(field, func(r rune) bool { return r > 127 }) >= 0 {
-					return nil, errors.New("non-ASCII lock identity requires Go validation")
-				}
-			}
-		}
-		return lock.Encode()
-	}) {
-		return nil
-	}
-	return CheckLockEntriesGo(lock)
+	return fmt.Errorf("check package lock pins: libap_pm ABI 1.33 or newer is required")
 }
 
 func checkNativeLockPins(lock lockfile.PackLock) (native.LockPinDecision, bool) {
@@ -145,29 +127,6 @@ func checkNativeLockPins(lock lockfile.PackLock) (native.LockPinDecision, bool) 
 	})
 }
 
-// CheckLockEntriesGo validates pins without loading the native PM library.
-func CheckLockEntriesGo(lock lockfile.PackLock) error {
-	for _, pkg := range lock.Packages {
-		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
-			if err := checkLibraryEntry(pkg); err != nil {
-				return err
-			}
-			continue
-		}
-		if pkg.Kind == lockfile.PackagePlugin && strings.HasPrefix(pkg.URL, "https://github.com/") && (pkg.CacheKey == "" || pkg.Commit == "" || pkg.Owner == "" || pkg.Repo == "") {
-			return missingGitHubPins(pkg)
-		}
-		if pkg.ContentHash == "" || isLocalPackage(pkg) || strings.HasPrefix(pkg.URL, "agentpack-local:") {
-			continue
-		}
-		source := githubsource.Source{Owner: pkg.Owner, Repo: pkg.Repo, Path: pkg.Path}
-		if expected := ComputeKey(githubsource.NormalizedIdentity(source, pkg.Commit)); pkg.CacheKey != expected {
-			return &LockEntryError{Package: pkg, Expected: expected}
-		}
-	}
-	return nil
-}
-
 func missingGitHubPins(pkg lockfile.Package) error {
 	return fmt.Errorf("pack.lock entry for %s has no cache_key, commit, owner or repo; nothing was fetched or staged; run `agentpack lock` to pin it", describe(pkg))
 }
@@ -177,12 +136,6 @@ func (err *IntegrityError) Repaired() string {
 	return fmt.Sprintf("repaired %s: re-fetched commit %s into %s and verified %s (the entry was %s)",
 		err.Package.Module, err.Package.Commit, err.Path, err.Expected, err.Actual)
 }
-
-const (
-	readAheadFiles     = 32
-	readAheadFileLimit = 1 << 20
-	// Wider than the coarsest file timestamps, FAT's two seconds.
-)
 
 // TreeDigest computes the sha256-tree-v2 digest of a package directory.
 //
@@ -207,120 +160,7 @@ func TreeDigest(root string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("package tree %s is not a directory", root)
 	}
-	if digest, err := native.TreeDigest(root); digest != "" || err != nil {
-		return digest, err
-	}
-	type record struct {
-		relative string
-		mode     fs.FileMode
-		size     int64
-	}
-	var records []record
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
-			return fmt.Errorf("unsupported file type %s at %s", info.Mode().Type(), relative)
-		}
-		records = append(records, record{relative: filepath.ToSlash(relative), mode: info.Mode(), size: info.Size()})
-		return nil
-	})
-	if err != nil {
-		return "", fmt.Errorf("walk package tree %s: %w", root, err)
-	}
-	sort.Slice(records, func(i, j int) bool { return records[i].relative < records[j].relative })
-	// The digest is one ordered stream, but files can be read ahead of it. An
-	// open is what a cold disk or a virus scanner makes slow, and those overlap.
-	type loaded struct {
-		data []byte
-		err  error
-	}
-	slots := make([]chan loaded, len(records))
-	for index, item := range records {
-		if item.mode.IsRegular() && item.size <= readAheadFileLimit {
-			slots[index] = make(chan loaded, 1)
-		}
-	}
-	finished, window := make(chan struct{}), make(chan struct{}, readAheadFiles)
-	defer close(finished)
-	go func() {
-		for index, slot := range slots {
-			if slot == nil {
-				continue
-			}
-			select {
-			case window <- struct{}{}:
-			case <-finished:
-				return
-			}
-			go func(path string) {
-				data, err := os.ReadFile(path)
-				slot <- loaded{data, err}
-			}(filepath.Join(root, filepath.FromSlash(records[index].relative)))
-		}
-	}()
-	hasher := sha256.New()
-	buffer := make([]byte, 32*1024)
-	for index, item := range records {
-		path := filepath.Join(root, filepath.FromSlash(item.relative))
-		if item.mode&fs.ModeSymlink != 0 {
-			target, err := os.Readlink(path)
-			if err != nil {
-				return "", fmt.Errorf("read link %s: %w", path, err)
-			}
-			treeDigestHeader(hasher, "l", item.relative, int64(len(target)))
-			hasher.Write([]byte(target))
-			continue
-		}
-		kind := "f"
-		executable, err := paths.PackageExecutable(path, item.mode)
-		if err != nil {
-			return "", err
-		}
-		if executable {
-			kind = "x"
-		}
-		if slot := slots[index]; slot != nil {
-			result := <-slot
-			<-window
-			if result.err != nil {
-				return "", fmt.Errorf("open %s: %w", path, result.err)
-			}
-			if int64(len(result.data)) != item.size {
-				return "", fmt.Errorf("read %s: file changed while hashing", path)
-			}
-			treeDigestHeader(hasher, kind, item.relative, item.size)
-			hasher.Write(result.data)
-			continue
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return "", fmt.Errorf("open %s: %w", path, err)
-		}
-		treeDigestHeader(hasher, kind, item.relative, item.size)
-		// The wrapper hides os.File's WriterTo so the shared buffer is used.
-		written, copyErr := io.CopyBuffer(hasher, struct{ io.Reader }{file}, buffer)
-		closeErr := file.Close()
-		if copyErr != nil || closeErr != nil {
-			return "", fmt.Errorf("read %s: %w", path, errors.Join(copyErr, closeErr))
-		}
-		if written != item.size {
-			return "", fmt.Errorf("read %s: file changed while hashing", path)
-		}
-	}
-	return lockfile.ContentHashPrefix + hex.EncodeToString(hasher.Sum(nil)), nil
+	return native.TreeDigest(root)
 }
 
 // TreeFile is a regular file rebased to its path in a portable package.

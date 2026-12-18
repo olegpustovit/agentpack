@@ -1,0 +1,159 @@
+[
+  {
+    "agy": {
+      "agents/agentpack-code-mode.md": {
+        "digest": "d6fdf9da1bec3441d83d65e5ba485242fea555bbee034af104260e4e4094e2fe",
+        "kind": "f",
+        "size": 243
+      },
+      "mcp_config.json": {
+        "digest": "07bcb427eeb9be10c210a0ea7fcd46dad7f0087f0e651af1888089c65bb80ded",
+        "kind": "f",
+        "size": 621
+      },
+      "rules/agentpack-no-attribution.md": {
+        "digest": "b9feaa65a63710003d28eff01f95a4bc6897b6ab58920b98e263ed4dd5345fbd",
+        "kind": "f",
+        "size": 494
+      },
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    },
+    "claude": {
+      ".claude-plugin/plugin.json": {
+        "digest": "0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2",
+        "kind": "f",
+        "size": 139
+      },
+      ".mcp.json": {
+        "digest": "fb38c7c8406a5ad2041b96793a03d4b400d92c757fd3c5b0633a21c65f71ecc6",
+        "kind": "f",
+        "size": 689
+      },
+      "mcp-code-servers.json": {
+        "digest": "7f5a66fcb65db3be2768a3ebe99c7a41601cfcab44289a38ebbbabe4bb6ab5bf",
+        "kind": "f",
+        "size": 2115
+      },
+      "skills/authored/SKILL.md": {
+        "digest": "5ec082fba5e842681a98123e911ffb65b3b2cf6cbca2638cbf2d07d8204635cc",
+        "kind": "f",
+        "project": true,
+        "size": 70
+      },
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    },
+    "codex": {
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    },
+    "cursor": {
+      "mcp.json": {
+        "digest": "fb45cc332c1ec5ad39d2d810ed008b87bee3fa463ac2609b0f601e3b5d0eb045",
+        "kind": "f",
+        "size": 672
+      },
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    },
+    "grok": {
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    },
+    "omp": {
+      ".claude-plugin/plugin.json": {
+        "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
+        "kind": "f",
+        "size": 27
+      },
+      ".mcp.json": {
+        "digest": "d0fc58b9158f10ba56cb82de7a30a95d69b811a1e7c8c498d5e735619f4b3e1c",
+        "kind": "f",
+        "size": 713
+      },
+      ".omp-plugin/plugin.json": {
+        "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
+        "kind": "f",
+        "size": 27
+      },
+      "rules/agentpack-guidance.md": {
+        "digest": "eb969a17d78cf8b78cb36d419f0cc7418410bc5a5b1a40546f864596aa0bcc78",
+        "kind": "f",
+        "size": 515
+      },
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    },
+    "opencode": {
+      "agentpack-no-attribution.md": {
+        "digest": "96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a",
+        "kind": "f",
+        "size": 422
+      },
+      "opencode.json": {
+        "digest": "1075d4fd33b36c5421f0c8af48ef5d797c1134dfba7b79d616d948953fdde64b",
+        "kind": "f",
+        "size": 863
+      },
+      "skills/fixture-plugin/SKILL.md": {
+        "digest": "402a10e1b07e6767fa65de8a2297cfa9d2b1b402a9db0f1048d14a7ced89b069",
+        "kind": "f",
+        "size": 75
+      },
+      "skills/fixture/SKILL.md": {
+        "digest": "ebc04bb871468e802bf25b714819583fb10a58e50d10f53abef42264963b77c1",
+        "kind": "f",
+        "size": 64
+      }
+    }
+  }
+]

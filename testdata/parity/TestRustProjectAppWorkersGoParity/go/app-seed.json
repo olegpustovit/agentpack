@@ -1,0 +1,4 @@
+[
+  "INSERT INTO app_instances(node_id,directory,name,project_key,run_id,account_id,state,url_path,port,started_at,updated_at) VALUES ('offline-app-fixture','$ROOT/apps-checkout','offline','fixture','session-HBEFJ6MI3PSRL5OOIV7GIFGJPC','owner-fixture','running','/',12345,1797609675005,1797609675005)",
+  "INSERT INTO app_instances(node_id,directory,name,project_key,run_id,account_id,state,url_path,port,started_at,updated_at) VALUES ('projects-node','$ROOT/apps-checkout','lost','fixture','session-6JRKXR4XIBAGOFA2NJZEMH5ARR','owner-fixture','running','',0,1797609675005,0)"
+]

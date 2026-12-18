@@ -1,3 +1,4 @@
+use crate::launch::mcp::take_native_config;
 use super::{
     Error, check_pins, decode_manifest, document, generation::Builder, io_error, launch_state,
     libraries, provenance, publication, rejected,
@@ -37,7 +38,7 @@ pub(in crate::pm::frozen) fn prepare(
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
         |_, _| Ok(true),
-        |bundle, _, pm, mcp| {
+        |bundle, _, pm| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -45,8 +46,8 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(mcp) = mcp {
-                render_mcp(bundle, mcp)?;
+            if let Some(mcp) = take_native_config(bundle)? {
+                render_mcp(bundle, &mcp)?;
             }
             Ok((bundle.to_owned(), ()))
         },
@@ -72,7 +73,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
         inherited,
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
-        |root, _, pm, mcp| {
+        |root, _, pm| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -80,7 +81,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
-            render(root, mcp)?;
+            render(root, take_native_config(root)?.as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -107,7 +108,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, mcp| {
+        |root, state, pm| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -115,7 +116,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, mcp)?))
+            Ok((root.to_owned(), render(root, state, take_native_config(root)?.as_ref())?))
         },
         finish,
     )
@@ -132,7 +133,6 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
-        Option<&serde_json::Value>,
     ) -> Result<(PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
@@ -146,8 +146,8 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         inherited,
         &[],
         verify,
-        |root, state, pm, mcp| {
-            Ok(render(root, state, pm, mcp)?)
+        |root, state, pm| {
+            Ok(render(root, state, pm)?)
         },
         finish,
     )
@@ -173,7 +173,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, mcp| {
+        |root, state, pm| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -181,7 +181,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, mcp)?))
+            Ok((root.to_owned(), render(root, state, take_native_config(root)?.as_ref())?))
         },
         finish,
     )
@@ -205,7 +205,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, _, pm, mcp| {
+        |root, _, pm| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -213,7 +213,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm, mcp)?;
+            render(root, pm, take_native_config(root)?.as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -239,7 +239,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         inherited,
         &[],
         |root, _| Ok(verify(root)),
-        |root, _, pm, mcp| {
+        |root, _, pm| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -247,7 +247,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root, mcp)?;
+            render(root, take_native_config(root)?.as_ref())?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -268,7 +268,6 @@ fn prepare_target<T>(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
-        Option<&serde_json::Value>,
     ) -> Result<(PathBuf, T), Error>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
@@ -379,7 +378,7 @@ fn prepare_target<T>(
         .map(|bytes| decode_manifest(&mut pm, bytes, project))
         .transpose()?;
     let supports_mcp = true;
-    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
+    super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
     if manifest
         .as_ref()
         .is_some_and(|definition| !definition.dependencies.is_empty())
@@ -396,33 +395,25 @@ fn prepare_target<T>(
         raw_lock = document(&project.join("pack.lock"))?;
         lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
         check_pins(&mut pm, &lock.packages)?;
-        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp)?;
+        super::staging_profile(workspace, manifest.as_ref(), &lock, mode, supports_mcp, false)?;
     }
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
-    let authored_root = workspace.join(super::authored::SKILLS);
-    let authored = super::authored::Tree::read(&mut pm, authored_root.clone())?;
+    let authored = super::authored::Authored::read(&mut pm, workspace)?;
     let reservation = builder.reserve()?;
     let result = (|| {
         let root = &reservation.root;
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let mut trees = super::mcp::Trees::new(root);
-        let mcp = super::direct_mcp(manifest.as_ref(), workspace, mode, &lock.mcp_servers, Some(&mut trees))?;
-        let connected = bundle.join(super::mcp_stage::PENDING);
-        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_ref())?;
-        trees.write()?;
-        super::mcp_stage::publish(&connected, &root.join(BUNDLE), target)?;
-        let selected = super::ModeSelection(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode)));
-        if target == "claude" {
-            if let Some(authored) = &authored {
-                authored.write(&bundle, selected, false, &std::collections::BTreeSet::new())?;
-            }
-            super::authored::write_named(&mut pm, workspace, &bundle, selected, "claude")?;
-        }
+        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
+        let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+        let ejected_files = std::collections::BTreeSet::new();
+        authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
+        use crate::launch::staging::collisions::Collisions;
+        let native = Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))?;
+        native.apply(&bundle, target).map_err(|error| io_error(&bundle, error))?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
-        super::check_dot_agents(workspace)?;
-        super::authored::validate_input(authored.as_ref(), &mut pm, &authored_root)?;
+        authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
@@ -439,6 +430,9 @@ fn prepare_target<T>(
             None
         };
         let (materialized, launch, stamp) = records_for(root, &stamp)?;
+        if native != Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))? {
+            return Err(rejected("native artifacts changed during staging"));
+        }
         if target == "codex" {
             finish(staged)?;
             publication::publish_target(&builder, root, target, record, &materialized, &launch)?;

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,9 +39,8 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_HOME", goHome)
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
-	t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
-	t.Setenv("AGENTPACK_IMPL_HARNESS_CLAUDE", "go")
+	t.Setenv("AGENTPACK_LIB_PM", pm)
+	t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", filepath.Join(t.TempDir(), "unavailable-library"))
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("TS_SOCKET", filepath.Join(root, "offline.sock"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -48,7 +48,8 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_PATH", fake)
 	writeACPFile(t, fake, "#!"+python+"\n"+crewMCPFakeAdapter)
 	seedLifecycleState(t, goHome, "fixture-tools-node")
-	execCrew(t, goHome,
+	seed := []string{
+		`INSERT INTO node_settings(node_id,key,value) VALUES ('fixture-tools-node','sharing','{"enabled":false}')`,
 		"INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{\"name\":\"Lead\",\"harness\":\"claude\",\"builds\":\"never\",\"rev\":1}')",
 		"INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('tools','owner-fixture','fixture-tools-node','{\"lead\":\"lead\",\"rev\":1}')",
 		"INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('tools','lead','owner-fixture','{\"active\":true,\"joined_seq\":1}')",
@@ -56,10 +57,42 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		`INSERT INTO crew_agents(id,account,spec) VALUES ('peer','owner-fixture','{"name":"Peer","harness":"claude","rev":1}')`,
 		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('routing','owner-fixture','fixture-tools-node','{"lead":"router","rev":1}')`,
 		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('routing','router','owner-fixture','{"active":true,"joined_seq":1}'), ('routing','peer','owner-fixture','{"active":true,"joined_seq":1}')`,
-	)
-	execCrew(t, goHome, `INSERT INTO sessions(id,node_id,directory,project_key,harness,transport,ended_at)
-		VALUES ('tool-build-checkout','fixture-tools-node','/fixture/checkout','fixture','claude','acp',1)`)
+		`INSERT INTO sessions(id,node_id,directory,project_key,harness,transport,ended_at)
+		VALUES ('tool-build-checkout','fixture-tools-node','/fixture/checkout','fixture','claude','acp',1)`,
+	}
+	execCrew(t, goHome, seed...)
 	seedTestAdapters(t, goHome)
+	recording := goParityFixtureDir(t) != ""
+	var observationsMu sync.Mutex
+	observations := make(map[string][]goParityHTTP)
+	proofs := make(map[string]any)
+	if recording {
+		adapters := filepath.Join(goHome, "adapters")
+		files := make(map[string][]byte)
+		if err := filepath.WalkDir(adapters, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			relative, err := filepath.Rel(adapters, path)
+			if err != nil {
+				return err
+			}
+			files[relative], err = os.ReadFile(path)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "tools.json", map[string]any{"sql": seed, "adapter": crewMCPFakeAdapter, "files": files, "http": observations, "proofs": proofs})
+			}
+		})
+	}
+	recordProof := func(name string, value any) {
+		observationsMu.Lock()
+		defer observationsMu.Unlock()
+		proofs[name] = value
+	}
 	pinMCPCodeGuest(t, goHome, guest)
 	binary := installCredentialsParity(t, root, host, db, secrets)
 	for name, library := range map[string]string{"pm": pm, "harness_claude": claude, "codemode": guest} {
@@ -88,6 +121,29 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if recording && record.Address == goRecord.Address && method == http.MethodPost {
+			group := strings.TrimPrefix(t.Name(), "TestRustCrewToolsGoParity/")
+			var content map[string]any
+			data := result
+			if json.Unmarshal(data, &content) == nil {
+				if item, ok := content["item"].(map[string]any); ok {
+					delete(item, "id")
+					delete(item, "at")
+				}
+				if turn, ok := content["turn"].(map[string]any); ok {
+					delete(turn, "id")
+				}
+				data, err = json.Marshal(content)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			observationsMu.Lock()
+			observations[group] = append(observations[group], goParityHTTP{Method: method, Path: path, Input: body,
+				Request: map[string]string{"Origin": "$ORIGIN", "Cookie": "agentpack_session=owner", "Content-Type": "application/json"},
+				Status:  res.StatusCode, Headers: []string{res.Header.Get("Content-Type")}, Body: []string{string(data)}})
+			observationsMu.Unlock()
+		}
 		return res.StatusCode, result, res.Header
 	}
 	type lane struct {
@@ -108,6 +164,7 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	}
 	check("progress-and-staging", func(t *testing.T, lane lane) {
 		store := openCrewThreadStore(t, lane.home)
+		var progress map[string]any
 		if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/tools/items", `{"op_id":"tool-visit","text":"Run the fake tool turn"}`); status != 200 {
 			t.Fatalf("start tools fixture: %d %s", status, body)
 		}
@@ -123,6 +180,7 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 				if json.Unmarshal(body, &result) != nil || result.Turn == "" || result.Text != "Drawing the sketch" || headers.Get("Cache-Control") != "no-store" {
 					t.Fatalf("%s: invalid progress %s", lane.home, body)
 				}
+				progress = map[string]any{"status": status, "text": result.Text, "cache": headers.Get("Cache-Control")}
 				if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/tools/items", `{"op_id":"tool-steer","text":"Save skill fixture"}`); status != 200 {
 					t.Fatalf("post during progress: %d %s", status, body)
 				}
@@ -157,14 +215,15 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		if status, body, _ := request(t, lane.node, "GET", "/api/crew/threads/tools/progress", ""); status != 204 {
-			t.Fatalf("%s: progress survived turn: %d %s", lane.home, status, body)
+		idleStatus, idleBody, _ := request(t, lane.node, "GET", "/api/crew/threads/tools/progress", "")
+		if idleStatus != 204 {
+			t.Fatalf("%s: progress survived turn: %d %s", lane.home, idleStatus, idleBody)
 		}
 		items, _, err := store.CrewItems(t.Context(), "owner-fixture", "tools", 0, 20)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var updates, memories, charters, finals, followUps int
+		var updates, memories, charters, finals, followUps, skillMemories int
 		for _, item := range items {
 			switch {
 			case strings.HasPrefix(item.OpID, "update:") && strings.Contains(string(item.Body), "The sketch is ready."):
@@ -173,6 +232,9 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 				followUps++
 			case item.Kind == "memory":
 				memories++
+				if strings.Contains(string(item.Body), `"action":"skill_saved"`) {
+					skillMemories++
+				}
 			case strings.HasPrefix(item.OpID, "charter:") && strings.Contains(string(item.Body), "updated its job"):
 				charters++
 			case strings.HasPrefix(item.OpID, "final:") && strings.Contains(string(item.Body), "The tools succeeded."):
@@ -189,6 +251,10 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		skill, err := os.ReadFile(filepath.Join(workspace, ".agents", "skills", "sketch-fixture", "SKILL.md"))
 		if err != nil || !strings.Contains(string(skill), "Draw a small reference sketch.") {
 			t.Fatalf("%s: fixture skill was not saved: %v", lane.home, err)
+		}
+		if recording && lane.name == "go" {
+			recordProof("progress", map[string]any{"working": progress, "idle": idleStatus, "idle_body": string(idleBody),
+				"counts": []int{updates, memories - skillMemories, charters, finals, followUps}, "skill_memory": skillMemories, "skill": string(skill)})
 		}
 	})
 	check("routing", func(t *testing.T, lane lane) {
@@ -216,6 +282,38 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 					if err != nil || !strings.Contains(string(reply.Body), "Routed peer reply") || i == 0 && (len(reply.To) != 1 || reply.To[0] != "router") || i == 1 && len(reply.To) != 0 {
 						t.Fatalf("%s: routed final reply targets %v: %v", lane.home, reply.To, err)
 					}
+					if recording && lane.name == "go" {
+						var content struct{ Text string }
+						if err := json.Unmarshal(reply.Body, &content); err != nil {
+							t.Fatal(err)
+						}
+						recordProof(command, map[string]any{"root": root.AgentID, "next": next.AgentID, "status": []string{root.Status, next.Status},
+							"depth": next.ChainDepth, "text": content.Text, "to": append([]string{}, reply.To...)})
+						if i == 0 {
+							var handoff string
+							if err := store.Reader.QueryRow("SELECT json_remove(body,'$.turn_id') FROM crew_items WHERE op_id=?", "handoff:"+root.ID).Scan(&handoff); err != nil {
+								t.Fatal(err)
+							}
+							var seed []string
+							for _, row := range goParitySeedRows(t, store.DB, "crew_items", "thread_id,seq,id,account,at,author_kind,author_id,kind,body,targets,reply_to,op_id") {
+								if strings.Contains(row, "VALUES ('routing',") && !strings.HasSuffix(row, "'final:"+next.ID+"')") {
+									seed = append(seed, row)
+								}
+							}
+							for _, row := range goParitySeedRows(t, store.DB, "crew_turns", "id,account,thread_id,agent_id,trigger_seq,chain_root,chain_depth,execution") {
+								if strings.Contains(row, "VALUES ('"+root.ID+"',") || strings.Contains(row, "VALUES ('"+next.ID+"',") {
+									seed = append(seed, row)
+								}
+							}
+							recordProof("ask-peer-input", map[string]any{"handoff": json.RawMessage(handoff), "sql": seed, "next": next.ID})
+							var build string
+							err := store.Reader.QueryRow("SELECT json_group_array(json_object('state',json_extract(body,'$.state'),'objective',json_extract(body,'$.objective'),'done_when',json_extract(body,'$.done_when'))) FROM crew_items WHERE thread_id='routing' AND kind='build_request'").Scan(&build)
+							if err != nil {
+								t.Fatal(err)
+							}
+							recordProof("build-approval", json.RawMessage(build))
+						}
+					}
 					break
 				}
 				if time.Now().After(deadline) {
@@ -226,6 +324,35 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 			}
 		}
 		t.Run("live-stop", func(t *testing.T) {
+			if recording && lane.name == "go" {
+				turns, err := store.CrewTurns(t.Context(), "owner-fixture", "routing", "")
+				if err != nil || len(turns) != 4 {
+					t.Fatalf("record existing peer chat: %+v (%v)", turns, err)
+				}
+				chat := turns[3].SessionID
+				var folder string
+				if err := store.Reader.QueryRow("SELECT folder_id FROM sessions WHERE id=?", chat).Scan(&folder); err != nil {
+					t.Fatal(err)
+				}
+				hostname, _ := os.Hostname()
+				substitutions := []string{lane.home, "$HOME", "\"node\":\"" + hostname + "\"", "\"node\":\"fixture-host\""}
+				if folder != "" {
+					substitutions = append(substitutions, "'"+folder+"'", "'$FOLDER_ID'")
+				}
+				replace := strings.NewReplacer(substitutions...)
+				var seed []string
+				for _, row := range goParitySeedRows(t, store.DB, "sessions", "id,node_id,name,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,state,started_by,crew_link,last_seq,last_event_at,last_used,started_at,ended_at,tools,code_mode,replace_shell") {
+					if strings.Contains(row, "VALUES ('"+chat+"',") {
+						seed = append(seed, replace.Replace(row))
+					}
+				}
+				for _, row := range goParitySeedRows(t, store.DB, "conversation_events", "session_id,seq,body") {
+					if strings.Contains(row, "VALUES ('"+chat+"',") {
+						seed = append(seed, replace.Replace(row))
+					}
+				}
+				recordProof("live-stop-input", map[string]any{"chat": chat, "sql": seed})
+			}
 			if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/routing/items", `{"op_id":"stop-live","text":"Stop fixture","to":["peer"]}`); status != 200 {
 				t.Fatalf("start stop fixture: %d %s", status, body)
 			}
@@ -245,6 +372,9 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 			if err != nil || len(items) == 0 || items[len(items)-1].OpID != "stop-live" {
 				t.Fatalf("%s: stopped attempt posted a reply: %+v (%v)", lane.home, items, err)
 			}
+			if recording && lane.name == "go" {
+				recordProof("live-stop", map[string]any{"status": turns[4].Status, "attempt": turns[4].Attempt, "last_op": items[len(items)-1].OpID})
+			}
 		})
 		t.Run("owner-question", func(t *testing.T) {
 			if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/routing/items", `{"op_id":"tool-question","text":"Question fixture","to":["router"]}`); status != 200 {
@@ -260,6 +390,14 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 					turns, err := store.CrewTurns(t.Context(), "owner-fixture", "routing", "")
 					if err != nil || len(turns) != 6 || turns[5].Status != "needs_you" {
 						t.Fatalf("%s: owner question did not end the active turn", lane.home)
+					}
+					if recording && lane.name == "go" {
+						var item map[string]any
+						if err := json.Unmarshal(items[len(items)-1].Body, &item); err != nil {
+							t.Fatal(err)
+						}
+						delete(item, "turn_id")
+						recordProof("owner-question", map[string]any{"status": turns[5].Status, "body": item})
 					}
 					break
 				}
@@ -291,11 +429,15 @@ func awaitFixtureFile(t *testing.T, ctx context.Context, path string) {
 	}
 }
 
-const crewMCPFakeAdapter = `import json, os, sys, time, urllib.request, uuid
+const crewMCPFakeAdapter = `import sys
 
 if '--version' in sys.argv:
     print('2.0.0')
     sys.exit(0)
+
+import json, os, time, urllib.request, uuid
+
+fixture_case = ''
 
 def emit(value):
     print(json.dumps(dict(jsonrpc='2.0', **value)), flush=True)
@@ -367,6 +509,16 @@ try {
 }
 return 'crew tools finished';
 """
+        if text == 'Run the fake tool turn':
+            if fixture_case == 'steer':
+                code = "await tools.report_progress({text: ' Drawing   the sketch '}); return 'crew tools finished';"
+            elif fixture_case in ('memory', 'charter'):
+                before, memory = code.split('const memory = ', 1)
+                memory, after = memory.split('const edit = ', 1)
+                if fixture_case == 'memory':
+                    code = "const memory = " + memory + "return 'crew tools finished';"
+                else:
+                    code = before[before.index('await tools.post_update'):]+ "const edit = " + after
         save = text == 'Save skill fixture'
         if save:
             code = """
@@ -381,7 +533,9 @@ return 'crew tools finished';
         if routing:
             route = "tools.ask_agent({to:'peer', question:'Which sketch is ready?'})" if text == 'Ask peer fixture' else "tools.handoff({to:'peer', objective:'Draw a second sketch', done_when:'Sketch ready'})"
             code = "await " + route + "; return 'crew tools finished';"
-            if text == 'Ask peer fixture':
+            if text == 'Ask peer fixture' and fixture_case != 'ask':
+                if fixture_case == 'build':
+                    code = "return 'crew tools finished';"
                 code = """
 const brief = {project_key: 'fixture', objective: 'Draw a sketch', done_when: 'Sketch is drawn'};
 const request = await tools.start_build(brief);
@@ -390,7 +544,10 @@ if (request.kind !== 'build_request' || request.body.state !== 'requested' || re
     throw new Error('Expected one Build request for approval');
 }
 """ + code
-        args = {'name': 'execute', 'arguments': {'code': code}}
+        if fixture_case == 'ask':
+            args = {'name': 'ask_agent', 'arguments': {'to': 'peer', 'question': 'Which sketch is ready?'}}
+        else:
+            args = {'name': 'execute', 'arguments': {'code': code}}
         if '_meta' in params:
             args['_meta'] = params['_meta']
         parsed = {'jsonrpc': '2.0', 'id': 42, 'method': 'tools/call', 'params': args}
@@ -400,13 +557,16 @@ if (request.kind !== 'build_request' || request.body.state !== 'requested' || re
         try:
             with urllib.request.urlopen(request, timeout=8) as response:
                 output = response.read().decode()
-            succeeded = 'crew tools finished' in output
+            succeeded = ('handoff' if fixture_case == 'ask' else 'crew tools finished') in output
         except (OSError, ValueError):
             succeeded = False
-        if text == 'Run the fake tool turn' and succeeded:
+        if succeeded and (save or fixture_case in ('memory', 'charter', 'build')):
+            open(os.path.join(workspace, 'crew-tools-succeeded'), 'w').close()
+        wait_for_steer = succeeded and text == 'Run the fake tool turn' and fixture_case in ('', 'steer')
+        if wait_for_steer:
             open(os.path.join(workspace, 'steer-fixture'), 'w').close()
         deadline = time.monotonic() + 16
-        while succeeded and text == 'Run the fake tool turn' and not os.path.exists(os.path.join(workspace, 'finish-fixture')) and time.monotonic() < deadline:
+        while wait_for_steer and not os.path.exists(os.path.join(workspace, 'finish-fixture')) and time.monotonic() < deadline:
             time.sleep(0.005)
         if not ask:
             text = ('The skill was saved.' if save else 'The tools succeeded.') if succeeded else 'The tools failed.'

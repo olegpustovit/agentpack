@@ -19,6 +19,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/tailscale/hujson"
 )
@@ -233,7 +234,7 @@ func prepare(ctx base.StageContext) error {
 				return err
 			}
 		}
-		if err := base.CopySelectedEntries(source, root, entries); err != nil {
+		if err := native.CopyStageSeed(source, root, entries); err != nil {
 			return err
 		}
 	}

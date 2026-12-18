@@ -12,6 +12,7 @@ import (
 
 	base "github.com/olegpustovit/agentpack/internal/harness"
 	"github.com/olegpustovit/agentpack/internal/mcp"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -166,7 +167,7 @@ func prepare(ctx base.StageContext) error {
 		return err
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		if err := base.CopySelectedEntries(filepath.Join(home, ".cursor"), bundle, []string{"cli-config.json", "mcp.json"}); err != nil {
+		if err := native.CopyStageSeed(filepath.Join(home, ".cursor"), bundle, []string{"cli-config.json", "mcp.json"}); err != nil {
 			return err
 		}
 	}
@@ -178,7 +179,7 @@ func prepare(ctx base.StageContext) error {
 		return err
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		if err := base.CopySelectedEntries(filepath.Join(home, ".cursor"), pack, []string{"skills"}); err != nil {
+		if err := native.CopyStageSeed(filepath.Join(home, ".cursor"), pack, []string{"skills"}); err != nil {
 			return err
 		}
 	}

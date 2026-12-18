@@ -49,7 +49,7 @@ func inputError(err error) error {
 
 // Preflight inspects an already-available definition without repairing cache,
 // downloading, amending the lock, rebuilding staging, or writing overlays.
-func (service Service) Preflight(definitionRoot string, options PreflightOptions) (environment.Report, error) {
+func (service Service) Preflight(ctx context.Context, definitionRoot string, options PreflightOptions) (environment.Report, error) {
 	if options.Policy == "" {
 		options.Policy = environment.PolicyLocal
 	}
@@ -83,7 +83,11 @@ func (service Service) Preflight(definitionRoot string, options PreflightOptions
 	if err != nil {
 		return report, inputError(err)
 	}
-	releaseStage, err := paths.LockStagingPublicationRead(definitionRoot, effective.Name())
+	mutationPath, err := paths.ProjectStateFile(definitionRoot, "mutation.lock")
+	if err != nil {
+		return report, err
+	}
+	releaseStage, err := paths.LockStagingPublicationRead(definitionRoot, effective.Name(), ctx.Value(mutationHeld{mutationPath}) != nil)
 	if err != nil {
 		return report, err
 	}
@@ -91,7 +95,10 @@ func (service Service) Preflight(definitionRoot string, options PreflightOptions
 	report.Mode = effective.Name()
 	report.Skills = lock.SkillCount()
 	report.Plugins = lock.PluginCount()
-	overlay := staging.PlanPackOverlay(lock)
+	overlay, err := staging.PlanPackOverlay(lock)
+	if err != nil {
+		return report, err
+	}
 	report.Shadowed = overlay.ShadowedCount()
 	in := Inputs{Lock: file.digest}
 	if in.Content.Source, err = sourceIdentity(definitionRoot, lock); err != nil {
@@ -282,7 +289,10 @@ func populateFreshness(report *environment.Report, in Inputs, options PreflightO
 
 // Select configuration explicitly: a home workspace also contains global runtime state.
 func workspaceConfigInputs(workspace, home string) []string {
-	inputs := []string{filepath.Join(workspace, ".agents"), filepath.Join(workspace, "AGENTS.md"), filepath.Join(workspace, "CLAUDE.md"), filepath.Join(home, ".claude", "skills"), filepath.Join(home, ".grok", "skills")}
+	inputs := []string{filepath.Join(workspace, "AGENTS.md"), filepath.Join(workspace, "CLAUDE.md"), filepath.Join(home, ".claude", "skills"), filepath.Join(home, ".grok", "skills")}
+	for _, name := range []string{"agents", "claude", "codex", "commands", "hooks", "rules", "skills", "mcp.json", "AGENTS.md", "CLAUDE.md"} {
+		inputs = append(inputs, filepath.Join(workspace, ".agents", name))
+	}
 	for _, directory := range []string{".claude", ".cursor"} {
 		for _, name := range []string{"settings.json", "settings.local.json", "cli-config.json", "mcp.json", ".mcp.json", "CLAUDE.md", "AGENTS.md", "skills", "commands", "agents", "rules", "hooks", "hooks.json", "plugins/marketplace.json"} {
 			inputs = append(inputs, filepath.Join(workspace, directory, filepath.FromSlash(name)))

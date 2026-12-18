@@ -1,0 +1,56 @@
+[
+  {
+    "auth": false,
+    "body": "worker authentication required\n",
+    "content_type": "text/plain; charset=utf-8",
+    "method": "GET",
+    "origin": false,
+    "path": "/state",
+    "status": 401
+  },
+  {
+    "auth": true,
+    "body": "worker authentication required\n",
+    "content_type": "text/plain; charset=utf-8",
+    "method": "GET",
+    "origin": true,
+    "path": "/state",
+    "status": 401
+  },
+  {
+    "auth": true,
+    "body": "{\"interactive\":false,\"running\":true,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":-1}\n",
+    "content_type": "application/json",
+    "method": "GET",
+    "origin": false,
+    "path": "/state",
+    "status": 200
+  },
+  {
+    "auth": true,
+    "body": "this launch uses native stdio; browser input is unavailable\n",
+    "content_type": "text/plain; charset=utf-8",
+    "method": "GET",
+    "origin": false,
+    "path": "/attach",
+    "status": 409
+  },
+  {
+    "auth": true,
+    "body": "Method Not Allowed\n",
+    "content_type": "text/plain; charset=utf-8",
+    "method": "GET",
+    "origin": false,
+    "path": "/stop",
+    "status": 405
+  },
+  {
+    "auth": true,
+    "body": "{\"stopped\":true}\n",
+    "content_type": "application/json",
+    "method": "POST",
+    "origin": false,
+    "path": "/stop",
+    "status": 200
+  }
+]

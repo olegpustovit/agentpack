@@ -1,0 +1,123 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects?directory=$ROOT%2Fcontents",
+    "status": 200,
+    "body": {
+      "0.mcp": [
+        {
+          "host": "",
+          "integrity": "",
+          "launcher": "command",
+          "name": "local",
+          "package": "",
+          "reason": "local command: agentpack does not manage what it runs",
+          "source": "manifest",
+          "status": "unpinnable",
+          "version": ""
+        },
+        {
+          "host": "example.test",
+          "integrity": "",
+          "launcher": "remote",
+          "name": "private",
+          "package": "",
+          "reason": "remote server: the host decides what runs",
+          "source": "manifest",
+          "status": "unpinnable",
+          "version": ""
+        },
+        {
+          "disabled": true,
+          "host": "example.test",
+          "integrity": "",
+          "launcher": "remote",
+          "name": "remote",
+          "package": "",
+          "reason": "remote server: the host decides what runs",
+          "source": "manifest",
+          "status": "unpinnable",
+          "transport": "sse",
+          "url": "https://example.test/mcp",
+          "version": ""
+        }
+      ],
+      "0.modes": [
+        {
+          "name": "default",
+          "off_mcp": [],
+          "off_packages": [],
+          "partial_packages": []
+        },
+        {
+          "name": "focus",
+          "off_mcp": [
+            "private",
+            "remote"
+          ],
+          "off_packages": [],
+          "partial_packages": [
+            "github.com/fixture/skill"
+          ]
+        }
+      ],
+      "0.packages": [
+        {
+          "cache_key": "fixture-cache",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "content_hash": "",
+          "direct": true,
+          "kind": "skill",
+          "module": "github.com/fixture/skill",
+          "name": "fixture",
+          "url": ""
+        }
+      ]
+    },
+    "fields": [
+      "0.packages",
+      "0.modes",
+      "0.mcp"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/packages?directory=$ROOT%2Flinked-contents",
+    "status": 200,
+    "body": {
+      "": [
+        {
+          "cache_key": "fixture-cache",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "content_hash": "",
+          "direct": true,
+          "kind": "skill",
+          "module": "github.com/fixture/skill",
+          "name": "fixture",
+          "url": ""
+        }
+      ]
+    },
+    "fields": [
+      ""
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/projects/mcp-command?directory=$ROOT%2Flinked-contents\u0026name=local",
+    "status": 200,
+    "body": {
+      "": {
+        "args": [
+          "--fixture"
+        ],
+        "command": "tool-fixture",
+        "cwd": "./fixture",
+        "name": "local"
+      }
+    },
+    "fields": [
+      ""
+    ]
+  }
+]

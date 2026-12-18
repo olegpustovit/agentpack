@@ -7,7 +7,7 @@ pub(crate) mod lock;
 pub(crate) mod mcp;
 pub(crate) mod mode;
 pub(crate) mod package;
-mod preflight;
+pub(crate) mod preflight;
 mod receipts;
 
 use super::{parse::Invocation, Failure};

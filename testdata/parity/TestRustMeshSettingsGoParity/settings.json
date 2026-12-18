@@ -1,0 +1,317 @@
+[
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/settings",
+    "public": false,
+    "response": [
+      {
+        "allowed_peers": null,
+        "can_manage": true,
+        "platform": "darwin",
+        "public": {
+          "enabled": false
+        },
+        "running": true,
+        "sharing_enabled": true
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/machine",
+    "public": false,
+    "response": [
+      {
+        "agents": [
+          {
+            "harness": "claude",
+            "installed": false
+          },
+          {
+            "harness": "cursor",
+            "installed": false
+          },
+          {
+            "harness": "codex",
+            "installed": false
+          },
+          {
+            "harness": "opencode",
+            "installed": false
+          },
+          {
+            "harness": "grok",
+            "installed": false
+          },
+          {
+            "harness": "agy",
+            "installed": false
+          },
+          {
+            "harness": "omp",
+            "installed": false
+          }
+        ],
+        "arch": "arm64",
+        "os": "darwin"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/nodes",
+    "public": false,
+    "response": [
+      []
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/topology",
+    "public": false,
+    "response": null,
+    "status": 500
+  },
+  {
+    "cookie": "agentpack_session=member",
+    "echo": false,
+    "input": "{\"enabled\":false}",
+    "path": "/api/settings/sharing",
+    "public": false,
+    "response": null,
+    "status": 403
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "{\"enabled\":false}",
+    "path": "/api/settings/sharing",
+    "public": false,
+    "response": [
+      {
+        "sharing_enabled": false
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "{\"enabled\":true}",
+    "path": "/api/settings/sharing",
+    "public": false,
+    "response": null,
+    "status": 500
+  },
+  {
+    "cookie": "",
+    "echo": false,
+    "input": "",
+    "path": "/",
+    "public": true,
+    "response": null,
+    "status": 403
+  },
+  {
+    "cookie": "agentpack_session=member",
+    "echo": false,
+    "input": "",
+    "path": "/api/settings",
+    "public": false,
+    "response": [
+      {
+        "allowed_peers": null,
+        "can_manage": false,
+        "platform": "darwin",
+        "public": {
+          "candidate": "https://github.com",
+          "enabled": false
+        },
+        "running": true,
+        "sharing_enabled": false
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "{\"enabled\":true,\"origin\":\"https://127.0.0.1\"}",
+    "path": "/api/settings/public",
+    "public": false,
+    "response": null,
+    "status": 400
+  },
+  {
+    "cookie": "agentpack_session=member",
+    "echo": false,
+    "input": "{\"enabled\":true,\"origin\":\"https://github.com\"}",
+    "path": "/api/settings/public",
+    "public": false,
+    "response": null,
+    "status": 403
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": true,
+    "input": "{\"enabled\":true,\"origin\":\"https://github.com\"}",
+    "path": "/api/settings/public",
+    "public": false,
+    "response": [
+      {
+        "check": "reachable",
+        "detail": "github.com answers, but not from this gateway",
+        "ok": false
+      },
+      {
+        "public": {
+          "candidate": "https://github.com",
+          "enabled": false
+        }
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "{\"check_only\":true,\"origin\":\"https://github.com\"}",
+    "path": "/api/settings/public",
+    "public": false,
+    "response": [
+      {
+        "check": "reachable",
+        "detail": "through a proxy at github.com, certificate valid",
+        "ok": true
+      },
+      {
+        "check": "sign_in",
+        "detail": "owner account set; new visitors can't claim this gateway",
+        "ok": true
+      },
+      {
+        "check": "cookies",
+        "detail": "HTTPS only, not readable by scripts",
+        "ok": true
+      },
+      {
+        "check": "mcp",
+        "detail": "OAuth metadata and client registration answer at /mcp",
+        "ok": true
+      },
+      {
+        "verified_origin": "https://github.com"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "{\"enabled\":true,\"origin\":\"https://github.com\"}",
+    "path": "/api/settings/public",
+    "public": false,
+    "response": [
+      {
+        "check": "reachable",
+        "detail": "through a proxy at github.com, certificate valid",
+        "ok": true
+      },
+      {
+        "check": "sign_in",
+        "detail": "owner account set; new visitors can't claim this gateway",
+        "ok": true
+      },
+      {
+        "check": "cookies",
+        "detail": "HTTPS only, not readable by scripts",
+        "ok": true
+      },
+      {
+        "check": "mcp",
+        "detail": "OAuth metadata and client registration answer at /mcp",
+        "ok": true
+      },
+      {
+        "public": {
+          "enabled": true,
+          "origin": "https://github.com"
+        }
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/settings",
+    "public": true,
+    "response": null,
+    "status": 401
+  },
+  {
+    "cookie": "__Host-agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/settings",
+    "public": true,
+    "response": [
+      {
+        "allowed_peers": null,
+        "can_manage": true,
+        "platform": "darwin",
+        "public": {
+          "enabled": true,
+          "origin": "https://github.com"
+        },
+        "running": true,
+        "sharing_enabled": false
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "__Host-agentpack_session=owner",
+    "echo": false,
+    "input": "",
+    "path": "/api/status",
+    "public": true,
+    "response": [
+      {
+        "authenticated": true,
+        "claimed": true,
+        "email": "owner@example.com",
+        "legacy": false,
+        "node_name": "$HOSTNAME"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "cookie": "agentpack_session=owner",
+    "echo": false,
+    "input": "{\"enabled\":false}",
+    "path": "/api/settings/public",
+    "public": false,
+    "response": [
+      {
+        "public": {
+          "enabled": false
+        }
+      }
+    ],
+    "status": 200
+  }
+]

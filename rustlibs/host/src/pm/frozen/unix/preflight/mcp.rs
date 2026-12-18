@@ -1,5 +1,5 @@
-use super::super::{mcp_stage, Lock, Manifest};
-use super::{digest, json, Error, ModeSelection, Value};
+use super::super::{Lock, Manifest, Selection};
+use super::{digest, json, Error, Value};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::{collections::BTreeMap, path::Path};
@@ -14,7 +14,7 @@ pub(super) fn claude(
     workspace: &Path,
     manifest: &Manifest,
     lock: &Lock,
-    mode: ModeSelection<'_>,
+    mode: &Selection,
 ) -> Result<Option<Claude>, Error> {
     let mut entries = BTreeMap::new();
     let mut warnings = Vec::new();
@@ -22,15 +22,21 @@ pub(super) fn claude(
         &mut entries,
         workspace,
         manifest.mcp.as_ref().unwrap_or(&Value::Null),
-        mode.allows_authored_path(Path::new("mcp.json")),
+        mode.authored("mcp.json"),
         |name, reason| {
             warnings.push(json!({"id":format!("mcp-omission:{}", warnings.len()),
             "kind":"mcp_omission","name":name,"winner":"omitted","omitted":true,"reason":reason,"evidence":"generated"}))
         },
     );
-    entries.retain(|name, _| mode.allows("mcp:", name));
+    entries.retain(|name, _| mode.mcp(name));
     for (name, entry) in &mut entries {
-        if !mcp_stage::native_server(entry) {
+        let server = &entry.server;
+        let local = server["command"].as_str().is_some() && server["url"].is_null()
+            && server["oauth"].is_null();
+        let remote = server["url"].as_str().is_some() && server["command"].is_null();
+        if server["credential"].as_str().is_some_and(|credential| !credential.is_empty())
+            || !(local || remote)
+        {
             return Ok(None);
         }
         if let Some((index, argument, record)) =
@@ -62,18 +68,9 @@ pub(super) fn claude(
     let mut artifacts = Vec::new();
     for (name, entry) in &entries {
         let mut properties = json!({"target":"claude","source":entry.source});
-        if let Some(warnings) = plan.warnings.get(name) {
-            properties["warnings"] = json!(warnings);
-            let dropped: Vec<_> = warnings
-                .iter()
-                .filter_map(|warning| {
-                    let (_, fields) = warning.split_once(" has no setting for ")?;
-                    fields.split_once("; ").map(|(fields, _)| fields)
-                })
-                .collect();
-            if !dropped.is_empty() {
-                properties["dropped_fields"] = json!(dropped);
-            }
+        if let Some(field) = plan.projection.omissions.get(name.as_str()) {
+            properties["warnings"] = json!([crate::launch::claude::mcp_warning(name, field)]);
+            properties["dropped_fields"] = json!([field]);
         }
         artifacts.push(
             json!({"id":format!("mcp:{name}:claude"),"kind":"mcp_server","name":name,

@@ -1,0 +1,37 @@
+[
+  {
+    "scope": "controlled_projection",
+    "category": "runtime",
+    "property": "native_version",
+    "value": "codex-cli 0.159.2",
+    "evidence": "observed",
+    "method": "codex --version"
+  },
+  {
+    "scope": "controlled_projection",
+    "category": "skill",
+    "artifact_id": "skills/fixture",
+    "property": "presence",
+    "value": true,
+    "evidence": "observed",
+    "method": "native_catalog"
+  },
+  {
+    "scope": "workspace_session",
+    "category": "skill",
+    "artifact_id": "skills/fixture",
+    "property": "presence",
+    "value": true,
+    "evidence": "observed",
+    "method": "native_catalog"
+  },
+  {
+    "scope": "workspace_session",
+    "category": "skill",
+    "artifact_id": "skills/fixture",
+    "property": "winner",
+    "value": "package",
+    "evidence": "observed",
+    "method": "native_catalog"
+  }
+]

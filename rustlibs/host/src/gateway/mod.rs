@@ -197,10 +197,11 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             ),
         );
         let stop = lc.stop_signal();
+        projects::checkout::refresh_origins(&mut gateway, stop.clone());
         push::spawn(home.clone(), gateway.logs.hook.logs(), stop.clone());
         worktrees::clean::spawn(home.clone(), gateway.mesh.sender.clone(), gateway.logs.hook.logs(), stop.clone());
         usage::after_turns(home.clone(), gateway.usage_limits.clone(), stop.clone(), gateway.logs.hook.logs());
-        credentials::agent_sync::spawn_agent_credentials_loop(
+        gateway.credentials.agents.wake = credentials::agent_sync::spawn_agent_credentials_loop(
             home.clone(),
             Arc::clone(&stop),
             Arc::clone(&gateway.credentials.agents.refresh_failed),

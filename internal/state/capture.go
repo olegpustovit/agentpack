@@ -16,15 +16,7 @@ func installCapture(ctx context.Context, conn *sql.Conn, fields map[string]table
 	if native, err := runNativeSchemaScripts(ctx, conn, dbInstallCapture, nil, scripts); err != nil || native {
 		return err
 	}
-	for _, script := range scripts {
-		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {
-			if script.name != "" {
-				return fmt.Errorf("install capture on %s: %w", script.name, err)
-			}
-			return err
-		}
-	}
-	return nil
+	return execSchemaScripts(ctx, conn, scripts, "install capture on %s: %w")
 }
 
 // Field policy and SQLite's table metadata feed the same trigger definitions

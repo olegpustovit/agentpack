@@ -1,0 +1,84 @@
+[
+  {
+    ".agents/plugins/agentpack-bundle/rules/scoped.md": "---\ndescription: Scope by path\ntrigger: glob\nglobs: \"**/*.go,scripts/*.sh\"\n---\n\nRun the path checks.\n",
+    ".agents/plugins/agentpack-bundle/skills/fixture/SKILL.md": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n",
+    ".agents/skills/fixture/SKILL.md": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n",
+    ".agents/skills/scoped/SKILL.md": "---\nname: scoped-code\ndescription: Scope by path\n---\n\n## Original rule scope\n- Original Cursor globs: `**/*.go`, `scripts/*.sh`\n\nRun the path checks.\n",
+    ".claude/rules/always.md": "Always here.\n",
+    ".claude/rules/scoped-code.md": "---\npaths:\n  - \"**/*.go\"\n  - \"scripts/*.sh\"\n---\n\nRun the path checks.\n",
+    ".claude/settings.json": {
+      "enabledMcpjsonServers": [
+        "fixture",
+        "pinned"
+      ]
+    },
+    ".claude/skills/fixture/SKILL.md": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n",
+    ".claude/skills/optional/SKILL.md": "---\nname: optional\ndescription: Optional guidance\n---\n\nCall when needed.\n",
+    ".codex/config.toml": {
+      "mcp_servers": {
+        "fixture": {
+          "args": [
+            "\u003cvalue\u003e"
+          ],
+          "command": "tool",
+          "cwd": "/fixture",
+          "env": {
+            "EXAMPLE": "\u003cfixture\u003e"
+          }
+        },
+        "pinned": {
+          "args": [
+            "--yes",
+            "@fixture/server@1.2.3",
+            "--stdio"
+          ],
+          "command": "npx"
+        }
+      }
+    },
+    ".cursor/mcp.json": {
+      "mcpServers": {
+        "fixture": {
+          "args": [
+            "\u003cvalue\u003e"
+          ],
+          "command": "tool",
+          "env": {
+            "EXAMPLE": "\u003cfixture\u003e"
+          }
+        },
+        "pinned": {
+          "args": [
+            "--yes",
+            "@fixture/server@1.2.3",
+            "--stdio"
+          ],
+          "command": "npx"
+        }
+      }
+    },
+    ".cursor/rules/scoped.mdc": "---\ndescription: Scope by path\nglobs:\n- \"**/*.go\"\n- scripts/*.sh\n---\n\nRun the path checks.\n",
+    ".cursor/skills/fixture/SKILL.md": "---\nname: Fixture\ndescription: Tests explicit staging\n---\n\nBody\n",
+    ".mcp.json": {
+      "mcpServers": {
+        "fixture": {
+          "args": [
+            "\u003cvalue\u003e"
+          ],
+          "command": "tool",
+          "env": {
+            "EXAMPLE": "\u003cfixture\u003e"
+          }
+        },
+        "pinned": {
+          "args": [
+            "--yes",
+            "@fixture/server@1.2.3",
+            "--stdio"
+          ],
+          "command": "npx"
+        }
+      }
+    }
+  }
+]

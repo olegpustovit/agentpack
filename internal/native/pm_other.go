@@ -12,25 +12,31 @@ func UpgradeLibrary(context.Context, string, string) error {
 	return errors.New("native library releases are unavailable for this platform")
 }
 
-func TreeDigest(string) (string, error) { return "", nil }
-
-func PrepareCacheTree(string, string, func() (string, string, string, error)) (PreparedCacheTree, bool, error) {
-	return PreparedCacheTree{}, false, nil
+func TreeDigest(string) (string, error) {
+	return "", errors.New("libap_pm is unavailable for this platform")
 }
 
-func NormalizeCacheTree(string, func() (string, string, string, error)) (bool, error) {
-	return false, nil
+func PrepareCacheTree(string, string, func() (string, string, string, error), func() error) (PreparedCacheTree, error) {
+	return PreparedCacheTree{}, errors.New("package preparation requires libap_pm")
 }
 
-func PeerArchiveEntry(byte, string, string) (PeerArchiveAction, bool) { return 0, false }
+func NormalizeCacheTree(string, func() (string, string, string, error), func() error) error {
+	return errors.New("package normalization requires libap_pm")
+}
 
-func MaterializeMarketplace(string, string, []string) (bool, error) { return false, nil }
+func PeerArchiveEntry(byte, string, string) (PeerArchiveAction, error) {
+	return 0, errors.New("libap_pm unavailable")
+}
 
-func DecodeProjectLock([]byte, any) bool { return false }
+func MaterializeMarketplace(string, string, []string) error {
+	return errors.New("marketplace materialization requires libap_pm")
+}
 
-func DecodeProjectManifest([]byte, string, any) bool { return false }
+func ReadProjectLock([]byte, bool, any) (PMDocumentIssue, bool) { return PMDocumentIssue{}, false }
 
-func CheckLock(func() ([]byte, error)) bool { return false }
+func ReadProjectManifest([]byte, string, any) (PMDocumentIssue, bool) {
+	return PMDocumentIssue{}, false
+}
 
 func CheckLockPins(int, iter.Seq[LockPin]) (LockPinDecision, bool) { return LockPinDecision{}, false }
 
@@ -44,21 +50,33 @@ func StageFiles(string) ([]string, bool) { return nil, false }
 
 func ArchiveLink(string, string) (bool, bool) { return false, false }
 
+func ArchiveHeader(byte, string, string, string) (string, ArchiveAction, error) {
+	return "", 0, errors.New("libap_pm unavailable")
+}
+
 func ArchivePackageRoot([]string, []string) (int, bool) { return 0, false }
 
 func ResolveCandidate(int, iter.Seq[ResolveVersion]) (int, bool) { return -1, false }
 
-func ResolveWave(string) ([]string, bool) { return nil, false }
+func ResolveWave(iter.Seq[string]) ([]string, bool) { return nil, false }
 
 func ResolveEdge(byte, string, string) (ResolveEdgeAction, bool) { return 0, false }
 
+func PackageInventory(string, string, ...string) ([]string, error) {
+	return nil, errors.New("package inventory requires libap_pm")
+}
+
 func ArchiveEntry(byte, string, string) (ArchiveAction, bool) { return 0, false }
 
-func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, bool) { return nil, false }
+func ClassifyStageFiles(iter.Seq[string], string) ([]StageFileClass, error) {
+	return nil, errors.New("libap_pm unavailable")
+}
 
 func StageOverlay(int, iter.Seq[StagePackage], []string) ([]byte, bool) { return nil, false }
 
-func StageSnapshot(string) (string, []string, bool) { return "", nil, false }
+func StageSnapshot(string) (string, []string, error) {
+	return "", nil, errors.New("libap_pm unavailable")
+}
 
 func GitRemoteRef(string, string) (string, bool) { return "", false }
 
@@ -66,6 +84,8 @@ func GitHubPackageCacheKey(string, string, string, string) (string, bool) { retu
 
 func GitRemoteTags(string) ([]string, bool) { return nil, false }
 
-func StagedManifest(string, []byte) ([]byte, bool) { return nil, false }
+func StagedManifest(string, []byte, bool) ([]byte, error) {
+	return nil, errors.New("libap_pm unavailable")
+}
 
-func CopyStageSeed(string, string, []string) (bool, error) { return false, nil }
+func CopyStageSeed(string, string, []string) error { return errors.New("libap_pm unavailable") }

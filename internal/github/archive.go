@@ -63,29 +63,19 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 			return 0, fmt.Errorf("read archive: %w", err)
 		}
 		flags := archiveEntryFlags(header)
-		extractRelative, action, planned := native.ArchiveHeader(flags, header.Name, prefix, header.Linkname)
-		if planned {
-			if action == native.ArchiveSkip {
-				continue
-			}
-		} else {
-			relative, ok := repoRelative(header.Name)
-			if !ok {
-				continue
-			}
-			extractRelative, ok = stripRepoPrefix(relative, prefix)
-			if !ok {
-				continue
-			}
+		extractRelative, action, err := native.ArchiveHeader(flags, header.Name, prefix, header.Linkname)
+		if err != nil {
+			return 0, err
+		}
+		if action == native.ArchiveSkip {
+			continue
 		}
 		output, err := safeExtractPath(destination, extractRelative)
 		if err != nil {
 			return 0, err
 		}
-		below := belowLink(links, extractRelative)
-		if !planned {
-			action = archiveEntryAction(flags, extractRelative, header.Linkname, below)
-		} else if below {
+		cleanRelative := path.Clean(extractRelative)
+		if belowLink(links, cleanRelative) {
 			continue
 		}
 		switch action &^ native.ArchiveExecutable {
@@ -96,7 +86,7 @@ func ExtractTarballWithPrefix(archive io.Reader, prefix, destination string) (in
 				return 0, fmt.Errorf("create archive parent %s: %w", filepath.Dir(output), err)
 			}
 			if os.Symlink(header.Linkname, output) == nil {
-				links[extractRelative] = true
+				links[cleanRelative] = true
 				files++
 				continue
 			}
@@ -145,62 +135,6 @@ func archiveEntryFlags(header *tar.Header) byte {
 	return flags
 }
 
-func archiveEntryAction(flags byte, relative, target string, below bool) native.ArchiveAction {
-	if below {
-		flags |= native.ArchiveBelowLink
-	}
-	if parent, ok := archiveLinkParent(relative); ok {
-		if action, ok := native.ArchiveEntry(flags, parent, target); ok {
-			return action
-		}
-	}
-	if below {
-		return native.ArchiveSkip
-	}
-	if flags&native.ArchiveIsDirectory != 0 {
-		return native.ArchiveDirectory
-	}
-	action := native.ArchiveFile
-	if flags&native.ArchiveIsSymlink != 0 && LinkStaysInside(relative, target) {
-		action = native.ArchiveSymlink
-	}
-	if flags&native.ArchiveIsExecutable != 0 {
-		action |= native.ArchiveExecutable
-	}
-	return action
-}
-
-// LinkStaysInside reports whether a symbolic link at relative (inside the
-// extracted tree) may be created as written. The target must be a clean
-// relative path — any ".." only at its start — that still lies inside the
-// tree, so that following it, however links are chained, cannot leave the
-// tree. Every other link (absolute, or reaching a part of the repository
-// that is not extracted) is written as an empty file, as before.
-func LinkStaysInside(relative, target string) bool {
-	if target == "" || strings.ContainsRune(target, '\\') || strings.ContainsRune(target, 0) || path.IsAbs(target) || filepath.VolumeName(target) != "" {
-		return false
-	}
-	if parent, ok := archiveLinkParent(relative); ok {
-		if allowed, checked := native.ArchiveLink(parent, target); checked {
-			return allowed
-		}
-	}
-	clean := path.Clean(target)
-	if trimmed := strings.TrimRight(target, "/"); trimmed != clean && trimmed != "./"+clean {
-		return false
-	}
-	resolved := path.Join(path.Dir(relative), clean)
-	return resolved != ".." && !strings.HasPrefix(resolved, "../")
-}
-
-func archiveLinkParent(relative string) (string, bool) {
-	parent := path.Dir(relative)
-	if parent == "." {
-		return "", true
-	}
-	return parent, !path.IsAbs(parent) && parent != ".." && !strings.HasPrefix(parent, "../")
-}
-
 func belowLink(links map[string]bool, relative string) bool {
 	for current := path.Dir(relative); current != "." && current != "/"; current = path.Dir(current) {
 		if links[current] {
@@ -219,20 +153,6 @@ func ParentDirInRepo(inRepoPath string) string {
 	return cleanRepoParent(path.Dir(strings.Trim(inRepoPath, "/")))
 }
 
-func ChoosePackagePrefix(paths map[string]struct{}, blobPath string, packageRoot func(map[string]struct{}, string) bool) (string, bool) {
-	current := path.Dir(strings.Trim(blobPath, "/"))
-	for current != "." && current != "/" {
-		if packageRoot(paths, current) {
-			return current, true
-		}
-		current = path.Dir(current)
-	}
-	if packageRoot(paths, "") {
-		return "", true
-	}
-	return "", false
-}
-
 func tarReader(input io.Reader) (*tar.Reader, error) {
 	gzipReader, err := gzip.NewReader(input)
 	if err != nil {
@@ -245,17 +165,6 @@ func repoRelative(name string) (string, bool) {
 	name = strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
 	_, relative, found := strings.Cut(name, "/")
 	return relative, found && relative != ""
-}
-
-func stripRepoPrefix(relative, prefix string) (string, bool) {
-	relative = strings.TrimSuffix(relative, "/")
-	if prefix == "" {
-		return relative, relative != ""
-	}
-	if relative == prefix {
-		return "", false
-	}
-	return strings.CutPrefix(relative, prefix+"/")
 }
 
 func safeExtractPath(destination, relative string) (string, error) {

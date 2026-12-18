@@ -1,0 +1,3 @@
+[
+  "{\n  \"schema_version\": 1, \"unknown_required\": \"allow\",\n  \"requirements\": [\n    {\"id\":\"prevent-write\",\"selector\":{\"category\":\"planned_write\"},\"predicate\":\"no_workspace_write\"},\n    {\"id\":\"specific-allowance\",\"selector\":{\"category\":\"planned_write\"},\"predicate\":\"no_workspace_write\"},\n    {\"id\":\"claude-only\",\"target\":\"claude\",\"selector\":{\"category\":\"planned_write\"},\"predicate\":\"no_workspace_write\"},\n    {\"id\":\"skill-observed\",\"selector\":{\"category\":\"skill\"},\"predicate\":\"present\",\"minimum_evidence\":\"observed\"}\n  ],\n  \"allowances\": [{\"requirement_id\":\"specific-allowance\",\"rationale\":\"workspace overlay is approved for the fixture\"}]\n}"
+]

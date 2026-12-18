@@ -2,9 +2,9 @@ use super::{executable_identity, finding, remedy, Value};
 use std::{fs, path::Path};
 
 #[cfg(unix)]
-pub(super) fn identities(
+pub(super) fn generation_id(
     stage: &super::package::Staging,
-    roots: &super::Roots,
+    definition: &Path,
     state: &Path,
     mode: &str,
     target: &str,
@@ -40,7 +40,7 @@ pub(super) fn identities(
         }
     }
     let config_digest = fingerprint_files(&configs).map_err(|error| error.to_string())?;
-    let mode_input = mode_input(&roots.definition, Some(manifest.as_bytes()), mode)?;
+    let mode_input = mode_input(definition, Some(manifest.as_bytes()), mode)?;
     let mut hasher = Sha256::new();
     hasher.update(format!(
         "{source_id}\0{mode_input}\0{workspace_digest}\0{config_digest}\0"

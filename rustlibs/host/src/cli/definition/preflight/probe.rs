@@ -58,7 +58,7 @@ pub(super) fn observe(
     {
         return Err(operational("native executable identity is unavailable"));
     }
-    let (verified, plan_ready) = inspect(inv, roots, options)?;
+    let (verified, plan_ready) = inspect(roots, options)?;
     if !plan_ready
         || !same_inputs(report, &verified)
         || config
@@ -110,7 +110,7 @@ pub(super) fn observe(
         _ => unreachable!("unregistered native probe"),
     }
     .map_err(operational)?;
-    let (after, plan_ready) = inspect(inv, roots, options)?;
+    let (after, plan_ready) = inspect(roots, options)?;
     if !plan_ready
         || !same_inputs(report, &after)
         || after["findings"]

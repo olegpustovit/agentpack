@@ -1,0 +1,30 @@
+[
+  {
+    "args": [
+      "extra",
+      "sync-claude",
+      "--dry-run"
+    ],
+    "exit_code": 0,
+    "stdout": "Would copy fixture: .agents/skills -\u003e .claude/skills\nReconciled 1 skill(s); 0 already matched.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "extra",
+      "sync-claude"
+    ],
+    "exit_code": 0,
+    "stdout": "Copied fixture: .agents/skills -\u003e .claude/skills\nReconciled 1 skill(s); 0 already matched.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "extra",
+      "sync-claude"
+    ],
+    "exit_code": 0,
+    "stdout": ".claude/skills and .agents/skills already match (1 skill(s)).\n",
+    "stderr": ""
+  }
+]

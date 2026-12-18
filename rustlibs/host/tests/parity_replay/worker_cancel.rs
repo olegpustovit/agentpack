@@ -1,13 +1,13 @@
+use super::{assert_worker_reply, mock_worker_record, send_worker_reply};
 use crate::{
     db::sql,
     fixture, fs,
     http::{gateway_state, serve, HttpObservation},
-    json, Deserialize, Duration, Replay,
+    Deserialize, Duration, Replay,
 };
 use serde_json::Value;
 use std::{
-    net::SocketAddr,
-    os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
+    os::unix::fs::{symlink, PermissionsExt},
 };
 use tiny_http::{Header, Response, Server};
 
@@ -24,29 +24,6 @@ const SESSION: &str = "session-cancel-fixture";
 const CANCEL: &str = "/api/sessions/session-cancel-fixture/conversation/cancel";
 const SECRET: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-fn record(
-    home: &std::path::Path,
-    directory: &str,
-    id: &str,
-    address: SocketAddr,
-) -> std::path::PathBuf {
-    let dir = home.join("network/sessions").join(directory);
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&dir)
-        .unwrap();
-    let path = dir.join("worker.json");
-    fs::write(
-        &path,
-        json!({"id":id,"address":address.to_string(),"secret":SECRET,"pid":std::process::id()})
-            .to_string(),
-    )
-    .unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    path
-}
-
 fn replay_worker_cancellation(denials: bool) {
     let name = "TestRustWorkerCancellationGoParity";
     let mut replay = Replay::new();
@@ -62,12 +39,13 @@ fn replay_worker_cancellation(denials: bool) {
     drop(db);
     let fake = Server::http("127.0.0.1:0").unwrap();
     let worker_address = fake.server_addr().to_ip().unwrap();
-    let worker_file = record(&replay.home, SESSION, SESSION, worker_address);
-    record(
+    let worker_file = mock_worker_record(&replay.home, SESSION, SESSION, worker_address, SECRET);
+    mock_worker_record(
         &replay.home,
         "session-cancel-wrong-record",
         SESSION,
         worker_address,
+        SECRET,
     );
     let mut command = replay.command();
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
@@ -82,13 +60,7 @@ fn replay_worker_cancellation(denials: bool) {
         if step.input == "$OVERSIZED_WHITESPACE" {
             step.input = " ".repeat(4097);
         }
-        let reply = step.request(address);
-        assert_eq!(reply.status, step.status, "{} {}", step.method, step.path);
-        assert_eq!([reply.header("Content-Type")].as_slice(), step.headers);
-        assert_eq!(
-            std::str::from_utf8(&reply.body).unwrap(),
-            step.body.as_ref().unwrap()[0]
-        );
+        assert_worker_reply(step, &step.request(address));
     };
     let (stop, closed) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|scope| {
@@ -135,12 +107,7 @@ fn replay_worker_cancellation(denials: bool) {
                 if step.path == "/conversation/cancel" && step.status == 200 {
                     cancels += 1;
                 }
-                let reply = Response::from_string(step.body.as_ref().unwrap()[0].clone())
-                    .with_status_code(step.status)
-                    .with_header(
-                        Header::from_bytes("Content-Type", step.headers[0].as_str()).unwrap(),
-                    );
-                req.respond(reply).unwrap();
+                send_worker_reply(req, step);
             }
             assert!(messages.next().is_none(), "unreplayed worker request");
             cancels
@@ -193,11 +160,12 @@ fn replay_worker_cancellation(denials: bool) {
             );
             fs::set_permissions(&worker_file, fs::Permissions::from_mode(0o644)).unwrap();
             assert_eq!(post(CANCEL, &owner), 404);
-            let alias = record(
+            let alias = mock_worker_record(
                 &replay.root().join("outside"),
                 "session-cancel-alias",
                 "session-cancel-alias",
                 worker_address,
+                SECRET,
             );
             symlink(
                 alias.parent().unwrap(),
@@ -218,11 +186,12 @@ fn replay_worker_cancellation(denials: bool) {
             let redirect = Server::http("127.0.0.1:0").unwrap();
             let target = Server::http("127.0.0.1:0").unwrap();
             let id = "session-cancel-redirect";
-            record(
+            mock_worker_record(
                 &replay.home,
                 id,
                 id,
                 redirect.server_addr().to_ip().unwrap(),
+                SECRET,
             );
             let target_url = format!("http://{}/", target.server_addr());
             let (done, redirect_done) = std::sync::mpsc::channel::<()>();

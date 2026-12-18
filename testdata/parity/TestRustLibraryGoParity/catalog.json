@@ -1,0 +1,198 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/catalog?q=fixture",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "commit": "3c364f8904ecebd65173fd36186fecfc8c9c90c30efaafb937406e397297ce22",
+          "kind": "plugin",
+          "library_id": "$PACK_008",
+          "name": "build-fixture",
+          "revision": "$PACK_009",
+          "source": "Library",
+          "spec": "library/$PACK_008"
+        },
+        {
+          "description": "Fixture catalog entry",
+          "kind": "plugin",
+          "name": "fixture-local",
+          "source": "claude-plugins-official",
+          "spec": "github.com/anthropics/claude-plugins-official/plugins/fixture"
+        },
+        {
+          "kind": "plugin",
+          "name": "fixture-external",
+          "source": "claude-plugins-official",
+          "spec": "github.com/fixtures/example/tools@v1"
+        },
+        {
+          "kind": "plugin",
+          "name": "fixture-pinned",
+          "source": "claude-plugins-official",
+          "spec": "github.com/fixtures/pinned/plugins/pinned@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "command": "agentpack mcp add docs --url 'https://fixture.invalid/mcp?team=docs\u0026region=local' --type http",
+          "description": "Fixture docs",
+          "kind": "mcp",
+          "name": "docs",
+          "publisher": "examples",
+          "server": {
+            "name": "docs",
+            "type": "http",
+            "url": "https://fixture.invalid/mcp?team=docs\u0026region=local"
+          },
+          "source": "MCP Registry"
+        }
+      ],
+      "sources": [
+        {
+          "count": 1,
+          "name": "Library"
+        },
+        {
+          "count": 3,
+          "name": "claude-plugins-official"
+        },
+        {
+          "count": 1,
+          "name": "MCP Registry"
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/catalog?q=fixture",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "description": "Fixture catalog entry",
+          "kind": "plugin",
+          "name": "fixture-local",
+          "source": "claude-plugins-official",
+          "spec": "github.com/anthropics/claude-plugins-official/plugins/fixture"
+        },
+        {
+          "kind": "plugin",
+          "name": "fixture-external",
+          "source": "claude-plugins-official",
+          "spec": "github.com/fixtures/example/tools@v1"
+        },
+        {
+          "kind": "plugin",
+          "name": "fixture-pinned",
+          "source": "claude-plugins-official",
+          "spec": "github.com/fixtures/pinned/plugins/pinned@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "command": "agentpack mcp add docs --url 'https://fixture.invalid/mcp?team=docs\u0026region=local' --type http",
+          "description": "Fixture docs",
+          "kind": "mcp",
+          "name": "docs",
+          "publisher": "examples",
+          "server": {
+            "name": "docs",
+            "type": "http",
+            "url": "https://fixture.invalid/mcp?team=docs\u0026region=local"
+          },
+          "source": "MCP Registry"
+        }
+      ],
+      "sources": [
+        {
+          "count": 3,
+          "name": "claude-plugins-official"
+        },
+        {
+          "count": 1,
+          "name": "MCP Registry"
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/latest",
+    "input": "{\"owner\":\"fixtures\",\"path\":\"plugins/pinned\",\"pins\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"invalid\"],\"repo\":\"pinned\"}",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "committed_at": "2025-01-02T03:04:05Z",
+      "current": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "exact": true
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/catalog?q=offline",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "description": "Fixture catalog entry",
+          "kind": "plugin",
+          "name": "fixture-local",
+          "source": "claude-plugins-official",
+          "spec": "github.com/anthropics/claude-plugins-official/plugins/fixture"
+        },
+        {
+          "kind": "plugin",
+          "name": "fixture-external",
+          "source": "claude-plugins-official",
+          "spec": "github.com/fixtures/example/tools@v1"
+        },
+        {
+          "kind": "plugin",
+          "name": "fixture-pinned",
+          "source": "claude-plugins-official",
+          "spec": "github.com/fixtures/pinned/plugins/pinned@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "sources": [
+        {
+          "count": 3,
+          "name": "claude-plugins-official"
+        },
+        {
+          "count": 0,
+          "error": "MCP Registry: 503 Service Unavailable",
+          "name": "MCP Registry"
+        }
+      ]
+    },
+    "etag": true
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/latest",
+    "input": "{\"owner\":\"fixtures\",\"repo\":\"fallback\",\"path\":\"skill\"}",
+    "account": "member",
+    "status": 200,
+    "body": {
+      "commit": "dddddddddddddddddddddddddddddddddddddddd",
+      "current": [],
+      "exact": false
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/latest",
+    "input": "{\"owner\":\"../unsafe\",\"repo\":\"fixture\"}",
+    "account": "member",
+    "status": 500,
+    "body": "gateway operation failed\n"
+  }
+]

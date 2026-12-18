@@ -81,7 +81,7 @@ func TestEachInputFlipsExactlyItsIdentities(t *testing.T) {
 			t.Fatal(err)
 		}
 		target := base.Claude
-		report, err := NewService().Preflight(project, PreflightOptions{Target: &target})
+		report, err := NewService().Preflight(t.Context(), project, PreflightOptions{Target: &target})
 		if err != nil {
 			t.Fatal(err)
 		}

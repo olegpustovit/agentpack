@@ -2,6 +2,8 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -82,6 +84,48 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	seedSavedSessions(t, fixture, now)
 	seedConversations(t, fixture)
 	seedArchive(t, fixture, goHome, now)
+	recording := goParityFixtureDir(t) != ""
+	group := "history"
+	observations := make(map[string][]goParityHTTP)
+	var seed, defaultsSeed []string
+	eventSeed := make(map[string][]string)
+	tokens := make(map[string]string)
+	if recording {
+		for table, fields := range map[string]string{
+			"users":         "email,role,disabled,sessions_valid_after,password_hash,incarnation",
+			"auth_sessions": "token_hash,email,created_at,expires_at,session_epoch",
+			"sessions":      "id,node_id,name,directory,folder_id,harness,mode,transport,last_used,started_at,ended_at,archived_at,started_by,account_private,title,state,agent_capabilities,code_mode,crew_link,parent_id,hidden,git_identity,goal,waiting,subagents,last_seq,conversation_truncated",
+			"mesh_settings": "key,value",
+		} {
+			seed = append(seed, goParitySeedRows(t, fixture.DB, table, fields)...)
+		}
+		for _, row := range goParitySeedRows(t, fixture.DB, "conversation_events", "session_id,seq,body") {
+			_, values, ok := strings.Cut(row, "VALUES ('")
+			if !ok {
+				t.Fatal("bad fixture event row")
+			}
+			id, _, _ := strings.Cut(values, "'")
+			eventSeed[id] = append(eventSeed[id], row)
+		}
+		archive, err := os.ReadFile(filepath.Join(goHome, "archive.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if t.Failed() {
+				return
+			}
+			var compressed bytes.Buffer
+			writer := gzip.NewWriter(&compressed)
+			if err := json.NewEncoder(writer).Encode(map[string]any{"archive": archive, "events": eventSeed}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "defaults.json", map[string]any{"sql": seed, "login_defaults": defaultsSeed, "archive_and_events": compressed.Bytes(), "http": observations})
+		})
+	}
 	if err := fixture.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +139,48 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	type result struct {
 		status                                                                int
 		body, etag, cache, contentType, cookie, retry, truncated, archiveMain string
+	}
+	capture := func(input request, result result) {
+		t.Helper()
+		headers := make(map[string]string)
+		for field, value := range map[string]string{"Cookie": input.cookie, "Origin": input.origin, "Host": input.host, "If-None-Match": input.etag, "Accept": input.accept, "Last-Event-ID": input.lastEventID, "Range": input.byteRange} {
+			if value != "" {
+				headers[field] = value
+			}
+		}
+		if input.origin == "same" {
+			headers["Origin"] = "$ORIGIN"
+		}
+		if alias, ok := tokens[input.cookie]; ok {
+			headers["Cookie"] = alias
+		}
+		cookie := result.cookie
+		if input.path == "/api/login" && result.status == 200 {
+			value := strings.SplitN(cookie, ";", 2)[0]
+			alias := fmt.Sprintf("$COOKIE%d", len(tokens)+1)
+			tokens[value] = alias
+			parts := strings.Split(cookie, "; ")
+			parts[0] = alias
+			for i, part := range parts {
+				if strings.HasPrefix(part, "Expires=") {
+					parts[i] = "Expires=$EXPIRES"
+				}
+			}
+			cookie = strings.Join(parts, "; ")
+		}
+		archiveMain := result.archiveMain
+		if archiveMain == session.LocalHostname() {
+			archiveMain = "$HOSTNAME"
+		}
+		body := result.body
+		if input.path == "/api/status" {
+			body = strings.ReplaceAll(body, session.LocalHostname(), "$HOSTNAME")
+		}
+		if len(body) > 65536 {
+			body = fmt.Sprintf("$SHA256:%x:%d", sha256.Sum256([]byte(body)), len(body))
+		}
+		observations[group] = append(observations[group], goParityHTTP{Method: input.method, Path: input.path, Request: headers, Input: input.body, Status: result.status,
+			Headers: []string{result.contentType, result.etag, result.cache, cookie, result.retry, result.truncated, archiveMain}, Body: []string{body}})
 	}
 	call := func(base string, input request) result {
 		t.Helper()
@@ -140,7 +226,11 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result{response.StatusCode, string(data), response.Header.Get("ETag"), response.Header.Get("Cache-Control"), response.Header.Get("Content-Type"), response.Header.Get("Set-Cookie"), response.Header.Get("Retry-After"), response.Header.Get("X-Agentpack-Truncated"), response.Header.Get("X-Agentpack-Archive-Main")}
+		got := result{response.StatusCode, string(data), response.Header.Get("ETag"), response.Header.Get("Cache-Control"), response.Header.Get("Content-Type"), response.Header.Get("Set-Cookie"), response.Header.Get("Retry-After"), response.Header.Get("X-Agentpack-Truncated"), response.Header.Get("X-Agentpack-Archive-Main")}
+		if recording && base == goURL {
+			capture(input, got)
+		}
+		return got
 	}
 	compare := func(input request, expected int) result {
 		t.Helper()
@@ -200,6 +290,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	list(owner, history+"&before=0:no-more")
 	compare(request{method: "HEAD", path: history + "&limit=1", cookie: owner}, 200)
 	compare(request{method: "GET", path: history + "&limit=1", cookie: owner, etag: "W/" + page.etag}, 304)
+	group = "lookup"
 	for _, id := range []string{"member-private", "same-email-old-incarnation", "private-unbound", "hidden", "missing"} {
 		compare(request{method: "GET", path: "/api/sessions/" + id, cookie: owner}, 404)
 	}
@@ -210,6 +301,7 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	compare(request{method: "GET", path: "/api/sessions/%70ublic", cookie: member}, 200)
 	compare(request{method: "GET", path: "/api/sessions/public?node=other", cookie: owner}, 400)
 	compare(request{method: "GET", path: "/api/sessions/remote?node=some-peer", cookie: owner}, 200)
+	group = "paging"
 	const conversation = "/api/sessions/conversation-long/conversation"
 	compare(request{method: "GET", path: conversation}, 401)
 	compare(request{method: "GET", path: conversation, cookie: "agentpack_session=revoked"}, 401)
@@ -242,6 +334,9 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		{"/api/sessions/conversation-raw/conversation", 1, 1, ""},
 		{"/api/sessions/conversation-oversize/conversation", 0, 0, "true"},
 	} {
+		if strings.Contains(page.path, "conversation-large") {
+			group = "large"
+		}
 		result := compare(request{method: "GET", path: page.path, cookie: owner, etag: "*"}, 200)
 		if result.truncated != page.truncated || result.contentType != "application/x-ndjson" || result.etag != "" {
 			t.Fatalf("unexpected page headers for %s", page.path)
@@ -258,7 +353,9 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 			t.Fatalf("page %s: expected EOF, got %v", page.path, err)
 		}
 	}
+	group = "paging"
 	compare(request{method: "HEAD", path: conversation, cookie: owner}, 200)
+	group = "archive"
 	const archived = "/api/sessions/conversation-archived/conversation"
 	compare(request{method: "GET", path: archived}, 401)
 	compare(request{method: "GET", path: archived, cookie: member}, 404)
@@ -313,10 +410,12 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	}
 	compare(request{method: "GET", path: archived, cookie: owner}, 200)
 
+	group = "paging"
 	compare(request{method: "GET", path: "/api/sessions/remote/conversation?node=some-peer", cookie: owner}, 404)
 	// A chat without a worker streams its stored log the same way from both gateways.
 	compare(request{method: "GET", path: conversation + "?stream=1", cookie: owner}, 200)
 
+	group = "preferences"
 	compare(request{method: "GET", cookie: owner, host: "rebind.example"}, 403)
 	compare(request{method: "GET", cookie: owner, origin: "https://other.example"}, 403)
 	compare(request{method: "PUT", cookie: owner, body: `{"code_mode":false}`}, 403)
@@ -367,6 +466,29 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 		}
 	}
 
+	group = "login"
+	if recording {
+		store, err := state.OpenReadOnly(goHome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		rows, err := store.Query("SELECT quote(key),quote(value) FROM agent_defaults ORDER BY key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, value string
+			if err := rows.Scan(&key, &value); err != nil {
+				t.Fatal(err)
+			}
+			defaultsSeed = append(defaultsSeed, "INSERT INTO agent_defaults(key,value) VALUES ("+key+","+value+")")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	status := func(cookie string) {
 		t.Helper()
 		req := request{method: "GET", path: "/api/status", cookie: cookie}

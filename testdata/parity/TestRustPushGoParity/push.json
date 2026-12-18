@@ -1,0 +1,16 @@
+[
+  {
+    "endpoint": "https://fcm.googleapis.com/device",
+    "message": {
+      "body": "Notifications from this gateway reach this device.",
+      "tag": "agentpack-test",
+      "title": "agentpack",
+      "url": "/sessions"
+    },
+    "provider_headers": {
+      "content-encoding": "aes128gcm",
+      "ttl": "3600",
+      "urgency": "high"
+    }
+  }
+]

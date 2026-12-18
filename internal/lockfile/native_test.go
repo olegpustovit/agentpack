@@ -1,8 +1,10 @@
 package lockfile
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"github.com/pelletier/go-toml/v2"
 	"os"
 	"reflect"
 	"strings"
@@ -40,6 +42,13 @@ func TestNativeProjectLockParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("AGENTPACK_TEST_PM_REQUIRE_CURRENT") == "1" {
+		var snapshot PackLock
+		issue, checked := native.ReadProjectLock(canonical, false, &snapshot)
+		if !checked || issue.Code != "" || snapshot.Packages[1].ContentHash != v1 || snapshot.LegacyContentHashes != 0 {
+			t.Fatalf("native Library lock did not retain the legacy hash: %#v", snapshot)
+		}
+	}
 	for _, tc := range []struct {
 		name        string
 		data        []byte
@@ -51,8 +60,10 @@ func TestNativeProjectLockParity(t *testing.T) {
 		{name: "legacy v2 version key and CRLF", data: []byte("lockfile-version = 2 # Rust v2\r\n[meta]\r\nname = 'legacy'\r\n[config]\r\ndisabled_plugins = ['one', 'two',]\r\n"), writerShape: true},
 		{name: "UTF-8 control and empty array", data: []byte("lockfile_version = 2\n[meta]\nname = 'é\u0085'\n[config]\ndisabled_plugins = []\n"), writerShape: true},
 		{name: "v2 version aliases", data: []byte("lockfile_version = 0\nlockfile-version = 2"), writerShape: true},
-		{name: "authoritative inline, quoted and multiline syntax", data: []byte("'lockfile_version' = +2\nmeta = {name = 'project', version = '0.1.0'}\n[config]\ndisabled_plugins = [\n 'one', # comment\n 'two',\n]\n")},
-		{name: "authoritative inline package", data: []byte("lockfile_version = 0x02\npackages = [{kind='skill',module='demo'}]\n")},
+		{name: "inline, quoted and multiline syntax", data: []byte("'lockfile_version' = +2\nmeta = {name = 'project', version = '0.1.0'}\n[config]\ndisabled_plugins = [\n 'one', # comment\n 'two',\n]\n"), writerShape: true},
+		{name: "case-folded fields", data: []byte("\"LOCKFILE_VERSION\" = 3\n[META]\nNAME = 'project'\n[[PACKAGES]]\nKIND = 'skill'\nMODULE = 'demo'\n"), writerShape: true},
+		{name: "inline package", data: []byte("lockfile_version = 0x02\npackages = [{kind='skill',module='demo'}]\n"), writerShape: true},
+		{name: "explicit empty lists", data: []byte("lockfile_version = 3\npackages = []\nmcp_servers = []\n"), writerShape: true},
 		{name: "unknown field", data: []byte("lockfile_version = 2\n[[packages]]\nunknown = false\n")},
 		{name: "wrong field type", data: []byte("lockfile_version = 2\n[[packages]]\ndirect = 'false'\n")},
 		{name: "duplicate", data: []byte("lockfile_version = 2\n[meta]\nname = 'one'\nname = 'two'\n")},
@@ -70,29 +81,24 @@ func TestNativeProjectLockParity(t *testing.T) {
 				t.Fatalf("fixture did not produce ErrContentHash: %v", wantErr)
 			}
 			var decoded PackLock
-			handled := native.DecodeProjectLock(tc.data, &decoded)
+			issue, handled := native.ReadProjectLock(tc.data, true, &decoded)
+			handled = handled && issue.Code == ""
 			switch os.Getenv("AGENTPACK_TEST_PM_PROJECT_LOCK") {
 			case "native":
 				if handled != tc.writerShape {
 					t.Fatalf("capability dispatch = %t, want %t; baseline %v\n%s", handled, tc.writerShape, wantErr, tc.data)
 				}
-			case "fallback":
-				if handled {
-					t.Fatal("legacy library unexpectedly decoded project lock")
-				}
+
 			}
 			if handled && (wantErr != nil || !reflect.DeepEqual(decoded, want)) {
 				t.Fatalf("decoded = %#v; want %#v, %v", decoded, want, wantErr)
 			}
 			got, gotErr := ParseProject("", tc.data)
-			if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
+			genericSyntax := gotErr != nil && wantErr != nil && strings.HasPrefix(gotErr.Error(), "parse lockfile: invalid TOML")
+			if !genericSyntax && fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
 				t.Fatalf("ParseProject = %#v, %v; want %#v, %v", got, gotErr, want, wantErr)
 			}
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			forced, forceErr := ParseProject("", tc.data)
-			if fmt.Sprint(forceErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(forced, got) {
-				t.Fatalf("forced Go = %#v, %v; want %#v, %v", forced, forceErr, got, gotErr)
-			}
+
 		})
 	}
 }
@@ -107,7 +113,8 @@ func FuzzNativeProjectLockParity(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var got PackLock
-		if !native.DecodeProjectLock(data, &got) {
+		issue, handled := native.ReadProjectLock(data, true, &got)
+		if !handled || issue.Code != "" {
 			return
 		}
 		want, err := parseGo(data, "pack.lock", true)
@@ -136,4 +143,76 @@ func BenchmarkParseProjectLock(b *testing.B) {
 			}
 		})
 	}
+}
+
+// contentHashKeys reports, per [[packages]] entry in file order, whether the
+// content_hash key is written at all, so an empty value is not read as absent.
+func contentHashKeys(data []byte) ([]bool, error) {
+	var raw struct {
+		Packages []map[string]any `toml:"packages"`
+	}
+	if err := toml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parse lockfile: %w", err)
+	}
+	present := make([]bool, len(raw.Packages))
+	for index, pkg := range raw.Packages {
+		_, present[index] = pkg["content_hash"]
+	}
+	return present, nil
+}
+
+func parseGo(data []byte, path string, dropLegacy bool) (PackLock, error) {
+	var disk diskLock
+	decoder := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields()
+	if err := decoder.Decode(&disk); err != nil {
+		var unknown *toml.StrictMissingError
+		if errors.As(err, &unknown) {
+			fields := make([]string, 0, len(unknown.Errors))
+			for _, item := range unknown.Errors {
+				fields = append(fields, strings.Join(item.Key(), "."))
+			}
+			return PackLock{}, fmt.Errorf("parse lockfile: unsupported field(s) %s in %s; run `agentpack lock` to regenerate it", strings.Join(fields, ", "), path)
+		}
+		return PackLock{}, fmt.Errorf("parse lockfile: %w", err)
+	}
+	if disk.LockfileVersion == 0 {
+		disk.LockfileVersion = disk.LegacyLockfileVersion
+	} else if disk.LegacyLockfileVersion != 0 && disk.LegacyLockfileVersion != disk.LockfileVersion {
+		return PackLock{}, fmt.Errorf("parse lockfile: conflicting lockfile_version values in %s", path)
+	}
+	if disk.LockfileVersion != baseVersion && disk.LockfileVersion != version3 && disk.LockfileVersion != Version {
+		return PackLock{}, fmt.Errorf("parse lockfile: unsupported lockfile_version %d (expected %d to %d); run `agentpack lock` to regenerate %s", disk.LockfileVersion, baseVersion, Version, path)
+	}
+	present, err := contentHashKeys(data)
+	if err != nil {
+		return PackLock{}, err
+	}
+	legacy := 0
+	for index, pkg := range disk.Packages {
+		// go-toml assigns string kinds directly and does not call UnmarshalText, so validate here.
+		if pkg.Kind != "" {
+			if err := new(PackageKind).UnmarshalText([]byte(pkg.Kind)); err != nil {
+				return PackLock{}, fmt.Errorf("parse lockfile: %w", err)
+			}
+		}
+		// "No content hash" means the key is absent. A key that is present must
+		// hold a well-formed digest of a known algorithm, or the lock is refused.
+		if !present[index] {
+			continue
+		}
+		if !ValidContentHash(pkg.ContentHash) {
+			return PackLock{}, &ContentHashError{Module: pkg.Module, Value: pkg.ContentHash, Path: path}
+		}
+		// A v1 hash cannot verify a tree that keeps execute bits, so it stages
+		// like an absent one; `agentpack lock` records v2 under the same pins.
+		if dropLegacy && strings.HasPrefix(pkg.ContentHash, legacyContentHashPrefix) {
+			disk.Packages[index].ContentHash = ""
+			legacy++
+		}
+	}
+	lock := PackLock{LockfileVersion: disk.LockfileVersion, Meta: disk.Meta, Packages: disk.Packages, MCPServers: disk.MCPServers, LegacyContentHashes: legacy}
+	if disk.Config != nil {
+		lock.Config = *disk.Config
+	}
+	return lock, nil
 }

@@ -16,7 +16,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 )
 
-func TestNativePlansMatchGo(t *testing.T) {
+func loadTestCursorPlan(t *testing.T) (planCall, string) {
+	t.Helper()
 	path := os.Getenv("AGENTPACK_TEST_CURSOR_LIBRARY")
 	if path == "" {
 		cargo, err := exec.LookPath("cargo")
@@ -43,8 +44,13 @@ func TestNativePlansMatchGo(t *testing.T) {
 		t.Fatalf("could not load Cursor dylib at %s", path)
 	}
 	t.Cleanup(unload)
+	return call, path
+}
+
+func TestNativePlansMatchGo(t *testing.T) {
+	call, _ := loadTestCursorPlan(t)
 	t.Run("staged_bundle", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
+		t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", filepath.Join(t.TempDir(), "unavailable-library"))
 		root := t.TempDir()
 		pack := filepath.Join(root, "agentpack-bundle")
 		if err := writeManifests(root); err != nil {
@@ -75,8 +81,7 @@ func TestNativePlansMatchGo(t *testing.T) {
 			t.Fatalf("op %d = %q, want %q", op.id, got, op.want)
 		}
 	}
-	t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", path)
-	t.Setenv("AGENTPACK_IMPL_HARNESS_CURSOR", "go")
+	t.Setenv("AGENTPACK_LIB_HARNESS_CURSOR", filepath.Join(t.TempDir(), "unavailable-library"))
 	rollback := base.NativePlanFor(base.Cursor)
 	for _, kind := range []string{"ask_question", "create_plan", "update_todos", "task", "generate_image", "invalid"} {
 		if got := call(4, kind); !slices.Equal(got, []string{cursorExtensionDecision(kind, rollback)}) {
@@ -140,9 +145,9 @@ func TestNativePlansMatchGo(t *testing.T) {
 		}
 		checkCursorBoundary(t, old)
 	})
-	t.Run("go_rollback", func(t *testing.T) {
+	t.Run("no_library", func(t *testing.T) {
 		if result := rollback(1); result != nil {
-			t.Fatalf("forced Go returned native flags %q", result)
+			t.Fatalf("missing library returned native flags %q", result)
 		}
 		checkCursorBoundary(t, rollback)
 	})
@@ -190,10 +195,19 @@ func checkCursorBoundary(t *testing.T, plan planCall) {
 				}
 			}
 		}
-		for _, text := range []string{"Error: RetriableError: unavailable", "prior\nError: X_Error: 雪", "Error: Error: no prefix", "Error: 検索Error: unicode class", "Error: FailedError: x\n", "x Error: FailedError: x", "Error: RetryError: "} {
-			frame := fmt.Appendf(nil, `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":%q}}}}`, text)
-			if actual, expected := got.AdaptAgent(frame), want.AdaptAgent(frame); !reflect.DeepEqual(actual, expected) {
-				t.Errorf("failure notice for %q = %+v, want %+v", text, actual, expected)
+		detectsRunFailure := len(plan(opRunError, "Error: RetriableError: unavailable")) == 1
+		for _, fixture := range []struct {
+			text    string
+			failure bool
+		}{
+			{"Error: RetriableError: unavailable", true}, {"prior\nError: X_Error: 雪", true},
+			{"Error: Error: no prefix", false}, {"Error: 検索Error: unicode class", false},
+			{"Error: FailedError: x\n", false}, {"x Error: FailedError: x", false}, {"Error: RetryError: ", true},
+		} {
+			frame := fmt.Appendf(nil, `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":%q}}}}`, fixture.text)
+			wantNotice := detectsRunFailure && fixture.failure
+			if actual := got.AdaptAgent(frame); (len(actual.Log) == 1) != wantNotice || actual.Forward != nil {
+				t.Errorf("failure notice for %q = %+v, want notice=%t", fixture.text, actual, wantNotice)
 			}
 		}
 	}

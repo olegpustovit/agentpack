@@ -1,0 +1,3 @@
+[
+  "{\"codex\":{\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}"
+]

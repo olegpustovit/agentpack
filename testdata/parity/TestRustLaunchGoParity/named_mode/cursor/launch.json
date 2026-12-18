@@ -1,0 +1,49 @@
+[
+  {
+    "args": [
+      "--debug",
+      "cursor-agent",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "keep-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE_STAGE",
+      "--force",
+      "--workspace",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "CURSOR_AGENT_PATH",
+    "digest": "sha256-tree-v2:8df9dc384a01327a9ce0bbb025deb7e04283165dc1ed54c828776c9bdeff3b03",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": false
+    },
+    "inventory": {
+      "cursor": {
+        "agents/fixture.md": {
+          "digest": "093860744f3ef90c2dbf67ea9a7c7a46886e53a726055d9f567cd4b915e4f675",
+          "kind": "f",
+          "size": 65
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "keep-fixture",
+    "target": "cursor"
+  }
+]

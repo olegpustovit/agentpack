@@ -1,0 +1,1054 @@
+{
+  "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n",
+  "http": {
+    "close-live": [
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-lifecycle-close",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"closed\":true}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"closed\":true}\n"
+        ]
+      }
+    ],
+    "folders": [
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"relative\",\"name\":\"x\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "folder path must be absolute\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"$ROOT/new/go\",\"name\":\"..\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "Enter a single folder name.\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"$ROOT/new/go\",\"name\":\"a/b\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "Enter a single folder name.\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"$ROOT/new/go\",\"name\":\" \"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "Enter a single folder name.\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"$ROOT/new/go\",\"name\":\"taken\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "That name is already in use.\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"$ROOT/new/go/missing\",\"name\":\"x\"}",
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "Parent folder not found.\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/folders",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"parent\":\"$ROOT/new/go/\",\"name\":\"made \u003cx\u003e\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"path\":\"$ROOT/new/go/made \\u003cx\\u003e\"}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders?path=$QUERYROOT%2Fbrowse",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"path\":\"$ROOT/browse\",\"parent\":\"$ROOT\",\"row\":{\"key\":\"\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/browse\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/browse\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/browse\",\"name\":\"browse\",\"folder_id\":\"$BROWSE_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"},\"entries\":[{\"name\":\".hidden\",\"pack\":false,\"hidden\":true},{\"name\":\"link\",\"pack\":false,\"hidden\":false},{\"name\":\"pack\",\"pack\":true,\"hidden\":false},{\"name\":\"plain\",\"pack\":false,\"hidden\":false},{\"name\":\"repo\",\"git\":\"trunk\",\"pack\":false,\"hidden\":false}],\"truncated\":false}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders?path=$QUERYROOT%2Fprojects%2Fapp",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"path\":\"$ROOT/projects/app\",\"parent\":\"$ROOT/projects\",\"row\":{\"key\":\"\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/projects/app\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/projects/app\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/projects/app\",\"name\":\"app\",\"folder_id\":\"$FOLDER_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"2023-11-14T22:13:22Z\",\"launches\":[{\"harness\":\"claude\",\"mode\":\"default\",\"last_used\":\"2023-11-14T22:13:22Z\"}],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"},\"entries\":[],\"truncated\":false}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders?path=relative",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "folder path must be absolute\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders?path=$QUERYROOT%2Fbrowse%2Fmissing",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "Folder not found.\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders?path=$QUERYROOT%2Fbrowse%2Ffile.txt",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "Folder not found.\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders/found",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "[{\"key\":\"local:fixture-cancel-node:$ROOT/user/projects/a-discovered-project/.git\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"trunk\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/user/projects/a-discovered-project\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"name\":\"a-discovered-project\",\"folder_id\":\"$DISCOVERED_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"}]\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/folders/found",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "[{\"key\":\"local:fixture-cancel-node:$ROOT/user/projects/a-discovered-project/.git\",\"pack\":{\"location\":\"none\",\"state\":\"none\",\"added\":0,\"changed\":0,\"removed\":0},\"checkouts\":[{\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"kind\":\"main\",\"agentpack_worktree\":false,\"branch\":\"trunk\",\"dirty\":0,\"sessions\":0,\"main\":\"$ROOT/user/projects/a-discovered-project\",\"node\":\"fixture-cancel-node\"}],\"directory\":\"$ROOT/user/projects/a-discovered-project\",\"name\":\"a-discovered-project\",\"folder_id\":\"$DISCOVERED_ID\",\"available\":true,\"unavailable_reason\":\"\",\"last_used\":\"0001-01-01T00:00:00Z\",\"launches\":[],\"packages\":[],\"mcp\":[],\"modes\":[],\"error\":\"\"}]\n"
+        ]
+      }
+    ],
+    "navigation": [
+      {
+        "method": "GET",
+        "path": "/api/recent",
+        "request": {
+          "Origin": "$ORIGIN"
+        },
+        "status": 401,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "login required\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "[{\"node_id\":\"foreign-fixture\",\"reachable\":false,\"last_used\":\"2023-11-14T22:13:25Z\",\"folder_id\":\"2\",\"id\":\"\",\"directory\":\"/srv/remote \\u003cx\\u003e\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Machine is offline\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:24Z\",\"folder_id\":\"not-the-inode\",\"id\":\"\",\"directory\":\"$ROOT/projects/changed\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder changed since its last local launch\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:23Z\",\"folder_id\":\"1\",\"id\":\"\",\"directory\":\"$ROOT/projects/gone\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder is missing or inaccessible\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:22Z\",\"folder_id\":\"$FOLDER_ID\",\"id\":\"\",\"directory\":\"$ROOT/projects/app\",\"harness\":\"claude\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":true},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:21Z\",\"folder_id\":\"$FOLDER_ID\",\"id\":\"\",\"directory\":\"$ROOT/projects/app\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":true}]\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "[{\"account_private\":true,\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:26Z\",\"folder_id\":\"3\",\"id\":\"\",\"directory\":\"$ROOT/member-only\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"member-fixture\",\"user\":\"member@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder is missing or inaccessible\"},{\"node_id\":\"foreign-fixture\",\"reachable\":false,\"last_used\":\"2023-11-14T22:13:25Z\",\"folder_id\":\"2\",\"id\":\"\",\"directory\":\"/srv/remote \\u003cx\\u003e\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Machine is offline\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:24Z\",\"folder_id\":\"not-the-inode\",\"id\":\"\",\"directory\":\"$ROOT/projects/changed\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder changed since its last local launch\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:23Z\",\"folder_id\":\"1\",\"id\":\"\",\"directory\":\"$ROOT/projects/gone\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder is missing or inaccessible\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:22Z\",\"folder_id\":\"$FOLDER_ID\",\"id\":\"\",\"directory\":\"$ROOT/projects/app\",\"harness\":\"claude\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":true},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:21Z\",\"folder_id\":\"$FOLDER_ID\",\"id\":\"\",\"directory\":\"$ROOT/projects/app\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":true}]\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/recent?node=foreign-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 502,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "The machine is unavailable. Try again when it reconnects.\n"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"directory\":1}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid request\n"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"folder\":\"x\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid request\n"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}{}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "expected one JSON object\n"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"directory\":\"$ROOT/projects/app/./\",\"harness\":\"codex\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"forgotten\":true}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/recent",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "[{\"node_id\":\"foreign-fixture\",\"reachable\":false,\"last_used\":\"2023-11-14T22:13:25Z\",\"folder_id\":\"2\",\"id\":\"\",\"directory\":\"/srv/remote \\u003cx\\u003e\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Machine is offline\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:24Z\",\"folder_id\":\"not-the-inode\",\"id\":\"\",\"directory\":\"$ROOT/projects/changed\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder changed since its last local launch\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:23Z\",\"folder_id\":\"1\",\"id\":\"\",\"directory\":\"$ROOT/projects/gone\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":false,\"unavailable_reason\":\"Folder is missing or inaccessible\"},{\"node_id\":\"fixture-cancel-node\",\"reachable\":true,\"last_used\":\"2023-11-14T22:13:22Z\",\"folder_id\":\"$FOLDER_ID\",\"id\":\"\",\"directory\":\"$ROOT/projects/app\",\"harness\":\"claude\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"},\"available\":true}]\n"
+        ]
+      }
+    ],
+    "rename": [
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"x\"}",
+        "status": 401,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "login required\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "not json",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid request\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"x\"}{}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "expected one JSON object\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"title\":\"x\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid request\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "name is required\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session name must be at most 80 characters\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"bad\\u0007\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session name cannot contain control characters\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"x\"}",
+        "status": 403,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "read-only actor cannot modify this session\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-private",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"x\"}",
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session not found\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-archived",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"x\"}",
+        "status": 409,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "archived\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-unknown",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"x\"}",
+        "status": 404,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "session unavailable\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"name\":\"  Renamed \u003cchat\u003e  \"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"node_id\":\"fixture-cancel-node\",\"reachable\":false,\"id\":\"session-cancel-fixture\",\"name\":\"Renamed \\u003cchat\\u003e\",\"directory\":\"\",\"harness\":\"\",\"mode\":\"\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}}\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"closed\":true}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"closed\":true}\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"closed\":true}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"closed\":true}\n"
+        ]
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/sessions/session-cancel-fixture",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"closed\":false}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"closed\":false}\n"
+        ]
+      }
+    ],
+    "snapshots": [
+      {
+        "method": "GET",
+        "path": "/api/agent-snapshot?harness=codex\u0026definition_root=/p",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"commands\":[\"\\u003ca\\u003e\"]}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/agent-snapshot?harness=codex\u0026definition_root=/p\u0026model_fallback=1",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"commands\":[\"\\u003ca\\u003e\"],\"config\":{\"configOptions\":[{\"id\":\"model\"}]}}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/agent-snapshot?harness=codex\u0026definition_root=/none",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "null\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/agent-snapshot?owner=local\u0026harness=codex\u0026definition_root=/other\u0026mode=default",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"config\":{\"configOptions\":[{\"id\":\"model\"}]}}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/agent-sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"sessions\":[{\"node_id\":\"foreign-fixture\",\"reachable\":false,\"id\":\"native-1\",\"title\":\"Named\",\"cwd\":\"/srv/remote \\u003cx\\u003e\"}]}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/agent-sessions?harness=codex\u0026directory=$ROOT/projects/app/.",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"sessions\":[]}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/agent-sessions?harness=claude",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"sessions\":[]}\n"
+        ]
+      }
+    ],
+    "stop": [
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-fixture/stop",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "short",
+          "Origin": "$ORIGIN"
+        },
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid stop request ID\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-fixture/stop",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "status": 403,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "read-only actor cannot modify this session\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-cancel-fixture/stop",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"stopped\":true}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-lifecycle-live/stop",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "fixture-stop-request-001",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"stopped\":true}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/sessions/session-lifecycle-live/stop",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Idempotency-Key": "fixture-stop-request-001",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"stopped\":true}\n"
+        ]
+      }
+    ],
+    "stop-all": [
+      {
+        "method": "POST",
+        "path": "/api/node/stop-agents",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"skipped\":1,\"stopped\":true}\n"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/api/node/stop-agents",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"skipped\":0,\"stopped\":true}\n"
+        ]
+      }
+    ],
+    "worktree": [
+      {
+        "method": "GET",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"clean_after\":\"7d\",\"folder\":\"$HOME\"}\n"
+        ]
+      },
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=member",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"clean_after\":\"3d\"}",
+        "status": 403,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "only the owner can change this\n"
+        ]
+      },
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"folder\":\"relative\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "folder must be absolute\n"
+        ]
+      },
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"clean_after\":\"2d\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "clean_after must be 1d, 3d, 7d, 30d or never\n"
+        ]
+      },
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"colour\":\"x\"}",
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "invalid request\n"
+        ]
+      },
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"folder\":\"$ROOT/blocked-file\"}",
+        "status": 400,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"error\":\"mkdir $ROOT/blocked-file: not a directory\"}\n"
+        ]
+      },
+      {
+        "method": "PUT",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"folder\":\" $ROOT/ws/ \",\"clean_after\":\"never\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"clean_after\":\"never\",\"folder\":\"$ROOT/ws\"}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/worktrees/settings",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"clean_after\":\"never\",\"folder\":\"$ROOT/ws\"}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/github/checkout?owner=-bad\u0026name=app",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 400,
+        "headers": [
+          "text/plain; charset=utf-8"
+        ],
+        "body": [
+          "valid owner and repository name are required\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/github/checkout?owner=fixture\u0026name=current",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"path\":\"$ROOT/ws/projects/current\",\"reuse\":false}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/github/checkout?owner=fixture\u0026name=current",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"path\":\"$ROOT/ws/projects/current-2\",\"reuse\":false}\n"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/api/github/checkout?owner=fixture\u0026name=current",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": [
+          "{\"path\":\"$ROOT/user/projects/a-discovered-project\",\"reuse\":true}\n"
+        ]
+      }
+    ]
+  },
+  "snapshots": [
+    "INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot,updated_at) VALUES ('fixture-cancel-node','codex','/other','default','1','{\"config\":{\"configOptions\":[{\"id\":\"model\"}]}}',1)",
+    "INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot,updated_at) VALUES ('fixture-cancel-node','codex','/p','default','1','{ \"commands\": [\"\u003ca\u003e\"] }',2)",
+    "UPDATE sessions SET agent_session_id='native-1',name='Named' WHERE id IN ('session-recent-app','session-recent-app-old','session-recent-remote')"
+  ],
+  "sql": [
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,1)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-remote','foreign-fixture','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','','','','','','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,0,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-app','fixture-cancel-node','','$ROOT/projects/app','$FOLDER_ID','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000000000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-app-claude','fixture-cancel-node','','$ROOT/projects/app','$FOLDER_ID','claude','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000002000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-app-old','fixture-cancel-node','','$ROOT/projects/app','$FOLDER_ID','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000001000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-changed','fixture-cancel-node','','$ROOT/projects/changed','not-the-inode','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000004000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-hidden','fixture-cancel-node','','$ROOT/hidden-folder','4','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,1,1700000007000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-member','fixture-cancel-node','','$ROOT/member-only','3','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"member-fixture\",\"user\":\"member@example.com\"}',1,0,1700000006000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-missing','fixture-cancel-node','','$ROOT/projects/gone','1','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000003000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-remote','foreign-fixture','','/srv/remote \u003cx\u003e','2','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000005000000000,0)",
+    "INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,account_private,hidden,last_used,archived_at) VALUES ('session-recent-shell','fixture-cancel-node','','$ROOT/shell-only','5','codex','default','shell','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0,1700000008000000000,0)"
+  ]
+}

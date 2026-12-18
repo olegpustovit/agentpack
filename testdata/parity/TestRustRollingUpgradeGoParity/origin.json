@@ -1,0 +1,237 @@
+[
+  {
+    "index": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "positions": [
+        {
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "seq": 8
+        }
+      ],
+      "next": 0
+    },
+    "origin": "42424242424242424242424242424242",
+    "page": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "next": 8,
+      "changes": [
+        {
+          "table": "sessions",
+          "pk": "WyJyb2xsaW5nLWdvIl0=",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "owner": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "sessions",
+          "pk": "WyJyb2xsaW5nLWdvIl0=",
+          "column": "name",
+          "value": {
+            "type": "text",
+            "data": "from-go"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "owner": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "sessions",
+          "pk": "WyJyb2xsaW5nLWdvIl0=",
+          "column": "node_id",
+          "value": {
+            "type": "text",
+            "data": "go-node"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "owner": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "agent_credentials",
+          "pk": "WyJyb2xsaW5nLWdvIl0=",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000000001,
+          "batch": 4,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 4,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "agent_credentials",
+          "pk": "WyJyb2xsaW5nLWdvIl0=",
+          "column": "value",
+          "value": {
+            "type": "text",
+            "data": "{\"rev\":7,\"fixture\":\"synthetic-go\"}"
+          },
+          "hlc": 114688000000000001,
+          "batch": 4,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 4,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_objects",
+          "pk": "WyI1NDY1NmY0MDU3Y2ViN2UzZjhkNzZiMjY0MjM0NzM2OTZjOGJhYjhiYmQzZGVmYTBjNzAwMjRhMTkzMzMyMmJhIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"schema\":1,\"agentpack_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"manifest\":\"name = 'rolling-go'\\n\",\"lock\":\"lockfile_version = 2\\n\",\"source_node\":\"go-node\",\"project\":\"/rolling/go\",\"created_at\":\"2025-06-15T15:06:40Z\"}"
+          },
+          "hlc": 114688000000196608,
+          "batch": 5,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 5,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_names",
+          "pk": "WyI2MmNjNjg5ZWQ4NmI3Y2E1YWI1MWI4MWNhZmZiYzY0YmJmMTBiNzJmMDUxODc1NzY2NzExZjAyNDU1OWU1YzIzIl0=",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"\",\"object_type\":\"agentpack-name\",\"schema\":1,\"agentpack_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"name\":\"Go Library\",\"node\":\"go-node\",\"created_at\":\"2025-06-15T15:06:40Z\"}"
+          },
+          "hlc": 114688000000196609,
+          "batch": 6,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 6,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "registry_heads",
+          "pk": "WyJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJd",
+          "column": "body",
+          "value": {
+            "type": "text",
+            "data": "{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"name\":\"Go Library\",\"revisions\":[\"54656f4057ceb7e3f8d76b26423473696c8bab8bbd3defa0c70024a1933322ba\"],\"heads\":[\"54656f4057ceb7e3f8d76b26423473696c8bab8bbd3defa0c70024a1933322ba\"]}"
+          },
+          "hlc": 114688000000262144,
+          "batch": 7,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 7,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJtYWluX25vZGUiXQ==",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000327680,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJtYWluX25vZGUiXQ==",
+          "column": "value",
+          "value": {
+            "type": "text",
+            "data": "go-node"
+          },
+          "hlc": 114688000000327680,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJtYWluX2Vwb2NoIl0=",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000327680,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJtYWluX2Vwb2NoIl0=",
+          "column": "value",
+          "value": {
+            "type": "text",
+            "data": "1"
+          },
+          "hlc": 114688000000327680,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJhcmNoaXZlX25vZGUiXQ==",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000327680,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJhcmNoaXZlX25vZGUiXQ==",
+          "column": "value",
+          "value": {
+            "type": "text",
+            "data": "go-node"
+          },
+          "hlc": 114688000000327680,
+          "batch": 8,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 8,
+          "node": "go-node",
+          "op": "insert"
+        }
+      ]
+    }
+  }
+]

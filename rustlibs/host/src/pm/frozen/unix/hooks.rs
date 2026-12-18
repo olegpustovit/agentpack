@@ -1,8 +1,8 @@
-use super::{
-    document, io_error, libraries, rejected, write_rendered, Error, Handle, ModeSelection,
-};
+use super::{document, io_error, libraries, rejected, write_rendered, Error, Handle, Selection};
+use crate::launch::hook::{execution_handler, payload_timeout};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -55,10 +55,18 @@ pub(super) enum Dialect {
     Codex,
 }
 
+pub(super) struct Source {
+    pub relative: String,
+    value: Value,
+    dialect: Dialect,
+    digest: String,
+}
+
 pub(super) struct Origin<'a> {
     pub module: &'a str,
     pub key: &'a str,
     pub layer: u8,
+    pub root: &'a Path,
 }
 
 #[derive(Serialize)]
@@ -75,10 +83,12 @@ pub(super) fn authored_snapshot(
     pm: &mut Handle,
     workspace: &Path,
     scratch: &Path,
-    selected: ModeSelection<'_>,
-) -> Result<Option<(tempfile::TempDir, Value)>, Error> {
+    selected: &Selection,
+) -> Result<Option<(tempfile::TempDir, Source)>, Error> {
     let relative = Path::new(AUTHORED_HOOKS);
-    if !selected.allows_authored_path(relative) {
+    if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref())
+        || !selected.authored(AUTHORED_HOOKS)
+    {
         return Ok(None);
     }
     let source = workspace.join(".agents");
@@ -87,10 +97,14 @@ pub(super) fn authored_snapshot(
     }
     let stamp = super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))?;
     let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
-    let entries = ["hooks", "skills", "mcp.json"].map(std::ffi::OsString::from);
+    let entries =
+        ["hooks", "skills", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
     crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
     for path in super::list_files(pm, snapshot.path())? {
-        if !selected.allows_authored_path(&path) {
+        if !selected.authored(
+            path.to_str()
+                .ok_or_else(|| rejected("invalid authored hook input"))?,
+        ) {
             let path = snapshot.path().join(path);
             fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
         }
@@ -98,10 +112,26 @@ pub(super) fn authored_snapshot(
     if super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))? != stamp {
         return Err(rejected("authored hook inputs changed during staging"));
     }
-    let bytes = super::required_document(&snapshot.path().join(relative))?;
-    let hooks =
-        serde_json::from_slice(&bytes).map_err(|_| rejected("invalid authored hook JSON"))?;
+    let hooks = authored_source(snapshot.path())?
+        .ok_or_else(|| rejected("missing authored hook snapshot"))?;
     Ok(Some((snapshot, hooks)))
+}
+
+pub(super) fn authored_source(root: &Path) -> Result<Option<Source>, Error> {
+    let Some(bytes) = document(&root.join(AUTHORED_HOOKS))? else {
+        return Ok(None);
+    };
+    let value =
+        serde_json::from_slice(&bytes).map_err(|_| rejected("invalid authored hook JSON"))?;
+    if !valid_source(&value, Dialect::Claude) {
+        return Err(rejected("invalid authored hook events"));
+    }
+    Ok(Some(Source {
+        relative: AUTHORED_HOOKS.into(),
+        value,
+        dialect: Dialect::Claude,
+        digest: super::provenance::hex(&Sha256::digest(bytes)),
+    }))
 }
 
 fn cursor_event(name: &str) -> Option<&str> {
@@ -149,9 +179,233 @@ fn event_name(name: &str, dialect: Dialect) -> Option<&str> {
     }))
 }
 
+type Order = (u8, String, String, [usize; 3]);
+
+struct Input<'a> {
+    source: &'a Source,
+    event: &'a str,
+    indices: [usize; 3],
+    matcher: Option<String>,
+    group: Map<String, Value>,
+    handler: Map<String, Value>,
+    payload: Value,
+}
+
+fn inputs(sources: &[Source]) -> Vec<Input<'_>> {
+    let mut inputs = Vec::new();
+    let mut offset = 0;
+    for source in sources {
+        let Some(events) = source.value["hooks"].as_object() else {
+            continue;
+        };
+        let mut next = offset;
+        for (index, (name, groups)) in events.iter().enumerate() {
+            let Some(event) = event_name(name, source.dialect) else {
+                continue;
+            };
+            if source.dialect != Dialect::Cursor && !EVENTS.contains(&event) {
+                continue;
+            }
+            for (group_index, group) in groups.as_array().unwrap().iter().enumerate() {
+                let mut group = group.as_object().unwrap().clone();
+                let matcher = group.remove("matcher").and_then(|value| {
+                    value
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                });
+                let handlers = if source.dialect == Dialect::Cursor {
+                    group.entry("type").or_insert_with(|| "command".into());
+                    vec![Value::Object(std::mem::take(&mut group))]
+                } else {
+                    group
+                        .remove("hooks")
+                        .and_then(|hooks| hooks.as_array().cloned())
+                        .unwrap()
+                };
+                if let Some(matcher) = &matcher {
+                    group.insert("matcher".into(), matcher.as_str().into());
+                }
+                for (hook_index, handler) in handlers.into_iter().enumerate() {
+                    let handler = handler.as_object().unwrap().clone();
+                    let Some(payload) = execution_handler(&handler) else {
+                        continue;
+                    };
+                    let event_index = offset + index;
+                    next = event_index + 1;
+                    inputs.push(Input {
+                        source,
+                        event,
+                        indices: [event_index, group_index, hook_index],
+                        matcher: matcher.clone(),
+                        group: group.clone(),
+                        handler,
+                        payload,
+                    });
+                }
+            }
+        }
+        offset = next;
+    }
+    inputs
+}
+
+fn dialect_for(target: &str, inputs: &[Input<'_>]) -> Option<Dialect> {
+    let own = match target {
+        "cursor" => Dialect::Cursor,
+        "codex" => Dialect::Codex,
+        _ => Dialect::Claude,
+    };
+    [own, Dialect::Claude, Dialect::Cursor, Dialect::Codex]
+        .into_iter()
+        .find(|candidate| {
+            inputs
+                .iter()
+                .any(|entry| entry.source.dialect == *candidate)
+        })
+}
+
+pub(super) fn planned_records(
+    plan: &mut Vec<Value>,
+    target: &str,
+    module: &str,
+    root: &Path,
+    sources: &[Source],
+) {
+    use crate::launch::registry::HARNESSES;
+    let inputs = inputs(sources);
+    for harness in HARNESSES.iter().filter(|harness| {
+        harness.renders_hooks() && (target.is_empty() || harness.target() == target)
+    }) {
+        let target = harness.target();
+        let selected = dialect_for(target, &inputs);
+        for hook in inputs.iter().filter(|hook| Some(hook.source.dialect) == selected) {
+            let [event, group, index] = hook.indices;
+            let relative = &hook.source.relative;
+            let source = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
+            plan.push(json!({
+                "id": format!("hook:{target}:{module}:{relative}:{event}:{group}:{index}"),
+                "kind": "hook", "name": hook.event, "module": module,
+                "winner": "hook", "evidence": "generated", "properties": {
+                    "target": target, "source_path": root.join(source), "handler": hook.handler["type"],
+                },
+            }));
+        }
+    }
+}
+
+fn handler_extra(mut handler: Map<String, Value>) -> Map<String, Value> {
+    let ignored: &[&str] = match handler["type"].as_str().unwrap() {
+        "command" => &["type", "command", "args", "timeout"],
+        "http" => &["type", "url", "method", "headers", "body"],
+        "prompt" => &["type", "prompt", "model"],
+        _ => &["type", "prompt", "instruction", "agent", "model"],
+    };
+    handler.retain(|key, _| !ignored.contains(&key.as_str()));
+    handler
+}
+
+#[derive(Serialize)]
+struct PortableHook {
+    event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dialect: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matcher: Option<String>,
+    handler: Value,
+    origin: PortableOrigin,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    matcher_group_extra: Map<String, Value>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    raw_extra: Map<String, Value>,
+}
+
+#[derive(Serialize)]
+struct PortableOrigin {
+    layer: &'static str,
+    module: String,
+    source_rel: String,
+    source_root: &'static str,
+    source_file: &'static str,
+    source_digest: String,
+    package_key: &'static str,
+    event_index: usize,
+    matcher_group_index: usize,
+    hook_index: usize,
+}
+
+#[derive(Default)]
+pub(super) struct PortableHooks(BTreeMap<Order, PortableHook>);
+
+impl PortableHooks {
+    pub(super) fn collect(&mut self, target: &str, module: &str, layer: u8, sources: &[Source]) {
+        let inputs = inputs(sources);
+        let selected = dialect_for(target, &inputs);
+        for Input {
+            source,
+            event,
+            indices,
+            matcher,
+            mut group,
+            handler,
+            payload,
+        } in inputs
+        {
+            let dialect = match source.dialect {
+                _ if Some(source.dialect) != selected => continue,
+                _ if layer == 3 => None,
+                Dialect::Claude => Some("claude"),
+                Dialect::Cursor => Some("cursor"),
+                Dialect::Codex => Some("codex"),
+            };
+            group.remove("matcher");
+            let [event_index, matcher_group_index, hook_index] = indices;
+            let origin = PortableOrigin {
+                layer: match layer {
+                    1 => "PackPlugin",
+                    2 => "BareSkill",
+                    _ => "DotAgents",
+                },
+                module: module.into(),
+                source_rel: source.relative.clone(),
+                source_root: "",
+                source_file: "",
+                source_digest: source.digest.clone(),
+                package_key: "",
+                event_index,
+                matcher_group_index,
+                hook_index,
+            };
+            let order = (layer, module.to_owned(), source.relative.clone(), indices);
+            self.0.insert(
+                order,
+                PortableHook {
+                    event: event.into(),
+                    dialect,
+                    matcher,
+                    handler: payload,
+                    origin,
+                    matcher_group_extra: group,
+                    raw_extra: handler_extra(handler),
+                },
+            );
+        }
+    }
+
+    pub(super) fn hash(self, hash: &mut Sha256) -> Result<(), Error> {
+        for hook in self.0.into_values() {
+            let text =
+                serde_json::to_string(&hook).map_err(|_| rejected("encode selected hook"))?;
+            hash.update(crate::pm::go_json_escapes(&text));
+            hash.update([10]);
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Hooks {
     target: &'static str,
-    events: BTreeMap<(u8, String, String, [usize; 3]), (String, Value)>,
+    events: BTreeMap<Order, (String, Value)>,
     library: Option<Handle>,
     has_selected_hooks: bool,
 }
@@ -173,29 +427,11 @@ impl Hooks {
         stage: &Path,
         published: &Path,
         origin: &Origin<'_>,
-        sources: &[(String, Value, Dialect)],
+        sources: &[Source],
     ) -> Result<bool, Error> {
-        let Origin { module, key, layer } = *origin;
-        let own = match self.target {
-            "cursor" => Dialect::Cursor,
-            "codex" => Dialect::Codex,
-            _ => Dialect::Claude,
-        };
-        let selected = [own, Dialect::Claude, Dialect::Cursor, Dialect::Codex]
-            .into_iter()
-            .find(|candidate| {
-                sources.iter().any(|(_, root, dialect)| {
-                    dialect == candidate
-                        && root["hooks"].as_object().is_some_and(|events| {
-                            events.iter().any(|(name, groups)| {
-                                event_name(name, *dialect).is_some_and(|event| {
-                                    (*dialect == Dialect::Cursor || EVENTS.contains(&event))
-                                        && has_handler(groups, *dialect)
-                                })
-                            })
-                        })
-                })
-            });
+        let Origin { module, key, layer, root } = *origin;
+        let inputs = inputs(sources);
+        let selected = dialect_for(self.target, &inputs);
         if sources.is_empty() {
             return Ok(false);
         }
@@ -207,260 +443,140 @@ impl Hooks {
         let stage_assets = stage.join(assets).join(key);
         let published_assets = published.join(assets).join(key);
         let mut planned = Vec::new();
-        let mut offset = 0;
-        for (relative, root, dialect) in sources {
-            let dialect = *dialect;
-            let mut next_offset = offset;
-            let events = root["hooks"]
-                .as_object()
-                .ok_or_else(|| rejected(format!("missing hooks object in {module}")))?;
-            for (index, (name, groups)) in events.iter().enumerate() {
-                let event_index = offset + index;
-                let Some(event) = event_name(name, dialect) else {
-                    continue;
-                };
-                let supported = EVENTS.contains(&event)
-                    || self.target == "cursor" && dialect == Dialect::Cursor;
-                if Some(dialect) != selected || !supported {
-                    if (dialect == Dialect::Cursor || supported) && has_handler(groups, dialect) {
-                        next_offset = event_index + 1;
-                    }
-                    continue;
-                }
-                let groups = groups
-                    .as_array()
-                    .ok_or_else(|| rejected(format!("invalid hook groups in {module}")))?;
-                for (group_index, group) in groups.iter().enumerate() {
-                    let mut group = group
-                        .as_object()
-                        .cloned()
-                        .ok_or_else(|| rejected(format!("invalid matcher group in {module}")))?;
-                    let matcher = group
-                        .get("matcher")
-                        .and_then(Value::as_str)
-                        .filter(|text| !text.is_empty())
-                        .map(str::to_owned);
-                    let handlers = if dialect == Dialect::Cursor {
-                        group.remove("matcher");
-                        group.entry("type").or_insert_with(|| "command".into());
-                        let handler = std::mem::take(&mut group);
-                        if let Some(matcher) = &matcher {
-                            group.insert("matcher".into(), matcher.as_str().into());
-                        }
-                        vec![Value::Object(handler)]
-                    } else {
-                        if matcher.is_none() {
-                            group.remove("matcher");
-                        }
-                        group
-                            .remove("hooks")
-                            .and_then(|value| value.as_array().cloned())
-                            .ok_or_else(|| {
-                                rejected(format!("missing matcher group hooks in {module}"))
-                            })?
-                    };
-                    for (hook_index, handler) in handlers.into_iter().enumerate() {
-                        let mut handler = handler
-                            .as_object()
-                            .cloned()
-                            .ok_or_else(|| rejected(format!("invalid hook handler in {module}")))?;
-                        let event_key = (
-                            layer,
-                            module.to_owned(),
-                            relative.clone(),
-                            [event_index, group_index, hook_index],
-                        );
-                        if self.target == "agy" {
-                            let Some(payload) = execution_handler(&handler) else {
-                                continue;
-                            };
-                            next_offset = event_index + 1;
-                            if let Some((settings, spec)) = self.agy(
-                                event,
-                                &handler,
-                                payload,
-                                matcher.as_deref(),
-                                &published_assets,
-                            )? {
-                                let filename = format!(
-                                    "{event_index:03}-{group_index:03}-{hook_index:03}.json"
-                                );
-                                planned.push((filename, spec));
-                                self.events.insert(event_key, (event.into(), settings));
-                            }
-                            continue;
-                        }
-                        if self.target == "cursor" {
-                            let Some(payload) = execution_handler(&handler) else {
-                                continue;
-                            };
-                            next_offset = event_index + 1;
-                            let filename =
-                                format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
-                            if let Some((settings, spec)) = self.cursor(
-                                event,
-                                handler,
-                                payload,
-                                matcher.as_deref(),
-                                dialect,
-                                &published_assets,
-                                &filename,
-                            )? {
-                                if let Some(spec) = spec {
-                                    planned.push((filename, spec));
-                                }
-                                self.events.insert(event_key, (event.into(), settings));
-                            }
-                            continue;
-                        }
-                        if matches!(self.target, "omp" | "opencode") {
-                            let Some(payload) = execution_handler(&handler) else {
-                                continue;
-                            };
-                            next_offset = event_index + 1;
-                            let filename =
-                                format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
-                            let path = published_assets.join("specs").join(&filename);
-                            if let Some(entry) =
-                                self.extension(event, &handler, matcher.as_deref(), &path)?
-                            {
-                                let spec = self.spec(
-                                    event,
-                                    payload,
-                                    matcher.as_deref(),
-                                    &published_assets,
-                                );
-                                planned.push((filename, spec));
-                                self.events.insert(event_key, (event.into(), entry));
-                            }
-                            continue;
-                        }
-                        if self.target == "codex" {
-                            let Some(payload) = execution_handler(&handler) else {
-                                continue;
-                            };
-                            next_offset = event_index + 1;
-                            let kind = handler["type"].as_str().unwrap();
-                            let filename =
-                                format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
-                            let path = published_assets.join("specs").join(&filename);
-                            let command = self.hook_plan(
-                                &path,
-                                &[
-                                    event.as_bytes(),
-                                    kind.as_bytes(),
-                                    path.as_os_str().as_encoded_bytes(),
-                                ],
-                            )?;
-                            if command.is_empty() {
-                                continue;
-                            }
-                            let handler = if kind == "prompt" {
-                                let mut value = payload["Prompt"].clone();
-                                value["type"] = "prompt".into();
-                                value
-                            } else {
-                                planned.push((
-                                    filename,
-                                    self.spec(
-                                        event,
-                                        payload,
-                                        matcher.as_deref(),
-                                        &published_assets,
-                                    ),
-                                ));
-                                json!({"type":"command","command":command})
-                            };
-                            let mut group = json!({"hooks":[handler]});
-                            if let Some(matcher) = matcher.as_deref() {
-                                group["matcher"] = matcher.into();
-                            }
-                            self.events.insert(event_key, (event.into(), group));
-                            continue;
-                        }
-                        let kind = handler
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        match kind {
-                            "command" => {
-                                let mut command = Map::new();
-                                let value = handler
-                                    .remove("command")
-                                    .filter(Value::is_string)
-                                    .ok_or_else(|| {
-                                        rejected(format!("command hook has no command in {module}"))
-                                    })?;
-                                command.insert("command".into(), value);
-                                if let Some(args) = handler
-                                    .remove("args")
-                                    .and_then(|value| value.as_array().cloned())
-                                {
-                                    if !args.iter().all(Value::is_string) {
-                                        return Err(rejected(format!(
-                                            "command hook arguments must be strings in {module}"
-                                        )));
-                                    }
-                                    if !args.is_empty() {
-                                        command.insert("args".into(), args.into());
-                                    }
-                                }
-                                if let Some(timeout) =
-                                    handler.get("timeout").and_then(Value::as_u64)
-                                {
-                                    command.insert("timeout_secs".into(), timeout.into());
-                                } else {
-                                    handler.remove("timeout");
-                                }
-                                let filename = format!(
-                                    "{event_index:03}-{group_index:03}-{hook_index:03}.json"
-                                );
-                                let spec = published_assets.join("specs").join(&filename);
-                                let contents = self.spec(
-                                    event,
-                                    json!({"Command":command}),
-                                    matcher.as_deref(),
-                                    &published_assets,
-                                );
-                                planned.push((filename, contents));
-                                let command =
-                                    self.hook_plan(&spec, &[spec.as_os_str().as_encoded_bytes()])?;
-                                if dialect != Dialect::Claude {
-                                    handler.retain(|key, _| {
-                                        matches!(key.as_str(), "type" | "timeout")
-                                    });
-                                }
-                                handler.insert("command".into(), command.into());
-                            }
-                            "http" if handler.get("url").is_some_and(Value::is_string) => (),
-                            "prompt" if handler.get("prompt").is_some_and(Value::is_string) => (),
-                            "agent" => {
-                                let instruction = handler.remove("instruction");
-                                if !handler.get("prompt").is_some_and(Value::is_string) {
-                                    let prompt =
-                                        instruction.filter(Value::is_string).ok_or_else(|| {
-                                            rejected(format!(
-                                                "agent hook has no prompt in {module}"
-                                            ))
-                                        })?;
-                                    handler.insert("prompt".into(), prompt);
-                                }
-                            }
-                            "http" | "prompt" => {
-                                return Err(rejected(format!(
-                                    "invalid native hook payload in {module}"
-                                )));
-                            }
-                            _ => continue,
-                        }
-                        let mut group = group.clone();
-                        group.insert("hooks".into(), json!([handler]));
-                        next_offset = event_index + 1;
-                        self.events.insert(event_key, (event.into(), group.into()));
-                    }
-                }
+        for Input {
+            source,
+            event,
+            indices,
+            matcher,
+            mut group,
+            handler,
+            payload,
+        } in inputs
+        {
+            let dialect = source.dialect;
+            if Some(dialect) != selected || !EVENTS.contains(&event) && self.target != "cursor" {
+                continue;
             }
-            offset = next_offset;
+            let [event_index, group_index, hook_index] = indices;
+            let event_key = (layer, module.to_owned(), source.relative.clone(), indices);
+            if self.target == "agy" {
+                let planned_hook = self.agy(
+                    event,
+                    &handler,
+                    payload,
+                    matcher.as_deref(),
+                    &published_assets,
+                )?;
+                let warning = match (planned_hook.is_some(), event) {
+                    (false, _) => Some(format!("skipping {event} hook: Antigravity has no equivalent hook event")),
+                    (true, "PermissionRequest") => Some("Antigravity models permission requests as PreToolUse instead of a dedicated event".into()),
+                    (true, "UserPromptSubmit") => Some("Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call".into()),
+                    _ => None,
+                };
+                if let Some(warning) = warning {
+                    let relative = source.relative.split_once("#hooks[").map_or(source.relative.as_str(), |(path, _)| path);
+                    eprintln!("warning: {module} ({}): {warning}", root.join(relative).display());
+                }
+                if let Some((settings, spec)) = planned_hook {
+                    let filename =
+                        format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                    planned.push((filename, spec));
+                    self.events.insert(event_key, (event.into(), settings));
+                }
+                continue;
+            }
+            if self.target == "cursor" {
+                let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                if let Some((settings, spec)) = self.cursor(
+                    event,
+                    handler,
+                    payload,
+                    matcher.as_deref(),
+                    dialect,
+                    &published_assets,
+                    &filename,
+                )? {
+                    if let Some(spec) = spec {
+                        planned.push((filename, spec));
+                    }
+                    self.events.insert(event_key, (event.into(), settings));
+                }
+                continue;
+            }
+            if matches!(self.target, "omp" | "opencode") {
+                let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                let path = published_assets.join("specs").join(&filename);
+                if let Some(entry) = self.extension(event, &handler, matcher.as_deref(), &path)? {
+                    let spec = self.spec(event, payload, matcher.as_deref(), &published_assets);
+                    planned.push((filename, spec));
+                    self.events.insert(event_key, (event.into(), entry));
+                }
+                continue;
+            }
+            if self.target == "codex" {
+                let kind = handler["type"].as_str().unwrap();
+                let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                let path = published_assets.join("specs").join(&filename);
+                let command = self.hook_plan(
+                    &path,
+                    &[
+                        event.as_bytes(),
+                        kind.as_bytes(),
+                        path.as_os_str().as_encoded_bytes(),
+                    ],
+                )?;
+                if command.is_empty() {
+                    continue;
+                }
+                let handler = if kind == "prompt" {
+                    let mut value = payload["Prompt"].clone();
+                    value["type"] = "prompt".into();
+                    value
+                } else {
+                    planned.push((
+                        filename,
+                        self.spec(event, payload, matcher.as_deref(), &published_assets),
+                    ));
+                    json!({"type":"command","command":command})
+                };
+                let mut group = json!({"hooks":[handler]});
+                if let Some(matcher) = matcher.as_deref() {
+                    group["matcher"] = matcher.into();
+                }
+                self.events.insert(event_key, (event.into(), group));
+                continue;
+            }
+            let kind = handler["type"].as_str().unwrap().to_owned();
+            let mut output = if kind == "command" {
+                let mut fields = if dialect == Dialect::Claude {
+                    handler_extra(handler)
+                } else {
+                    Map::new()
+                };
+                if let Some(timeout) = payload["Command"]["timeout_secs"].as_u64() {
+                    fields.insert("timeout".into(), timeout.into());
+                }
+                let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                let spec = published_assets.join("specs").join(&filename);
+                let contents = self.spec(event, payload, matcher.as_deref(), &published_assets);
+                planned.push((filename, contents));
+                let command = self.hook_plan(&spec, &[spec.as_os_str().as_encoded_bytes()])?;
+                fields.insert("command".into(), command.into());
+                fields
+            } else {
+                let mut fields = handler_extra(handler);
+                let Value::Object(variants) = payload else {
+                    unreachable!("execution handler object")
+                };
+                let (_, Value::Object(canonical)) = variants.into_iter().next().unwrap() else {
+                    unreachable!("execution handler fields")
+                };
+                fields.extend(canonical);
+                fields
+            };
+            output.insert("type".into(), kind.into());
+            group.insert("hooks".into(), json!([output]));
+            self.events.insert(event_key, (event.into(), group.into()));
         }
         if selected.is_some() {
             self.has_selected_hooks = true;
@@ -771,125 +887,80 @@ fn pretty(value: &impl Serialize) -> String {
     crate::pm::go_json_escapes(&serde_json::to_string_pretty(value).unwrap()) + "\n"
 }
 
-fn payload_timeout(handler: &Map<String, Value>) -> Option<u64> {
-    handler
-        .get("type")
-        .and_then(Value::as_str)
-        .filter(|kind| *kind == "command")?;
-    handler.get("timeout").and_then(Value::as_u64)
-}
-
-fn execution_handler(handler: &Map<String, Value>) -> Option<Value> {
-    let text = |name| handler.get(name).and_then(Value::as_str);
-    let (tag, mut fields, keys): (_, _, &[_]) = match text("type")? {
-        "command" => ("Command", json!({"command":text("command")?}), &[]),
-        "http" => ("Http", json!({"url":text("url")?}), &["method"]),
-        "prompt" => ("Prompt", json!({"prompt":text("prompt")?}), &["model"]),
-        "agent" => (
-            "Agent",
-            json!({"prompt":text("prompt").or_else(|| text("instruction"))?}),
-            &["agent", "model"],
-        ),
-        _ => return None,
-    };
-    for &key in keys {
-        if let Some(value) = text(key).filter(|value| !value.is_empty()) {
-            fields[key] = value.into();
-        }
-    }
-    if tag == "Command" {
-        if let Some(args) = handler
-            .get("args")
-            .and_then(Value::as_array)
-            .filter(|args| !args.is_empty())
-        {
-            if !args.iter().all(Value::is_string) {
-                return None;
-            }
-            fields["args"] = args.clone().into();
-        }
-        if let Some(timeout) = payload_timeout(handler) {
-            fields["timeout_secs"] = timeout.into();
-        }
-    } else if tag == "Http" {
-        if let Some(body) = handler.get("body").filter(|value| !value.is_null()) {
-            fields["body"] = body.clone();
-        }
-        if let Some(headers) = handler.get("headers").and_then(Value::as_object) {
-            let headers = Map::from_iter(
-                headers
-                    .iter()
-                    .filter(|(_, value)| value.is_string())
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            );
-            if !headers.is_empty() {
-                fields["headers"] = headers.into();
-            }
-        }
-    }
-    Some(Value::Object(Map::from_iter([(tag.to_owned(), fields)])))
-}
-
-// Native-only hooks still reserve their positions in the package's spec filenames.
-fn has_handler(groups: &Value, dialect: Dialect) -> bool {
-    let Some(groups) = groups.as_array() else {
-        return false;
-    };
-    let valid = |handler: &Value| {
-        let kind = handler["type"]
-            .as_str()
-            .unwrap_or(if dialect == Dialect::Cursor {
-                "command"
-            } else {
-                ""
-            });
+fn valid_source(root: &Value, dialect: Dialect) -> bool {
+    let valid_handler = |value: &Value| {
+        let Some(handler) = value.as_object() else {
+            return false;
+        };
+        let kind = match handler.get("type") {
+            None if dialect == Dialect::Cursor => return valid_command(handler),
+            Some(Value::String(kind)) => kind.as_str(),
+            _ => return false,
+        };
         match kind {
-            "command" => handler["command"].is_string(),
-            "http" => handler["url"].is_string(),
-            "prompt" => handler["prompt"].is_string(),
-            "agent" => handler["prompt"].is_string() || handler["instruction"].is_string(),
-            _ => false,
+            "command" => valid_command(handler),
+            "http" | "prompt" | "agent" => execution_handler(handler).is_some(),
+            _ => true,
         }
     };
-    groups.iter().any(|group| {
-        if dialect == Dialect::Cursor {
-            valid(group)
-        } else {
-            group["hooks"]
-                .as_array()
-                .is_some_and(|handlers| handlers.iter().any(valid))
-        }
+    root["hooks"].as_object().is_some_and(|events| {
+        events.iter().all(|(name, groups)| {
+            let Some(event) = event_name(name, dialect) else {
+                return true;
+            };
+            if dialect != Dialect::Cursor && !EVENTS.contains(&event) {
+                return true;
+            }
+            groups.as_array().is_some_and(|groups| {
+                groups.iter().all(|group| {
+                    if dialect == Dialect::Cursor {
+                        valid_handler(group)
+                    } else {
+                        group["hooks"]
+                            .as_array()
+                            .is_some_and(|handlers| handlers.iter().all(valid_handler))
+                    }
+                })
+            })
+        })
     })
 }
 
-pub(super) fn package_sources(
-    snapshot: &Path,
-    module: &str,
-) -> Result<Vec<(String, Value, Dialect)>, Error> {
+fn valid_command(handler: &Map<String, Value>) -> bool {
+    handler.get("command").is_some_and(Value::is_string)
+        && handler
+            .get("args")
+            .and_then(Value::as_array)
+            .is_none_or(|args| args.iter().all(Value::is_string))
+}
+
+pub(super) fn package_sources(snapshot: &Path, module: &str) -> Result<Vec<Source>, Error> {
     let root = snapshot
         .canonicalize()
         .map_err(|error| io_error(snapshot, error))?;
     let mut files = BTreeSet::new();
-    let read = |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<Value>, Error> {
-        let path = root.join(relative);
-        let canonical = match path.canonicalize() {
-            Ok(canonical) => canonical,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(io_error(&path, error)),
+    let read =
+        |relative: &str, files: &mut BTreeSet<_>| -> Result<Option<(Value, String)>, Error> {
+            let path = root.join(relative);
+            let canonical = match path.canonicalize() {
+                Ok(canonical) => canonical,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(io_error(&path, error)),
+            };
+            if !canonical.starts_with(&root) || !files.insert(canonical.clone()) {
+                return Ok(None);
+            }
+            Ok(document(&canonical)?.map(|bytes| {
+                let digest = super::provenance::hex(&Sha256::digest(&bytes));
+                (
+                    serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                    digest,
+                )
+            }))
         };
-        if !canonical.starts_with(&root) || !files.insert(canonical.clone()) {
-            return Ok(None);
-        }
-        document(&canonical)?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes)
-                    .map_err(|_| rejected(format!("invalid hook JSON in {module}: {relative}")))
-            })
-            .transpose()
-    };
     let mut sources = Vec::new();
     let default = "hooks/hooks.json";
-    if let Some(value) = read(default, &mut files)? {
+    if let Some((value, digest)) = read(default, &mut files)? {
         let dialect = if value["hooks"].as_object().is_some_and(|events| {
             !events.keys().any(|name| EVENTS.contains(&name.as_str()))
                 && events.keys().any(|name| cursor_event(name).is_some())
@@ -898,7 +969,12 @@ pub(super) fn package_sources(
         } else {
             Dialect::Claude
         };
-        sources.push((default.into(), value, dialect));
+        sources.push(Source {
+            relative: default.into(),
+            value,
+            dialect,
+            digest,
+        });
     }
     for (vendor, dialect) in [
         ("omp", Dialect::Claude),
@@ -907,15 +983,20 @@ pub(super) fn package_sources(
         ("claude", Dialect::Claude),
     ] {
         let manifest = format!(".{vendor}-plugin/plugin.json");
-        let Some(doc) = read(&manifest, &mut files)? else {
+        let Some((doc, manifest_digest)) = read(&manifest, &mut files)? else {
             continue;
         };
         let declared = &doc["hooks"];
         if dialect == Dialect::Codex
             && (declared.is_null() || declared.as_array().is_some_and(Vec::is_empty))
         {
-            if let Some(value) = read("hooks.json", &mut files)? {
-                sources.push(("hooks.json".into(), value, dialect));
+            if let Some((value, digest)) = read("hooks.json", &mut files)? {
+                sources.push(Source {
+                    relative: "hooks.json".into(),
+                    value,
+                    dialect,
+                    digest,
+                });
             }
         }
         let items = declared
@@ -928,8 +1009,13 @@ pub(super) fn package_sources(
             if let Ok(relative) =
                 crate::cli::definition::mode::normalize_relative_selector(reference)
             {
-                if let Some(value) = read(&relative, &mut files)? {
-                    sources.push((relative, value, dialect));
+                if let Some((value, digest)) = read(&relative, &mut files)? {
+                    sources.push(Source {
+                        relative,
+                        value,
+                        dialect,
+                        digest,
+                    });
                 }
             }
         }
@@ -939,7 +1025,24 @@ pub(super) fn package_sources(
             } else {
                 json!({"hooks": value})
             };
-            sources.push((format!("{manifest}#hooks[{index}]"), value, dialect));
+            sources.push(Source {
+                relative: format!("{manifest}#hooks[{index}]"),
+                value,
+                dialect,
+                digest: manifest_digest.clone(),
+            });
+        }
+    }
+    for Source {
+        relative,
+        value,
+        dialect,
+        ..
+    } in &mut sources
+    {
+        if !valid_source(value, *dialect) {
+            eprintln!("warning: {module} {relative}: skipping invalid hook file");
+            *value = Value::Null;
         }
     }
     Ok(sources)

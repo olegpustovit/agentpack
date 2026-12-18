@@ -19,7 +19,7 @@ return a single NUL-delimited output buffer.
 Only launch plans allocate in Rust. Each uses one allocation of exactly the
 response size and releases it through `libap_harness_cursor_free`. NUL-containing
 or oversized launch arguments use Go, as do missing libraries and unsupported
-operations. `AGENTPACK_IMPL_HARNESS_CURSOR=go` forces the Go adapter.
+operations where a compatibility path exists.
 
 `scripts/qualify-release-lib.sh lib/harness/cursor/v0.1.0` runs the scoped ABI
 parity test. It builds a release-mode library by default. To test a packaged

@@ -84,8 +84,18 @@ pub(in crate::gateway) fn list(
             });
         }
     }
-    let packages = packages::read_packages(g.archive.home, &checkout, &node);
-    let incomplete = !packages.as_ref().is_ok_and(|items| items.is_empty());
+    let locked = (|| {
+        let definition = packages::definition(g.archive.home, &checkout, &node)?;
+        let path = definition.join("pack.lock");
+        let Some(data) = packages::read_optional(&path)? else { return Ok(crate::cli::definition::lock::Lock::default()); };
+        let text = std::str::from_utf8(&data).map_err(|_| FAILED)?;
+        let mut pm = libraries::load_pinned("pm").and_then(|lib| lib.allocate()).map_err(|_| FAILED)?;
+        crate::cli::definition::lock::load_text(&mut pm, &path, text).map_err(|_| FAILED)
+    })();
+    let (mut duplicates, complete) = locked.as_ref().map_or_else(
+        |_| (BTreeMap::new(), false),
+        |lock| inventory::duplicates(g.archive.home, &lock.packages, &items),
+    );
     let allowed = allow_extract(g.db, g.archive.home, &checkout, &node, &key)?;
     let mut result = Vec::with_capacity(items.len());
     for item in items {
@@ -100,8 +110,9 @@ pub(in crate::gateway) fn list(
                 })
             })
             .collect::<Vec<_>>();
+        let matches = duplicates.remove(&item.id).unwrap_or_default();
         let mut value = serde_json::to_value(item).map_err(|_| FAILED)?;
-        value["duplicates"] = serde_json::json!([]);
+        value["duplicates"] = serde_json::json!(matches);
         value["saved"] = serde_json::json!(saved);
         result.push(value);
     }
@@ -113,7 +124,8 @@ pub(in crate::gateway) fn list(
     let mut value =
         serde_json::json!({"directory":directory,"items":result,"extraction":extraction});
     #[cfg(unix)]
-    if let Ok(pins) = packages {
+    if let Ok(lock) = locked {
+        let pins = lock.packages;
         if !pins.is_empty() {
             let receipts = transaction::receipts(g.archive.home, &checkout)?;
             let extracted = receipts.iter().filter(|receipt| pins.iter().any(|pin| receipt.package["module"] == pin.module)).map(|receipt| {
@@ -125,7 +137,7 @@ pub(in crate::gateway) fn list(
             }
         }
     }
-    if incomplete {
+    if !complete {
         value["duplicate_check"] = "incomplete".into();
     }
     super::json(value)

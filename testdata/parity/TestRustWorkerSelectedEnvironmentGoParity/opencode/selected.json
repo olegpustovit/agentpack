@@ -1,0 +1,12 @@
+[
+  {
+    "digest": "73e2ff981d471b9a0c06f52a193cf63ba8b6e2d5a9948ac8077c655b72e10821",
+    "harness": "opencode",
+    "items": [
+      "MCP available",
+      "MCP available connected",
+      "MCP unavailable",
+      "skill fixture"
+    ]
+  }
+]

@@ -1,19 +1,22 @@
-use super::{checkout, *};
+use super::{checkout, mcp_bindings, *};
+use crate::cli::definition::{
+    lock, mcp,
+    mode::{ModeDefinition, Selection, Selector},
+};
+use crate::gateway::credentials::mcp::login_url;
 use ap_abi::{ERR_OK, OP_PM_DECODE_PROJECT_LOCK};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::{io, path::PathBuf};
 
 const LIMIT: u64 = 8 << 20;
 const UNKNOWN: Failure = (400, "choose a recent folder from this node");
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Serialize)]
 pub(super) struct Package {
     pub(super) module: String,
     commit: String,
-    #[serde(alias = "contentHash")]
     content_hash: String,
-    #[serde(alias = "cacheKey")]
     cache_key: String,
     kind: String,
     name: String,
@@ -21,10 +24,37 @@ pub(super) struct Package {
     direct: bool,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ProjectLock {
-    packages: Vec<Package>,
+impl From<lock::Package> for Package {
+    fn from(package: lock::Package) -> Self {
+        let lock::Package {
+            module,
+            commit,
+            content_hash,
+            cache_key,
+            kind,
+            name,
+            url,
+            direct,
+            ..
+        } = package;
+        Self {
+            module,
+            commit,
+            content_hash,
+            cache_key,
+            kind,
+            name,
+            url,
+            direct,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Contents {
+    pub packages: Vec<Package>,
+    pub mcp: Vec<Value>,
+    pub modes: Vec<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -82,6 +112,7 @@ pub(super) fn definition(home: &Path, directory: &Path, node: &str) -> Result<Pa
                 .symlink_metadata()
                 .is_ok_and(|m| m.is_file())
             {
+                pack::bind(home, &root, checkout_root.unwrap()).map_err(|_| UNAVAILABLE)?;
                 return Ok(root);
             }
         }
@@ -129,7 +160,7 @@ pub(in crate::gateway) fn mcp_command(
         .filter(|name| !name.is_empty())
         .ok_or(INVALID)?;
     let directory = Path::new(call.arg("directory").unwrap_or_default());
-    if !directory.is_absolute() || !recent_directory(g.db, directory)? {
+    if !known_project_directory(g, call, directory)? {
         return Err(INVALID);
     }
     let directory = checkout::canonical(directory).map_err(|_| INVALID)?;
@@ -159,7 +190,7 @@ pub(in crate::gateway) fn packages(
 ) -> Result<Reply, Failure> {
     let raw = call.arg("directory").unwrap_or_default();
     let directory = Path::new(raw);
-    if !directory.is_absolute() || !recent_directory(g.db, directory)? {
+    if !known_project_directory(g, call, directory)? {
         return Err(UNKNOWN);
     }
     let directory = checkout::canonical(directory).map_err(|_| UNKNOWN)?;
@@ -172,32 +203,168 @@ pub(super) fn read_packages(
     directory: &Path,
     node: &str,
 ) -> Result<Vec<Package>, Failure> {
+    let (_, lock, _) = project_files(home, directory, node)?;
+    Ok(lock.packages.into_iter().map(Package::from).collect())
+}
+
+fn project_files(
+    home: &Path,
+    directory: &Path,
+    node: &str,
+) -> Result<(PathBuf, lock::Lock, Value), Failure> {
     let definition = definition(home, directory, node)?;
     let lock = read_optional(&definition.join("pack.lock"))?;
-    let manifest_bytes = read_optional(&definition.join("agentpack.toml"))?;
-    let packages = if lock.is_some() || manifest_bytes.is_some() {
-        let mut pm = libraries::load_pinned("pm")
-            .and_then(|lib| lib.allocate())
+    let source = read_optional(&definition.join("agentpack.toml"))?;
+    if lock.is_none() && source.is_none() {
+        return Ok((definition, lock::Lock::default(), Value::Null));
+    }
+    let mut pm = libraries::load_pinned("pm")
+        .and_then(|lib| lib.allocate())
+        .map_err(|_| UNAVAILABLE)?;
+    let lock = if let Some(data) = lock {
+        let (status, [decoded]) = pm
+            .invoke(OP_PM_DECODE_PROJECT_LOCK, &[&data], LIMIT as usize)
             .map_err(|_| UNAVAILABLE)?;
-        let result = if let Some(data) = lock {
-            let (status, [decoded]) = pm
-                .invoke(OP_PM_DECODE_PROJECT_LOCK, &[&data], LIMIT as usize)
-                .map_err(|_| UNAVAILABLE)?;
-            if status != ERR_OK {
-                return Err(UNAVAILABLE);
-            }
-            serde_json::from_slice::<ProjectLock>(&decoded)
-                .map_err(|_| UNAVAILABLE)?
-                .packages
-        } else {
-            Vec::new()
-        };
-        if let Some(data) = manifest_bytes {
-            manifest(&mut pm, &definition, &data)?;
+        if status != ERR_OK {
+            return Err(UNAVAILABLE);
         }
-        result
+        serde_json::from_slice::<lock::Lock>(&decoded).map_err(|_| UNAVAILABLE)?
     } else {
-        Vec::new()
+        lock::Lock::default()
     };
-    Ok(packages)
+    let project = source
+        .as_deref()
+        .map(|data| manifest(&mut pm, &definition, data))
+        .transpose()?
+        .unwrap_or(Value::Null);
+    Ok((definition, lock, project))
+}
+
+pub(super) fn contents(home: &Path, directory: &Path, node: &str) -> Result<Contents, Failure> {
+    let (definition, lock, project) = project_files(home, directory, node)?;
+    let entries = mcp::entries(home, directory, &lock, &project);
+    let bindings = checkout::state_dir(home, &definition);
+    let urls = mcp_bindings::read::<String>(&bindings.join("mcp-logins.json"))
+        .map(|(_, map)| map)
+        .unwrap_or_default();
+    let plugins =
+        mcp_bindings::read::<mcp::settings::PluginLogin>(&bindings.join("mcp-plugin-logins.json"))
+            .map(|(_, map)| map)
+            .unwrap_or_default();
+    let mcp: Vec<Value> = entries
+        .into_iter()
+        .map(|(name, entry)| {
+            let record = mcp::describe(&name, &entry);
+            let record = lock
+                .mcp_servers
+                .iter()
+                .find(|saved| saved["name"] == name && saved["definition"] == record["definition"])
+                .unwrap_or(&record);
+            let mut view = serde_json::json!({"name":name,"source":entry.source});
+            for field in [
+                "launcher",
+                "status",
+                "package",
+                "version",
+                "integrity",
+                "host",
+                "reason",
+            ] {
+                view[field] = Value::String(record[field].as_str().unwrap_or_default().into());
+            }
+            if let Some(module) = entry.module {
+                view["module"] = module.into();
+            }
+            let server = &entry.server;
+            if server["disabled"] == true {
+                view["disabled"] = true.into();
+            }
+            let has_auth = server["headers"].as_object().is_some_and(|headers| {
+                headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("authorization"))
+            });
+            if server["credential"].as_str().is_none_or(str::is_empty) && !has_auth {
+                if let Some(url) = server["url"]
+                    .as_str()
+                    .and_then(|url| login_url(url).ok())
+                    .filter(|url| !url.contains('?'))
+                {
+                    if let Some(login) = plugins.get(&name).filter(|login| {
+                        entry.source == "plugin"
+                            && view["module"] == login.module
+                            && login.url == url
+                    }) {
+                        view["project_login"] = true.into();
+                        if !login.credential.is_empty() {
+                            view["login"] = login.credential.clone().into();
+                        }
+                    } else if let Some(login) = urls.get(&url).filter(|id| !id.is_empty()) {
+                        view["login"] = login.clone().into();
+                    }
+                    view["url"] = url.into();
+                    if let Some(transport) = server["type"].as_str().filter(|kind| !kind.is_empty())
+                    {
+                        view["transport"] = transport.into();
+                    }
+                }
+            }
+            view
+        })
+        .collect();
+    let packages: Vec<_> = lock.packages.into_iter().map(Package::from).collect();
+    let mut definitions = project
+        .get("modes")
+        .and_then(|value| {
+            serde_json::from_value::<BTreeMap<String, ModeDefinition>>(value.clone()).ok()
+        })
+        .unwrap_or_default();
+    definitions.entry("default".into()).or_default();
+    let modes = definitions
+        .into_iter()
+        .map(|(name, mode)| project_mode(name, &mode, &packages, &mcp))
+        .collect();
+    Ok(Contents {
+        packages,
+        mcp,
+        modes,
+    })
+}
+
+fn project_mode(
+    name: String,
+    definition: &ModeDefinition,
+    packages: &[Package],
+    mcp: &[Value],
+) -> Value {
+    let mut off = Vec::new();
+    let mut partial = Vec::new();
+    let mut off_mcp = Vec::new();
+    if let Ok(effective) = Selection::new(Some(definition)) {
+        let enabled: Vec<_> = definition
+            .enable
+            .iter()
+            .filter_map(|raw| Selector::parse(raw).ok())
+            .collect();
+        let disabled: Vec<_> = definition
+            .disable
+            .iter()
+            .filter_map(|raw| Selector::parse(raw).ok())
+            .collect();
+        for package in packages {
+            let whole = |selectors: &[Selector]| {
+                selectors.iter().any(|selector| matches!(selector, Selector::Package(module, None) if module == &package.module))
+            };
+            if enabled.iter().chain(&disabled).any(|selector| matches!(selector, Selector::Package(module, Some(_)) if module == &package.module)) {
+                partial.push(&package.module);
+            } else if whole(&disabled) || (!whole(&enabled) && definition.base != "all") {
+                off.push(&package.module);
+            }
+        }
+        off_mcp.extend(
+            mcp.iter()
+                .filter_map(|server| server["name"].as_str().filter(|name| !effective.mcp(name))),
+        );
+    }
+    serde_json::json!({"name":name,"off_packages":off,"partial_packages":partial,"off_mcp":off_mcp})
 }

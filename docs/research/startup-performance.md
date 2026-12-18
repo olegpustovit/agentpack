@@ -1,5 +1,149 @@
 # Home-workspace startup performance
 
+## Phase 7 Linux ARM64 reference (2026-12-18)
+
+The Linux ARM64 Colima VM (glibc 2.39) ran five alternating pairs of the Go
+host benchmarks with 40 iterations per sample and a 32 MiB history fixture.
+The baseline was `147a3f49` and the Phase 7 build was `032465d7`. Both used the
+checksum-verified Linux ARM64 PM `v0.1.3` and Codex `v0.1.2` release libraries.
+All three required Phase 7 medians met the AGENTS.md startup budgets.
+
+| Benchmark | Before median (ms) | Phase 7 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.551 | 0.665 | <1 |
+| `BenchmarkCodexSetup/cold` | 6.929 | 8.419 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.321 | 0.298 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 9.940 | 10.150 | — |
+
+| Benchmark | Baseline samples (ns/op) | Phase 7 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 821381, 531046, 622790, 522998, 551085 | 556365, 501517, 711734, 664729, 744101 |
+| CodexSetup/cold | 10202959, 6929238, 8353248, 6702265, 6781332 | 8419075, 9626789, 8025943, 6664215, 8448276 |
+| CodexSetup/warm | 352883, 343148, 306244, 321131, 289416 | 287350, 405055, 297535, 328899, 289463 |
+| CodexSetup/warm-packages | 10235020, 9496255, 10249402, 9940226, 9766138 | 10150355, 10293795, 10181449, 9845188, 10096898 |
+
+Use the benchmark command in the Darwin section below. Cross-build each test
+binary with Go 1.27.3 and `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`, then run in
+Colima with the libraries, test binaries and isolated test directories under
+`/dev/shm`. Both lanes used `GOMAXPROCS=2` and `-test.cpu=2`.
+
+### With the PM 0.1.6 cutover
+
+Five more alternating pairs compared the same `147a3f49` baseline with
+`97ba4740`, the Go host after retiring the Go tree digest. The baseline
+used PM `v0.1.3`, the cutover used published PM `v0.1.6`, and both used the
+same Codex `v0.1.2` asset. The cutover PM library matched the manifest SHA-256
+`c80050f02a78664215159eeaf648921870f6c0233b5ab783c61f926b61714e8c`.
+All three cutover medians passed their budgets.
+
+| Benchmark | Before median (ms) | Cutover median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.450 | 0.443 | <1 |
+| `BenchmarkCodexSetup/cold` | 7.864 | 5.233 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.280 | 0.264 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 8.168 | 8.296 | — |
+
+| Benchmark | Baseline samples (ns/op) | Cutover samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 912044, 434192, 444829, 469668, 449828 | 567596, 461412, 402422, 442620, 406421 |
+| CodexSetup/cold | 10282301, 7864289, 4636632, 5271598, 27961742 | 7767375, 6049091, 5233190, 5040496, 4079737 |
+| CodexSetup/warm | 331680, 280006, 280148, 296118, 263583 | 281396, 256524, 264183, 276796, 259947 |
+| CodexSetup/warm-packages | 8395623, 8234370, 7974261, 8157431, 8167859 | 8218985, 8201538, 8837742, 8433267, 8295784 |
+
+### With PM 0.1.8 staging
+
+Five alternating pairs on the same Colima Linux ARM64 reference compared
+`147a3f49` with `e4cacde4`, the PM 0.1.8 release revision. Both lanes
+used the same Codex 0.1.2 library, the 32 MiB history fixture, tmpfs and
+40 iterations per sample. The candidate Linux ARM64 library matched the
+published SHA-256
+`4e7ff9b7a6dc3967cec0c1948d5cc5117f7eb6914b120124e4bc15d6cb5832a8`.
+
+| Benchmark | Before median (ms) | PM 0.1.8 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.507 | 0.491 | <1 |
+| `BenchmarkCodexSetup/cold` | 5.230 | 5.624 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.287 | 0.275 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 8.480 | 9.353 | — |
+
+| Benchmark | Before samples (ns/op) | PM 0.1.8 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 648672, 458554, 506958, 529739, 449963 | 491709, 517649, 402818, 491405, 445948 |
+| CodexSetup/cold | 7144587, 5033295, 5229682, 5353381, 4907542 | 5623709, 5368266, 5823374, 5475456, 5759007 |
+| CodexSetup/warm | 395008, 287080, 311978, 265405, 282501 | 250594, 271156, 276919, 274619, 288055 |
+| CodexSetup/warm-packages | 8479727, 8034102, 7990325, 9151265, 9170994 | 9352595, 7934581, 9196174, 9799980, 9738008 |
+
+### With PM 0.1.9 linked inventory
+
+Five alternating pairs compared release revisions `e4cacde4` and `52d7cdbe`
+on the same Linux ARM64 reference. Both used the same Codex 0.1.2 library,
+the 32 MiB history fixture, tmpfs, and 40 iterations per sample. The candidate
+Linux ARM64 PM library matched the published SHA-256
+`534467bbe62831af36dc6ef86dcc632ee088484dfe185c97e5c22cc34ed0a5f9`.
+
+| Benchmark | PM 0.1.8 median (ms) | PM 0.1.9 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.484 | 0.446 | <1 |
+| `BenchmarkCodexSetup/cold` | 5.828 | 5.019 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.313 | 0.286 | <1 |
+
+| Benchmark | PM 0.1.8 samples (ns/op) | PM 0.1.9 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 745030, 485642, 483824, 478259, 453629 | 418019, 424201, 445886, 474014, 453138 |
+| CodexSetup/cold | 6404063, 5828309, 5383562, 5991821, 5789014 | 5785401, 5405596, 5018900, 4628948, 4680472 |
+| CodexSetup/warm | 464266, 274918, 411677, 266941, 313092 | 265418, 276706, 314275, 296185, 286325 |
+
+
+### With PM 0.1.11 and the Go fallback removed
+
+Five alternating pairs compared the PM 0.1.10 release build at `6328f9a0`
+with the Go cutover at `5d48e58c` on Linux ARM64 Colima (glibc 2.39).
+Both used the 32 MiB history fixture, tmpfs, Codex 0.1.2, and 40 iterations
+per sample. The cutover PM asset matched the published Linux ARM64 file
+with SHA-256 `82c580c0ea845327f6a92c7b196025be31936e20121b844d113a5f7092bed3ce`.
+
+| Benchmark | PM 0.1.10 median (ms) | Cutover median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.583 | 0.532 | <1 |
+| `BenchmarkCodexSetup/cold` | 8.043 | 7.841 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.349 | 0.313 | <1 |
+
+| Benchmark | PM 0.1.10 samples (ns/op) | Cutover samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 1485341, 804990, 560889, 582738, 507992 | 801079, 642657, 515038, 532017, 503409 |
+| CodexSetup/cold | 13401016, 8042800, 8295807, 7527367, 6654288 | 15727429, 9716250, 7840760, 7238669, 7115201 |
+| CodexSetup/warm | 1670214, 335955, 414906, 334905, 348584 | 382718, 381667, 313440, 291119, 264114 |
+
+## Phase 7 strict-launch preflight (2026-12-18)
+
+Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple
+M1 Mac mini with Go 1.27.3, the 32 MiB history fixture, published PM `v0.1.3`
+and Codex `v0.1.2`. Each sample ran 40 iterations with `GOMAXPROCS=2` and
+`-test.cpu=2` in a scratch directory on the local filesystem.
+
+| Benchmark | Before median (ms) | After median (ms) |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.080 | 0.923 |
+| `BenchmarkCodexSetup/cold` | 75.215 | 56.995 |
+| `BenchmarkCodexSetup/warm` | 0.968 | 0.865 |
+| `BenchmarkCodexSetup/warm-packages` | 24.478 | 27.663 |
+
+The observed cold samples ranged from 55 to 98 ms across both builds, and
+the warm-package samples ranged from 23 to 57 ms. The local measurements
+compare the usual Go setup paths. The strict-launch regression separately
+checks that preflight can reuse the held definition lock. The published
+Linux ARM64 budgets use the reference VM and tmpfs.
+
+Build each revision with `CGO_ENABLED=0 go test -c -o sync.test ./internal/sync`.
+Point `AGENTPACK_LIB_PM` and `AGENTPACK_LIB_HARNESS_CODEX` at the named Darwin
+arm64 release libraries. With an isolated `HOME`, `AGENTPACK_HOME` and
+`TMPDIR`, run each binary as follows, alternating the order of the pairs.
+
+```sh
+GOMAXPROCS=2 ./sync.test -test.run='^$' -test.cpu=2 -test.benchtime=40x \
+  -test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'
+```
+
 ## WP04 Go baseline check (2026-12-17)
 
 Five runs of 40 iterations on the same Linux ARM64 Colima VM used the Go
@@ -82,6 +226,26 @@ of history. Medians are in milliseconds.
 | `44707319` (remote MCP across all harnesses) | 0.293 | 5.829 | 0.107 |
 | `4ac0242c` (full-mode hooks and Codex home reservation) | 0.089 | 4.543 | 0.106 |
 | `3cc6e48e` (legacy proxy credential import) | 0.169 | 4.449 | 0.113 |
+| `928c9563` (authored commands and agents) | 0.157 | 4.162 | 0.099 |
+| `5dd59419` (authored instructions and native MCP) | 0.151 | 4.917 | 0.107 |
+| `e348a86a` (artifact publication merge and PM 0.1.8) | 0.110 | 4.791 | 0.109 |
+| `fa8b8e85` (native package component paths) | 0.195 | 6.912 | 0.126 |
+| `028fec9f` (strict launch contracts and workspace inputs) | 0.247 | 5.905 | 0.104 |
+
+The `e348a86a` run used the same five batches of 40 on the Linux ARM64 Colima VM.
+Its samples in ns/op were 351919, 110061, 80015, 101456, 122141 for materialization,
+5282910, 4692603, 4790952, 4934122, 4592771 for cold setup, and 114878,
+108445, 109040, 110912, 105633 for warm setup.
+
+The `fa8b8e85` run used five batches of 40 with the same 32 MiB fixture.
+Its samples in ns/op were 981847, 180287, 195113, 280657, 104493 for materialization,
+7305175, 7083617, 6824042, 6911510, 6504946 for cold setup, and 133978,
+113298, 253216, 125762, 116923 for warm setup.
+
+The `028fec9f` run used the same Linux ARM64 Colima VM, batches and history fixture.
+Its samples in ns/op were 696000, 155822, 255651, 247245, 99272 for materialization,
+6798696, 5744462, 5812945, 5904509, 6103300 for cold setup, and 120016,
+104095, 101812, 108036, 104016 for warm setup.
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.

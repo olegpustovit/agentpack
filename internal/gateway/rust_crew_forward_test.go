@@ -5,7 +5,9 @@ package gateway
 import (
 	"io"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -25,14 +27,25 @@ func TestRustCrewForwardGoParity(t *testing.T) {
 			}
 		}
 	}
-	var goNode *Gateway
-	goNode, rustNode, _, base, _ := rustMeshPair(t, false, func(rust *Gateway) { seed(rust) })
+	const route = "/api/crew/threads/mesh-thread"
+	var exchanges []goPeerExchange
+	var mu sync.Mutex
+	goNode, rustNode, _, base, _ := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path != route || os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := observeGoPeer(w, r, next)
+		mu.Lock()
+		exchanges = append(exchanges, x)
+		mu.Unlock()
+	}, func(rust *Gateway) { seed(rust) })
 	seed(goNode)
 	client := &http.Client{Timeout: 4 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	write := func(body string) (int, string) {
 		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, base+"/api/crew/threads/mesh-thread", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, base+route, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,4 +83,8 @@ func TestRustCrewForwardGoParity(t *testing.T) {
 	if status, body := write(`{"rev":1,"title":"stale"}`); status != 409 || body != "{\"error\":\"conflict\"}\n" {
 		t.Fatalf("forwarded stale write = %d %s", status, body)
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	recordGoParity(t, "peer.json", exchanges)
+	recordGoParity(t, "state.json", []string{title(goNode), title(rustNode)})
 }

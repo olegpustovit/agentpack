@@ -217,12 +217,32 @@ func TestRustMeshSettingsGoParity(t *testing.T) {
 		}
 		return lines
 	}
+	var observations []map[string]any
 	compare := func(path, body, cookie string, public bool, code int) []any {
 		t.Helper()
 		a := call(goURL, path, body, cookie, public, code)
 		b := call(rustURL, path, body, cookie, public, code)
 		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("%s Go %v Rust %v", path, a, b)
+		}
+		if goParityFixtureDir(t) != "" {
+			hostname, _ := os.Hostname()
+			if path == "/api/machine" {
+				machine := a[0].(map[string]any)
+				for _, key := range []string{"cores", "memory", "disk_total"} {
+					delete(machine, key)
+				}
+			}
+			data, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hostname != "" {
+				data = []byte(strings.ReplaceAll(string(data), hostname, "$HOSTNAME"))
+			}
+			observations = append(observations, map[string]any{
+				"path": path, "input": body, "cookie": cookie, "public": public, "echo": echo.Load(), "status": code, "response": json.RawMessage(data),
+			})
 		}
 		return a
 	}
@@ -253,4 +273,5 @@ func TestRustMeshSettingsGoParity(t *testing.T) {
 	compare("/api/settings", "", "__Host-agentpack_session=owner", true, 200)
 	compare("/api/status", "", "__Host-agentpack_session=owner", true, 200)
 	compare(endpoint, `{"enabled":false}`, owner, false, 200)
+	recordGoParity(t, "settings.json", observations)
 }

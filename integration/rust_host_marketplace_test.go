@@ -62,6 +62,7 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 	retryArchive := "/acme/retry/tar.gz/" + good
 	archives[retryArchive] = archives[privateArchive]
 	var refQueries, tagQueries, privateQueries, retryQueries, gitQueries atomic.Int32
+	recordGoParity(t, "archives.json", []map[string][]byte{archives})
 	backend, transport := marketplaceUpstream(t, root, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == "github.com" && strings.HasPrefix(r.URL.Path, "/acme/fallback.git/") && gitHandler != nil {
 			gitQueries.Add(1)
@@ -194,13 +195,16 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			}
 		}
 	}
+	want := make(map[string]string)
 	for _, name := range []string{"agentpack.toml", "pack.lock"} {
 		goData, goErr := os.ReadFile(filepath.Join(root, "market-go", name))
 		rustData, rustErr := os.ReadFile(filepath.Join(root, "market-rust", name))
+		want[name] = string(goData)
 		if goErr != nil || rustErr != nil || !bytes.Equal(goData, rustData) {
 			t.Errorf("%s mismatch\nGo (%v):\n%s\nRust (%v):\n%s", name, goErr, goData, rustErr, rustData)
 		}
 	}
+	recordGoParity(t, "definitions.json", []map[string]string{want})
 	t.Run("named_plugin_and_shared_refs", func(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_DB") == "" {
 			t.Skip("requires pinned DB for shared index")

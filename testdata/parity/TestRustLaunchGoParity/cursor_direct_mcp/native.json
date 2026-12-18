@@ -1,0 +1,7 @@
+[
+  {
+    "path": "HOME/.cursor/mcp.json",
+    "mode": 420,
+    "body": "{\n // native name wins in the fake home\n \"mcpServers\": {\"shadowed\": {\"command\": \"native-tool\"},},\n}\n"
+  }
+]

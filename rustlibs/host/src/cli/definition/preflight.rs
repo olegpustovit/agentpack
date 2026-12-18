@@ -2,14 +2,16 @@ use super::{
     base, decode_manifest, fs, home, io_detail, libraries, lock, no_args, package, read,
     state_dir, Failure, Invocation, Roots, LOCK, MANIFEST,
 };
+use crate::launch::registry::{by_target, HARNESSES};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::{
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
+#[cfg(unix)]
 mod ambient;
 mod contract;
 mod freshness;
@@ -51,7 +53,7 @@ struct ErrorReport<'a> {
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
     let report = inputs(inv, args, probe).and_then(|options| {
-        inspect(inv, roots, options)
+        inspect(roots, options)
             .map(|(report, complete)| (options, report, complete))
             .map_err(|error| if probe { Failure::command(5, error.message) } else { error })
     });
@@ -91,7 +93,11 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
 struct Options<'a> {
     policy: &'static str,
     target: &'a str,
+    mode: &'a str,
     strict: bool,
+    probe: bool,
+    contract: &'a str,
+    receipt: &'a str,
 }
 
 fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options<'a>, Failure> {
@@ -124,30 +130,29 @@ fn inputs<'a>(inv: &'a Invocation, args: &[&str], probe: bool) -> Result<Options
         }
         no_args(args, 2)?;
     }
-    match target {
-        "" | "claude" | "codex" | "opencode" => (),
-        "cursor" | "grok" | "agy" | "omp" if !probe => (),
-        "cursor" | "grok" | "agy" | "omp" => {
+    if !target.is_empty() {
+        let harness = by_target(target).ok_or_else(|| {
+            Failure::command(2, format!("unknown harness target {target:?}"))
+        })?;
+        if probe && harness.probe_revision.is_none() {
             return Err(Failure::command(
                 2,
                 format!("probe currently supports claude, codex and opencode only (got {target})"),
-            ));
-        }
-        _ => {
-            return Err(Failure::command(
-                2,
-                format!("unknown harness target {target:?}"),
             ));
         }
     }
     Ok(Options {
         policy,
         target,
+        mode: inv.global("mode"),
         strict: inv.global("strict-external") == "true",
+        probe,
+        contract: inv.flag("contract"),
+        receipt: inv.flag("receipt"),
     })
 }
 
-fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
+fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure> {
     let operational = |error| Failure::command(5, error);
     let invalid = |error| Failure::command(2, error);
     let root = &roots.definition;
@@ -207,11 +212,10 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
     })?;
     let lock =
         lock::load_text(&mut pm, &lock_path, &lock_text).map_err(|error| invalid(error.message))?;
-    let selected_mode = inv.global("mode");
-    let mode = if selected_mode.is_empty() {
+    let mode = if options.mode.is_empty() {
         "default"
     } else {
-        selected_mode
+        options.mode
     };
     if mode != "default"
         && project
@@ -230,7 +234,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
             root.join(MANIFEST).display()
         )));
     }
-    let contract_flag = inv.flag("contract");
+    let contract_flag = options.contract;
     let path = if contract_flag.is_empty() {
         root.join("contract.json")
     } else {
@@ -289,7 +293,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         ];
         argv.extend_from_slice(action);
         item["remedy"] = json!(materialize);
-        if inv.command.path == "preflight" {
+        if !options.probe {
             item["remediation"] = json!({"message": materialize, "argv": argv});
         }
         item
@@ -306,42 +310,20 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
             false
         }
     };
+    let target = by_target(options.target);
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
-        match options.target {
-            "claude" => Some("Claude still reads real ~/.claude.json and ~/.claude/settings.json; agentpack only adds --plugin-dir/--settings"),
-            "codex" => Some("Codex keeps native history/auth continuity under CODEX_HOME bridging"),
-            "opencode" => Some("OpenCode keeps its native config root; agentpack composes pack assets with native config and plugins"),
-            "cursor" => Some("Cursor fake HOME bridges user cli-config/mcp, seeds ~/.cursor/skills, and may write .cursor/agents in the workspace"),
-            "grok" => Some("Grok reads real ~/.grok and ~/.claude in addition to GROK_HOME"),
-            "agy" => Some("Antigravity leaves HOME untouched and writes a copy of the pack as a workspace plugin"),
-            "omp" => Some("OMP uses an additive --plugin-dir and keeps native profile settings, credentials, sessions and project discovery"),
-            _ => None,
-        },
+        target.map(|target| target.inheritance),
         (options.policy == "ci").then_some("CI policy treats undeclared inheritance as a violation"),
     ].into_iter().flatten().collect::<Vec<_>>();
     for note in &notes {
         findings.push(finding("INHERITANCE_BOUNDARY", "info", note, "declared"));
     }
     #[cfg(unix)]
-    let (workspace_digest, inherited) = crate::pm::frozen::provenance::preflight_workspace(workspace, options.target).map_err(operational)?;
+    let inherited = crate::pm::frozen::provenance::preflight_inherited(workspace, options.target)
+        .map_err(operational)?;
     #[cfg(unix)]
-    for path in inherited {
-        let mut item = match path.metadata() {
-            Ok(info) if info.is_dir() || info.len() != 0 => {
-                let severity = if options.policy == "ci" { "violation" } else { "warning" };
-                let mut item = finding("INHERITED_CONFIG", severity, "native launch may read existing undeclared configuration", "generated");
-                remedy(&mut item, "use a controlled account/configuration home for CI, or use policy local");
-                item
-            }
-            Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => finding("AMBIENT_SCAN_FAILED", "error", "cannot inspect inherited configuration", "unknown"),
-        };
-        item["source"] = json!(path);
-        findings.push(item);
-    }
-    let target = TARGETS.iter().find(|target| target.name == options.target);
+    ambient::append_inheritance(&mut findings, &inherited, options.policy);
     if options.strict {
         let mut item = finding(
             "STRICT_EXTERNAL",
@@ -365,7 +347,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                     "violation",
                     &format!(
                         "{} requires a workspace write ({})",
-                        target.name,
+                        target.target(),
                         target
                             .capability
                             .split_once(": ")
@@ -420,18 +402,28 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
             findings.push(item);
         }
     }
+    for (name, server) in super::document::table(&project.as_ref().unwrap()["mcp"]["servers"]) {
+        for (key, _) in super::document::table(&server["env"]) {
+            let upper = key.to_uppercase();
+            if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|kind| upper.contains(kind))
+                && std::env::var_os(key).is_none_or(|value| value.is_empty())
+            {
+                let mut item = finding("SECRET_NAME_MISSING", "warning", &format!(
+                    "required environment variable {key} is unset (value not reported)"
+                ), "");
+                item["source"] = json!(format!("mcp:{name}"));
+                remedy(&mut item, &format!("export {key} in the process environment before launch"));
+                findings.push(item);
+            }
+        }
+    }
     let mut expected_target = json!({"adapter": options.target});
     if let Some(target) = target {
-        if let Some(capability) = match target.name {
-            "claude" => Some("claude-probe-v4"),
-            "codex" => Some("codex-probe-v4"),
-            "opencode" => Some("opencode-probe-v1"),
-            _ => None,
-        } {
-            expected_target["adapter_revision"] = json!(format!("{}-observe-2026-10", target.name));
+        if let Some(capability) = target.probe_revision {
+            expected_target["adapter_revision"] = json!(format!("{}-observe-2026-10", target.target()));
             expected_target["capability_revision"] = json!(capability);
         }
-        let mut item = match locate(target) {
+        let mut item = match target.executable() {
             Ok(path) => {
                 if let Ok(identity) = executable_identity(&path) {
                     expected_target["executable_identity"] = json!(identity);
@@ -449,7 +441,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                 item
             }
         };
-        item["target"] = json!(target.name);
+        item["target"] = json!(target.target());
         findings.push(item);
     }
     let component = super::mode_component(mode);
@@ -533,7 +525,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                 "",
             );
             item["source"] = json!(changes[..changes.len().min(5)].join("; "));
-            if inv.command.path == "preflight" {
+            if !options.probe {
                 item["property"] = json!("staged_content");
                 item["consequence"] =
                     json!("Staged files differ from the last recorded materialization.");
@@ -556,7 +548,7 @@ strict={}
         "plugins": lock.packages.iter().filter(|pkg| pkg.kind == "plugin").count(),
         "shadowed": package::shadowed(&mut pm, &lock).map_err(operational)?,
         "inheritance": notes,
-        "capabilities": TARGETS.iter().map(|target| (target.name, target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
+        "capabilities": HARNESSES.iter().map(|target| (target.target(), target.capability)).collect::<std::collections::BTreeMap<_, _>>(),
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
         "findings": findings,
     });
@@ -607,34 +599,28 @@ strict={}
         report["plugins"] = 0.into();
     }
     #[cfg(unix)]
-    if let Ok(stage) = &stage {
-        let generation = freshness::identities(
-            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(), &workspace_digest,
-        ).map_err(operational)?;
-        report["workspace_digest"] = workspace_digest.into();
-        report["generation_id"] = generation.into();
-    }
-    ambient::append(&mut report, workspace, options);
-    if let Some(artifacts) = report["artifacts"].as_array() {
-        let mut details = Vec::new();
-        let severity = if options.policy == "ci" { "violation" } else { "warning" };
-        for artifact in artifacts.iter().filter(|item| item["omitted"] != true) {
-            if artifact["properties"]["scope_preserved"] == false {
-                let mut item = finding("RULE_SCOPE_DEGRADED", severity, "scoped rule rendered as an unscoped skill; native glob enforcement is not preserved", "generated");
-                item["source"] = artifact["id"].clone();
-                item["target"] = artifact["properties"]["target"].as_str().unwrap_or(options.target).into();
-                remedy(&mut item, "choose a native rule target, disable this rule in the selected mode, or explicitly accept conversion under policy local");
-                details.push(item);
-            }
+    {
+        let workspace_digest = crate::pm::frozen::provenance::preflight_workspace(workspace, &inherited)
+            .map_err(operational)?;
+        if let Ok(stage) = &stage {
+            report["generation_id"] = freshness::generation_id(
+                stage, root, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(), &workspace_digest,
+            ).map_err(operational)?.into();
         }
-        report["findings"].as_array_mut().unwrap().extend(details);
+        report["workspace_digest"] = workspace_digest.into();
     }
-    if inv.command.path == "preflight" && !inv.flag("receipt").is_empty() {
-        freshness::apply_receipt(&mut report, workspace, inv.flag("receipt"));
+    #[cfg(unix)]
+    if let Ok(native_home) = crate::launch::user_home() {
+        ambient::append(&mut report, workspace, &native_home, options);
+    }
+    append_artifact_findings(&mut report, options);
+    if !options.probe && !options.receipt.is_empty() {
+        freshness::apply_receipt(&mut report, workspace, options.receipt);
     }
     if let Some(contract) = contract {
         contract.apply(&mut report);
     }
+    normalize_artifact_findings(&mut report);
     let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty() && !workspace.join(".agents/mcp.json").exists()
         && project.as_ref().is_some_and(|p| {
             p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
@@ -655,6 +641,79 @@ strict={}
     Ok((report, complete))
 }
 
+fn overall_status(findings: &[Value]) -> &'static str {
+    if findings.iter().any(|item| item["severity"] == "error") {
+        "error"
+    } else if findings.iter().any(|item| item["severity"] == "violation" && item["evidence"] == "unknown") {
+        "unknown"
+    } else if findings.iter().any(|item| item["severity"] == "violation") {
+        "violated"
+    } else if findings.iter().any(|item| item["severity"] == "warning") {
+        "ready_with_warnings"
+    } else {
+        "ready"
+    }
+}
+
+fn append_artifact_findings(report: &mut Value, options: Options<'_>) {
+    let severity = if options.policy == "ci" { "violation" } else { "warning" };
+    let mut added = Vec::new();
+    for artifact in report["artifacts"].as_array().into_iter().flatten().filter(|item| item["omitted"] != true) {
+        let properties = &artifact["properties"];
+        let mut push = |code, message: &str, remedy: &str| {
+            let mut item = finding(code, severity, message, "generated");
+            item["source"] = artifact["id"].clone();
+            item["target"] = properties["target"].as_str().unwrap_or(options.target).into();
+            item["remedy"] = remedy.into();
+            added.push(item);
+        };
+        if properties["scope_preserved"] == false {
+            push("RULE_SCOPE_DEGRADED", "scoped rule rendered as an unscoped skill; native glob enforcement is not preserved",
+                "choose a native rule target, disable this rule in the selected mode, or explicitly accept conversion under policy local");
+        }
+        if let Some(fields) = properties["dropped_fields"].as_array().filter(|fields| !fields.is_empty()) {
+            let fields: Vec<_> = fields.iter().filter_map(Value::as_str).collect();
+            push("ARTIFACT_FIELDS_DROPPED", &format!("native rendering drops fields: {}", fields.join(", ")),
+                "remove unsupported fields or choose a target that preserves them");
+        }
+        for warning in properties["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            push("MCP_RENDER_WARNING", warning, "remove unsupported MCP fields or choose a target that preserves them");
+        }
+    }
+    report["findings"].as_array_mut().unwrap().extend(added);
+}
+
+fn normalize_artifact_findings(report: &mut Value) {
+    let report = report.as_object_mut().unwrap();
+    let Some(Value::Array(mut findings)) = report.remove("findings") else { return };
+    for item in &mut findings {
+        let code = item["code"].as_str().unwrap_or_default();
+        let shadowed = code == "CONFIG_SHADOWED";
+        if !matches!(code, "CONFIG_SHADOWED" | "AMBIENT_ARTIFACT" | "AMBIENT_SCAN_FAILED" | "RULE_SCOPE_DEGRADED" | "ARTIFACT_FIELDS_DROPPED" | "MCP_RENDER_WARNING") {
+            continue;
+        }
+        if let Some(message) = item["remedy"].as_str().map(str::to_owned) {
+            remedy(item, &message);
+        }
+        let source = &item["source"];
+        let mut matches = report.get("artifacts").and_then(Value::as_array).into_iter().flatten()
+            .filter(|artifact| !source.is_null() && (&artifact["id"] == source || &artifact["name"] == source));
+        let matched = matches.next().filter(|_| matches.next().is_none());
+        if shadowed {
+            item["property"] = "winner".into();
+            item["consequence"] = if matched.is_some_and(|artifact| artifact["omitted"] == true) {
+                "Agentpack omitted the packaged output because an ambient artifact wins for this target."
+            } else {
+                "An ambient artifact shares this name; native precedence is not established."
+            }.into();
+        }
+        if let Some(artifact) = matched {
+            item["artifact_id"] = artifact["id"].clone();
+        }
+    }
+    report.insert("findings".into(), findings.into());
+}
+
 fn remedy(item: &mut Value, message: &str) {
     item["remedy"] = json!(message);
     item["remediation"] = json!({"message": message});
@@ -672,7 +731,8 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     let findings = report["findings"].as_array().expect("preflight findings");
     if let Some(blocker) = findings.iter().find(|item| {
         item["severity"] == "error"
-            || item["severity"] == "violation" && !matches!(item["code"].as_str(), Some("CONTRACT_MISMATCH" | "OBSERVATION_UNAVAILABLE"))
+            || item["severity"] == "violation"
+                && !matches!(item["code"].as_str(), Some("CONTRACT_MISMATCH" | "OBSERVATION_UNAVAILABLE"))
             || matches!(item["code"].as_str(), Some("STAGING_INPUTS_UNKNOWN" | "STAGING_NOT_RECORDED"))
     }) {
         if inv.flag("json") == "true" {
@@ -682,7 +742,7 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
         return Err(Failure::command(5, format!("probe cannot observe current staging: {code}; restore/sync and resolve preflight findings first")));
     }
     #[cfg(unix)]
-    if complete && matches!(options.target, "claude" | "codex" | "opencode") {
+    if complete && by_target(options.target).is_some_and(|target| target.probe_revision.is_some()) {
         return probe::observe(inv, roots, options, report);
     }
     let _ = (roots, options, complete);
@@ -692,69 +752,94 @@ fn run_probe(inv: &Invocation, roots: &Roots, options: Options<'_>, report: &Val
     Err(Failure::command(4, "probe observation unknown"))
 }
 
-fn overall_status(findings: &[Value]) -> &'static str {
-    if findings.iter().any(|item| item["severity"] == "error") {
-        "error"
-    } else if findings.iter().any(|item| item["severity"] == "violation" && item["evidence"] == "unknown") {
-        "unknown"
-    } else if findings.iter().any(|item| item["severity"] == "violation") {
-        "violated"
-    } else if findings.iter().any(|item| item["severity"] == "warning") {
-        "ready_with_warnings"
-    } else {
-        "ready"
+#[cfg(unix)]
+pub(crate) fn strict_launch(
+    definition: &Path,
+    workspace: &Path,
+    mode: &str,
+    target: &str,
+    print_findings: bool,
+) -> Result<(), (u8, String)> {
+    let contract = read(&definition.join("contract.json"))
+        .and_then(|text| text.as_deref().map(contract::Contract::parse).transpose())
+        .map_err(|error| (2, error))?;
+    let mut receipt = "";
+    if contract.is_some_and(|contract| contract.needs_observation(target)) {
+        let home = home().map_err(|error| (5, error))?;
+        match fs::metadata(state_dir(&home, workspace).join("probe-receipts")) {
+            Ok(_) => receipt = "latest",
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err((5, io_detail(&error))),
+        }
+    }
+    let roots = Roots { definition: definition.to_owned(), workspace: workspace.to_owned() };
+    let options = Options { policy: "local", target, mode, strict: true, probe: false, contract: "", receipt };
+    let (report, _) = inspect(&roots, options).map_err(|failure| (5, failure.message))?;
+    if report["ok"] == true {
+        return Ok(());
+    }
+    if print_findings {
+        print_report(&report);
+    }
+    Err(match report["overall_status"].as_str() {
+        Some("unknown") => (4, format!("strict launch requires fresh observation; run agentpack probe --agent {target} --strict-external")),
+        Some("error") => (5, "strict launch preflight operational failure; resolve findings before launch".into()),
+        _ => (3, "strict launch preflight failed; resolve findings before launch".into()),
+    })
+}
+
+fn print_report(report: &Value) {
+    let field = |key: &str| report[key].as_str().unwrap_or_default();
+    println!(
+        "preflight status={} mode={} policy={}",
+        field("overall_status"),
+        field("mode"),
+        field("policy")
+    );
+    println!("definition\t{}\nworkspace\t{}", field("definition_root"), field("workspace_root"));
+    for key in ["environment", "source_identity", "lock_digest"] {
+        let value = field(key);
+        if !value.is_empty() {
+            println!("{key}\t{value}");
+        }
+    }
+    if !field("target").is_empty() {
+        println!("target	{}", field("target"));
+    }
+    println!(
+        "packages	{} skill(s), {} plugin(s), {} shadowed",
+        report["skills"], report["plugins"], report["shadowed"]
+    );
+    if report["strict_external"] == true {
+        println!("strict_external	true");
+    }
+    for path in super::document::strings(&report["planned_writes"]) {
+        println!("planned_write\t{path}");
+    }
+    for item in report["findings"].as_array().into_iter().flatten() {
+        let field = |key: &str| item[key].as_str().unwrap_or_default();
+        print!(
+            "{}	{}	{}",
+            field("severity"),
+            field("code"),
+            field("message")
+        );
+        for key in ["source", "target", "evidence", "remedy"] {
+            if !field(key).is_empty() {
+                print!("	{key}={}", field(key));
+            }
+        }
+        println!();
     }
 }
 
 fn conclude(inv: &Invocation, report: &Value) -> Result<(), Failure> {
     if inv.flag("json") == "true" {
         write_report(report)?;
+    } else if inv.global("quiet") != "true" {
+        print_report(report);
     }
-    let field = |key: &str| report[key].as_str().unwrap_or_default();
-    if inv.flag("json") != "true" && inv.global("quiet") != "true" {
-        println!(
-            "preflight status={} mode={} policy={}",
-            field("overall_status"),
-            field("mode"),
-            field("policy")
-        );
-        println!("definition\t{}\nworkspace\t{}", field("definition_root"), field("workspace_root"));
-        for key in ["environment", "source_identity", "lock_digest"] {
-            let value = field(key);
-            if !value.is_empty() {
-                println!("{key}\t{value}");
-            }
-        }
-        if !field("target").is_empty() {
-            println!("target	{}", field("target"));
-        }
-        println!(
-            "packages	{} skill(s), {} plugin(s), {} shadowed",
-            report["skills"], report["plugins"], report["shadowed"]
-        );
-        if report["strict_external"] == true {
-            println!("strict_external	true");
-        }
-        for path in super::document::strings(&report["planned_writes"]) {
-            println!("planned_write\t{path}");
-        }
-        for item in report["findings"].as_array().into_iter().flatten() {
-            let field = |key: &str| item[key].as_str().unwrap_or_default();
-            print!(
-                "{}	{}	{}",
-                field("severity"),
-                field("code"),
-                field("message")
-            );
-            for key in ["source", "target", "evidence", "remedy"] {
-                if !field(key).is_empty() {
-                    print!("	{key}={}", field(key));
-                }
-            }
-            println!();
-        }
-    }
-    match field("overall_status") {
+    match report["overall_status"].as_str().unwrap_or_default() {
         "ready" | "ready_with_warnings" => Ok(()),
         "violated" => Err(Failure::command(3, "preflight violated policy")),
         "unknown" => Err(Failure::command(4, "preflight required observation unknown")),
@@ -770,71 +855,6 @@ fn write_report(report: &impl Serialize) -> Result<(), Failure> {
         super::receipts::json_text(report, false)?
     )
     .map_err(|error| Failure::command(1, format!("write JSON: {}", io_detail(&error))))
-}
-
-struct Harness {
-    name: &'static str,
-    program: &'static str,
-    override_var: &'static str,
-    capability: &'static str,
-    overlay: Option<&'static str>,
-}
-
-const TARGETS: &[Harness] = &[
-    Harness {
-        name: "claude",
-        program: "claude",
-        override_var: "CLAUDE_CODE_PATH",
-        capability: "external: uses --plugin-dir and --settings; no workspace overlay",
-        overlay: None,
-    },
-    Harness {
-        name: "codex",
-        program: "codex",
-        override_var: "CODEX_PATH",
-        capability: "external-home: uses CODEX_HOME; native project instructions may still apply",
-        overlay: None,
-    },
-    Harness {
-        name: "opencode",
-        program: "opencode",
-        override_var: "OPENCODE_PATH",
-        capability: "external: uses OPENCODE_CONFIG_DIR; no workspace overlay",
-        overlay: None,
-    },
-    Harness {
-        name: "grok",
-        program: "grok",
-        override_var: "GROK_PATH",
-        capability: "external-home: uses GROK_HOME; also reads real ~/.claude and ~/.grok",
-        overlay: None,
-    },
-    Harness {
-        name: "cursor",
-        program: "cursor-agent",
-        override_var: "CURSOR_AGENT_PATH",
-        capability: "workspace-write: writes .cursor/agents when agent artifacts exist",
-        overlay: Some(".cursor/agents"),
-    },
-    Harness {
-        name: "agy",
-        program: "agy",
-        override_var: "AGY_PATH",
-        capability: "workspace-write: writes .agents/plugins/agentpack-bundle",
-        overlay: Some(".agents/plugins/agentpack-bundle"),
-    },
-    Harness {
-        name: "omp",
-        program: "omp",
-        override_var: "OMP_PATH",
-        capability:
-            "external: uses --plugin-dir; native profile, settings and credentials remain in place",
-        overlay: None,
-    },
-];
-
-fn locate(target: &Harness) -> Result<PathBuf, String> {
-    crate::launch::resolve_binary(target.override_var, target.program)
 }
 
 fn executable_identity(path: &Path) -> io::Result<String> {

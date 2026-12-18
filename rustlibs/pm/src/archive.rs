@@ -9,13 +9,12 @@ pub(crate) fn link_stays_inside(parent: &[u8], target: &[u8]) -> bool {
         .map_or(0, |index| index + 1);
     let target = &target[..end];
     let target = target.strip_prefix(b"./").unwrap_or(target);
+    let Some(mut depth) = relative_depth(parent) else {
+        return false;
+    };
     if target == b"." {
         return true;
     }
-    let mut depth = parent
-        .split(|&byte| byte == b'/')
-        .filter(|part| !part.is_empty())
-        .count();
     let mut normal = false;
     for component in target.split(|&byte| byte == b'/') {
         match component {
@@ -26,6 +25,18 @@ pub(crate) fn link_stays_inside(parent: &[u8], target: &[u8]) -> bool {
         }
     }
     true
+}
+
+fn relative_depth(path: &[u8]) -> Option<usize> {
+    if path.starts_with(b"/") {
+        return None;
+    }
+    path.split(|&byte| byte == b'/')
+        .try_fold(0usize, |depth, component| match component {
+            b"" | b"." => Some(depth),
+            b".." => depth.checked_sub(1),
+            _ => depth.checked_add(1),
+        })
 }
 
 // Wire flags: below link = 1, directory = 2, symlink = 4, executable = 8.
@@ -72,8 +83,8 @@ pub(crate) fn peer_entry(kind: u8, name: &[u8], target: &[u8]) -> u8 {
     }
 }
 
-// Select a canonical tar member and classify it relative to the extracted root.
-// The host handles unusual path spellings and validates destinations before I/O.
+// Select a tar member relative to the extracted root. The host checks the
+// destination with its filesystem path rules before writing.
 pub(crate) fn header(flags: u8, name: &[u8], prefix: &[u8], target: &[u8]) -> Option<(usize, u8)> {
     let name = name.strip_suffix(b"/").unwrap_or(name);
     if name.contains(&b'\\') || name.starts_with(b"./") {
@@ -95,10 +106,10 @@ pub(crate) fn header(flags: u8, name: &[u8], prefix: &[u8], target: &[u8]) -> Op
         return Some((0, 0));
     };
     let selected = &name[offset..];
-    if selected
-        .split(|&b| b == b'/')
-        .any(|part| matches!(part, b"" | b"." | b".."))
-    {
+    if selected.is_empty() {
+        return Some((0, 0));
+    }
+    if relative_depth(selected)? == 0 {
         return None;
     }
     let parent = selected

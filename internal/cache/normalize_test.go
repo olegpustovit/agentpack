@@ -1,7 +1,7 @@
 package cache
 
 import (
-	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,92 +9,63 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/manifest"
-	"github.com/olegpustovit/agentpack/internal/native"
 )
 
 func TestNormalizePluginManifestParity(t *testing.T) {
 	for _, tc := range []struct {
 		name, manifest string
-		valid, native  bool
+		valid          bool
 	}{
-		{"defaults", "null", true, true},
-		{"display and escapes", `{"name":"a\u2028\u0000\uD83D\uDE80","displayName":"<a>&","description":"\uD800\u0001\\\"","unknown":[null,true,{"negative":-9.1e-2}]}`, true, true},
-		{"last duplicate wins", `{"name":"one","name":"two","version":"ignored","version":{},"displayName":3}`, true, true},
-		{"invalid UTF-8", "{\"name\":\"\xff\"}", true, false},
-		{"deep value", `{"extra":` + strings.Repeat("[", 130) + "null" + strings.Repeat("]", 130) + "}", true, false},
-		{"overflow", `{"extra":[1e999]}`, false, false},
-		{"non-object", "[]", false, false},
-		{"invalid JSON", `{"name":"demo",}`, false, false},
+		{"defaults", "null", true},
+		{"display and escapes", `{"name":"a\u2028\u0000\uD83D\uDE80","displayName":"<a>&","description":"\uD800\u0001\\\"","unknown":[null,true,{"negative":-9.1e-2}]}`, true},
+		{"last duplicate wins", `{"name":"one","name":"two","version":"ignored","version":{},"displayName":3}`, true},
+		{"invalid UTF-8", "{\"name\":\"\xff\"}", true},
+		{"deep value", `{"extra":` + strings.Repeat("[", 130) + "null" + strings.Repeat("]", 130) + "}", true},
+		{"overflow", `{"extra":[1e999]}`, false},
+		{"non-object", "[]", false},
+		{"invalid JSON", `{"name":"demo",}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mode := os.Getenv("AGENTPACK_TEST_PM_NORMALIZATION")
-			if mode == "native" || mode == "fallback" {
-				_, _, handled := native.ManifestStubs([]byte(tc.manifest))
-				if want := mode == "native" && tc.native; handled != want {
-					t.Fatalf("native dispatch = %t, want %t", handled, want)
-				}
-			}
 			fixture := func() string {
 				root := t.TempDir()
 				writeTestFile(t, CodexPluginManifestPath(root), tc.manifest)
 				writeTestFile(t, filepath.Join(root, ".mcp.json"), "{}")
 				return root
 			}
-			candidate, baseline := fixture(), fixture()
-			candidateErr := NormalizePluginLayout(candidate)
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			baselineErr := NormalizePluginLayout(baseline)
-			if (candidateErr == nil) != tc.valid || (baselineErr == nil) != tc.valid {
-				t.Fatalf("normalize candidate: %v; Go: %v", candidateErr, baselineErr)
+			root := fixture()
+			err := NormalizePluginLayout(root)
+			if (err == nil) != tc.valid {
+				t.Fatalf("normalize candidate: %v", err)
 			}
 			for _, relative := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "mcp.json"} {
-				got, gotErr := os.ReadFile(filepath.Join(candidate, relative))
-				want, wantErr := os.ReadFile(filepath.Join(baseline, relative))
-				if tc.valid {
-					if gotErr != nil || wantErr != nil || !bytes.Equal(got, want) {
-						t.Fatalf("%s: candidate %q (%v), Go %q (%v)", relative, got, gotErr, want, wantErr)
+				data, readErr := os.ReadFile(filepath.Join(root, relative))
+				if !tc.valid {
+					if !os.IsNotExist(readErr) {
+						t.Fatalf("failed normalization created %s: %v", relative, readErr)
 					}
-				} else if !os.IsNotExist(gotErr) || !os.IsNotExist(wantErr) {
-					t.Fatalf("failed normalization created %s: candidate %v, Go %v", relative, gotErr, wantErr)
+					continue
+				}
+				if readErr != nil || !json.Valid(data) {
+					t.Fatalf("invalid normalized %s: %q, %v", relative, data, readErr)
 				}
 			}
 		})
 	}
 }
 
-func BenchmarkPluginManifestStubs(b *testing.B) {
-	root := b.TempDir()
-	path := CodexPluginManifestPath(root)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		b.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"name":"demo","version":"1.0.0","displayName":"Demo","description":"A demo","skills":["skills/demo"]}`), 0o644); err != nil {
-		b.Fatal(err)
-	}
-	if _, _, err := pluginManifestStubs(path); err != nil {
-		b.Fatal(err)
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, _, err := pluginManifestStubs(path); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
 func TestNormalizeProjectManifestParity(t *testing.T) {
 	for _, tc := range []struct {
 		name, projectDir, toml string
-		valid, native, decoded bool
+		valid                  bool
 	}{
-		{"directory defaults", "demo", "[dependencies]\n", true, true, true},
-		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true, true, true},
-		{"app manifest fallback", "demo", "[apps.dev]\nrun = 'echo hello'\n", true, true, false},
-		{"invalid app manifest", "demo", "[apps.dev]\nrun = ''\n", false, false, false},
-		{"multiline modes fallback", "demo", "[modes.default]\nenable = [\n 'skill:demo',\n]\n", true, true, false},
-		{"invalid syntax", "demo", "[dependencies", false, false, false},
-		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false, false, false},
-		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true, false, false},
+		{"directory defaults", "demo", "[dependencies]\n", true},
+		{"metadata and dependency", "demo", "name = \"A & B\"\nversion = '2.0.0'\ndescription = \"line\\n\\u2028\\u0000\\U0001f680\"\n[dependencies]\nlocal = {path = 'pkg'}\n", true},
+		{"app manifest", "demo", "[apps.dev]\nrun = 'echo hello'\n", true},
+		{"invalid app manifest", "demo", "[apps.dev]\nrun = ''\n", false},
+		{"multiline modes", "demo", "[modes.default]\nenable = [\n 'skill:demo',\n]\n", true},
+		{"invalid syntax", "demo", "[dependencies", false},
+		{"invalid dependency", "demo", "[dependencies]\nlocal = {path = 7}\n", false},
+		{"non-UTF-8 basename", "demo\xff", "[dependencies]\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "non-UTF-8 basename" && runtime.GOOS != "linux" {
@@ -106,58 +77,35 @@ func TestNormalizeProjectManifestParity(t *testing.T) {
 				writeTestFile(t, filepath.Join(root, ".mcp.json"), "{}")
 				return root
 			}
-			candidate, baseline := fixture(), fixture()
-			if backend := os.Getenv("AGENTPACK_TEST_PM_PROJECT_MANIFEST"); backend != "" {
-				var decoded struct{ Name string }
-				handled := native.DecodeProjectManifest([]byte(tc.toml), tc.projectDir, &decoded)
-				if want := backend == "native" && tc.decoded; handled != want {
-					t.Fatalf("native manifest decode = %t, want %t", handled, want)
-				}
-			}
-			project, parseErr := manifest.Load(candidate)
+			root := fixture()
+			project, parseErr := manifest.Load(root)
 			if (parseErr == nil) != tc.valid {
 				t.Fatalf("fixture TOML validation = %v", parseErr)
 			}
-			if mode := os.Getenv("AGENTPACK_TEST_PM_PROJECT_STUBS"); tc.valid && mode != "" {
-				_, _, handled := native.ProjectManifestStubs(project.Name, project.Version, project.Description)
-				if want := mode == "native" && tc.native; handled != want {
-					t.Fatalf("native project dispatch = %t, want %t", handled, want)
-				}
+			prepared, prepErr := prepareFetchedTree(root, "")
+			if (prepErr == nil) != tc.valid {
+				t.Fatalf("prepare: %v", prepErr)
 			}
-			prepared, checked, candidateErr := prepareFetchedTree(candidate, "")
-			if backend := os.Getenv("AGENTPACK_TEST_PM_PROJECT_PREPARE"); backend != "" {
-				if want := backend == "native" && (tc.native || !tc.valid); checked != want {
-					t.Fatalf("native preparation = %t, want %t (error %v)", checked, want, candidateErr)
-				}
-			}
-			if !checked && candidateErr == nil {
-				candidateErr = NormalizePluginLayout(candidate)
-			}
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			baselineErr := NormalizePluginLayout(baseline)
-			if (candidateErr == nil) != tc.valid || (baselineErr == nil) != tc.valid {
-				t.Fatalf("normalize candidate: %v; Go: %v", candidateErr, baselineErr)
-			}
-			if !tc.valid && candidateErr.Error() != baselineErr.Error() {
-				t.Fatalf("validation diagnostic: %v, want %v", candidateErr, baselineErr)
-			}
-			if tc.valid && checked {
-				want, err := TreeDigest(baseline)
-				if err != nil || prepared.Digest != want || prepared.InvalidLayout || prepared.Mismatch {
-					t.Fatalf("prepared = %+v, want %s (error %v)", prepared, want, err)
+			if tc.valid {
+				computed, err := TreeDigest(root)
+				if err != nil || prepared.Digest != computed || prepared.InvalidLayout || prepared.Mismatch {
+					t.Fatalf("prepared = %+v, want %s (error %v)", prepared, computed, err)
 				}
 			}
 			for _, relative := range []string{".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".codex-plugin/plugin.json", "mcp.json"} {
-				got, gotErr := os.ReadFile(filepath.Join(candidate, relative))
-				want, wantErr := os.ReadFile(filepath.Join(baseline, relative))
+				data, err := os.ReadFile(filepath.Join(root, relative))
 				if !tc.valid {
-					if !os.IsNotExist(gotErr) || !os.IsNotExist(wantErr) {
-						t.Fatalf("failed validation created %s: %v, %v", relative, gotErr, wantErr)
+					if !os.IsNotExist(err) {
+						t.Fatalf("failed validation created %s: %v", relative, err)
 					}
 					continue
 				}
-				if gotErr != nil || wantErr != nil || !bytes.Equal(got, want) {
-					t.Fatalf("%s: candidate %q (%v), Go %q (%v)", relative, got, gotErr, want, wantErr)
+				var metadata struct{ Name, Version, Description string }
+				if err != nil || json.Unmarshal(data, &metadata) != nil {
+					t.Fatalf("invalid normalized %s: %q, %v", relative, data, err)
+				}
+				if relative != "mcp.json" && (metadata.Name != strings.ToValidUTF8(project.Name, "�") || metadata.Version != project.Version || metadata.Description != project.Description) {
+					t.Fatalf("normalized %s metadata %+v, want %+v", relative, metadata, project)
 				}
 			}
 		})

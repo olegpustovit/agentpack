@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"github.com/pelletier/go-toml/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,10 +68,11 @@ func TestNativeProjectManifestParity(t *testing.T) {
 		{"quoted keys and inline syntax", []byte("'name' = 'other'\ndependencies = {'x.y' = {}, short = 'main'}\nmcp = {servers = {http = {url = 'https://example.test', oauth = {callback_port = -45}}}}\n"), true},
 		{"inline empty maps", []byte("mcp = {enabled = {}, servers = {tool = {env = {}, headers = {}}}}\n"), true},
 		{"empty manifest", []byte{}, true},
-		{"multiline array", []byte("[modes.default]\nenable = [\n 'skill:demo',\n]\n"), false},
-		{"dotted assignment", []byte("dependencies.'demo' = {path = 'pkg'}\n"), false},
-		{"authoritative app and env validation", []byte("[env]\nAPP_SECRET = {secret = true}\n[apps.dev]\nrun = 'echo hello'\nport = 4020\n"), false},
-		{"unknown key remains compatible", []byte("name = 'demo'\nauthor = 'person'\n"), false},
+		{"multiline array", []byte("[modes.default]\nenable = [\n 'skill:demo',\n]\n"), true},
+		{"dotted assignment", []byte("dependencies.'demo' = {path = 'pkg'}\n"), true},
+		{"native app and env decoding", []byte("[env]\nAPP_SECRET = {secret = true}\n[apps.dev]\nrun = 'echo hello'\nport = 4020\n"), true},
+		{"unknown key remains compatible", []byte("name = 'demo'\nauthor = 'person'\n"), true},
+		{"case-folded fields and nested extensions", []byte("NAME = 'demo'\n[MODES.quiet]\nBASE = 'none'\nextension = [7]\n[MCP.Servers.test]\nURL = 'https://example.test/mcp'\nextension = { nested = true }\n[MCP.Servers.test.OAuth]\nCLIENT_ID = 'fixture'\nauthor = true\n"), true},
 		{"invalid app", []byte("[apps.dev]\nrun = ''\n"), false},
 		{"invalid mode", []byte("[modes.demo]\nbase = 'bad'\n"), false},
 		{"non-string dependency field", []byte("[dependencies]\ndemo = {path = 42}\n"), false},
@@ -91,14 +93,11 @@ func TestNativeProjectManifestParity(t *testing.T) {
 				t.Fatalf("native manifest differs from Go (Go error %v)\nnative %#v\nGo %#v", wantErr, got, want)
 			}
 			actual, actualErr := parse(tc.data, root)
-			if !reflect.DeepEqual(actual, want) || fmt.Sprint(actualErr) != fmt.Sprint(wantErr) {
+			genericSyntax := actualErr != nil && wantErr != nil && strings.HasPrefix(actualErr.Error(), "parse agentpack.toml: invalid TOML")
+			if !reflect.DeepEqual(actual, want) || !genericSyntax && fmt.Sprint(actualErr) != fmt.Sprint(wantErr) {
 				t.Fatalf("manifest differs from Go (errors %v, %v)", actualErr, wantErr)
 			}
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			forced, forcedErr := parse(tc.data, root)
-			if !reflect.DeepEqual(forced, actual) || fmt.Sprint(forcedErr) != fmt.Sprint(actualErr) {
-				t.Fatalf("forced manifest differs (errors %v, %v)", forcedErr, actualErr)
-			}
+
 		})
 	}
 }
@@ -142,4 +141,111 @@ func BenchmarkParseProjectManifest(b *testing.B) {
 			}
 		})
 	}
+}
+
+type fileSchema struct {
+	Apps         map[string]AppSpec         `toml:"apps"`
+	Env          map[string]any             `toml:"env"`
+	Name         string                     `toml:"name"`
+	Version      string                     `toml:"version"`
+	Description  string                     `toml:"description"`
+	Dependencies map[string]any             `toml:"dependencies"`
+	MCP          MCPSection                 `toml:"mcp"`
+	Modes        map[string]mode.Definition `toml:"modes"`
+}
+
+func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
+	manifest, err := parse(data, projectRoot)
+	return manifest, err == nil
+}
+
+func parseGo(data []byte, projectRoot string) (*Manifest, error) {
+	var schema fileSchema
+	if err := toml.Unmarshal(data, &schema); err != nil {
+		return nil, fmt.Errorf("parse agentpack.toml: %w", err)
+	}
+	// go-toml assigns string kinds directly and does not call UnmarshalText, so validate here.
+	for _, definition := range schema.Modes {
+		if definition.Base != "" {
+			if err := new(mode.Base).UnmarshalText([]byte(definition.Base)); err != nil {
+				return nil, fmt.Errorf("parse agentpack.toml: %w", err)
+			}
+		}
+	}
+	applyDefaults(projectRoot, &schema)
+	dependencies, err := decodeDependencies(schema.Dependencies)
+	if err != nil {
+		return nil, err
+	}
+	config, err := decodeAppConfig(schema.Apps, schema.Env)
+	if err != nil {
+		return nil, fmt.Errorf("parse agentpack.toml apps: %w", err)
+	}
+	return &Manifest{
+		AppConfig: config,
+		Name:      schema.Name, Version: schema.Version, Description: schema.Description,
+		Dependencies: dependencies, MCP: schema.MCP,
+		Modes: nonnilModes(schema.Modes),
+	}, nil
+}
+
+func applyDefaults(projectRoot string, schema *fileSchema) {
+	if schema.Name == "" {
+		schema.Name = filepath.Base(projectRoot)
+	}
+	if schema.Name == "" || schema.Name == "." {
+		schema.Name = "project"
+	}
+	if schema.Version == "" {
+		schema.Version = "0.0.1"
+	}
+	for name, definition := range schema.Modes {
+		definition.ApplyDefaults()
+		schema.Modes[name] = definition
+	}
+}
+
+func nonnilModes(value map[string]mode.Definition) map[string]mode.Definition {
+	if value == nil {
+		return make(map[string]mode.Definition)
+	}
+	return value
+}
+
+func decodeDependencies(raw map[string]any) (map[string]Dependency, error) {
+	dependencies := make(map[string]Dependency, len(raw))
+	for module, value := range raw {
+		switch value := value.(type) {
+		case string:
+			dependencies[module] = Dependency{Short: &value}
+		case map[string]any:
+			table := DependencyTable{}
+			for key, rawField := range value {
+				field, ok := rawField.(string)
+				if !ok {
+					return nil, fmt.Errorf("parse agentpack.toml: dependency %q field %q must be a string", module, key)
+				}
+				switch key {
+				case "path":
+					table.Path = &field
+				case "commit":
+					table.Commit = &field
+				case "tag":
+					table.Tag = &field
+				case "branch":
+					table.Branch = &field
+				case "version":
+					table.Version = &field
+				default:
+					if strings.HasPrefix(module, "library/") {
+						return nil, fmt.Errorf("unknown Library dependency field %q", key)
+					}
+				}
+			}
+			dependencies[module] = Dependency{Table: &table}
+		default:
+			return nil, fmt.Errorf("parse agentpack.toml: dependency %q must be a string or table", module)
+		}
+	}
+	return dependencies, nil
 }

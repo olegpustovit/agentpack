@@ -9,22 +9,41 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/network"
+	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
 func TestRustReplicationGoParity(t *testing.T) {
-	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	release := make(chan struct{})
+	var once sync.Once
+	ready := func() { once.Do(func() { close(release) }) }
+	goNode, rustNode, _, base, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path == "/api/sync/log" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	t.Cleanup(ready)
 	ctx := t.Context()
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
@@ -53,16 +72,44 @@ func TestRustReplicationGoParity(t *testing.T) {
 	target, err := url.Parse("http://" + addr)
 	check(err)
 	request("GET", "/api/sync/log?schema=0", "", 403)
+	eventCtx, cancelEvents := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelEvents()
+	eventRequest, err := http.NewRequestWithContext(eventCtx, http.MethodGet, base+"/api/events", nil)
+	check(err)
+	eventRequest.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+	stream, err := http.DefaultClient.Do(eventRequest)
+	check(err)
+	defer stream.Body.Close()
+	if stream.StatusCode != 200 {
+		t.Fatalf("subscribe to replication effects: %s", stream.Status)
+	}
 	goWrite := func(sql string) { t.Helper(); _, err := goNode.store.DB.Exec(sql); check(err) }
 	rustWrite := func(sql string) { t.Helper(); _, err := rustNode.store.DB.Exec(sql); check(err) }
 	goWrite("INSERT INTO sessions(id,node_id,name) VALUES ('replicated','go-node','go')")
 	goWrite("INSERT INTO agent_credentials(key,value) VALUES ('fixture',json_object('rev',3))")
+	recordOrigin(t, goNode, "origin.json", func(c state.Change) bool {
+		return (c.Table == "sessions" && strings.Contains(string(c.PK), "replicated")) ||
+			(c.Table == "agent_credentials" && strings.Contains(string(c.PK), "fixture"))
+	})
 	rustWrite("INSERT INTO agent_credentials(key,value) VALUES ('fixture',json_object('rev',2))")
 	rustWrite("INSERT INTO mesh_settings(key,value) VALUES ('from-rust','ok')")
 	// The first pull also enrolls the caller at the verified peer boundary.
 	pull := func(g *Gateway) { t.Helper(); _, _, err := pullState(ctx, g.store, client, target, nil); check(err) }
 	pull(goNode)
+	ready()
 	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`, 200)
+	scanner := bufio.NewScanner(stream.Body)
+	notified := false
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), `"topic":"replication"`) {
+			notified = true
+			break
+		}
+	}
+	if !notified {
+		t.Fatalf("replication contact did not notify browser: %v", scanner.Err())
+	}
+	cancelEvents()
 	deadline := time.Now().Add(time.Second)
 	for {
 		var count int
@@ -87,9 +134,15 @@ func TestRustReplicationGoParity(t *testing.T) {
 		var name, setting string
 		var rev int
 		check(g.store.Reader.QueryRow("SELECT name,(SELECT value FROM mesh_settings WHERE key='from-rust'),(SELECT json_extract(value,'$.rev') FROM agent_credentials WHERE key='fixture') FROM sessions WHERE id='replicated'").Scan(&name, &setting, &rev))
+		if g == goNode {
+			recordGoParity(t, "state.json", []any{name, setting, rev})
+		}
 		if name != "shared" || setting != "ok" || rev != 3 {
 			t.Fatalf("convergence: name=%s setting=%s rev=%d", name, setting, rev)
 		}
+	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		recordRelay(t, client, target)
 	}
 	site, err := rustNode.store.SiteID(ctx)
 	check(err)
@@ -101,13 +154,17 @@ func TestRustReplicationGoParity(t *testing.T) {
 	if page.Transfer == nil {
 		t.Fatal("expected oversized transaction")
 	}
-	_, err = fetchStateTransfer(ctx, client, target, page)
+	changes, err := fetchStateTransfer(ctx, client, target, page)
 	check(err)
+	if len(changes) == 0 {
+		t.Fatal("empty state transfer")
+	}
 	events, err := client.Get(target.String() + "/api/sync/events")
 	check(err)
 	event, err := bufio.NewReader(events.Body).ReadString('\n')
 	events.Body.Close()
 	check(err)
+	recordGoParity(t, "sse.json", []string{event, events.Header.Get("Content-Type")})
 	if event != "event: state\n" || events.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatal("missing state SSE")
 	}
@@ -197,6 +254,9 @@ func TestRustAutoResumeFromMainGoParity(t *testing.T) {
 
 	_, err := goNode.store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('fixture-auto-resume-pull','ready')")
 	check(err)
+	recordOrigin(t, goNode, "origin.json", func(c state.Change) bool {
+		return c.Table == "mesh_settings" && strings.Contains(string(c.PK), "fixture-auto-resume-pull")
+	})
 	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -229,6 +289,7 @@ func TestRustAutoResumeFromMainGoParity(t *testing.T) {
  FROM sessions WHERE id=?`, id).Scan(&resumed))
 		return resumed
 	})
+	recordGoParity(t, "resume.json", []any{true, 0, "idle"})
 }
 
 func rustMoveRepo(t *testing.T) string {
@@ -236,7 +297,12 @@ func rustMoveRepo(t *testing.T) string {
 	if os.Getenv("AGENTPACK_RUST_HOST") == "" || os.Getenv("AGENTPACK_RUST_DB") == "" {
 		t.Skip("requires Rust host and DB")
 	}
+	t.Setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
 	repo := gitRepo(t)
+	if t.Name() == "TestRustMoveSourceGoParity" {
+		recordMoveCheckout(t, repo)
+	}
 	write(t, filepath.Join(repo, "pending"), "uncommitted")
 
 	write(t, filepath.Join(repo, ".env"), "included")
@@ -244,12 +310,71 @@ func rustMoveRepo(t *testing.T) string {
 }
 
 func TestRustMoveGoParity(t *testing.T) {
+	rustMoveDestination(t, false, false)
+	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
+		t.Run("clones_before_requesting_full_history", func(t *testing.T) { rustMoveDestination(t, true, false) })
+		t.Run("carries_lfs_objects", func(t *testing.T) {
+			if _, err := exec.LookPath("git-lfs"); err != nil {
+				t.Skip("git lfs is not installed")
+			}
+			rustMoveDestination(t, false, true)
+		})
+	}
+}
+
+func rustMoveDestination(t *testing.T, clone, lfs bool) {
+	t.Helper()
 	repo := rustMoveRepo(t)
-	goNode, rustNode, _, _, addr := rustMeshPair(t, false)
+	recording := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
+	if !recording {
+		upstream := t.TempDir()
+		if clone {
+			owner := filepath.Join(upstream, "owner")
+			if err := os.Mkdir(owner, 0700); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "clone", "--bare", "-q", repo, filepath.Join(owner, "repo.git"))
+		}
+		config := filepath.Join(t.TempDir(), "gitconfig")
+		git(t, repo, "config", "--file", config, "url.file://"+filepath.ToSlash(upstream)+"/.insteadOf", "https://move-fixture.invalid/")
+		t.Setenv("GIT_CONFIG_GLOBAL", config)
+		if lfs {
+			git(t, repo, "lfs", "install", "--skip-repo")
+			git(t, repo, "config", "lfs.storage", filepath.Join(t.TempDir(), "lfs-cache"))
+			git(t, repo, "lfs", "track", "*.bin")
+			write(t, filepath.Join(repo, "data.bin"), "committed large-object content\n")
+			git(t, repo, "add", "--", ".gitattributes", "data.bin")
+			git(t, repo, "commit", "-qm", "LFS fixture")
+			if pointer := git(t, repo, "show", "HEAD:data.bin"); !strings.Contains(pointer, "oid sha256:") {
+				t.Fatalf("expected a Git LFS pointer")
+			}
+			write(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
+		}
+		git(t, repo, "remote", "add", "origin", "https://move-fixture.invalid/owner/repo.git")
+		git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	}
+	var tape moveTape
+	var thin, full atomic.Bool
+	peer := tape.peer(t)
+	goNode, rustNode, _, _, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if strings.HasSuffix(r.URL.Path, "/bundle") {
+			if r.URL.RawQuery == "" {
+				thin.Store(true)
+			} else if r.URL.Query().Get("full") == "1" && thin.Load() {
+				full.Store(true)
+			}
+		}
+		peer(w, r, next)
+	}, func(target *Gateway) {
+		if err := target.setNodeSetting(t.Context(), settingWorkspaceFolder, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+	})
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
 	}
+	target = tape.proxy(t, target)
 	pair := &movePair{a: goNode, b: rustNode, bID: "rust-node"}
 	if err := goNode.options.Library.Store.EnrollPeer(pair.bID); err != nil {
 		t.Fatal(err)
@@ -260,24 +385,30 @@ func TestRustMoveGoParity(t *testing.T) {
 	if err := goNode.startMove(t.Context(), id, pair.bID, testBrowserEmail); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		row := pair.row(t, id)
-		if row.NodeID == pair.bID {
-			if row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
-				t.Fatal("incomplete handover")
-			}
-			fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
-			fileIs(t, filepath.Join(row.Directory, ".env"), "included")
-			return
-		}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	select {
+	case <-tape.finished:
+	case <-ctx.Done():
 		codes, last := pair.notices(t, id)
-		// The move can commit between reading the session and reading its notices.
-		if last["code"] == "move_failed" || time.Now().After(deadline) {
-			t.Fatal(codes, last)
-		}
-		runtime.Gosched()
+		t.Fatalf("destination did not finish the move: %v %v", codes, last)
 	}
+	row := pair.row(t, id)
+	if row.NodeID != pair.bID || row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
+		codes, last := pair.notices(t, id)
+		t.Fatal("incomplete handover", codes, last)
+	}
+	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
+	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+	if lfs {
+		fileIs(t, filepath.Join(row.WorktreeOf, "data.bin"), "committed large-object content\n")
+		fileIs(t, filepath.Join(row.Directory, "data.bin"), "edited large-object content\n")
+		fileIs(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
+	}
+	if !recording && (!thin.Load() || full.Load() == clone) {
+		t.Fatalf("bundle negotiation: asked for thin=%t full=%t with clone=%t", thin.Load(), full.Load(), clone)
+	}
+	tape.record(t, row, nil, repo)
 }
 
 func TestRustMoveSourceGoParity(t *testing.T)  { rustMoveSource(t, false) }
@@ -285,11 +416,13 @@ func TestRustMoveFailureGoParity(t *testing.T) { rustMoveSource(t, true) }
 func rustMoveSource(t *testing.T, fail bool) {
 	t.Helper()
 	repo := rustMoveRepo(t)
-	goNode, rustNode, _, base, addr := rustMeshPair(t, false)
+	var tape moveTape
+	goNode, rustNode, _, base, addr := rustMeshPairObserved(t, false, tape.peer(t))
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
 	}
+	target = tape.proxy(t, target)
 	pair := &movePair{a: rustNode, b: goNode, bID: "go-node"}
 	if err := goNode.options.Library.Store.EnrollPeer("rust-node"); err != nil {
 		t.Fatal(err)
@@ -317,6 +450,18 @@ func rustMoveSource(t *testing.T, fail bool) {
 		data, _ := io.ReadAll(resp.Body)
 		t.Fatalf("start %d %s", resp.StatusCode, data)
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		row := pair.row(t, id)
+		codes, notice := pair.notices(t, id)
+		if row.NodeID == pair.bID || slices.Contains(codes, "move_failed") {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("source did not settle the move: %v %v", codes, notice)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	goNode.starting.Wait()
 	row := pair.row(t, id)
 	if fail {
@@ -325,6 +470,7 @@ func rustMoveSource(t *testing.T, fail bool) {
 			t.Fatal("failed transfer lost its source", codes)
 		}
 		fileIs(t, filepath.Join(repo, "pending"), "uncommitted")
+		tape.record(t, row, codes, repo)
 		return
 	}
 	if row.NodeID != pair.bID || row.AgentSessionID != "" || row.WorktreeOf == "" || row.FolderID == "" {
@@ -333,6 +479,7 @@ func rustMoveSource(t *testing.T, fail bool) {
 	}
 	fileIs(t, filepath.Join(row.Directory, "pending"), "uncommitted")
 	fileIs(t, filepath.Join(row.Directory, ".env"), "included")
+	tape.record(t, row, nil, repo)
 }
 
 func TestRustContentLocationsGoParity(t *testing.T) {
@@ -347,8 +494,8 @@ func TestRustContentLocationsGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, rustNode, _, _, addr := rustMeshPair(t, false, func(g *Gateway) {
-		root = filepath.Join(g.options.Home, "cache", key)
+	seed := func(g *Gateway) string {
+		root := filepath.Join(g.options.Home, "cache", key)
 		check(os.MkdirAll(root, 0700))
 		write(t, filepath.Join(root, "script"), "verified")
 		var err error
@@ -356,8 +503,12 @@ func TestRustContentLocationsGoParity(t *testing.T) {
 		check(err)
 		stamps := filepath.Join(g.options.Home, "verified")
 		check(os.MkdirAll(stamps, 0700))
-		write(t, filepath.Join(stamps, key+".json"), fmt.Sprintf(`{"content_hash":%q,"metadata":"stamp"}`, hash))
-	})
+		metadata, _, err := paths.TreeMetadata(root)
+		check(err)
+		write(t, filepath.Join(stamps, key+".json"), fmt.Sprintf(`{"content_hash":%q,"metadata":%q}`, hash, metadata))
+		return root
+	}
+	goNode, rustNode, _, _, addr := rustMeshPair(t, false, func(g *Gateway) { root = seed(g) })
 	var count int
 	deadline := time.Now().Add(time.Second)
 	for count == 0 {
@@ -384,6 +535,31 @@ func TestRustContentLocationsGoParity(t *testing.T) {
 	if resp.StatusCode != 409 {
 		t.Fatalf("corruption: %d", resp.StatusCode)
 	}
+	if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+		goRoot := seed(goNode)
+		check(goNode.cacheTransfer().AdvertiseLocations(t.Context()))
+		check(goNode.options.Library.Store.EnrollPeer("rust-node"))
+		var location int
+		check(goNode.store.Reader.QueryRow("SELECT count(*) FROM cache_locations WHERE cache_key=? AND content_hash=?", key, hash).Scan(&location))
+		var statuses []int
+		var contents string
+		for range 2 {
+			r := httptest.NewRequest("GET", "/api/cache/"+key+"?hash="+url.QueryEscape(hash), nil)
+			r.SetPathValue("cache_key", key)
+			w := httptest.NewRecorder()
+			goNode.serveCache(w, r.WithContext(context.WithValue(r.Context(), replicaPeerKey{}, "rust-node")))
+			statuses = append(statuses, w.Code)
+			if w.Code == 200 {
+				out := t.TempDir()
+				check(cache.ExtractPeerTar(w.Body, out))
+				bytes, err := os.ReadFile(filepath.Join(out, "script"))
+				check(err)
+				contents = string(bytes)
+			}
+			write(t, filepath.Join(goRoot, "script"), "corrupt")
+		}
+		recordGoParity(t, "cache.json", []any{map[string]any{"key": key, "hash": hash, "locations": location, "statuses": statuses, "contents": contents}})
+	}
 }
 func TestRustLegacyHistoryGoParity(t *testing.T) {
 	seed := func(g *Gateway) {
@@ -407,6 +583,9 @@ func TestRustLegacyHistoryGoParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			if hidden == 0 && closed == 51 {
+				if g == goNode {
+					recordGoParity(t, "state.json", []int{hidden, closed})
+				}
 				break
 			}
 			if time.Now().After(deadline) {
@@ -418,7 +597,7 @@ func TestRustLegacyHistoryGoParity(t *testing.T) {
 }
 
 func TestRustArchiveGoParity(t *testing.T) {
-	now := time.Now()
+	now := time.Unix(1_750_000_000, 0)
 	old := now.Add(-8 * 24 * time.Hour)
 	seed := func(g *Gateway, node string) {
 		if err := g.store.BindNode(t.Context(), node); err != nil {
@@ -461,6 +640,13 @@ func TestRustArchiveGoParity(t *testing.T) {
 		var body string
 		if err := archive.QueryRow("SELECT body FROM conversation_events WHERE session_id='session-complete' AND seq=3").Scan(&body); err != nil || !strings.Contains(body, "saved history") {
 			t.Fatal("archive read", err)
+		}
+		if g == goNode {
+			var stateJSON string
+			if err := g.store.Reader.QueryRow(`SELECT json_object('complete',count(*),'held',(SELECT count(*) FROM conversation_events),'clocks',(SELECT count(*) FROM archive_event_clocks)) FROM sessions WHERE id='session-complete' AND archived_seq=3 AND archived_at>0`).Scan(&stateJSON); err != nil {
+				t.Fatal(err)
+			}
+			recordGoParity(t, "archive.json", []json.RawMessage{json.RawMessage(stateJSON), json.RawMessage(body)})
 		}
 	}
 }

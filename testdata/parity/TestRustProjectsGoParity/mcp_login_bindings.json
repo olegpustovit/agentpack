@@ -1,0 +1,68 @@
+[
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"logins\":{\"$MCP_UPSTREAM/docs/\":\"other-account\"}}",
+    "account": "owner",
+    "status": 404,
+    "body": "MCP credential not found\n"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"logins\":{\"$MCP_UPSTREAM/docs/\":\"environment\"}}",
+    "account": "owner",
+    "status": 404,
+    "body": "MCP credential not found\n"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"logins\":{\"$MCP_UPSTREAM/other\":\"fixture-owner-mcp\"}}",
+    "account": "owner",
+    "status": 404,
+    "body": "MCP credential not found\n"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"logins\":{\"$MCP_UPSTREAM/docs/\":\"fixture-owner-mcp\"}}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  },
+  {
+    "method": "POST",
+    "path": "/api/packages",
+    "input": "{\"directory\":\"$PACKAGES\",\"restart\":false,\"spec\":\"./binding-plugin\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "installed": true
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"logins\":{\"$MCP_UPSTREAM/docs/\":\"\"},\"plugin_logins\":{\"docs\":{\"module\":\"stale\",\"url\":\"$MCP_UPSTREAM/docs/\",\"credential\":\"fixture-owner-mcp\"}}}",
+    "account": "owner",
+    "status": 409,
+    "body": "the MCP server changed. Reopen Project Settings and choose it again\n"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"plugin_logins\":{\"docs\":{\"module\":\"binding-plugin\",\"url\":\"$MCP_UPSTREAM/docs/\",\"credential\":\"fixture-owner-mcp\"}}}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$PACKAGES\",\"logins\":{\"$MCP_UPSTREAM/docs/\":\"\"}}",
+    "account": "owner",
+    "status": 204,
+    "body": ""
+  }
+]

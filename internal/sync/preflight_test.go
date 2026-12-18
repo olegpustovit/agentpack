@@ -46,7 +46,7 @@ func TestPreflightDoesNotMutateLockOrCheckout(t *testing.T) {
 	}
 
 	target := base.Claude
-	report, err := NewService().Preflight(definition, PreflightOptions{
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{
 		Target:         &target,
 		Policy:         environment.PolicyLocal,
 		StrictExternal: true,
@@ -111,7 +111,7 @@ func TestPreflightDoesNotNormalizeCachedMarketplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := base.Claude
-	report, err := NewService().Preflight(definition, PreflightOptions{Target: &target, WorkspaceRoot: t.TempDir()})
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{Target: &target, WorkspaceRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestPreflightPlannedWritesMatchStrictSyncRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := base.Cursor
-	report, err := NewService().Preflight(definition, PreflightOptions{
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{
 		Target: &target, Policy: environment.PolicyLocal, StrictExternal: true, WorkspaceRoot: workspace,
 	})
 	if err != nil {
@@ -183,7 +183,7 @@ func TestPreflightStrictExternalFlagsCursorOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := base.Cursor
-	report, err := NewService().Preflight(definition, PreflightOptions{
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{
 		Target:         &target,
 		Policy:         environment.PolicyLocal,
 		StrictExternal: true,
@@ -285,7 +285,7 @@ func TestRelocatedDefinitionsShareSourceIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws1, ws2 := t.TempDir(), t.TempDir()
-	report1, err := NewService().Preflight(first, PreflightOptions{WorkspaceRoot: ws1})
+	report1, err := NewService().Preflight(t.Context(), first, PreflightOptions{WorkspaceRoot: ws1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestRelocatedDefinitionsShareSourceIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report2, err := NewService().Preflight(second, PreflightOptions{WorkspaceRoot: ws2})
+	report2, err := NewService().Preflight(t.Context(), second, PreflightOptions{WorkspaceRoot: ws2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestPreflightFlagsAmbientUserSkill(t *testing.T) {
 				if target != "" {
 					options.Target = &target
 				}
-				report, err := NewService().Preflight(definition, options)
+				report, err := NewService().Preflight(t.Context(), definition, options)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -692,7 +692,7 @@ func TestPreflightFlagsProjectAmbientSkill(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(projectSkill, "SKILL.md"), []byte("# review\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	report, err := NewService().Preflight(definition, PreflightOptions{
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{
 		Policy: environment.PolicyCI, WorkspaceRoot: workspace,
 	})
 	if err != nil {
@@ -734,7 +734,7 @@ func TestPreflightReceiptStaleOnLockDigestMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := base.Claude
-	report, err := NewService().Preflight(definition, PreflightOptions{
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{
 		Target: &target, WorkspaceRoot: workspace, ReceiptID: "stale-demo",
 	})
 	if err != nil {
@@ -781,7 +781,7 @@ func TestPreflightContractNoWorkspaceWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := base.Claude
-	report, err := NewService().Preflight(definition, PreflightOptions{
+	report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{
 		Target: &target, Policy: environment.PolicyLocal, StrictExternal: true, WorkspaceRoot: t.TempDir(),
 	})
 	if err != nil {
@@ -812,7 +812,7 @@ func TestReceiptFreshnessRejectsInputsPolicyBinaryAndFailure(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_PATH", executable)
 	target := base.Claude
 	options := PreflightOptions{Target: &target, WorkspaceRoot: workspace, Policy: environment.PolicyLocal}
-	report, err := NewService().Preflight(definition, options)
+	report, err := NewService().Preflight(t.Context(), definition, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -835,7 +835,7 @@ func TestReceiptFreshnessRejectsInputsPolicyBinaryAndFailure(t *testing.T) {
 	options.ReceiptID = "fresh"
 	check := func(wantCode string) {
 		t.Helper()
-		report, err := NewService().Preflight(definition, options)
+		report, err := NewService().Preflight(t.Context(), definition, options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -900,7 +900,7 @@ func TestStrictCICleanHomeDoesNotViolateInheritanceBoilerplate(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_PATH", exe)
 	target := base.Claude
 	options := PreflightOptions{Target: &target, WorkspaceRoot: t.TempDir(), Policy: environment.PolicyCI, StrictExternal: true}
-	report, err := NewService().Preflight(definition, options)
+	report, err := NewService().Preflight(t.Context(), definition, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -910,7 +910,7 @@ func TestStrictCICleanHomeDoesNotViolateInheritanceBoilerplate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"custom":"setting"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	report, err = NewService().Preflight(definition, options)
+	report, err = NewService().Preflight(t.Context(), definition, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -961,7 +961,11 @@ func TestEffectivePlanFiltersModesAndUsesNativeRenderedProperties(t *testing.T) 
 		t.Fatal(err)
 	}
 	target := base.Codex
-	records, _, err := plannedArtifacts(lock, staging.PlanPackOverlay(lock), selected, t.TempDir(), t.TempDir(), &target, true)
+	overlay, err := staging.PlanPackOverlay(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := plannedArtifacts(lock, overlay, selected, t.TempDir(), t.TempDir(), &target, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1376,7 +1380,7 @@ func TestPreflightDetectsMaterializationInputsChangedAfterSync(t *testing.T) {
 	}
 	stale := func(want bool) {
 		t.Helper()
-		report, err := NewService().Preflight(definition, options)
+		report, err := NewService().Preflight(t.Context(), definition, options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1457,7 +1461,7 @@ func TestPreflightReportsOnlySameNamedAgentsSkills(t *testing.T) {
 	sources := func() []string {
 		t.Helper()
 		target := base.Claude
-		report, err := NewService().Preflight(definition, PreflightOptions{Policy: environment.PolicyCI, WorkspaceRoot: workspace, Target: &target, ReceiptID: "latest"})
+		report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{Policy: environment.PolicyCI, WorkspaceRoot: workspace, Target: &target, ReceiptID: "latest"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1480,7 +1484,7 @@ func TestPreflightReportsOnlySameNamedAgentsSkills(t *testing.T) {
 	digest := func() string {
 		t.Helper()
 		target := base.Codex
-		report, err := NewService().Preflight(definition, PreflightOptions{WorkspaceRoot: workspace, Target: &target})
+		report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{WorkspaceRoot: workspace, Target: &target})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1538,7 +1542,11 @@ func TestEffectivePlanFollowsDeclaredPathsAndConvertedNames(t *testing.T) {
 	}
 	lock := lockfile.PackLock{Packages: []lockfile.Package{{Module: "github.com/team/pack", Kind: lockfile.PackagePlugin, CacheKey: key, Name: "pack"}}}
 	outputs := func(target base.Target) map[string]string {
-		records, _, err := plannedArtifacts(lock, staging.PlanPackOverlay(lock), mode.ImplicitEffective(), t.TempDir(), t.TempDir(), &target, true)
+		overlay, err := staging.PlanPackOverlay(lock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, _, err := plannedArtifacts(lock, overlay, mode.ImplicitEffective(), t.TempDir(), t.TempDir(), &target, true)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -24,7 +24,6 @@ func TestRustCrewMemoriesGoParity(t *testing.T) {
 	}
 	root := t.TempDir()
 	isolateCrewHome(t, root)
-	t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 	t.Setenv("AGENTPACK_ACTIVE_PROBES", "0")
 	p := &crewParity{t: t, goHome: filepath.Join(root, "go"), rustHome: filepath.Join(root, "rust"), client: &http.Client{Timeout: 4 * time.Second}}
 	seedCrewThreadWrites(t, p.goHome, "memory-node")

@@ -20,6 +20,7 @@ const OP_LAUNCH: u32 = 5;
 const OP_STAGE_COMPANION: u32 = 10;
 const OP_STAGE_MCP: u32 = 11;
 const OP_STAGE_REMOTE_MCP: u32 = 12;
+const OP_STAGE_LSP: u32 = 14;
 const INSTRUCTIONS: &str = "agentpack-no-attribution.md";
 const PLUGIN: &str = "agentpack-hooks/index.js";
 const CLASSIC_CONFIG: &str = "opencode.json";
@@ -48,6 +49,9 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
             workspace.display(),
             prepared.warm,
         );
+    }
+    if let Some(code) = launch.strict_refusal(mode) {
+        return Ok(code);
     }
     let root = prepared.root.join("opencode");
     command.envs(profile.environment(&mut library, &root, launch.yolo)?);
@@ -118,7 +122,7 @@ impl Profile {
                     .is_ok_and(|info| info.is_file())
                     && root.join(PLUGIN).is_file() == requires_plugin
             },
-            |root, mcp| self.setup(library, root, mcp),
+            |root, mcp| self.setup(library, root, workspace, mcp),
         )
     }
 
@@ -135,6 +139,7 @@ impl Profile {
         &self,
         library: &mut Handle,
         root: &Path,
+        workspace: &Path,
         mcp: Option<&Value>,
     ) -> Result<(), String> {
         setup(library, root, &self.native, self.config_file, self.version)?;
@@ -157,7 +162,62 @@ impl Profile {
             add(&mut value, "plugin", plugin.into());
             super::files::write_private(&config, pretty(&Value::Object(value), true)?.as_bytes())?;
         }
-        Ok(())
+        self.write_lsp(library, root, workspace)
+    }
+
+    fn write_lsp(&self, library: &mut Handle, root: &Path, workspace: &Path) -> Result<(), String> {
+        let input = root.join(super::LSP_INPUT);
+        let Some(mut servers) = read_optional_config(&input)? else { return Ok(()) };
+        let file = root.join(self.config_file);
+        let mut config = read_config(&file)?;
+        let native = if self.version == 0 {
+            inputs::LspOverrides::default()
+        } else {
+            inputs::native_lsp(workspace, self.version)?
+        };
+        if native.disabled || config.get("lsp") == Some(&Value::Bool(false)) {
+            eprintln!("warning: OpenCode config disables LSP; skipped {} language servers", servers.len());
+            servers.clear();
+        }
+        let mut existing = config.get("lsp").and_then(Value::as_object).cloned().unwrap_or_default();
+        servers.retain(|name, _| !native.names.contains(name) && !existing.contains_key(name));
+        if !servers.is_empty() {
+            for (name, server) in servers {
+                let mut command = vec![server["command"].clone()];
+                if let Some(args) = server.get("args").filter(|args| !args.is_null()) {
+                    let args = args.as_array().filter(|args| args.iter().all(Value::is_string))
+                        .ok_or_else(|| format!("language server {name}: args must be strings"))?;
+                    command.extend(args.iter().cloned());
+                }
+                let extensions = server["extensionToLanguage"].as_object().unwrap().keys().collect::<Vec<_>>();
+                let mut environment = Vec::new();
+                if let Some(env) = server.get("env").filter(|env| !env.is_null()) {
+                    let env = env.as_object().filter(|env| env.values().all(Value::is_string))
+                        .ok_or_else(|| format!("language server {name}: env must map strings to strings"))?;
+                    if !env.is_empty() {
+                        environment = serde_json::to_vec(env).map_err(|_| "encode language server env")?;
+                    }
+                }
+                let initialization = server.get("initializationOptions").map(serde_json::to_vec)
+                    .transpose().map_err(|_| "encode language server initialization")?.unwrap_or_default();
+                let omitted = server.as_object().unwrap().keys().filter(|key| {
+                    !matches!(key.as_str(), "command" | "args" | "extensionToLanguage" | "env" | "initializationOptions")
+                }).map(String::as_str).collect::<Vec<_>>();
+                if !omitted.is_empty() {
+                    eprintln!("warning: OpenCode: language server {name:?}: leaving out [{}], which OpenCode has no setting for", omitted.join(" "));
+                }
+                let command = serde_json::to_vec(&command).map_err(|_| "encode language server command")?;
+                let extensions = serde_json::to_vec(&extensions).map_err(|_| "encode language server extensions")?;
+                let (status, [data]) = library.invoke(OP_STAGE_LSP, &[&command, &extensions, &environment, &initialization], 1 << 20)?;
+                let data = data.strip_prefix(b"lsp\0").filter(|_| status == ap_abi::ERR_OK)
+                    .ok_or("pinned OpenCode library cannot stage language servers")?;
+                let projected = serde_json::from_slice(data).map_err(|_| "invalid projected OpenCode language server JSON")?;
+                existing.insert(name, projected);
+            }
+            config.insert("lsp".into(), existing.into());
+            super::files::write_private(&file, pretty(&Value::Object(config), true)?.as_bytes())?;
+        }
+        fs::remove_file(input).map_err(|error| format!("remove staged OpenCode LSP input: {error}"))
     }
 }
 
@@ -237,7 +297,7 @@ fn write_mcp(
     }
     super::files::write_private(path, pretty(&Value::Object(config), false)?.as_bytes())?;
     let stage = root.parent().ok_or("missing OpenCode staging generation")?;
-    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code)
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "opencode", code, mcp)
 }
 
 fn config_paths() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {

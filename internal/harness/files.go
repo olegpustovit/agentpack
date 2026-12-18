@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/olegpustovit/agentpack/internal/native"
+	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
 const NoAttributionBody = `# Attribution policy
@@ -24,62 +24,6 @@ Specifically, do not include:
 
 Write commit messages and PR descriptions as if a human author wrote them.
 `
-
-func CopySelectedEntries(sourceRoot, destinationRoot string, entries []string) error {
-	if handled, err := native.CopyStageSeed(sourceRoot, destinationRoot, entries); err != nil || handled {
-		return err
-	}
-	for _, entry := range entries {
-		source := filepath.Join(sourceRoot, entry)
-		if _, err := os.Lstat(source); os.IsNotExist(err) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if err := copyTree(source, filepath.Join(destinationRoot, entry)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func copyTree(source, destination string) error {
-	info, err := os.Stat(source)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if !info.IsDir() {
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-			return err
-		}
-		// Staged copies are edited by the harness even when the source is read-only.
-		permissions := info.Mode().Perm() | 0o600
-		if err := os.WriteFile(destination, data, permissions); err != nil {
-			return err
-		}
-		return os.Chmod(destination, permissions)
-	}
-	if err := os.MkdirAll(destination, 0o755); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(source)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err := copyTree(filepath.Join(source, entry.Name()), filepath.Join(destination, entry.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // FingerprintFiles digests configuration inputs: absence, mode, size, link
 // targets and file bytes, following links and walking directories. A socket,
@@ -224,7 +168,7 @@ func WriteGuidance(path, blob string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(output), 0o644); err != nil {
+	if err := paths.WriteAtomic(path, []byte(output), 0o644); err != nil {
 		return fmt.Errorf("write guidance %s: %w", path, err)
 	}
 	return nil

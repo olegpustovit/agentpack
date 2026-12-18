@@ -49,6 +49,7 @@ pub(in crate::gateway) fn agentpacks(
     _: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
+    bootstrap::run(g.db, g.archive.home)?;
     transaction(g.db, false, |db| {
         let mut packs = ids(db)?
             .iter()

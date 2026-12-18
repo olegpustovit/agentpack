@@ -354,7 +354,7 @@ impl<'a> Client<'a> {
             .get_or_insert_with(|| https_client(Duration::from_secs(120)))
     }
 
-    fn request(
+    fn get(
         &mut self,
         url: &str,
         json: bool,
@@ -374,9 +374,38 @@ impl<'a> Client<'a> {
         request.call().map_err(|_| format!("GitHub request failed for {url}"))
     }
 
+    pub(crate) fn refresh_repo_name(&mut self, owner: &str, repo: &str) -> Result<(), String> {
+        if !valid_repo_part(owner) || !valid_repo_part(repo) { return Err("invalid GitHub repository".into()); }
+        let mut url = url::Url::parse(&format!("https://api.github.com/repos/{owner}/{repo}")).map_err(|_| "invalid GitHub repository")?;
+        for _ in 0..5 {
+            let mut response = self.get(url.as_str(), true, true)?;
+            if response.status().is_redirection() {
+                let target = response.headers().get("location").and_then(|location| location.to_str().ok()).ok_or("invalid GitHub repository redirect")?;
+                let next = url.join(target).map_err(|_| "invalid GitHub repository redirect")?;
+                if next.origin() != url.origin() || !next.username().is_empty() || next.password().is_some() {
+                    return Err("GitHub repository redirect left the API origin".into());
+                }
+                url = next;
+                continue;
+            }
+            if response.status() != 200 {
+                return Err("GitHub repository lookup failed".into());
+            }
+            let body = response.body_mut().with_config().limit(512 << 10).read_to_vec().map_err(|_| "could not read GitHub repository")?;
+            let body: Value = serde_json::from_slice(&body).map_err(|_| "invalid GitHub repository")?;
+            let current = body["full_name"].as_str().ok_or("GitHub repository name missing")?.to_ascii_lowercase();
+            if !current.split_once('/').is_some_and(|(owner, repo)| valid_repo_part(owner) && valid_repo_part(repo)) {
+                return Err("invalid GitHub repository name".into());
+            }
+            fs::create_dir_all(self.home.join("cache")).map_err(|_| "could not create GitHub metadata cache")?;
+            return self.record("github_repo_name", &format!("{owner}\0{repo}"), &json!({"name":current,"checked_at_unix":now_ms()? / 1000}));
+        }
+        Err("GitHub repository redirect limit reached".into())
+    }
+
     fn json(&mut self, endpoint: &str) -> Result<Value, String> {
         let url = format!("https://api.github.com{endpoint}");
-        let mut response = self.request(&url, true, true)?;
+        let mut response = self.get(&url, true, true)?;
         let status = response.status();
         if !status.is_success() {
             let mut bytes = Vec::new();
@@ -465,13 +494,14 @@ impl<'a> Client<'a> {
             query.append_pair("path", &source.path);
         }
         let endpoint = format!("{repo}/commits?{}", query.finish());
+        let compare_until = Instant::now() + Duration::from_secs(20);
         let result = self
             .json(&endpoint)
             .ok()
             .and_then(|result| result.as_array()?.first().cloned());
         let Some(result) = result else {
             let mut pm = libraries::load_pinned("pm")?.allocate()?;
-            let commit = self.commit(&mut pm, source, "HEAD", false)?;
+            let commit = self.git_ref(&mut pm, source, "HEAD")?;
             let pins = if pins.contains(&commit) {
                 vec![commit.clone()]
             } else {
@@ -481,12 +511,11 @@ impl<'a> Client<'a> {
         };
         let commit = sha(&result["sha"]).ok_or("invalid commit in GitHub response")?;
         let mut current = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(20);
         let sorted: BTreeSet<_> = pins.iter().filter(|pin| full_sha(pin)).collect();
         for pin in sorted {
             if pin == &commit
                 || !source.path.is_empty()
-                    && Instant::now() < deadline
+                    && Instant::now() < compare_until
                     && self
                         .json(&format!("{repo}/compare/{commit}...{pin}"))
                         .ok()
@@ -514,6 +543,15 @@ impl<'a> Client<'a> {
             let token = self.token.get_or_insert_with(token);
             if token.is_empty() { Err(error) } else { git::refs(&cache, &remote, token) }
         })
+    }
+
+    fn git_ref(&mut self, pm: &mut Handle, source: &Source, reference: &str) -> Result<String, String> {
+        let refs = self.advertised_refs(source)?;
+        let (status, [data]) = pm.invoke(ap_abi::OP_PM_GIT_REF, &[&refs, reference.as_bytes()], 40)?;
+        if status != ERR_OK { return Err("PM could not select the Git ref".into()); }
+        let sha = String::from_utf8(data).map_err(|_| "invalid Git commit encoding")?;
+        if !full_sha(&sha) { return Err("Git ref was not advertised".into()); }
+        Ok(sha)
     }
 
     fn commit(
@@ -561,22 +599,7 @@ impl<'a> Client<'a> {
             .and_then(|body| {
                 sha(&body["sha"]).ok_or_else(|| "GitHub returned an invalid commit SHA".to_owned())
             });
-        let result = result.or_else(|error| {
-            let fallback = (|| {
-                let refs = self.advertised_refs(source)?;
-                let (status, [data]) =
-                    pm.invoke(ap_abi::OP_PM_GIT_REF, &[&refs, reference.as_bytes()], 40)?;
-                if status != ERR_OK {
-                    return Err("PM could not select the Git ref".to_owned());
-                }
-                let sha = String::from_utf8(data).map_err(|_| "invalid Git commit encoding")?;
-                if !full_sha(&sha) {
-                    return Err("Git ref was not advertised".into());
-                }
-                Ok(sha)
-            })();
-            fallback.map_err(|_: String| error)
-        });
+        let result = result.or_else(|error| self.git_ref(pm, source, reference).map_err(|_| error));
         match result {
             Ok(sha) => {
                 self.record(bucket, &key, &json!({"sha":sha,"checked_at_unix": now}))?;
@@ -805,7 +828,7 @@ impl<'a> Client<'a> {
     fn codeload(&mut self, url: &str, authenticated: bool) -> Result<(ureq::http::StatusCode, Option<fs::File>), CodeloadError> {
         const MAX_TARBALL_BYTES: u64 = 1 << 30;
         for attempt in 0..3 {
-            match self.request(url, false, authenticated) {
+            match self.get(url, false, authenticated) {
                 Ok(mut response) => {
                     let status = response.status();
                     if status.is_success() {
@@ -1007,6 +1030,11 @@ pub(crate) fn https_client(timeout: Duration) -> ureq::Agent {
             .http_status_as_error(false)
             .build(),
     )
+}
+
+pub(crate) fn valid_repo_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn blob(bytes: &[u8]) -> Vec<u8> {

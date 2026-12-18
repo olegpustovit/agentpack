@@ -2,6 +2,7 @@ use super::{document, input_flags, Manifest, ModeDefinition};
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -149,6 +150,7 @@ pub(crate) fn fingerprints_for(
     let ambient = ambient(workspace, target, inherited)
         .map_err(|_| "cannot fingerprint workspace configuration")?;
     let materialized = materialization_digest(&portable_staged, &ambient)?;
+    let staged = launch_collision_digest(staged, workspace, target)?;
     Ok((launch_overlay_digest(staged), materialized))
 }
 
@@ -208,7 +210,22 @@ pub(super) fn staged_for(
             .map_err(|_| "cannot fingerprint OpenCode configuration")?;
         return Ok(launch_overlay_digest(hex(&with_target_input(base, target, &native).finalize())));
     }
-    launch_digest(base, target, inherited).map(launch_overlay_digest)
+    let staged = launch_digest(base, target, inherited)?;
+    launch_collision_digest(staged, workspace, target).map(launch_overlay_digest)
+}
+
+fn launch_collision_digest(staged: String, workspace: &Path, target: &str) -> Result<String, &'static str> {
+    use crate::launch::staging::collisions::{Collisions, user_roots};
+    if user_roots(target).is_empty() {
+        return Ok(staged);
+    }
+    let native = Collisions::read(workspace, target, &BTreeSet::new())
+        .map_err(|_| "cannot fingerprint native artifacts")?;
+    let mut hash = Sha256::new();
+    hash.update(staged);
+    hash.update([0]);
+    native.update_stamp(&mut hash);
+    Ok(hex(&hash.finalize()))
 }
 
 fn launch_overlay_digest(staged: String) -> String {
@@ -406,11 +423,12 @@ fn ambient(workspace: &Path, target: &str, inherited: &[PathBuf]) -> io::Result<
     fingerprint_files(&roots)
 }
 
-pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<(String, Vec<PathBuf>), String> {
-    let (home, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
-    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
-    let inherited = match target {
-        "claude" => vec![home.join(".claude.json"), home.join(".claude/settings.json")],
+pub(crate) fn preflight_inherited(workspace: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
+    Ok(match target {
+        "claude" => {
+            let home = crate::launch::user_home()?;
+            vec![home.join(".claude.json"), home.join(".claude/settings.json")]
+        }
         "opencode" => crate::launch::opencode::inputs::fingerprint(workspace)?.1,
         _ => {
             let mut paths = crate::launch::config_inputs(workspace, target)?;
@@ -421,10 +439,14 @@ pub(crate) fn preflight_workspace(workspace: &Path, target: &str) -> Result<(Str
             }
             paths
         }
-    };
-    roots.extend(inherited.iter().cloned());
-    let digest = fingerprint_files(&roots).map_err(|error| error.to_string())?;
-    Ok((digest, inherited))
+    })
+}
+
+pub(crate) fn preflight_workspace(workspace: &Path, inherited: &[PathBuf]) -> Result<String, String> {
+    let (_, mut roots) = workspace_config(workspace).map_err(|error| error.to_string())?;
+    roots.extend([workspace.join(".codex/skills"), workspace.join(".opencode/skills")]);
+    roots.extend_from_slice(inherited);
+    fingerprint_files(&roots).map_err(|error| error.to_string())
 }
 
 fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
@@ -434,12 +456,14 @@ fn workspace_config(workspace: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
             .ok_or_else(unsupported_path)?,
     );
     let mut roots = vec![
-        workspace.join(".agents"),
         workspace.join("AGENTS.md"),
         workspace.join("CLAUDE.md"),
         home.join(".claude/skills"),
         home.join(".grok/skills"),
     ];
+    roots.extend([
+        "agents", "claude", "codex", "commands", "hooks", "rules", "skills", "mcp.json", "AGENTS.md", "CLAUDE.md",
+    ].map(|name| workspace.join(".agents").join(name)));
     for directory in [".claude", ".cursor"] {
         for name in [
             "settings.json",

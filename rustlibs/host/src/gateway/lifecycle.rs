@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -299,14 +300,20 @@ pub(super) fn set_enabled(home: &Path, enabled: bool) -> Result<(), String> {
     }
 }
 
-pub(crate) fn desktop_url() -> Result<bool, String> {
+pub(crate) fn desktop_url() -> Result<ExitCode, String> {
     let home = home()?;
     if !enabled(&home)? {
-        return Ok(false);
+        return Ok(ExitCode::from(3));
     }
-    let origin = healthy_origin(&home, Duration::from_secs(1))?;
+    let origin = match healthy_origin(&home, Duration::from_secs(1)) {
+        Ok(origin) => origin,
+        Err(error) => {
+            eprintln!("ap-host: {error}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     writeln!(io::stdout().lock(), "{origin}").map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(super) fn healthy_origin(home: &Path, timeout: Duration) -> Result<String, String> {

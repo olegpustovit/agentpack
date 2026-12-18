@@ -69,7 +69,7 @@ func TestPreflightPerTargetGolden(t *testing.T) {
 	}
 	for _, target := range base.AllTargets() {
 		t.Run(string(target), func(t *testing.T) {
-			report, err := NewService().Preflight(definition, PreflightOptions{Target: &target, WorkspaceRoot: workspace, Policy: environment.PolicyCI})
+			report, err := NewService().Preflight(t.Context(), definition, PreflightOptions{Target: &target, WorkspaceRoot: workspace, Policy: environment.PolicyCI})
 			if err != nil {
 				t.Fatal(err)
 			}

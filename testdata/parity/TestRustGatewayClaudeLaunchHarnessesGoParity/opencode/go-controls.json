@@ -1,0 +1,150 @@
+[
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"ask before acting allow\"}",
+    "status": 200
+  },
+  {
+    "event": "permission_request",
+    "produces": {
+      "requestId": "$CONTROL_1"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"queue me\"}",
+    "status": 200,
+    "produces": {
+      "queued": "$CONTROL_2"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/conversation/queue/$CONTROL_2",
+    "input": "{\"text\":\"edited\"}",
+    "status": 200
+  },
+  {
+    "method": "DELETE",
+    "path": "/conversation/queue/$CONTROL_2",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/permission",
+    "input": "{\"request_id\":\"stale\",\"option_id\":\"allow\"}",
+    "status": 409
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/permission",
+    "input": "{\"request_id\":\"$CONTROL_1\",\"option_id\":\"allow\"}",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/permission",
+    "input": "{\"request_id\":\"$CONTROL_1\",\"option_id\":\"allow\"}",
+    "status": 409
+  },
+  {
+    "event": "elicitation",
+    "produces": {
+      "elicitationId": "$CONTROL_3"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_3\",\"value\":\"blue\"}",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_3\",\"value\":\"blue\"}",
+    "status": 409
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"ask before acting unknown\"}",
+    "status": 200
+  },
+  {
+    "event": "permission_request",
+    "produces": {
+      "requestId": "$CONTROL_4"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/prompt",
+    "input": "{\"text\":\"queue me\"}",
+    "status": 200,
+    "produces": {
+      "queued": "$CONTROL_5"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/conversation/queue/$CONTROL_5",
+    "input": "{\"text\":\"edited\"}",
+    "status": 200
+  },
+  {
+    "method": "DELETE",
+    "path": "/conversation/queue/$CONTROL_5",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/permission",
+    "input": "{\"request_id\":\"stale\",\"option_id\":\"allow\"}",
+    "status": 409
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/permission",
+    "input": "{\"request_id\":\"$CONTROL_4\",\"option_id\":\"unknown\"}",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/permission",
+    "input": "{\"request_id\":\"$CONTROL_4\",\"option_id\":\"unknown\"}",
+    "status": 409
+  },
+  {
+    "event": "elicitation",
+    "produces": {
+      "elicitationId": "$CONTROL_6"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_6\",\"value\":\"blue\"}",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/conversation/elicitation",
+    "input": "{\"elicitation_id\":\"$CONTROL_6\",\"value\":\"blue\"}",
+    "status": 409
+  },
+  {
+    "event": "turn_end",
+    "fields": {
+      "stopReason": "end_turn"
+    }
+  }
+]

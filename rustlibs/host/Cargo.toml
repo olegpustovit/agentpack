@@ -14,6 +14,7 @@ regex-lite = "0.1"
 ap_abi = { path = "../ap_abi" }
 serde = { version = "1", features = ["derive"] }
 serde_core = "1"
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 percent-encoding = "2"
@@ -53,7 +54,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 age = { version = "0.12.1", default-features = false }
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+globset = "0.4"
 rustix = { version = "1", features = ["fs", "process"] }
 
 libc = "0.2"
