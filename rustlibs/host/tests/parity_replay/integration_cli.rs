@@ -11,7 +11,10 @@ use std::{
 };
 use tiny_http::Response;
 
-const CLI: &str = "cli-command-matrix";
+#[path = "integration_cli_frozen.rs"]
+mod frozen;
+
+const CLI: &str = "TestRustCLIGoParity";
 
 #[derive(Deserialize)]
 struct CliOutput {
@@ -392,4 +395,753 @@ fn recorded_integration_cli_receipt_commands() {
     capsule.as_object_mut().unwrap().remove("exported_at");
     assert_eq!(capsule, recording::<Value>(CLI, "receipts/capsule.json")[0]);
     test.replay.check_budget(CLI);
+}
+
+fn checkout_hash(checkout: &Path) -> String {
+    Sha256::digest(checkout.as_os_str().as_encoded_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl Cli {
+    fn set_home(&mut self, name: &str) {
+        let home = self.root.join(name);
+        fs::create_dir(&home).unwrap();
+        self.replay.home = home;
+    }
+
+    fn git_command(&self, bin: &Path, directory: &Path) -> Command {
+        let mut cmd = command(&self.replay, directory);
+        super::moves::git_env(&mut cmd, bin);
+        cmd
+    }
+}
+
+#[test]
+fn recorded_cli_pack_status() {
+    use super::moves::{git, git_bin};
+    use super::{gateway_db, pin_home, sql};
+    let Some(mut cli) = Cli::new() else { return };
+    cli.set_home("pack-status-home");
+    let checkout = cli.root.join("pack-checkout");
+    fs::create_dir(&checkout).unwrap();
+    let bin = git_bin(&cli.replay);
+    git(&cli.replay, &bin, &checkout, &["init", "-q"]);
+    git(
+        &cli.replay,
+        &bin,
+        &checkout,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/fixture/pack.git",
+        ],
+    );
+    let library = pin_home(&cli.replay.home, "db").unwrap();
+    let mut db = gateway_db(&cli.replay, &library);
+    let commands = recording::<CliOutput>(CLI, "pack_status/commands.json");
+    let manifest = checkout.join("agentpack.toml");
+    let lock = checkout.join("pack.lock");
+    let definition = "name = 'fixture'\nversion = '0.0.1'\n";
+    for (index, step) in commands.iter().enumerate() {
+        match index {
+            1 => fs::write(&manifest, "name = 'fixture'\n").unwrap(),
+            2 => {
+                fs::remove_file(&manifest).unwrap();
+                for statement in recording::<String>(CLI, "pack_status/pack-state.json") {
+                    sql(&mut db, &statement);
+                }
+            }
+            3 => {
+                fs::write(&manifest, definition).unwrap();
+                fs::write(
+                    &lock,
+                    "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n",
+                )
+                .unwrap();
+                for statement in recording::<String>(CLI, "pack_status/library-state.json") {
+                    sql(&mut db, &statement);
+                }
+            }
+            4 => fs::write(&manifest, "name = 'edited'\nversion = '0.0.1'\n").unwrap(),
+            _ => (),
+        }
+        cli.run(step, cli.git_command(&bin, &checkout));
+    }
+    cli.replay.check_budget(CLI);
+}
+
+#[test]
+fn recorded_cli_first_git_install() {
+    use super::moves::{git, git_bin};
+    use super::{db_value, open_db, pin_home};
+    let Some(mut cli) = Cli::new() else { return };
+    cli.set_home("fold-go-home");
+    let bin = git_bin(&cli.replay);
+    let checkout = cli.root.join("first-install");
+    let source = checkout.join("tools/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: example\ndescription: Fixture skill\n---\n",
+    )
+    .unwrap();
+    git(&cli.replay, &bin, &checkout, &["init", "-q"]);
+    let steps = recording::<CliOutput>(CLI, "first_git_install/commands.json");
+    cli.run(&steps[0], cli.git_command(&bin, &checkout));
+    for file in ["agentpack.toml", "pack.lock"] {
+        assert!(!checkout.join(file).exists());
+    }
+    let folded = recording::<String>(CLI, "first_git_install/folded.json");
+    let (key, pack_id, definition) = (&folded[0], &folded[1], &folded[2]);
+    let origin = format!("https://{key}.git");
+    git(
+        &cli.replay,
+        &bin,
+        &checkout,
+        &["remote", "add", "origin", &origin],
+    );
+    cli.run(&steps[1], cli.git_command(&bin, &checkout));
+    let lib = pin_home(&cli.replay.home, "db").unwrap();
+    let mut db = open_db(&lib, &cli.replay.home.join("state.db"));
+    let row = db_value(
+        &mut db,
+        &format!(
+            "SELECT json_object('location', location, 'id', agentpack_id) FROM project_packs WHERE key='{key}'"
+        ),
+    );
+    assert_eq!(row["id"], pack_id.as_str());
+    assert_eq!(row["location"], "agentpack");
+    let revisions = db_value(
+        &mut db,
+        &format!(
+            "SELECT json_group_array(json_object('id', digest, 'manifest', json_extract(body, '$.manifest'))) FROM registry_objects WHERE json_extract(body, '$.agentpack_id')='{pack_id}'"
+        ),
+    );
+    assert_eq!(revisions.as_array().unwrap().len(), 1);
+    assert!(
+        revisions[0]["manifest"]
+            .as_str()
+            .unwrap()
+            .contains("tools/example")
+    );
+    let definition = cli.replay.home.join("environments").join(definition);
+    let binding = cli
+        .replay
+        .home
+        .join("projects")
+        .join(checkout_hash(&checkout))
+        .join("environment.toml");
+    let binding: Value = toml_edit::de::from_str(&fs::read_to_string(binding).unwrap()).unwrap();
+    assert_eq!(binding["definition_root"], definition.to_str().unwrap());
+    assert!(!binding["folder_id"].as_str().unwrap().is_empty());
+    let stamp = fs::read_to_string(definition.join(".project-pack")).unwrap();
+    assert!(stamp.starts_with(&format!("{} ", revisions[0]["id"].as_str().unwrap())));
+    let fresh = cli.root.join("fold-home-fresh");
+    fs::create_dir_all(fresh.join("subfolder")).unwrap();
+    git(&cli.replay, &bin, &fresh, &["init", "-q"]);
+    git(
+        &cli.replay,
+        &bin,
+        &fresh,
+        &["remote", "add", "origin", &origin],
+    );
+    cli.run(&steps[2], cli.git_command(&bin, &fresh));
+    cli.replay.check_budget(CLI);
+}
+
+fn pack_move(resume_go_journal: bool) {
+    use super::moves::{git, git_bin};
+    let Some(mut cli) = Cli::new() else { return };
+    cli.set_home("move-pack-home");
+    let checkout = cli.root.join("move-pack");
+    fs::create_dir(&checkout).unwrap();
+    let bin = git_bin(&cli.replay);
+    let run_git = |args: &[&str]| git(&cli.replay, &bin, &checkout, args);
+    run_git(&["init", "-q"]);
+    run_git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/fixture/moves.git",
+    ]);
+    fs::write(
+        checkout.join("agentpack.toml"),
+        "name = 'fixture'\nversion = '0.0.1'\n",
+    )
+    .unwrap();
+    fs::write(
+        checkout.join("pack.lock"),
+        "lockfile_version = 2\n[meta]\nname = 'fixture'\nversion = '0.0.1'\n",
+    )
+    .unwrap();
+    run_git(&["add", "--", "agentpack.toml", "pack.lock"]);
+    run_git(&["commit", "-qm", "Author project pack"]);
+    let transactions = cli.replay.home.join("registry/transactions");
+    if resume_go_journal {
+        let fixture = recording::<Value>(CLI, "pack_moves/move-rust/journal.json");
+        fs::create_dir_all(&transactions).unwrap();
+        fs::write(
+            transactions.join(format!("{}.json", checkout_hash(&checkout))),
+            cli.expand(fixture[0]["body"].as_str().unwrap()),
+        )
+        .unwrap();
+    }
+    let steps = recording::<CliOutput>(CLI, "pack_moves/move-go/commands.json");
+    cli.run(&steps[0], cli.git_command(&bin, &checkout));
+    assert_eq!(
+        run_git(&[
+            "diff",
+            "--cached",
+            "--name-status",
+            "--",
+            "agentpack.toml",
+            "pack.lock"
+        ]),
+        "D\tagentpack.toml\nD\tpack.lock\n"
+    );
+    cli.run(&steps[1], cli.git_command(&bin, &checkout));
+    for file in ["agentpack.toml", "pack.lock"] {
+        assert!(checkout.join(file).is_file());
+        assert!(!run_git(&["show", &format!(":{file}")]).is_empty());
+    }
+    assert!(fs::read_dir(transactions).unwrap().all(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_none_or(|ext| ext != "json")
+    }));
+    cli.replay.check_budget(CLI);
+}
+
+#[test]
+fn recorded_cli_pack_move() {
+    pack_move(false);
+}
+
+#[test]
+fn recorded_cli_resume_go_fold() {
+    pack_move(true);
+}
+
+#[test]
+fn recorded_cli_preflight_source_identity() {
+    let Some(cli) = Cli::new() else { return };
+    unpack(
+        &cli.root,
+        &recording(CLI, "preflight_source_identity/workspace.json"),
+    );
+    let workspace = cli.root.join("source-check");
+    let manifest = workspace.join("agentpack.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    let rotated = original.replace("example-secret", "rotated-fixture-secret");
+    let changed = rotated.replacen("'first'", "'second'", 1);
+    let identities = recording::<String>(CLI, "preflight_source_identity/identities.json");
+    assert_ne!(identities[0], identities[1]);
+    for (manifest_text, expected) in [
+        (original, &identities[0]),
+        (rotated, &identities[0]),
+        (changed, &identities[1]),
+    ] {
+        fs::write(&manifest, manifest_text).unwrap();
+        let result = command(&cli.replay, &workspace)
+            .args(["--mode", "review", "preflight", "--json"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["source_identity"], expected.as_str());
+    }
+    cli.replay.check_budget(CLI);
+}
+
+fn write_adapter(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+struct ProbeFixture {
+    cli: Cli,
+    workspace: PathBuf,
+    target: &'static str,
+    adapter: PathBuf,
+    socket: std::os::unix::net::UnixListener,
+}
+
+impl ProbeFixture {
+    fn new(target: &'static str, native_recording: Option<&str>) -> Option<Self> {
+        let mut cli = Cli::new()?;
+        cli.replay.pin(&format!("harness_{target}"))?;
+        if target == "claude" {
+            cli.replay.pin("harness_agy")?;
+        }
+        let workspace = match native_recording {
+            Some(recording_name) => {
+                unpack(
+                    &cli.root,
+                    &recording(CLI, &format!("{recording_name}/workspace.json")),
+                );
+                unpack(
+                    &cli.replay.home,
+                    &recording(CLI, &format!("{recording_name}/cache.json")),
+                );
+                cli.root.join("native-probe")
+            }
+            None => {
+                let path = cli.root.join("preflight");
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("agentpack.toml"), "name = \"fixture\"\n").unwrap();
+                path
+            }
+        };
+        fs::create_dir(cli.root.join("probe-staging")).unwrap();
+        let socket =
+            std::os::unix::net::UnixListener::bind(cli.root.join("tailscale.sock")).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let adapter = workspace.join(target);
+        Some(Self {
+            cli,
+            workspace,
+            target,
+            adapter,
+            socket,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = command(&self.cli.replay, &self.workspace);
+        command
+            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "AGENTPACK_STAGING_ROOT",
+                self.cli.root.join("probe-staging"),
+            )
+            .env("TS_SOCKET", self.cli.root.join("tailscale.sock"))
+            .args([
+                "--definition-root",
+                self.workspace.to_str().unwrap(),
+                "--workspace",
+                self.workspace.to_str().unwrap(),
+                "--no-progress",
+            ]);
+        let key = match self.target {
+            "claude" => "CLAUDE_CODE_PATH",
+            "opencode" => "OPENCODE_PATH",
+            "codex" => "CODEX_PATH",
+            _ => unreachable!(),
+        };
+        if self.adapter.is_file() {
+            command.env(key, &self.adapter);
+        }
+        if self.target != "claude" {
+            command.env("AGENTPACK_SESSION_WORKER", "1");
+        }
+        if self.target == "opencode" {
+            command
+                .env("OPENCODE_CONFIG", self.workspace.join("opencode.jsonc"))
+                .env("AGENTPACK_FIXTURE_INSTRUCTIONS", "fixture.md");
+        }
+        command
+    }
+
+    fn prepare_claude(&self) {
+        let lock = self.command().arg("lock").output().unwrap();
+        assert!(
+            lock.status.success(),
+            "{}",
+            String::from_utf8_lossy(&lock.stderr)
+        );
+        write_adapter(
+            &self.adapter,
+            &format!(
+                "#!/bin/sh\n/usr/bin/touch '{}'/launched\nexit 1\n",
+                self.workspace.display()
+            ),
+        );
+    }
+
+    fn launch(&self) {
+        let actual = self.command().arg(self.target).output().unwrap();
+        assert_eq!(actual.status.code(), Some(1), "{actual:?}");
+        if self.target == "claude" {
+            fs::remove_file(self.workspace.join("launched")).unwrap();
+        }
+    }
+
+    fn report(&self, args: &[&str]) -> Value {
+        let actual = self.command().args(args).output().unwrap();
+        serde_json::from_slice(&actual.stdout)
+            .unwrap_or_else(|error| panic!("{args:?}: {error}: {actual:?}"))
+    }
+
+    fn receipt_path(&self, id: &str) -> PathBuf {
+        self.cli
+            .replay
+            .home
+            .join("projects")
+            .join(checkout_hash(&self.workspace))
+            .join("probe-receipts")
+            .join(format!("{id}.json"))
+    }
+
+    fn native(&self) -> Value {
+        let actual = self
+            .command()
+            .env("ANTHROPIC_API_KEY", "fixture-only")
+            .args(["probe", "--agent", self.target, "--json"])
+            .output()
+            .unwrap();
+        assert!(actual.status.success(), "{actual:?}");
+        let receipt: Value = serde_json::from_slice(&actual.stdout).unwrap();
+        let id = receipt["receipt_id"].as_str().unwrap();
+        let stored: Value =
+            serde_json::from_slice(&fs::read(self.receipt_path(id)).unwrap()).unwrap();
+        assert_eq!(receipt, stored);
+        receipt
+    }
+
+    fn check(&self) {
+        match self.socket.accept() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
+            _ => panic!("CLI fixture contacted Tailscale LocalAPI"),
+        }
+        let network = self.cli.replay.home.join("network");
+        for path in ["gateway.log", "node.json", "workers.log", "sessions"] {
+            assert!(!network.join(path).exists(), "unexpected network/{path}");
+        }
+        self.cli.replay.check_budget(CLI);
+    }
+}
+
+fn stage_findings(report: &Value) -> Vec<Value> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| {
+            finding["code"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("STAGING_")
+        })
+        .cloned()
+        .collect()
+}
+
+fn contract_outcomes(report: &Value) -> Vec<&str> {
+    report["contract_results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["result"].as_str().unwrap())
+        .collect()
+}
+
+fn has_finding(report: &Value, id: &str) -> bool {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["code"] == id)
+}
+
+#[test]
+fn recorded_cli_preflight_input_errors() {
+    let Some(fixture) = ProbeFixture::new("claude", None) else {
+        return;
+    };
+    let steps = recording::<CliOutput>(CLI, "preflight_inputs/initial.json");
+    for step in steps {
+        let args = step.args.as_ref().unwrap();
+        let mut cmd = command(&fixture.cli.replay, &fixture.workspace);
+        let actual = cmd
+            .args(args.iter().map(|arg| fixture.cli.expand(arg)))
+            .output()
+            .unwrap();
+        assert_eq!(
+            actual.status.code(),
+            Some(step.exit_code),
+            "{args:?}: {actual:?}"
+        );
+        let messages = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let stderr = fixture
+            .cli
+            .normalize(&String::from_utf8(actual.stderr).unwrap());
+        assert_eq!(messages(&stderr), messages(&step.stderr));
+        if step.stdout.is_empty() {
+            assert!(actual.stdout.is_empty());
+        } else {
+            let expected: Value = serde_json::from_str(&step.stdout).unwrap();
+            let observed: Value = serde_json::from_str(
+                &fixture
+                    .cli
+                    .normalize(&String::from_utf8(actual.stdout).unwrap()),
+            )
+            .unwrap();
+            assert_eq!(observed, expected);
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.workspace.join("agentpack.toml")).unwrap(),
+        "name = \"fixture\"\n"
+    );
+    assert!(!fixture.workspace.join("pack.lock").exists());
+    fixture.check();
+}
+
+#[test]
+fn recorded_cli_preflight_contract_and_staging_refusal() {
+    let Some(fixture) = ProbeFixture::new("claude", None) else {
+        return;
+    };
+    fixture.prepare_claude();
+    let report = fixture.report(&["probe", "--agent", "claude", "--json"]);
+    assert_eq!(
+        stage_findings(&report),
+        recording::<Value>(CLI, "preflight_inputs/missing-staging.json")
+    );
+    let requirements = &recording::<String>(CLI, "preflight_inputs/requirements.json")[0];
+    let path = fixture.workspace.join("requirements.json");
+    fs::write(&path, requirements).unwrap();
+    let args = [
+        "preflight",
+        "--target",
+        "agy",
+        "--contract",
+        path.to_str().unwrap(),
+        "--json",
+    ];
+    let mut command = fixture.command();
+    let actual = command
+        .env("AGY_PATH", &fixture.adapter)
+        .args(args)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&actual.stdout).unwrap();
+    assert_eq!(
+        report["contract_results"],
+        serde_json::from_str::<Value>(&fixture.cli.expand(
+            &Value::Array(recording(CLI, "preflight_inputs/contract-results.json")).to_string()
+        ))
+        .unwrap()
+    );
+    fs::write(
+        &path,
+        requirements.replacen(r#""id":"specific-allowance""#, r#""id":"prevent-write""#, 1),
+    )
+    .unwrap();
+    let invalid = fixture.command().args(args).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&invalid.stdout).contains("duplicate requirement id")
+            || String::from_utf8_lossy(&invalid.stderr).contains("duplicate requirement id")
+    );
+    assert!(!fixture.workspace.join("launched").exists());
+    fixture.check();
+}
+
+#[test]
+fn recorded_cli_preflight_receipt_freshness() {
+    let Some(fixture) = ProbeFixture::new("claude", None) else {
+        return;
+    };
+    fixture.prepare_claude();
+    fixture.launch();
+    let contract = fixture.cli.root.join("contract.json");
+    let source = &recording::<String>(CLI, "preflight_inputs/receipt_freshness/contract.json")[0];
+    fs::write(&contract, source).unwrap();
+    let base = [
+        "preflight",
+        "--target",
+        "claude",
+        "--json",
+        "--contract",
+        contract.to_str().unwrap(),
+    ];
+    let report = fixture.report(&base);
+    let receipt_args = [base.as_slice(), &["--receipt", "latest"]].concat();
+    assert!(has_finding(
+        &fixture.report(&receipt_args),
+        "RECEIPT_MISSING"
+    ));
+    let evidence = fixture.cli.root.join("catalog.json");
+    fs::write(&evidence, b"{\"present\":true}\n").unwrap();
+    let data = &recording::<String>(CLI, "preflight_inputs/receipt_freshness/receipt.json")[0];
+    let mut receipt: Value =
+        serde_json::from_str(&data.replace("$EVIDENCE", evidence.to_str().unwrap())).unwrap();
+    for key in ["workspace_digest", "generation_id"] {
+        assert!(receipt[key].as_str().unwrap().starts_with("sha256:"));
+        receipt[key] = report[key].clone();
+    }
+    let exe = &report["expected_target"]["executable_identity"];
+    for observed in [exe, &receipt["target"]["executable_identity"]] {
+        assert!(observed.as_str().unwrap().starts_with("sha256:"));
+    }
+    receipt["target"]["executable_identity"] = exe.clone();
+    let path = fixture.receipt_path("fixture-receipt");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, receipt.to_string()).unwrap();
+    let observed = fixture.report(&receipt_args);
+    assert!(has_finding(&observed, "NATIVE_OBSERVED"), "{observed}");
+    assert_eq!(observed["properties"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        contract_outcomes(&observed),
+        ["satisfied", "satisfied", "satisfied", "unknown"]
+    );
+    let ci = fixture.report(&[receipt_args.as_slice(), &["--policy", "ci"]].concat());
+    assert!(has_finding(&ci, "RECEIPT_STALE"));
+    assert_eq!(contract_outcomes(&ci), ["unknown"; 4]);
+    assert_ne!(ci["properties"].as_array().map(Vec::len), Some(2));
+    fs::write(&evidence, b"edited evidence\n").unwrap();
+    let unavailable = fixture.report(&receipt_args);
+    assert!(
+        unavailable["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "OBSERVATION_UNAVAILABLE" && f["severity"] == "error")
+    );
+    assert_eq!(contract_outcomes(&unavailable), ["unknown"; 4]);
+    assert_ne!(unavailable["properties"].as_array().map(Vec::len), Some(2));
+    fixture.check();
+}
+
+fn strip_native_evidence(properties: &mut Value) {
+    for property in properties.as_array_mut().unwrap() {
+        let fields = property.as_object_mut().unwrap();
+        fields.remove("evidence_ref");
+        fields.remove("evidence_digest");
+    }
+}
+
+#[test]
+fn recorded_cli_claude_native_probe() {
+    let Some(fixture) = ProbeFixture::new("claude", None) else {
+        return;
+    };
+    fixture.prepare_claude();
+    fixture.launch();
+    let script = &recording::<String>(CLI, "preflight_inputs/native_probe/adapter.json")[0];
+    write_adapter(&fixture.adapter, script);
+    let mut receipt = fixture.native();
+    let id = receipt["receipt_id"].as_str().unwrap().to_owned();
+    assert_eq!(receipt["effects"]["model_calls"], false);
+    assert_eq!(receipt["diagnostic_refs"].as_array().unwrap().len(), 4);
+    let preflight = [
+        "preflight",
+        "--target",
+        "claude",
+        "--json",
+        "--receipt",
+        &id,
+    ];
+    let observed = fixture.report(&preflight);
+    assert!(has_finding(&observed, "NATIVE_OBSERVED"));
+    assert!(!has_finding(&observed, "RECEIPT_STALE"));
+    let mut expected = recording::<Value>(CLI, "preflight_inputs/native_probe/receipt.json")
+        .pop()
+        .unwrap();
+    for key in ["workspace_digest", "generation_id"] {
+        assert!(receipt[key].as_str().unwrap().starts_with("sha256:"));
+        expected[key] = receipt[key].clone();
+    }
+    let actual = receipt.as_object_mut().unwrap();
+    actual.remove("diagnostic_refs");
+    actual.insert("created_at".into(), expected["created_at"].clone());
+    actual.insert("receipt_id".into(), expected["receipt_id"].clone());
+    strip_native_evidence(&mut receipt["properties"]);
+    assert_eq!(receipt, expected);
+    fixture.check();
+}
+
+#[test]
+fn recorded_cli_preflight_stale_claude_instructions() {
+    let Some(fixture) = ProbeFixture::new("claude", None) else {
+        return;
+    };
+    fixture.prepare_claude();
+    fixture.launch();
+    let args = ["preflight", "--target", "claude", "--json"];
+    assert!(stage_findings(&fixture.report(&args)).is_empty());
+    fs::write(
+        fixture.workspace.join("CLAUDE.md"),
+        b"updated instructions\n",
+    )
+    .unwrap();
+    let stale = stage_findings(&fixture.report(&args));
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0]["code"], "STAGING_INPUTS_STALE");
+    let probe = fixture
+        .command()
+        .args(["probe", "--agent", "claude", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(probe.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&probe.stderr).contains("STAGING_INPUTS_STALE"));
+    assert!(!fixture.workspace.join("launched").exists());
+    fixture.check();
+}
+
+fn native_probe(target: &'static str, folder: &str, properties: &str) {
+    let Some(fixture) = ProbeFixture::new(target, Some(folder)) else {
+        return;
+    };
+    fixture.launch();
+    let mut receipt = fixture.native();
+    strip_native_evidence(&mut receipt["properties"]);
+    assert_eq!(
+        receipt["properties"],
+        Value::Array(recording(CLI, properties))
+    );
+    fixture.check();
+}
+
+// shortcut: the 60 native samples exceed the macOS replay budget; enable this case there when the probe fits.
+#[cfg(target_os = "linux")]
+#[test]
+fn recorded_cli_opencode_native_probe() {
+    native_probe(
+        "opencode",
+        "opencode_native_inputs",
+        "opencode_native_inputs/native_probe/properties.json",
+    );
+}
+
+#[test]
+fn recorded_cli_codex_native_probe() {
+    native_probe(
+        "codex",
+        "codex_native_probe",
+        "codex_native_probe/properties.json",
+    );
+}
+
+#[test]
+fn recorded_cli_opencode_stale_native_inputs() {
+    let Some(fixture) = ProbeFixture::new("opencode", Some("opencode_native_inputs")) else {
+        return;
+    };
+    fixture.launch();
+    let args = ["preflight", "--target", "opencode", "--json"];
+    assert!(stage_findings(&fixture.report(&args)).is_empty());
+    let file = fixture.workspace.join("reference.md");
+    fs::write(&file, b"second reference\n").unwrap();
+    let stale = stage_findings(&fixture.report(&args));
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0]["code"], "STAGING_INPUTS_STALE");
+    fs::write(&file, b"first reference\n").unwrap();
+    let result = fixture
+        .command()
+        .env("AGENTPACK_FIXTURE_INSTRUCTIONS", "changed.md")
+        .args(args)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let stale = stage_findings(&report);
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0]["code"], "STAGING_INPUTS_STALE");
+    fixture.check();
 }

@@ -1,0 +1,52 @@
+[
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/pack-checkout",
+      "pack"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/pack\nLocation: none (none)\nDefinition root: \nCheckouts:\n  $ROOT/pack-checkout\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/pack-checkout",
+      "pack"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/pack\nLocation: repo (ejected)\nDefinition root: $ROOT/pack-checkout\nCheckouts:\n  $ROOT/pack-checkout\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/pack-checkout",
+      "pack"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/pack\nLocation: agentpack (folded)\nDefinition root: $ROOT/pack-status-home/environments/pack-github-com-fixture-pack-dac12e0ef4dff2db\nCheckouts:\n  $ROOT/pack-checkout\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/pack-checkout",
+      "pack"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/pack\nLocation: agentpack (folded)\nDefinition root: $ROOT/pack-checkout\nCheckouts:\n  $ROOT/pack-checkout\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/pack-checkout",
+      "pack"
+    ],
+    "exit_code": 0,
+    "stdout": "Key: github.com/fixture/pack\nLocation: agentpack (conflict)\nDefinition root: $ROOT/pack-checkout\nCheckouts:\n  $ROOT/pack-checkout\n",
+    "stderr": ""
+  }
+]

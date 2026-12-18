@@ -1,0 +1,7 @@
+[
+  {
+    "path": "transactions/57c39f54a1e301c8.json",
+    "mode": 384,
+    "body": "{\"pack_fold\":{\"Key\":\"github.com/fixture/moves\",\"Directory\":\"$ROOT/move-pack\",\"Revision\":\"\"},\"project\":\"$ROOT/move-pack\",\"manifest\":\"bmFtZSA9ICdmaXh0dXJlJwp2ZXJzaW9uID0gJzAuMC4xJwo=\",\"lock\":\"bG9ja2ZpbGVfdmVyc2lvbiA9IDIKW21ldGFdCm5hbWUgPSAnZml4dHVyZScKdmVyc2lvbiA9ICcwLjAuMScK\",\"had_manifest\":true,\"had_lock\":true,\"manifest_mode\":384,\"lock_mode\":384}"
+  }
+]

@@ -758,7 +758,7 @@ fn project_hash(path: &Path) -> String {
         .collect()
 }
 
-fn all_harnesses(home: &Path) -> Option<()> {
+pub(super) fn all_harnesses(home: &Path) -> Option<()> {
     for name in [
         "claude", "codex", "cursor", "opencode", "omp", "grok", "agy",
     ] {

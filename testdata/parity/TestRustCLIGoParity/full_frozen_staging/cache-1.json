@@ -1,0 +1,22 @@
+[
+  {
+    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture-plugin\"}"
+  },
+  {
+    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture-plugin\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture-plugin\",\n  \"name\": \"fixture-plugin\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/40ab293fb170823d4347e78f9d3754e87f919c0ca7a1f97990d9b9a53f4b0502/skills/fixture-plugin/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture plugin\ndescription: Tests plugin skills\n---\nPlugin body\n"
+  }
+]

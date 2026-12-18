@@ -40,6 +40,7 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 		files[".claude-plugin/marketplace.json"] = "{\"name\":\"fixture\",\"plugins\":" + plugins + "}"
 		archives["/acme/market/tar.gz/"+commit] = makeMarketplaceArchive(t, files)
 	}
+	recordGoParity(t, "archives.json", []map[string][]byte{archives})
 	backend, transport := marketplaceUpstream(t, root, archives)
 	// The Rust CLI uses production GitHub URLs and trusts only the fixture certificate.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,13 +119,16 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 			}
 		}
 	}
+	want := make(map[string]string)
 	for _, name := range []string{"agentpack.toml", "pack.lock"} {
 		goData, goErr := os.ReadFile(filepath.Join(root, "market-go", name))
 		rustData, rustErr := os.ReadFile(filepath.Join(root, "market-rust", name))
+		want[name] = string(goData)
 		if goErr != nil || rustErr != nil || !bytes.Equal(goData, rustData) {
 			t.Errorf("%s mismatch\nGo (%v):\n%s\nRust (%v):\n%s", name, goErr, goData, rustErr, rustData)
 		}
 	}
+	recordGoParity(t, "definitions.json", []map[string]string{want})
 }
 
 func makeMarketplaceArchive(t *testing.T, files map[string]string) []byte {

@@ -1,0 +1,131 @@
+[
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "preflight",
+      "--policy",
+      "bogus",
+      "--json"
+    ],
+    "exit_code": 2,
+    "stdout": "{\"schema_version\":1,\"phase\":\"preflight\",\"definition_root\":\"$ROOT/preflight\",\"workspace_root\":\"$ROOT/preflight\",\"mode\":\"\",\"policy\":\"\",\"strict_external\":false,\"expected_target\":{\"adapter\":\"\"},\"skills\":0,\"plugins\":0,\"shadowed\":0,\"findings\":[{\"code\":\"PREFLIGHT_ERROR\",\"severity\":\"error\",\"message\":\"unknown preflight policy \\\"bogus\\\" (want local or ci)\",\"evidence\":\"unknown\"}],\"overall_status\":\"error\",\"ok\":false}\n",
+    "stderr": "          \n   ERROR  \n          \n  Unknown preflight policy \"bogus\" (want local or ci).                                                                \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "preflight",
+      "--target",
+      "bogus",
+      "--json"
+    ],
+    "exit_code": 2,
+    "stdout": "{\"schema_version\":1,\"phase\":\"preflight\",\"definition_root\":\"$ROOT/preflight\",\"workspace_root\":\"$ROOT/preflight\",\"mode\":\"\",\"policy\":\"\",\"strict_external\":false,\"expected_target\":{\"adapter\":\"\"},\"skills\":0,\"plugins\":0,\"shadowed\":0,\"findings\":[{\"code\":\"PREFLIGHT_ERROR\",\"severity\":\"error\",\"message\":\"unknown harness target \\\"bogus\\\"\",\"evidence\":\"unknown\"}],\"overall_status\":\"error\",\"ok\":false}\n",
+    "stderr": "          \n   ERROR  \n          \n  Unknown harness target \"bogus\".                                                                                     \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "preflight",
+      "extra",
+      "--json"
+    ],
+    "exit_code": 2,
+    "stdout": "{\"schema_version\":1,\"phase\":\"preflight\",\"definition_root\":\"$ROOT/preflight\",\"workspace_root\":\"$ROOT/preflight\",\"mode\":\"\",\"policy\":\"\",\"strict_external\":false,\"expected_target\":{\"adapter\":\"\"},\"skills\":0,\"plugins\":0,\"shadowed\":0,\"findings\":[{\"code\":\"PREFLIGHT_ERROR\",\"severity\":\"error\",\"message\":\"unexpected arguments: extra\",\"evidence\":\"unknown\"}],\"overall_status\":\"error\",\"ok\":false}\n",
+    "stderr": "          \n   ERROR  \n          \n  Unexpected arguments: extra.                                                                                        \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "preflight",
+      "--json"
+    ],
+    "exit_code": 5,
+    "stdout": "{\"schema_version\":1,\"phase\":\"preflight\",\"definition_root\":\"$ROOT/preflight\",\"workspace_root\":\"$ROOT/preflight\",\"mode\":\"\",\"policy\":\"\",\"strict_external\":false,\"expected_target\":{\"adapter\":\"\"},\"skills\":0,\"plugins\":0,\"shadowed\":0,\"findings\":[{\"code\":\"PREFLIGHT_ERROR\",\"severity\":\"error\",\"message\":\"read lockfile $ROOT/preflight/pack.lock: open $ROOT/preflight/pack.lock: no such file or directory\",\"evidence\":\"unknown\"}],\"overall_status\":\"error\",\"ok\":false}\n",
+    "stderr": "          \n   ERROR  \n          \n  Read lockfile $ROOT/preflight/pack.lock: open                              \n  $ROOT/preflight/pack.lock: no such file or directory.                      \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "probe"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Probe requires --agent claude|codex|opencode.                                                                       \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "probe",
+      "--target",
+      "cursor"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Probe currently supports claude, codex and opencode only (got cursor).                                              \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "probe",
+      "--agent",
+      "claude",
+      "extra"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Unexpected arguments: extra.                                                                                        \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "probe",
+      "--policy",
+      "bogus",
+      "--agent",
+      "claude"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Unknown preflight policy \"bogus\" (want local or ci).                                                                \n\n"
+  },
+  {
+    "args": [
+      "--definition-root",
+      "$ROOT/preflight",
+      "--workspace",
+      "$ROOT/preflight",
+      "probe",
+      "--agent",
+      "claude",
+      "--json"
+    ],
+    "exit_code": 5,
+    "stdout": "",
+    "stderr": "          \n   ERROR  \n          \n  Read lockfile $ROOT/preflight/pack.lock: open                              \n  $ROOT/preflight/pack.lock: no such file or directory.                      \n\n"
+  }
+]
