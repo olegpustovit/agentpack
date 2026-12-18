@@ -1371,10 +1371,26 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	recording := goParityFixtureDir(t) != ""
+	observations := make(map[string][]goParityHTTP)
+	proofs := make(map[string]any)
+	var setup []string
+	const adapter = `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`
+	if recording {
+		setup = append(setup, goParitySeedRows(t, seed.DB, "sessions", "id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at")...)
+		setup = append(setup, goParitySeedRows(t, seed.DB, "crew_agents", "id,account,spec")...)
+		setup = append(setup, goParitySeedRows(t, seed.DB, "mcp_credentials", "id,kind,label,account,state")...)
+		t.Cleanup(func() {
+			if !t.Failed() {
+				recordGoParity(t, "secrets.json", map[string]any{"sql": setup, "http": observations, "proofs": proofs, "adapter": adapter})
+			}
+		})
+	}
 	if err := seed.Close(); err != nil {
 		t.Fatal(err)
 	}
-	g, r := startCrewThreadParity(t, root, goHome, rustHome, host, lib)
+	installed := installBrowserParity(t, root, host, lib)
+	g, r := startCrewThreadParityBinary(t, goHome, rustHome, installed)
 	for _, tc := range []struct {
 		name, home string
 		node       network.NodeRecord
@@ -1384,6 +1400,8 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 			if _, err := db.DB.Exec(`UPDATE sessions SET conversation_state='starting',ended_at=0,code_mode=1,last_used=? WHERE id IN ('session-cancel-missing','session-cancel-private')`, time.Now().UnixNano()); err != nil {
 				t.Fatal(err)
 			}
+			group := "starting"
+			liveID := ""
 			call := func(id, path, user, data string, want int) []byte {
 				t.Helper()
 				method := "GET"
@@ -1417,6 +1435,24 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				}
 				if want == 200 && strings.HasPrefix(path, "/agent-env?git=1") && resp.Header.Get("X-Agentpack-Agent-Env") != "git" {
 					t.Fatal("worker would discard the command environment")
+				}
+				if recording && tc.name == "Go" {
+					headers := map[string]string{"Content-Type": "application/json", "X-Agentpack-Mentions": req.Header.Get("X-Agentpack-Mentions")}
+					if user == "" {
+						headers["Authorization"] = "Bearer $NODE_TOKEN"
+						if key := req.Header.Get("Idempotency-Key"); key != "" {
+							headers["Idempotency-Key"] = key
+						}
+					} else {
+						headers["Origin"] = "$ORIGIN"
+						headers["Cookie"] = "agentpack_session=" + user
+					}
+					target := id
+					if id == liveID {
+						target = "$SESSION"
+					}
+					observations[group] = append(observations[group], goParityHTTP{Method: method, Path: "/api/sessions/" + target + path, Input: data, Request: headers, Status: resp.StatusCode,
+						Headers: []string{resp.Header.Get("Content-Type"), resp.Header.Get("X-Agentpack-Agent-Env")}, Body: []string{string(b)}})
 				}
 				return b
 			}
@@ -1465,27 +1501,38 @@ func TestRustGatewayConversationSecretsGoParity(t *testing.T) {
 				if err != nil || output.Stdout != "[redacted]" || output.Stderr != "[redacted]" || strings.Contains(output.Output, secret) {
 					t.Fatalf("command output was not redacted for %s", query)
 				}
+				if recording && tc.name == "Go" {
+					proofs["redaction"] = map[string]string{"stdout": output.Stdout, "stderr": output.Stderr, "value": secret}
+				}
 			}
 			var mentions, forged int
 			err := db.DB.QueryRow(`SELECT count(*) FILTER(WHERE json_extract(body,'$.payload.mentions[0].id')='long' AND json_array_length(body,'$.payload.mentions')=1 AND json_extract(body,'$.payload.from') IS NULL),count(*) FILTER(WHERE json_extract(body,'$.payload.mentions') IS NOT NULL) FROM conversation_events WHERE session_id=?`, chat).Scan(&mentions, &forged)
 			if err != nil || mentions != 1 || forged != 1 {
 				t.Fatalf("owner mentions %d of %d: %v", mentions, forged, err)
 			}
+			if recording && tc.name == "Go" {
+				proofs["mentions"] = []int{mentions, forged}
+			}
+			group = "live"
 			fixture := filepath.Join(root, "direct.jsonl")
-			writeACPFile(t, fixture, `{"seq":1,"ts":10,"kind":"agent_message_chunk","payload":{"text":{"text":"ready"}}}`)
+			writeACPFile(t, fixture, adapter)
 			t.Setenv("AGENTPACK_TEST_ACP", "2")
 			t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
 			var binary string
 			if tc.name == "Rust" {
-				binary = filepath.Join(root, filepath.Base(host))
+				binary = installed
 			}
 			live := conversationWorker(t, tc.home, binary, root, "opencode")
+			liveID = live.ID
 			env(live.ID, command, false)
 			call(live.ID, prompt, "owner", body, 200)
 			env(live.ID, command, true)
 			var mention string
 			if err := db.Reader.QueryRow(`SELECT json_extract(body,'$.payload.mentions[0].id') FROM conversation_events WHERE session_id=? AND kind='prompt'`, live.ID).Scan(&mention); err != nil || mention != "long" {
 				t.Fatalf("live prompt mention %q: %v", mention, err)
+			}
+			if recording && tc.name == "Go" {
+				proofs["live_mention"] = mention
 			}
 			logs, err := filepath.Glob(filepath.Join(tc.home, "logs", "*"))
 			if err != nil {

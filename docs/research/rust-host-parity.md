@@ -437,7 +437,7 @@ recorded and has a replay.
    gateway deployment scripts and exercise them against a scratch target.
 2. Require `scripts/host-parity.py --replays` to report full coverage of the live
    `TestRust…GoParity` inventory. WP15 and the `47f3cb4b` dev2 checkpoint contain recordings and
-   replays for 98 of 113 scenarios. Port the remaining installer and release checks to run without Go.
+   replays for 99 of 113 scenarios. Port the remaining installer and release checks to run without Go.
    While the inventory can still run against Go, regenerate both route goldens and save the reviewed
    final inventory with its proof links. Switch the
    checker to the frozen inventory and recorded coverage before deleting their Go sources.
