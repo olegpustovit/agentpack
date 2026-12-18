@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +107,13 @@ func TestRustShellStartGoParity(t *testing.T) {
 			_, state := conversationCall(t, endpoint, "GET", "/state", nil)
 			if !strings.Contains(string(state), `"running":true`) {
 				t.Fatalf("shell did not start: %s", state)
+			}
+			if spec.parent == "" {
+				var rows []session.SessionInfo
+				check(json.Unmarshal([]byte(call("GET", path+"?directory="+url.QueryEscape(spec.dir), "", "owner", 200)), &rows))
+				if !slices.ContainsFunc(rows, func(row session.SessionInfo) bool { return row.ID == info.ID && row.State.Running }) {
+					t.Fatalf("live shell missing from the directory listing: %+v", rows)
+				}
 			}
 			conn, err := network.AttachWorker(t.Context(), endpoint, true, 0)
 			check(err)

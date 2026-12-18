@@ -57,7 +57,7 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 152 | 54 | 3 | 0 |
-| routes | 238 | 200 | 37 | 0 | 1 |
+| routes | 238 | 201 | 36 | 0 | 1 |
 | side-routes | 47 | 46 | 1 | 0 | 0 |
 | tasks | 63 | 56 | 7 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
@@ -649,7 +649,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `GET /api/projects/mcp-command` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/projects/mcp-command`; `rustlibs/host/src/gateway/projects/packages.rs#mcp_command` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `GET /api/push/key` | done | `rustlibs/host/src/gateway/push.rs#fn key` | `integration/rust_host_usage_push_test.go#TestRustPushGoParity` | — |
 | `GET /api/recent` | done | `rustlibs/host/src/gateway/sessions/recent.rs#fn read` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
-| `GET /api/sessions` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
+| `GET /api/sessions` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity` | — |
 | `GET /api/sessions/{id}` | partial | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
 | `GET /api/sessions/{id}/agent-env` | done | `rustlibs/host/src/gateway/credentials/mcp.rs#serve_session_agent_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `GET /api/sessions/{id}/blobs/{sha}` | done | `rustlibs/host/src/gateway/routes.rs#GET /api/sessions/{id}/blobs/{sha}` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |

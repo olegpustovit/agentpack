@@ -281,7 +281,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/crew/threads/{id}/items/{seq}/answer", Stream(crew_threads::answer), peer: Write),
     route!("GET /api/crew/threads/{id}/turns/{turn}/receipt", Serve(crew_threads::turn_receipt)),
     route!("POST /api/mesh/crew-builds", Stream(crew_threads::start_build), peer: Write, mesh_only: true, timeout: Long),
-    route!("GET /api/sessions", Serve(sessions), peer: Read),
+    route!("GET /api/sessions", Stream(saved_sessions::list), peer: Read),
     route!("GET /api/sessions/{id}", Serve(sessions), peer: Read),
     route!("POST /api/sessions", Stream(sessions::start::start), peer: Write, timeout: Long),
     route!("POST /api/sessions/{id}/resume", Stream(sessions::resume::resume), peer: Write, session: true),

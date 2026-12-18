@@ -161,6 +161,10 @@ func TestRustAgentDefaultsGoParity(t *testing.T) {
 	owner := "agentpack_session=owner"
 	compare(request{method: "GET", path: "/api/sessions", cookie: owner}, 200)
 	compare(request{method: "GET", path: "/api/sessions?node=some-peer", cookie: member}, 502)
+	compare(request{method: "GET", path: "/api/sessions?directory=/fixture", cookie: owner}, 200)
+	if empty := compare(request{method: "GET", path: "/api/sessions?directory=/missing", cookie: owner}, 200); empty.body != "[]\n" {
+		t.Fatalf("directory with no sessions: %s", empty.body)
+	}
 	const history = "/api/sessions?history=1"
 	compare(request{method: "GET", path: history}, 401)
 	compare(request{method: "GET", path: history, cookie: "agentpack_session=revoked"}, 401)
