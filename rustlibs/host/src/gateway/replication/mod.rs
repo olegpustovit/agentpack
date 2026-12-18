@@ -564,7 +564,7 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
         Ok(json_response(json!({"enrolled":true}).to_string()))
     }
 }
-pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
+pub(super) fn events(g: &mut Gateway, mut request: Request, call: &Call) {
     let id = match peer(g.db, call) {
         Ok(id) => id.to_owned(),
         Err(e) => return call.finish(request, Err(e)),
@@ -580,6 +580,11 @@ pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
             return;
         };
         use std::io::Write;
+        let (disconnected, connection) = std::sync::mpsc::channel();
+        let notify = disconnected.clone();
+        let _disconnect = http::watch_disconnect(&mut request, &logs, move || {
+            let _ = notify.send(());
+        });
         let reply = add(
             Response::from_data(Vec::new()).with_chunked_threshold(0),
             "Content-Type",
@@ -622,7 +627,9 @@ pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
                 trace.response_bytes += frame.len() as u64;
                 sent = Instant::now();
             }
-            std::thread::sleep(Duration::from_secs(1));
+            if connection.recv_timeout(Duration::from_secs(1)).is_ok() {
+                return;
+            }
         }
         let _ = out.write_all(b"0\r\n\r\n");
     });

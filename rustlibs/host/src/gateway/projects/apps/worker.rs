@@ -114,7 +114,7 @@ struct Tail {
     truncated: bool,
 }
 
-pub(super) fn serve_logs(g: &Gateway, request: Request, call: &Call, instance: Instance) {
+pub(super) fn serve_logs(g: &Gateway, mut request: Request, call: &Call, instance: Instance) {
     static ACTIVE_STREAMS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
     let limit = call
         .arg("max_bytes")
@@ -146,15 +146,21 @@ pub(super) fn serve_logs(g: &Gateway, request: Request, call: &Call, instance: I
             .name("app-logs".into())
             .spawn(move || {
                 let _slot = slot;
-                if follow {
-                    let client = ureq::Agent::config_builder()
+                let client = follow.then(|| {
+                    ureq::Agent::config_builder()
                         .proxy(None)
                         .max_redirects(0)
                         .http_status_as_error(false)
                         .timeout_connect(Some(Duration::from_secs(2)))
                         .timeout_recv_response(Some(Duration::from_secs(5)))
                         .build()
-                        .new_agent();
+                        .new_agent()
+                });
+                let _disconnect = client.as_ref().and_then(|client| {
+                    let cancel = client.clone();
+                    http::watch_disconnect(&mut request, &logs, move || cancel.shutdown())
+                });
+                if let Some(client) = client {
                     let response = client
                         .get(format!(
                             "http://{}/logs?max_bytes={limit}&follow=1",
@@ -217,7 +223,7 @@ fn forward_log_stream(request: Request, mut body: impl Read) -> std::io::Result<
         .headers()
         .to_vec();
     writer.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n")?;
-    for header in headers {
+    for header in headers.iter().filter(|h| !h.field.equiv("Connection")) {
         write!(writer, "{}: {}\r\n", header.field, header.value)?;
     }
     writer.write_all(b"\r\n")?;

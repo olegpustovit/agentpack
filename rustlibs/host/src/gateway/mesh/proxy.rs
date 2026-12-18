@@ -258,6 +258,8 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
     }
     let sender = g.mesh.sender.clone();
     let caller = call.caller;
+    let logs = g.logs.hook.logs();
+    let stream = call.route.stream_socket;
     let read = request.method() == &Method::Get;
     let seconds = match call.route.timeout {
         Timeout::Probe => 60,
@@ -275,6 +277,12 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
             .http_status_as_error(false)
             .build()
             .new_agent();
+        let disconnect = stream
+            .then(|| {
+                let cancel = client.clone();
+                http::watch_disconnect(&mut request, &logs, move || cancel.shutdown())
+            })
+            .flatten();
         let result = if request.body_length() == Some(0)
             || (request.body_length().is_none()
                 && !request
@@ -296,6 +304,7 @@ pub(in crate::gateway) fn forward(g: &mut Gateway, mut request: Request, call: &
         {
             // Recheck the viewer after the network wait before serving replicated history.
             sender.post(Box::new(move |g, router| {
+                let _disconnect = disconnect;
                 let path = http::route_path(request.url()).unwrap().into_owned();
                 let (route, params) = router.lookup("GET", &path).unwrap();
                 match g.authorize(route, params, &request, &path, caller, None) {

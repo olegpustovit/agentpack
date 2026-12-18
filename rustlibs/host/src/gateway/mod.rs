@@ -128,7 +128,10 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     let logs = diagnostics::Logs::open(&home)?;
     let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
-    let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);
+    let server = Arc::new(
+        Server::http_with_streams(address, routes::stream_socket)
+            .map_err(|error| error.to_string())?,
+    );
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
     let (mesh, events) = mesh::Mesh::new(&mut db, &server, managed, &logs)?;
@@ -138,7 +141,6 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     if mode != Listener::Service {
         println!("{origin}");
     }
-    let router = routes::Router::new();
     let hub = events::Hub::new(&home, logs.hook.logs());
     let mut gateway = Gateway {
         replication: replication::start(&mut db, &home, managed, &logs)?,
@@ -200,7 +202,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Err(_) if stopping() => break,
             Err(err) if err.kind() == std::io::ErrorKind::Other => {
                 if let Ok(event) = events.try_recv() {
-                    event(&mut gateway, &router);
+                    event(&mut gateway, &routes::ROUTER);
                     continue;
                 }
                 return Err(err.to_string());
@@ -210,7 +212,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         if stopping() {
             break;
         }
-        gateway.dispatch(&router, request, None);
+        gateway.dispatch(&routes::ROUTER, request, None);
     }
     Ok(())
 }
@@ -293,7 +295,9 @@ fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {
     if g.lifecycle.is_some() {
         if let Ok(id) = call.param("id") {
             if g.launches.stream(g.db, &id, &request) {
-                return g.launches.follow(g.db, request, g.archive.home, id);
+                return g
+                    .launches
+                    .follow(g.db, request, g.archive.home, id, g.logs.hook.logs());
             }
         }
     }
