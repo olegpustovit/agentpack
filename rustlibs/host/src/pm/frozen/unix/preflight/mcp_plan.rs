@@ -17,7 +17,7 @@ pub(super) fn artifacts(
     cache: &Path,
     stage: &Path,
     target: &str,
-) -> Result<(), Error> {
+) -> Result<Option<Vec<u8>>, Error> {
     let mut trees = mcp::Trees::new(stage);
     for (name, entry) in &mut entries {
         if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
@@ -51,10 +51,13 @@ pub(super) fn artifacts(
     } else {
         vec![target]
     };
+    let mut opencode_seed = None;
     for target in targets {
-        target_artifacts(plan, &entries, &config, workspace, target)?;
+        if let Some(seed) = target_artifacts(plan, &entries, &config, workspace, target)? {
+            opencode_seed = Some(seed);
+        }
     }
-    Ok(())
+    Ok(opencode_seed)
 }
 
 fn target_artifacts(
@@ -63,7 +66,7 @@ fn target_artifacts(
     config: &Value,
     workspace: &Path,
     target: &str,
-) -> Result<(), Error> {
+) -> Result<Option<Vec<u8>>, Error> {
     let opencode = (target == "opencode").then(|| opencode::Profile::detect(workspace)).transpose()?;
     let relative = match target {
         "cursor" => Some(".cursor/cli-config.json"),
@@ -105,7 +108,7 @@ fn target_artifacts(
             let (_, settings) = super::super::claude::split_companions(&companions)?;
             record_claude_settings(plan, settings);
         }
-        return Ok(());
+        return Ok(None);
     }
     let mut library = library.unwrap();
     let mut omissions = BTreeMap::new();
@@ -193,7 +196,8 @@ fn target_artifacts(
         }
         plan.push(record);
     }
-    record_file(plan, target, name, scope, &rendered, &merge_order)
+    record_file(plan, target, name, scope, &rendered, &merge_order)?;
+    Ok((target == "opencode").then_some(rendered))
 }
 
 fn record_file(plan: &mut Vec<Value>, target: &str, name: &str, scope: &str, data: &[u8], merge_order: &[&str]) -> Result<(), Error> {

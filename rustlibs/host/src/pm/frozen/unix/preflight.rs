@@ -121,7 +121,7 @@ fn plan(
                 target,
             )?;
         } else {
-            if matches!(target, "claude" | "omp") && flags == 0 {
+            if flags == 0 {
                 language_servers.collect_sources(&source, package, &selected)?;
             }
             if flags == 0
@@ -392,26 +392,66 @@ fn plan(
     let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
     plan.extend(artifacts);
     let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
-    mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
-    if matches!(target, "claude" | "omp") {
-        for (index, (source, warning)) in language_servers.warnings.iter().enumerate() {
+    let opencode_seed = mcp_plan::artifacts(pm, &mut plan, mcp, &lock, &selected, definition, workspace, &cache, stage, target)?;
+    lsp_artifacts(&mut plan, language_servers, definition, workspace, stage, target, opencode_seed.as_deref())?;
+    authored.validate(pm, workspace)?;
+    Ok(ArtifactPlan { artifacts: plan, findings })
+}
+
+fn lsp_artifacts(
+    plan: &mut Vec<Value>,
+    servers: super::lsp::LanguageServers,
+    definition: &Path,
+    workspace: &Path,
+    stage: &Path,
+    target: &str,
+    opencode_seed: Option<&[u8]>,
+) -> Result<(), Error> {
+    for (index, (source, warning)) in servers.warnings.iter().enumerate() {
+        plan.push(json!({
+            "id": format!("lsp-source-omission:{index}"), "kind": "lsp_omission",
+            "name": source, "winner": "omitted", "omitted": true,
+            "reason": warning, "evidence": "generated",
+        }));
+    }
+    if !matches!(target, "" | "claude" | "omp" | "opencode") {
+        return Ok(());
+    }
+    let contents = servers.render(definition, stage, None)?;
+    let mut record = |target, file, contents: &str| {
+        plan.push(json!({
+            "id": format!("lsp-file:{target}:{file}"), "kind": "lsp_file",
+            "name": file, "winner": "merged", "output_path": file, "evidence": "generated",
+            "properties": {"target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes())},
+        }));
+    };
+    for current in ["claude", "omp"].into_iter().filter(|current| target.is_empty() || *current == target) {
+        record(current, ".lsp.json", &contents);
+    }
+    if matches!(target, "" | "opencode") {
+        let profile = crate::launch::opencode::Profile::detect(workspace)?;
+        let mut library = crate::libraries::load_pinned("harness_opencode")?.allocate()?;
+        let servers = serde_json::from_str(&contents).map_err(|_| super::rejected("invalid language server projection"))?;
+        let projection = profile.project_lsp(&mut library, workspace, servers, opencode_seed)?;
+        if let Some(contents) = projection.config {
+            record("opencode", profile.config_file, &contents);
+        }
+        for (index, warning) in projection.warnings.into_iter().enumerate() {
             plan.push(json!({
-                "id": format!("lsp-source-omission:{index}"), "kind": "lsp_omission",
-                "name": source, "winner": "omitted", "omitted": true,
+                "id": format!("lsp-warning:opencode:{index}"), "kind": "lsp_omission",
+                "name": "opencode", "winner": "omitted", "omitted": true,
                 "reason": warning, "evidence": "generated",
             }));
         }
-        let contents = language_servers.render(definition, stage, None)?;
-        plan.push(json!({
-            "id": format!("lsp-file:{target}:.lsp.json"), "kind": "lsp_file",
-            "name": ".lsp.json", "winner": "merged", "output_path": ".lsp.json",
-            "evidence": "generated", "properties": {
-                "target": target, "scope": "lsp", "rendered_digest": digest(contents.as_bytes()),
-            },
-        }));
+        for name in projection.omitted {
+            plan.push(json!({
+                "id": format!("lsp:opencode:{name}"), "kind": "lsp_server", "name": name,
+                "winner": "user", "omitted": true, "reason": "existing target configuration wins",
+                "evidence": "generated",
+            }));
+        }
     }
-    authored.validate(pm, workspace)?;
-    Ok(ArtifactPlan { artifacts: plan, findings })
+    Ok(())
 }
 
 fn rule_source(path: &Path) -> bool {

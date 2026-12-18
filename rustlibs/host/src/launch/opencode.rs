@@ -216,53 +216,112 @@ impl Profile {
 
     fn write_lsp(&self, library: &mut Handle, root: &Path, native: &inputs::NativeServers) -> Result<(), String> {
         let input = root.join(super::LSP_INPUT);
-        let Some(mut servers) = read_optional_config(&input)? else { return Ok(()) };
+        let Some(servers) = read_optional_config(&input)? else { return Ok(()) };
         let file = root.join(self.config_file);
-        let mut config = read_config(&file)?;
-        if native.lsp_disabled || config.get("lsp") == Some(&Value::Bool(false)) {
-            eprintln!("warning: OpenCode config disables LSP; skipped {} language servers", servers.len());
-            servers.clear();
+        let projection = merge_lsp(library, read_config(&file)?, native, servers, false)?;
+        for warning in projection.warnings {
+            eprintln!("warning: {warning}");
         }
-        let mut existing = config.get("lsp").and_then(Value::as_object).cloned().unwrap_or_default();
-        servers.retain(|name, _| !native.lsp.contains(name) && !existing.contains_key(name));
-        if !servers.is_empty() {
-            for (name, server) in servers {
-                let mut command = vec![server["command"].clone()];
-                if let Some(args) = server.get("args").filter(|args| !args.is_null()) {
-                    let args = args.as_array().filter(|args| args.iter().all(Value::is_string))
-                        .ok_or_else(|| format!("language server {name}: args must be strings"))?;
-                    command.extend(args.iter().cloned());
-                }
-                let extensions = server["extensionToLanguage"].as_object().unwrap().keys().collect::<Vec<_>>();
-                let mut environment = Vec::new();
-                if let Some(env) = server.get("env").filter(|env| !env.is_null()) {
-                    let env = env.as_object().filter(|env| env.values().all(Value::is_string))
-                        .ok_or_else(|| format!("language server {name}: env must map strings to strings"))?;
-                    if !env.is_empty() {
-                        environment = serde_json::to_vec(env).map_err(|_| "encode language server env")?;
-                    }
-                }
-                let initialization = server.get("initializationOptions").map(serde_json::to_vec)
-                    .transpose().map_err(|_| "encode language server initialization")?.unwrap_or_default();
-                let omitted = server.as_object().unwrap().keys().filter(|key| {
-                    !matches!(key.as_str(), "command" | "args" | "extensionToLanguage" | "env" | "initializationOptions")
-                }).map(String::as_str).collect::<Vec<_>>();
-                if !omitted.is_empty() {
-                    eprintln!("warning: OpenCode: language server {name:?}: leaving out [{}], which OpenCode has no setting for", omitted.join(" "));
-                }
-                let command = serde_json::to_vec(&command).map_err(|_| "encode language server command")?;
-                let extensions = serde_json::to_vec(&extensions).map_err(|_| "encode language server extensions")?;
-                let (status, [data]) = library.invoke(OP_STAGE_LSP, &[&command, &extensions, &environment, &initialization], 1 << 20)?;
-                let data = data.strip_prefix(b"lsp\0").filter(|_| status == ap_abi::ERR_OK)
-                    .ok_or("pinned OpenCode library cannot stage language servers")?;
-                let projected = serde_json::from_slice(data).map_err(|_| "invalid projected OpenCode language server JSON")?;
-                existing.insert(name, projected);
-            }
-            config.insert("lsp".into(), existing.into());
-            super::files::write_private(&file, pretty(&Value::Object(config), true)?.as_bytes())?;
+        if let Some(config) = projection.config {
+            super::files::write_private(&file, config.as_bytes())?;
         }
         fs::remove_file(input).map_err(|error| format!("remove staged OpenCode LSP input: {error}"))
     }
+
+    pub(crate) fn project_lsp(
+        &self,
+        library: &mut Handle,
+        workspace: &Path,
+        servers: Map<String, Value>,
+        seed: Option<&[u8]>,
+    ) -> Result<LspProjection, String> {
+        let mut config = if let Some(seed) = seed {
+            serde_json::from_slice(seed).map_err(|_| "invalid projected OpenCode MCP configuration")?
+        } else if self.version == 0 {
+            read_optional_config(&self.seed_path())?.unwrap_or_default()
+        } else {
+            Map::new()
+        };
+        config.entry("$schema").or_insert_with(|| "https://opencode.ai/config.json".into());
+        if !super::keep_attribution() {
+            add(&mut config, "instructions", INSTRUCTIONS.into());
+        }
+        let native = if self.version == 0 {
+            inputs::NativeServers::default()
+        } else {
+            inputs::native_servers(workspace, self.version)?
+        };
+        merge_lsp(library, config, &native, servers, self.version == 0)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LspProjection {
+    pub(crate) config: Option<String>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) omitted: Vec<String>,
+}
+
+fn merge_lsp(
+    library: &mut Handle,
+    mut config: Map<String, Value>,
+    native: &inputs::NativeServers,
+    mut servers: Map<String, Value>,
+    render_empty: bool,
+) -> Result<LspProjection, String> {
+    let mut projection = LspProjection::default();
+    if native.lsp_disabled || config.get("lsp") == Some(&Value::Bool(false)) {
+        projection.warnings.push(format!("OpenCode config disables LSP; skipped {} language servers", servers.len()));
+        projection.omitted.extend(servers.into_iter().map(|(name, _)| name));
+        projection.config = render_empty.then(String::new);
+        return Ok(projection);
+    }
+    let mut existing = config.get("lsp").and_then(Value::as_object).cloned().unwrap_or_default();
+    servers.retain(|name, _| {
+        let omitted = native.lsp.contains(name) || existing.contains_key(name);
+        if omitted {
+            projection.omitted.push(name.clone());
+        }
+        !omitted
+    });
+    if servers.is_empty() && !render_empty {
+        return Ok(projection);
+    }
+    for (name, server) in servers {
+        let mut command = vec![server["command"].clone()];
+        if let Some(args) = server.get("args").filter(|args| !args.is_null()) {
+            let args = args.as_array().filter(|args| args.iter().all(Value::is_string))
+                .ok_or_else(|| format!("language server {name}: args must be strings"))?;
+            command.extend(args.iter().cloned());
+        }
+        let extensions = server["extensionToLanguage"].as_object().unwrap().keys().collect::<Vec<_>>();
+        let mut environment = Vec::new();
+        if let Some(env) = server.get("env").filter(|env| !env.is_null()) {
+            let env = env.as_object().filter(|env| env.values().all(Value::is_string))
+                .ok_or_else(|| format!("language server {name}: env must map strings to strings"))?;
+            if !env.is_empty() {
+                environment = serde_json::to_vec(env).map_err(|_| "encode language server env")?;
+            }
+        }
+        let initialization = server.get("initializationOptions").map(serde_json::to_vec)
+            .transpose().map_err(|_| "encode language server initialization")?.unwrap_or_default();
+        let omitted = server.as_object().unwrap().keys().filter(|key| {
+            !matches!(key.as_str(), "command" | "args" | "extensionToLanguage" | "env" | "initializationOptions")
+        }).map(String::as_str).collect::<Vec<_>>();
+        if !omitted.is_empty() {
+            projection.warnings.push(format!("OpenCode: language server {name:?}: leaving out [{}], which OpenCode has no setting for", omitted.join(" ")));
+        }
+        let command = serde_json::to_vec(&command).map_err(|_| "encode language server command")?;
+        let extensions = serde_json::to_vec(&extensions).map_err(|_| "encode language server extensions")?;
+        let (status, [data]) = library.invoke(OP_STAGE_LSP, &[&command, &extensions, &environment, &initialization], 1 << 20)?;
+        let data = data.strip_prefix(b"lsp\0").filter(|_| status == ap_abi::ERR_OK)
+            .ok_or("pinned OpenCode library cannot stage language servers")?;
+        let projected = serde_json::from_slice(data).map_err(|_| "invalid projected OpenCode language server JSON")?;
+        existing.insert(name, projected);
+    }
+    config.insert("lsp".into(), existing.into());
+    projection.config = Some(pretty(&Value::Object(config), true)?);
+    Ok(projection)
 }
 
 fn write_mcp(

@@ -1495,7 +1495,7 @@ FIXTURE_TRACE = ''
 		write(source, ".claude/skills/native-skill/SKILL.md", "---\nname: Native skill\ndescription: Native-prefixed package skill\n---\nUse native guidance.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
 		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
-		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"}},"incomplete":{"command":"node"}}`)
+		write(source, ".lsp.json", `{"fixture":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp.js"],"extensionToLanguage":{".go":"go"},"restartOnCrash":true},"incomplete":{"command":"node"}}`)
 		write(source, "lsp.js", "fixture server input")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
 		if err != nil {
@@ -1584,7 +1584,7 @@ FIXTURE_TRACE = ''
 						t.Fatalf("contract outcome %+v", outcome)
 					}
 				}
-				if target == "claude" || target == "omp" {
+				if target == "claude" || target == "omp" || target == "opencode" {
 					lsp := func(report environment.Report) map[string]environment.ArtifactRecord {
 						files := map[string]environment.ArtifactRecord{}
 						for _, item := range report.Artifacts {
@@ -1595,7 +1595,11 @@ FIXTURE_TRACE = ''
 						return files
 					}
 					wantLSP, gotLSP := lsp(goReport), lsp(rustReport)
-					if len(wantLSP) != 2 || !reflect.DeepEqual(gotLSP, wantLSP) {
+					count := 2
+					if target == "opencode" {
+						count++
+					}
+					if len(wantLSP) != count || !reflect.DeepEqual(gotLSP, wantLSP) {
 						t.Fatalf("Rust %s LSP plan %+v, Go %+v", target, gotLSP, wantLSP)
 					}
 				}
@@ -1639,7 +1643,7 @@ FIXTURE_VALUE = '`+syntheticSecret+`'
 						t.Setenv("OPENCODE_PATH", fake)
 						t.Setenv("AGENTPACK_FIXTURE_SERVER", "authored")
 						native := os.Getenv("OPENCODE_CONFIG_DIR")
-						write(native, "opencode.json", `{"mcp":{"{env:AGENTPACK_FIXTURE_SERVER}":{"type":"local","command":["native-fixture"],"environment":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}}}`)
+						write(native, "opencode.json", `{"mcp":{"{env:AGENTPACK_FIXTURE_SERVER}":{"type":"local","command":["native-fixture"],"environment":{"FIXTURE_VALUE":"`+syntheticSecret+`"}}},"lsp":{"fixture":{"command":["native-lsp"],"extensions":[".go"]}}}`)
 						t.Cleanup(func() {
 							if err := os.Remove(filepath.Join(native, "opencode.json")); err != nil {
 								t.Error(err)
@@ -1667,6 +1671,9 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 							if item.Kind == "mcp_file" || item.Kind == "mcp_server" || item.Kind == "settings_seed" || item.Kind == "settings_section" {
 								records[item.ID] = item
 							}
+							if target == "opencode" && strings.HasPrefix(item.Kind, "lsp_") {
+								records[item.ID] = item
+							}
 						}
 						var warnings []environment.Finding
 						for _, finding := range report.Findings {
@@ -1682,8 +1689,13 @@ oauth = { client_id = "fixture-client", client_secret = "`+syntheticSecret+`", c
 					switch target {
 					case "cursor", "grok":
 						files, warnings = 6, 2
-					case "codex", "opencode":
+					case "codex":
 						files = 5
+					case "opencode":
+						files = 7
+						if winner := want["lsp:opencode:fixture"]; !winner.Omitted || winner.Winner != "user" {
+							t.Fatalf("Go did not select the native OpenCode LSP: %+v", winner)
+						}
 					}
 					if target == "cursor" || target == "grok" || target == "codex" || target == "opencode" {
 						if want["mcp:authored:"+target].Winner != "user" {
