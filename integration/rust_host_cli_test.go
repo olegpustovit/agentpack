@@ -1208,6 +1208,7 @@ func TestRustCLIGoParity(t *testing.T) {
 			}
 		}
 		write(project, "agentpack.toml", "name = 'artifact-fixture'\n")
+		write(project, ".agents/skills/authored/SKILL.md", "---\nname: authored\ndescription: Authored skill\n---\nAuthored body\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
 		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n")
 		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
@@ -1221,38 +1222,56 @@ func TestRustCLIGoParity(t *testing.T) {
 		if err := definition.Save(project); err != nil {
 			t.Fatal(err)
 		}
-		write(project, "contract.json", `{"schema_version":1,"requirements":[
-			{"id":"command","selector":{"category":"command","name":"inspect"},"predicate":"present"},
-			{"id":"agent","selector":{"category":"agent","name":"review","property":"output_path"},"predicate":"equals","expected":"agents/review.md"},
-			{"id":"scope","selector":{"category":"skill","name":"scoped","property":"scope_preserved"},"predicate":"equals","expected":false}
-		]}`)
-		args := []string{"--workspace", project, "preflight", "--target", "claude", "--contract", filepath.Join(project, "contract.json"), "--json"}
-		inspect := func(binary string) (map[string]environment.ArtifactRecord, environment.Report) {
-			response := run(t, binary, args)
-			var report environment.Report
-			if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
-				t.Fatalf("%s: %+v: %v", binary, response, err)
-			}
-			artifacts := map[string]environment.ArtifactRecord{}
-			for _, item := range report.Artifacts {
-				if item.Module == "local/fixture" {
-					artifacts[item.ID] = item
+		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
+			t.Run(target, func(t *testing.T) {
+				command, agent, rule := "command", "agent", "rule"
+				if target == "codex" || target == "agy" {
+					command = "skill"
 				}
-			}
-			return artifacts, report
-		}
-		want, goReport := inspect(goHost)
-		got, rustReport := inspect(rust)
-		if len(want) != 4 || !reflect.DeepEqual(got, want) {
-			t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)
-		}
-		if len(goReport.ContractResults) != 3 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
-			t.Fatalf("Rust contract %+v differs from Go %+v", rustReport.ContractResults, goReport.ContractResults)
-		}
-		for _, outcome := range rustReport.ContractResults {
-			if outcome.Result != "satisfied" {
-				t.Fatalf("contract outcome %+v", outcome)
-			}
+				if target == "codex" {
+					agent = "skill"
+				}
+				if target != "agy" && target != "cursor" && target != "omp" {
+					rule = "skill"
+				}
+				write(project, "contract.json", fmt.Sprintf(`{"schema_version":1,"requirements":[
+					{"id":"command","selector":{"category":%q,"name":"inspect"},"predicate":"present"},
+					{"id":"agent","selector":{"category":%q,"name":"review"},"predicate":"present"},
+					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"}
+				]}`, command, agent, rule))
+				args := []string{"--workspace", project, "preflight", "--target", target, "--contract", filepath.Join(project, "contract.json"), "--json"}
+				inspect := func(binary string) (map[string]environment.ArtifactRecord, environment.Report) {
+					response := run(t, binary, args)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+						t.Fatalf("%s: %+v: %v", binary, response, err)
+					}
+					artifacts := map[string]environment.ArtifactRecord{}
+					for _, item := range report.Artifacts {
+						if item.Module == "local/fixture" || item.Module == ".agents" {
+							artifacts[item.ID] = item
+						}
+					}
+					return artifacts, report
+				}
+				want, goReport := inspect(goHost)
+				got, rustReport := inspect(rust)
+				count := 4
+				if target == "claude" || target == "codex" {
+					count++
+				}
+				if len(want) != count || !reflect.DeepEqual(got, want) {
+					t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)
+				}
+				if len(goReport.ContractResults) != 3 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+					t.Fatalf("Rust contract %+v differs from Go %+v", rustReport.ContractResults, goReport.ContractResults)
+				}
+				for _, outcome := range rustReport.ContractResults {
+					if outcome.Result != "satisfied" {
+						t.Fatalf("contract outcome %+v", outcome)
+					}
+				}
+			})
 		}
 	})
 	t.Run("full_frozen_staging", func(t *testing.T) {

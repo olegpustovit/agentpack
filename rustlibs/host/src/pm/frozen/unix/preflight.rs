@@ -1,4 +1,4 @@
-use super::plugin::rules::project_rule;
+use super::plugin::{named, rules::project_rule};
 use super::{
     Error, Handle, MarkdownKind, authored, io_error, list_files, overlay, render_markdown,
     skill_folder, staging_profile, validate_cache_key, verify,
@@ -126,8 +126,7 @@ fn plan(
             plan.push(plugin);
             let files = list_files(pm, &source)?;
             if files.iter().any(|path| {
-                target != "claude" && (path.starts_with("commands") || path.starts_with("agents"))
-                    || !rule_source(path)
+                !rule_source(path)
                         && path.components().next().is_some_and(|part| {
                             matches!(
                                 part.as_os_str().to_str(),
@@ -152,6 +151,41 @@ fn plan(
                         .then(|| path.parent().unwrap().to_str().unwrap().to_owned())
                 })
                 .collect();
+            let mut flattened = BTreeSet::new();
+            for path in files
+                .iter()
+                .filter(|path| path.starts_with("commands") || path.starts_with("agents"))
+            {
+                let filename = path.file_name().unwrap().to_str().unwrap();
+                if crate::launch::staging::rule::markdown_stem(filename).is_none() {
+                    continue;
+                }
+                let mut input = super::open_package_file(&root, path)
+                    .map_err(|error| io_error(&source.join(path), error))?;
+                let contents = bytes(&mut input, &source.join(path))?;
+                let Some(projection) = named::plan(path, &contents, &package.module, target, &mut skill_names, &mut flattened)? else {
+                    continue;
+                };
+                let category = if path.starts_with("commands") { "command" } else { "agent" };
+                let kind = if omission.is_none() && projection.path.starts_with("skills") { "skill" } else { category };
+                let mut record = json!({
+                    "id":format!("{}:{}", package.module, path.display()), "kind":kind,
+                    "name":projection.source_name, "module":package.module, "winner":"package", "evidence":"generated",
+                    "properties":{"source_digest":digest(&contents),"source_kind":category},
+                });
+                if let Some(native) = &projection.codex_agent {
+                    if selected_package {
+                        record["properties"]["additional_outputs"] = json!([native]);
+                    }
+                }
+                add_artifact(
+                    &mut plan,
+                    record,
+                    projection.path.to_str().unwrap(),
+                    projection.rendered.as_bytes(),
+                    omission,
+                );
+            }
             for path in files.iter().filter(|path| rule_source(path)) {
                 let filename = path.file_name().unwrap().to_str().unwrap();
                 let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
@@ -191,47 +225,6 @@ fn plan(
                     omission,
                 );
             }
-            let mut flattened = BTreeSet::new();
-            for path in files
-                .iter()
-                .filter(|path| path.starts_with("commands") || path.starts_with("agents"))
-            {
-                let filename = path.file_name().unwrap().to_str().unwrap();
-                let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
-                    continue;
-                };
-                let command = path.starts_with("commands");
-                let kind = if command {
-                    MarkdownKind::Command
-                } else {
-                    MarkdownKind::Agent
-                };
-                let category = if command { "command" } else { "agent" };
-                let flat = Path::new("agents").join(filename);
-                let output = if !command && path != &flat && flattened.insert(filename) {
-                    &flat
-                } else {
-                    path
-                };
-                let mut input = super::open_package_file(&root, path)
-                    .map_err(|error| io_error(&source.join(path), error))?;
-                let contents = bytes(&mut input, &source.join(path))?;
-                let rendered = render_markdown(&contents, kind, filename).ok_or_else(|| {
-                    super::unsupported(format!("{category} frontmatter in {}", package.module))
-                })?;
-                let record = json!({
-                    "id":format!("{}:{}", package.module, path.display()), "kind":category, "name":stem,
-                    "module":package.module, "winner":"package", "evidence":"generated",
-                    "properties":{"source_digest":digest(&contents),"source_kind":category},
-                });
-                add_artifact(
-                    &mut plan,
-                    record,
-                    output.to_str().unwrap(),
-                    rendered.as_bytes(),
-                    omission,
-                );
-            }
             for path in files.iter().filter(|path| {
                 path.starts_with("skills")
                     && path.ends_with("SKILL.md")
@@ -260,7 +253,11 @@ fn plan(
         }
         verify(pm, &source, &package.content_hash)?;
     }
-    if let Some(authored) = authored::Skills::read(pm, workspace)? {
+    let authored = match target {
+        "claude" | "codex" => authored::Skills::read(pm, workspace)?,
+        _ => None,
+    };
+    if let Some(authored) = authored {
         for path in &authored.files {
             if !path.ends_with("SKILL.md") || path.components().count() != 2 {
                 continue;
@@ -279,6 +276,17 @@ fn plan(
                 &mut authored.open(path)?,
                 &workspace.join(".agents").join(&relative),
             )?;
+            if target == "codex" {
+                plan.push(json!({
+                    "id": format!(".agents:{relative}:codex"),
+                    "kind": "skill", "name": folder, "module": ".agents", "winner": "project",
+                    "evidence": "declared", "properties": {
+                        "source_digest": digest(&contents), "source_kind": "skill", "target": "codex",
+                        "native_source_path": format!(".agents/{relative}"),
+                    },
+                }));
+                continue;
+            }
             add_skill(
                 &mut plan,
                 ".agents",

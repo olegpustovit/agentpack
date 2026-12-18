@@ -544,7 +544,7 @@ strict={}
     #[cfg(not(unix))]
     let complete = false;
     #[cfg(unix)]
-    if (options.target == "claude" || inv.command.path == "probe")
+    if !options.target.is_empty()
         && !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY")
     {
         if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
