@@ -1,0 +1,10 @@
+[
+  {
+    "edit": {
+      "fuzzyMatch": false
+    },
+    "modelRoles": {
+      "default": "fixture/model"
+    }
+  }
+]

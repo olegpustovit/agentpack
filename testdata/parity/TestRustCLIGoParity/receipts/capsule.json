@@ -1,0 +1,27 @@
+[
+  {
+    "adapter": "codex",
+    "mode": "\u003cmode\u003e",
+    "native_version": "1.2.3",
+    "notes": [
+      "Private names and absolute paths are redacted.",
+      "This is not a signed attestation.",
+      "Do not upload automatically; review before sharing."
+    ],
+    "overall_status": "ready",
+    "properties": [
+      {
+        "artifact_id": "\u003cprivate\u003e",
+        "category": "skills",
+        "evidence": "observed",
+        "method": "\u003cmethod\u003e",
+        "property": "present",
+        "scope": "native_catalog",
+        "value": true
+      }
+    ],
+    "receipt_id": "\u003creceipt\u003e",
+    "schema_version": 1,
+    "scope": "local-diagnostic; no credentials; paths pseudonymized"
+  }
+]

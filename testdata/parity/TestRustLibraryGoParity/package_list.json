@@ -1,0 +1,36 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/library/packages",
+    "account": "member",
+    "status": 200,
+    "body": [
+      {
+        "cache_key": "fixture-a",
+        "commit": "234",
+        "id": "66fd50767ca80bbf93b9f3f2a5ac9bc28b27f2639483ca793840cc64bf561cc5",
+        "kind": "plugin",
+        "module": "github.com/fixture/a",
+        "name": "A \u0026 B",
+        "owner": "",
+        "repo": "",
+        "schema": 1,
+        "url": ""
+      },
+      {
+        "cache_key": "fixture-z",
+        "commit": "123",
+        "id": "b615d2674efe83fb170350a0555a28a4b65c33917c31f44b3f7d2a981636c791",
+        "kind": "skill",
+        "module": "github.com/fixture/z",
+        "name": "Z",
+        "owner": "",
+        "repo": "",
+        "schema": 1,
+        "url": ""
+      }
+    ],
+    "etag": true,
+    "etag_value": "\"9ed646aadafcc0a3\""
+  }
+]

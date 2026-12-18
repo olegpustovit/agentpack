@@ -1,0 +1,12 @@
+[
+  {
+    "path": "declared/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"declared\",\"commands\":\"extra/*\"}"
+  },
+  {
+    "path": "declared/extra/bucket/team/review-fixture.md",
+    "mode": 384,
+    "body": "# Provider command\n"
+  }
+]

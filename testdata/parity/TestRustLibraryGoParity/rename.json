@@ -1,0 +1,44 @@
+[
+  {
+    "method": "PATCH",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333",
+    "input": "{\"name\":\"ghp_fixtureonlyabcdefghijklmnopqrst\"}",
+    "account": "owner",
+    "status": 400,
+    "body": "invalid agentpack name\n"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333",
+    "input": "{\"name\":\" Renamed \u0026 folded \"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "heads": [
+        "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+      ],
+      "id": "d3333333333333333333333333333333",
+      "name": "Renamed \u0026 folded",
+      "revisions": [
+        "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+      ]
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/library/agentpacks/d3333333333333333333333333333333",
+    "input": "{\"name\":\"Renamed \u0026 folded\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "heads": [
+        "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+      ],
+      "id": "d3333333333333333333333333333333",
+      "name": "Renamed \u0026 folded",
+      "revisions": [
+        "e6e7f9e540d6bc1d4661070449d1d7fa911cd854d24acddd664d1b64746cdd15"
+      ]
+    }
+  }
+]

@@ -1,0 +1,67 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/projects",
+    "account": "owner",
+    "status": 200,
+    "body": [
+      {
+        "available": true,
+        "checkouts": [
+          {
+            "agentpack_worktree": false,
+            "branch": "master",
+            "directory": "$PROJECT",
+            "dirty": 0,
+            "kind": "main",
+            "main": "$PROJECT",
+            "node": "projects-node",
+            "sessions": 1
+          },
+          {
+            "agentpack_worktree": false,
+            "branch": "master",
+            "directory": "$CLONE",
+            "dirty": 0,
+            "kind": "clone",
+            "main": "$CLONE",
+            "node": "projects-node",
+            "sessions": 1
+          }
+        ],
+        "directory": "$PROJECT",
+        "error": "",
+        "folder_id": "$PROJECT_INODE",
+        "key": "github.com/test/fixture",
+        "last_used": "2026-12-18T14:09:44.117233Z",
+        "launches": [
+          {
+            "harness": "codex",
+            "last_used": "2026-12-18T14:09:44.117233Z",
+            "mode": "default"
+          },
+          {
+            "harness": "claude",
+            "last_used": "2026-12-18T14:09:43.117233Z",
+            "mode": "default"
+          }
+        ],
+        "mcp": [],
+        "modes": [],
+        "name": "fixture",
+        "pack": {
+          "added": 0,
+          "changed": 0,
+          "location": "agentpack",
+          "preview_digest": "63b1d36d84b0b4ac160cb0033123567a2030ae2c97c8252f0e1ef28891d7e030",
+          "removed": 0,
+          "state": "folded"
+        },
+        "packages": [],
+        "project_origin": "github.com/test/fixture",
+        "unavailable_reason": ""
+      }
+    ],
+    "etag": true
+  }
+]

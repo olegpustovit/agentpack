@@ -1,0 +1,53 @@
+[
+  {
+    "args": [
+      "--debug",
+      "claude",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "keep-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "--settings",
+      "{\n  \"attribution\": {\n    \"commit\": \"\",\n    \"pr\": \"\"\n  },\n  \"enabledMcpjsonServers\": [],\n  \"includeCoAuthoredBy\": false\n}",
+      "--plugin-dir",
+      "$BUNDLE",
+      "--dangerously-skip-permissions",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "CLAUDE_CODE_PATH",
+    "digest": "sha256-tree-v2:d5d6685d54320518862b30dd4c9c7f3f1736bddd1fa95de241be951eafce06fc",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
+    "flags": {
+      "authored": false,
+      "direct_mcp": false,
+      "external": false,
+      "hooks": false
+    },
+    "inventory": {
+      "claude": {
+        ".claude-plugin/plugin.json": {
+          "digest": "0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2",
+          "kind": "f",
+          "size": 139
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "keep-fixture",
+    "target": "claude"
+  }
+]

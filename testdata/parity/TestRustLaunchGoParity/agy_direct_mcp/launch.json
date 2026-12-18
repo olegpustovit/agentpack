@@ -1,0 +1,58 @@
+[
+  {
+    "args": [
+      "--debug",
+      "agy",
+      "--workspace",
+      "$ROOT/project",
+      "--mode",
+      "mcp-fixture",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child"
+    ],
+    "argv": [
+      "$ROOT/project",
+      "--dangerously-skip-permissions",
+      "--add-dir",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "binary_key": "AGY_PATH",
+    "digest": "sha256-tree-v2:175e50a0158d407cdf05a047abf95a9cf13bd5285e125d75f663a5cdcfd1a189",
+    "fake": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n",
+    "flags": {
+      "direct_mcp": true
+    },
+    "inventory": {
+      "agy": {
+        "agents/agentpack-code-mode.md": {
+          "digest": "d6fdf9da1bec3441d83d65e5ba485242fea555bbee034af104260e4e4094e2fe",
+          "kind": "f",
+          "size": 243
+        },
+        "mcp_config.json": {
+          "digest": "5a7fbe5c47a5cd6cf94f64a8da62805141ca7722a01ae9783dd6a53cac96edc1",
+          "kind": "f",
+          "size": 704
+        },
+        "rules/agentpack-no-attribution.md": {
+          "digest": "b9feaa65a63710003d28eff01f95a4bc6897b6ab58920b98e263ed4dd5345fbd",
+          "kind": "f",
+          "size": 494
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "mcp-fixture",
+    "target": "agy"
+  }
+]

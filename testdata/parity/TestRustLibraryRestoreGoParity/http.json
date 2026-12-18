@@ -1,0 +1,68 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/library/agentpacks",
+    "input": "{\"auto_capture\":true,\"directory\":\"$ROOT/restore-library\",\"mode\":\"review\",\"name\":\"Restore fixture\"}",
+    "status": 200,
+    "body": {
+      "agentpack.id": "$PACK",
+      "revision.id": "$REVISION",
+      "revision.mode": "review",
+      "revision.source_node": "$HOSTNAME"
+    },
+    "fields": [
+      "agentpack.id",
+      "revision.id",
+      "revision.source_node",
+      "revision.mode"
+    ],
+    "binds": {
+      "agentpack.id": "$PACK",
+      "revision.id": "$REVISION",
+      "revision.source_node": "$HOSTNAME"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks/$PACK/revisions/$REVISION/restore-preview?directory=$ROOT%2Frestore-library",
+    "status": 200,
+    "body": {
+      "mode": "review",
+      "preview_digest": "$PREVIEW"
+    },
+    "fields": [
+      "mode",
+      "preview_digest"
+    ],
+    "binds": {
+      "preview_digest": "$PREVIEW"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/agentpacks/$PACK/revisions/$REVISION/restore",
+    "input": "{\"directory\":\"$ROOT/restore-library\",\"preview_digest\":\"stale\",\"restart\":false}",
+    "status": 409,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "path": "/api/library/agentpacks/$PACK/revisions/$REVISION/restore",
+    "input": "{\"directory\":\"$ROOT/restore-library\",\"preview_digest\":\"$PREVIEW\",\"restart\":false}",
+    "status": 200,
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/settings",
+    "input": "{\"directory\":\"$ROOT/restore-library\",\"servers\":[{\"command\":\"demo\",\"name\":\"fixture\"}]}",
+    "status": 204,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "path": "/api/library/agentpacks/$PACK",
+    "status": 200,
+    "body": null
+  }
+]

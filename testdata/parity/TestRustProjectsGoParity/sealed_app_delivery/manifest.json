@@ -1,0 +1,3 @@
+[
+  "[env]\nAPP_PARITY_VALUE = { secret = true }\n[apps.secure]\nrun = 'echo fixture'\ngit_identity = 'fixture-git'\n[apps.sealed-worker]\nrun = \"test \\\"$APP_PARITY_VALUE\\\" = fixture-delivered \u0026\u0026 test \\\"$GITHUB_TOKEN\\\" = fixture-github-token \u0026\u0026 test -n \\\"$GIT_SSH_COMMAND\\\" \u0026\u0026 printf 'sealed-worker-ok\\\\n' \u0026\u0026 sleep 60\"\ngit_identity = 'fixture-git'\n"
+]

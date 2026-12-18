@@ -1,0 +1,9 @@
+[
+  {
+    "argument_prefix": "-NoProfile -NonInteractive -WindowStyle Hidden",
+    "bootstrap": "$ErrorActionPreference = 'Stop'\n$command = '\"' + (Get-Command powershell.exe).Source + '\" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $LAUNCH_UTF16'\n$environment = [string[]](Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value })\n$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ EnvironmentVariables = $environment; CreateFlags = [uint32]1024; ShowWindow = [uint16]0 }\n$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command; ProcessStartupInformation = $startup }\nif ($result.ReturnValue -ne 0) { throw 'Could not start gateway process' }\n",
+    "enabled": false,
+    "launcher": "$env:AGENTPACK_HOME = '$HOME'\n& '$BINARY' gateway status *> $null\nif ($LASTEXITCODE -ne 0) { & '$BINARY' service run *>> '$LOG' }\nexit $LASTEXITCODE\n",
+    "path": "\\"
+  }
+]

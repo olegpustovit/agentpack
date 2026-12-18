@@ -1,0 +1,98 @@
+[
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "sync",
+      "--dry-run"
+    ],
+    "exit_code": 0,
+    "stdout": "Dry-run: would sync 1 skill(s), 1 plugin(s); 0 skill(s) shadowed by plugins (omitted from staging); no changes made.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "sync"
+    ],
+    "exit_code": 0,
+    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 0 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "sync",
+      "--verify-only"
+    ],
+    "exit_code": 0,
+    "stdout": "Staging checks passed\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "sync",
+      "--update-lock"
+    ],
+    "exit_code": 0,
+    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 0 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "sync"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "content hash mismatch: local/fixture\n  expected  sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b\n  actual    sha256-tree-v2:2d5aa1ffe30f64f831f4f6ff2143314259990b4906f0d9c57b34ff8ba264d02a\n  cache     $ROOT/go-stage-home/cache/5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611\n  commit    590a7e7246b69b6043cdeec81c7fb11279b4691e\n  repair    agentpack sync --repair   (re-fetches the commit and verifies it again)\n          \n   ERROR  \n          \n  Content hash mismatch for local/fixture: nothing was staged from the cache entry.                                   \n\n"
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "sync",
+      "--repair"
+    ],
+    "exit_code": 0,
+    "stdout": "Sync finished — 1 skill(s), 1 plugin(s), 1 cache index entr(ies). One merged bundle: agentpack-bundle.\n",
+    "stderr": "warning: repaired local/fixture: re-fetched commit 590a7e7246b69b6043cdeec81c7fb11279b4691e into $ROOT/go-stage-home/cache/5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611 and verified sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b (the entry was sha256-tree-v2:2d5aa1ffe30f64f831f4f6ff2143314259990b4906f0d9c57b34ff8ba264d02a)\n"
+  },
+  {
+    "args": [
+      "--workspace",
+      "$ROOT/full-staging",
+      "--mode",
+      "review",
+      "--no-progress",
+      "env",
+      "restore"
+    ],
+    "exit_code": 0,
+    "stdout": "Restored locked cache + staging for $ROOT/full-staging (pack.lock unchanged)\n",
+    "stderr": ""
+  }
+]

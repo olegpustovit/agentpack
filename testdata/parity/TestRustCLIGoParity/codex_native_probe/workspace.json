@@ -1,0 +1,17 @@
+[
+  {
+    "path": "native-probe/agentpack.toml",
+    "mode": 448,
+    "body": "name = 'codex-probe'\n[dependencies]\n"
+  },
+  {
+    "path": "native-probe/codex",
+    "mode": 448,
+    "body": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.159.2'; exit; fi\ncase \"$HOME\" in */probe-diagnostics/*) ;; *) exit 1 ;; esac\ncase \"$*\" in *'debug prompt-input') ;; *) exit 127 ;; esac\n[ -f \"$CODEX_HOME/skills/fixture/SKILL.md\" ] || exit 127\n[ ! -e \"$CODEX_HOME/auth.json\" ] || exit 127\nprintf '[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"\u003cskills_instructions\u003e\\\\n- `r0` = `%s/skills`\\\\n### Available skills\\\\n- fixture: Fixture (file: r0/fixture/SKILL.md)\\\\n\u003c/skills_instructions\u003e\"}]}]\\n' \"$CODEX_HOME\"\n"
+  },
+  {
+    "path": "native-probe/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '001'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'a5e18e569ee5fc8b46dd118fef69c12f11ef789a'\ncache_key = 'c65cb05b5e105440c966d28eaa0b0d4ce48125d5fd050233689691f7ae7ce875'\ncontent_hash = 'sha256-tree-v2:44d0fba78c2ad74cd44790c2ed8c5d6a712aca2b3a1a8811cfa8db8f53721d32'\n"
+  }
+]

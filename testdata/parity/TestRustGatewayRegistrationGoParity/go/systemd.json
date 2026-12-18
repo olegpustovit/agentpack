@@ -1,0 +1,86 @@
+[
+  {
+    "actions": [
+      {
+        "action": "install",
+        "code": 1,
+        "diagnostic": "systemd user manager unavailable in this network namespace",
+        "stdout": ""
+      },
+      {
+        "action": "install",
+        "code": 0,
+        "diagnostic": "",
+        "stdout": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+      },
+      {
+        "action": "stop",
+        "code": 0,
+        "diagnostic": "",
+        "stdout": "Gateway service stop complete. Existing CLI sessions keep running.\n"
+      },
+      {
+        "action": "start",
+        "code": 0,
+        "diagnostic": "",
+        "stdout": "Gateway starts at login (ap gateway stop to turn off)\nUNCLAIMED: open $ORIGIN now\n"
+      },
+      {
+        "action": "uninstall",
+        "code": 1,
+        "diagnostic": "exit status 1",
+        "stdout": ""
+      },
+      {
+        "action": "uninstall",
+        "code": 0,
+        "diagnostic": "",
+        "stdout": "Gateway service uninstall complete. Existing CLI sessions keep running.\n"
+      },
+      {
+        "action": "uninstall",
+        "code": 0,
+        "diagnostic": "",
+        "stdout": ""
+      }
+    ],
+    "calls": [
+      [
+        "--user show-environment",
+        "show -p MainPID --value user@$UID.service"
+      ],
+      [
+        "--user show-environment",
+        "show -p MainPID --value user@$UID.service",
+        "--user daemon-reload",
+        "--user enable agentpack-gateway.service",
+        "--user restart agentpack-gateway.service",
+        "loginctl --no-ask-password enable-linger $USER"
+      ],
+      [
+        "--user show-environment",
+        "show -p MainPID --value user@$UID.service",
+        "--user disable --now agentpack-gateway.service"
+      ],
+      [
+        "--user show-environment",
+        "show -p MainPID --value user@$UID.service",
+        "--user daemon-reload",
+        "--user enable agentpack-gateway.service",
+        "--user restart agentpack-gateway.service",
+        "loginctl --no-ask-password enable-linger $USER"
+      ],
+      [
+        "--user disable --now agentpack-gateway.service"
+      ],
+      [
+        "--user disable --now agentpack-gateway.service",
+        "--user daemon-reload"
+      ],
+      []
+    ],
+    "login": "#!/bin/sh\nprintf 'loginctl %s\\n' \"$*\" \u003e\u003e \"$FAKE_SERVICE_CALLS\"\n",
+    "manager": "#!/bin/sh\nprintf '%s\\n' \"$*\" \u003e\u003e \"$FAKE_SERVICE_CALLS\" || exit 1\ncase \"$*\" in\n    '--user show-environment'|'--user daemon-reload'|'--user enable agentpack-gateway.service') ;;\n    'show -p MainPID --value '*) printf '%s\\n' \"$FAKE_SERVICE_PID\" ;;\n    '--user restart agentpack-gateway.service') /bin/cp \"$FAKE_SERVICE_RECORD\" \"$AGENTPACK_HOME/network/node.json\" ;;\n    '--user disable --now agentpack-gateway.service') [ \"$FAKE_SERVICE_FAIL_DISABLE\" != 1 ] ;;\n    *) exit 2 ;;\nesac\n",
+    "unit": "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\n$EXEC\nEnvironment=\"AGENTPACK_HOME=$HOME\"\nRestart=on-failure\nRestartSec=3\nKillMode=process\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
+  }
+]

@@ -1,0 +1,39 @@
+[
+  {
+    "method": "PUT",
+    "path": "/api/projects/apps/serve",
+    "input": "{\"app\":{\"run\":\"printf app-only\"},\"directory\":\"$APP_ONLY\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "name": "serve",
+      "saved": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/pack",
+    "input": "{\"key\":\"github.com/test/app-only\",\"directory\":\"$APP_ONLY\",\"action\":\"eject\"}",
+    "account": "owner",
+    "status": 200,
+    "body": {
+      "pack": {
+        "added": 0,
+        "agentpack_id": "969086333fa0d263926e10a642b601fc",
+        "changed": 0,
+        "definition_root": "$APP_ONLY",
+        "heads": [
+          "$PACK_002"
+        ],
+        "location": "repo",
+        "preview_digest": "$PACK_001",
+        "removed": 0,
+        "state": "ejected"
+      }
+    },
+    "binds": {
+      "pack.heads.0": "$PACK_002",
+      "pack.preview_digest": "$PACK_001"
+    }
+  }
+]
