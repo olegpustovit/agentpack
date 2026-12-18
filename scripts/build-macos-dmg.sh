@@ -4,7 +4,7 @@ set -euo pipefail
 fail() { echo "$*" >&2; exit 1; }
 
 if [[ $# != 4 || ( $1 != --unsigned && $1 != --signed-snapshot && $1 != --release ) ]]; then
-    fail "Usage: $0 --unsigned|--signed-snapshot|--release VERSION GORELEASER_DIST OUTPUT_DIR"
+    fail "Usage: $0 --unsigned|--signed-snapshot|--release VERSION RUST_ARCHIVES OUTPUT_DIR"
 fi
 mode=$1
 version=${2#v}
@@ -36,12 +36,7 @@ output=$(cd "$output" && pwd)
 work=$(mktemp -d "$output/.agentpack-dmg.XXXXXX")
 mount=$work/mount
 mounted=false
-gateway_pid=
 cleanup() {
-    if [[ -n $gateway_pid ]]; then
-        kill "$gateway_pid" 2>/dev/null || true
-        wait "$gateway_pid" 2>/dev/null || true
-    fi
     if $mounted; then
         hdiutil detach "$mount" >/dev/null || hdiutil detach -force "$mount" >/dev/null || return 1
     fi
@@ -72,32 +67,14 @@ sips -s format icns "$root/ui/public/icon-512.png" --out "$app/Contents/Resource
 framework=$app/Contents/Frameworks/Sparkle.framework
 ditto "$sparkle/Sparkle.framework" "$framework"
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
-mkdir -p "$app/Contents/Resources/licenses/qjs"
-cp "$root"/third_party/qjs/LICENSE* "$app/Contents/Resources/licenses/qjs/"
 "$root/macos/build-shell.sh" "$app/Contents/MacOS/Agentpack" "$sparkle"
-
-for arch in amd64 arm64; do
-    python3 "$root/scripts/release-native.py" extract "$dist" "$work/$arch" "darwin/$arch"
-done
-[[ $(xcrun lipo -archs "$work/amd64/ap") == x86_64 ]] || fail 'The darwin/amd64 archive must contain an x86_64 binary.'
-[[ $(xcrun lipo -archs "$work/arm64/ap") == arm64 ]] || fail 'The darwin/arm64 archive must contain an arm64 binary.'
-xcrun lipo -create "$work/amd64/ap" "$work/arm64/ap" -output "$app/Contents/MacOS/ap"
-chmod 755 "$app/Contents/MacOS/ap"
-cmp "$work/amd64/release-manifest.json" "$work/arm64/release-manifest.json"
-cmp "$work/amd64/ui.current" "$work/arm64/ui.current"
-archive_pm="agentpack-libs/pm/$(cat "$root/scripts/release-pm-version")/libap_pm.dylib"
-pm=Frameworks/libap_pm.dylib
-resources=$app/Contents/Resources
-xcrun lipo -create "$work/amd64/$archive_pm" "$work/arm64/$archive_pm" -output "$app/Contents/$pm"
-cp "$work/arm64/release-manifest.json" "$work/arm64/ui.current" "$resources/"
-cp -R "$work/arm64/ui" "$resources/ui"
+bundle=(--version "$version" "$dist" "$app/Contents")
+if [[ $mode != --unsigned ]]; then
+    bundle+=(--signed)
+fi
+python3 "$root/scripts/rust-release.py" bundle-macos "${bundle[@]}"
 ln -s /Applications "$work/image/Applications"
 
-if [[ $mode != --unsigned ]]; then
-    codesign "${signing[@]}" --force --options runtime "$app/Contents/MacOS/ap"
-    codesign "${signing[@]}" --force --options runtime "$app/Contents/$pm"
-fi
-python3 "$root/scripts/release-native.py" pin-macos-bundle "$app/Contents"
 if [[ $mode != --unsigned ]]; then
     sparkle_code=$framework/Versions/B
     codesign "${signing[@]}" --force --options runtime "$sparkle_code/XPCServices/Installer.xpc"
@@ -141,46 +118,27 @@ app=$mount/Agentpack.app
 [[ -f $app/Contents/Library/LaunchAgents/$launch_agent ]]
 [[ -s $app/Contents/Resources/Agentpack.icns ]]
 [[ -s $app/Contents/Resources/Sparkle-LICENSE.txt ]]
-[[ -s $app/Contents/Resources/licenses/qjs/LICENSE.quickjs-ng ]]
+[[ -s $app/Contents/Resources/licenses/codemode/THIRD_PARTY_NOTICES.txt ]]
 framework=$app/Contents/Frameworks/Sparkle.framework
 [[ -L $framework/Versions/Current && -x $framework/Versions/B/Autoupdate ]]
 for arch in x86_64 arm64; do
     xcrun lipo "$app/Contents/MacOS/Agentpack" -verify_arch "$arch"
     xcrun lipo "$app/Contents/MacOS/ap" -verify_arch "$arch"
-    xcrun lipo "$app/Contents/$pm" -verify_arch "$arch"
+    for library in "$app/Contents/MacOS/agentpack-libs/"*/*/*.dylib; do
+        xcrun lipo "$library" -verify_arch "$arch"
+    done
     xcrun lipo "$framework/Versions/B/Sparkle" -verify_arch "$arch"
     linkage=$(xcrun otool -arch "$arch" -L "$app/Contents/MacOS/Agentpack")
     [[ $linkage == *'@rpath/Sparkle.framework/Versions/B/Sparkle'* ]]
 done
 if [[ $mode != --unsigned ]]; then
     codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/MacOS/ap"
-    codesign --verify --strict --all-architectures -R "$developer_id" "$app/Contents/$pm"
+    for library in "$app/Contents/MacOS/agentpack-libs/"*/*/*.dylib; do
+        codesign --verify --strict --all-architectures -R "$developer_id" "$library"
+    done
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
 fi
-case $(uname -m) in
-    arm64) pm_arch=arm64 ;;
-    x86_64) pm_arch=amd64 ;;
-esac
-python3 "$root/scripts/release-native.py" smoke-macos-bundle "$app/Contents" "darwin/$pm_arch"
-[[ $("$app/Contents/MacOS/ap" state-selfcheck) == ok ]] || fail 'The bundled CLI failed its state smoke test.'
-export AGENTPACK_HOME="$work/gateway"
-unset AGENTPACK_PUBLIC_URL AGENTPACK_UI
-"$app/Contents/MacOS/ap" gateway sharing off >/dev/null
-"$app/Contents/MacOS/ap" service run >"$work/gateway.log" 2>&1 &
-gateway_pid=$!
-address=
-for _ in {1..30}; do
-    if address=$("$app/Contents/MacOS/ap" gateway desktop-url 2>/dev/null); then break; fi
-    if ! kill -0 "$gateway_pid" 2>/dev/null; then break; fi
-    sleep 0.5
-done
-if [[ -z $address ]] || ! python3 "$root/scripts/release-native.py" ui-smoke-served "$app/Contents/Resources" "$address"; then
-    cat "$work/gateway.log" >&2
-    fail 'The bundled service did not serve the Agentpack web UI.'
-fi
-kill "$gateway_pid"
-wait "$gateway_pid"
-gateway_pid=
+python3 "$root/scripts/rust-release.py" smoke-macos-bundle --version "$version" "$app/Contents"
 # The read-only volume can still be busy briefly after the gateway exits.
 hdiutil detach "$mount" || hdiutil detach -force "$mount"
 mounted=false

@@ -71,6 +71,13 @@ class RustReleaseTest(unittest.TestCase):
             self.assertNotIn(b'@AGENTPACK_VERSION@', installer)
             self.assertIn(b'1.2.3', installer)
 
+    def test_release_notes_use_version_pinned_installers(self):
+        notes = builder['release_notes']('1.2.3', 'example/agentpack')
+        prefix = 'https://github.com/example/agentpack/releases/download/v1.2.3/'
+        self.assertIn(prefix + 'agentpack-installer.sh | sh', notes)
+        self.assertIn(prefix + 'agentpack-installer.ps1 | iex', notes)
+        self.assertIn(prefix + 'agentpack_1.2.3_darwin_universal.dmg', notes)
+
     def test_rejects_go_build_info(self):
         target = 'linux/amd64'
         self.host.write_bytes(b'ELF fixture with \xff Go buildinf: header')

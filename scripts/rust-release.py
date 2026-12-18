@@ -52,6 +52,90 @@ def write_release_assets(output, version, targets):
     (output / 'checksums.txt').write_text(body, encoding='ascii', newline='\n')
 
 
+def bundle_macos(dist, contents, version, signed):
+    with tempfile.TemporaryDirectory() as directory:
+        roots = {}
+        for arch in ('amd64', 'arm64'):
+            target = f'darwin/{arch}'
+            root = Path(directory) / arch
+            qualifier['extract_candidate'](qualifier['archive_path'](dist, target, version), target, root)
+            roots[arch] = root
+        intel, arm = roots.values()
+        pins, ui = qualifier['validate_tree'](arm, 'darwin/arm64', signed=signed)
+        qualifier['validate_tree'](intel, 'darwin/amd64', inputs=pins, signed=signed)
+        release['verify_ui'](intel, ui.name)
+        install = contents / 'MacOS'
+
+        def combine(source, destination):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            for arch, native in [('amd64', 'x86_64'), ('arm64', 'arm64')]:
+                subprocess.run(['xcrun', 'lipo', roots[arch] / source, '-verify_arch', native], check=True)
+            subprocess.run(['xcrun', 'lipo', '-create', intel / source, arm / source, '-output', destination], check=True)
+            if signed:
+                subprocess.run(['bash', SCRIPTS / 'sign-macos-library.sh', destination], check=True)
+                qualifier['verify_macos_signature'](destination)
+
+        combine(Path('ap'), install / 'ap')
+        (install / 'ap').chmod(0o755)
+        for pin in pins.values():
+            source = qualifier['installed_library'](Path(), 'darwin/arm64', pin)
+            destination = install / source
+            combine(source, destination)
+            for arch in roots:
+                pin['sha256'][f'darwin/{arch}'] = release['digest'](destination)
+        (install / 'release-manifest.json').write_text(
+            json.dumps({'abi_major': release['ABI_MAJOR'], 'libraries': list(pins.values())}, indent=2) + '\n',
+            encoding='utf-8', newline='\n')
+        release['copy_pinned_ui'](arm, ui.name, install)
+        shutil.copytree(arm / 'licenses/codemode', contents / 'Resources/licenses/codemode')
+
+
+def smoke_macos_bundle(contents, version):
+    install = contents / 'MacOS'
+    target = qualifier['native_target']()
+    bundle = release['verify_ui'](install)
+    pins = qualifier['read_pins'](install, LIBRARIES)
+    with tempfile.TemporaryDirectory() as directory:
+        env = qualifier['isolated_env'](Path(directory) / 'env')
+        binary = install / 'ap'
+        home = env['AGENTPACK_HOME']
+
+        def run(*args):
+            return subprocess.check_output([binary, *args], env=env, cwd=home, text=True, timeout=30).strip()
+
+        if run('--version') != 'agentpack ' + version or run('state-selfcheck') != 'ok':
+            raise ValueError('bundled Rust host failed version or WAL state exchange')
+        expected = [f"libap_{name} version={pin['version']} sha256={pin['sha256'][target]} abi_major={release['ABI_MAJOR']}"
+                    for name, pin in pins.items()]
+        if sorted(run('verify-installed').splitlines()) != sorted(expected):
+            raise ValueError('bundled Rust host could not verify each library')
+        run('gateway', 'sharing', 'off')
+        with tempfile.TemporaryFile() as log:
+            release['smoke_gateway_ui'](binary, home, env, bundle, log)
+
+
+def release_notes(version, repository):
+    base = f'https://github.com/{repository}/releases/download/v{version}'
+    return f'''## Install agentpack {version}
+
+### macOS and Linux
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf {base}/agentpack-installer.sh | sh
+```
+
+### Windows PowerShell
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm {base}/agentpack-installer.ps1 | iex"
+```
+
+The installers verify the archive checksum and install in `$HOME/.local/bin` by default.
+
+[Download Agentpack for macOS (Intel and Apple silicon)]({base}/agentpack_{version}_darwin_universal.dmg)
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -67,6 +151,15 @@ def main():
     assemble = commands.add_parser('assemble')
     assemble.add_argument('--version', required=True)
     assemble.add_argument('output', type=Path)
+    assemble.add_argument('--repository')
+    dmg = commands.add_parser('bundle-macos')
+    dmg.add_argument('--version', required=True)
+    dmg.add_argument('dist', type=Path)
+    dmg.add_argument('contents', type=Path)
+    dmg.add_argument('--signed', action='store_true')
+    smoke = commands.add_parser('smoke-macos-bundle')
+    smoke.add_argument('--version', required=True)
+    smoke.add_argument('contents', type=Path)
     args = parser.parse_args()
     if args.command == 'fetch-libraries':
         fetch_libraries(os.environ['RUST_LIBRARY_TAGS'], args.output)
@@ -75,6 +168,15 @@ def main():
         parser.error('version must be a release version without the v prefix')
     if args.command == 'assemble':
         write_release_assets(args.output, args.version, TARGETS)
+        if args.repository:
+            (args.output / 'release-notes.md').write_text(release_notes(args.version, args.repository),
+                                                          encoding='utf-8', newline='\n')
+        return
+    if args.command == 'bundle-macos':
+        bundle_macos(args.dist, args.contents, args.version, args.signed)
+        return
+    if args.command == 'smoke-macos-bundle':
+        smoke_macos_bundle(args.contents, args.version)
         return
     targets = args.target or list(TARGETS)
     if len(set(targets)) != len(targets):

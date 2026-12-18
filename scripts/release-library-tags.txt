@@ -1,0 +1,11 @@
+lib/pm/v0.1.9
+lib/db/v0.1.4
+lib/secrets/v0.1.2
+lib/codemode/v0.1.1
+lib/harness/agy/v0.1.2
+lib/harness/claude/v0.1.2
+lib/harness/codex/v0.1.2
+lib/harness/cursor/v0.1.2
+lib/harness/grok/v0.1.2
+lib/harness/omp/v0.1.1
+lib/harness/opencode/v0.1.2
