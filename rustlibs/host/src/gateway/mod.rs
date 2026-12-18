@@ -127,6 +127,12 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         mesh::bind_initial(&mut db)?;
     }
     let logs = diagnostics::Logs::open(&home)?;
+    if let Err((_, message)) = credentials::mcp::write_index(&mut db, &home) {
+        let runtime = logs.hook.logs();
+        let mut event = crate::state::obs::Event::new(&runtime.node, "gateway", "gateway", "mcp_index", "");
+        event.fail(message);
+        runtime.record(event);
+    }
     let build = ui::Build::installed()?;
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
     let server = Arc::new(Server::http(address).map_err(|error| error.to_string())?);

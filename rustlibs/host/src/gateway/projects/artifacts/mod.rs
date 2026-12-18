@@ -3,6 +3,11 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) mod inventory;
+mod git;
+#[cfg(unix)]
+mod transaction;
+#[cfg(unix)]
+mod worktree;
 pub(in crate::gateway) mod moves;
 pub(super) mod tree;
 const FAILED: Failure = (500, "gateway operation failed");
@@ -80,7 +85,7 @@ pub(in crate::gateway) fn list(
         }
     }
     let packages = packages::read_packages(g.archive.home, &checkout, &node);
-    let incomplete = !packages.is_ok_and(|items| items.is_empty());
+    let incomplete = !packages.as_ref().is_ok_and(|items| items.is_empty());
     let allowed = allow_extract(g.db, g.archive.home, &checkout, &node, &key)?;
     let mut result = Vec::with_capacity(items.len());
     for item in items {
@@ -107,6 +112,19 @@ pub(in crate::gateway) fn list(
     };
     let mut value =
         serde_json::json!({"directory":directory,"items":result,"extraction":extraction});
+    #[cfg(unix)]
+    if let Ok(pins) = packages {
+        if !pins.is_empty() {
+            let receipts = transaction::receipts(g.archive.home, &checkout)?;
+            let extracted = receipts.iter().filter(|receipt| pins.iter().any(|pin| receipt.package["module"] == pin.module)).map(|receipt| {
+                serde_json::json!({"id":receipt.receipt,"module":receipt.package["module"],"name":receipt.package["name"],
+                    "revision":receipt.package["revision"],"paths":receipt.paths(),"content_hash":receipt.package["content_hash"]})
+            }).collect::<Vec<_>>();
+            if !extracted.is_empty() {
+                value["extracted"] = serde_json::json!(extracted);
+            }
+        }
+    }
     if incomplete {
         value["duplicate_check"] = "incomplete".into();
     }

@@ -11,13 +11,14 @@ use std::{
     process::ExitCode,
 };
 
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, Item, Key, Table, Value};
 
 use super::files::{lock_file, private_dir, read_regular, write_private};
 use crate::libraries::{self, Handle};
 
 const OP_LAUNCH: u32 = 12;
 const OP_STAGE_COMPANION: u32 = 16;
+const OP_STAGE_MCP: u32 = 17;
 const PLUGIN: &str = "agentpack-bundle";
 const CONFIG: &str = "config.toml";
 const CREDENTIALS: [&str; 2] = ["auth.json", "mcp_credentials.json"];
@@ -129,7 +130,9 @@ pub(super) fn prepare(
             *selected.borrow_mut() = Some(root);
             Ok(true)
         },
-        |bundle, state| stage(library, bundle, &native, state, &component),
+        |bundle, state, mcp| {
+            stage(library, bundle, &native, state, &component, mcp)
+        },
         |mut staged| {
             staged.published = true;
             *selected.borrow_mut() = Some(staged.root.clone());
@@ -148,6 +151,7 @@ pub(super) fn stage(
     native: &Path,
     state: &Path,
     component: &str,
+    mcp: Option<&serde_json::Value>,
 ) -> Result<Home, String> {
     super::write_companions(
         library,
@@ -157,6 +161,9 @@ pub(super) fn stage(
     )?;
     let staged = Home::reserve(home_path(bundle, state, component))?;
     setup(library, native, &staged.root, bundle)?;
+    if let Some(mcp) = mcp {
+        write_mcp(library, &staged.root, bundle, mcp)?;
+    }
     Ok(staged)
 }
 
@@ -267,6 +274,92 @@ fn parse(data: &[u8]) -> Result<DocumentMut, String> {
         .ok()
         .and_then(|text| text.parse().ok())
         .ok_or("invalid Grok TOML configuration".into())
+}
+
+fn write_mcp(
+    library: &mut Handle,
+    home: &Path,
+    bundle: &Path,
+    mcp: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let path = home.join(CONFIG);
+    let mut config = parse(&read_regular(&path)?.ok_or("missing staged Grok configuration")?)?;
+    let servers = config
+        .entry("mcp_servers")
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        })
+        .as_table_like_mut()
+        .ok_or("MCP seed: mcp_servers must be a TOML table")?;
+    let mut code = std::collections::BTreeMap::new();
+    for (name, server) in entries {
+        if servers.contains_key(name) {
+            continue;
+        }
+        let projection = super::mcp::local_server(name, server)?;
+        let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
+        if projection.cwd.is_some() {
+            eprintln!("agentpack: MCP server {name}: Grok has no setting for a working directory (cwd); the server is staged for it without it");
+        }
+        let name_key = Key::new(name);
+        let name_key = name_key.display_repr();
+        let command = Value::from(projection.command.as_str()).to_string();
+        let args = if projection.args.is_empty() {
+            String::new()
+        } else {
+            projection
+                .args
+                .iter()
+                .map(|arg| Value::from(arg.as_str()))
+                .collect::<Array>()
+                .to_string()
+        };
+        let environment = projection
+            .env
+            .iter()
+            .flat_map(|(key, value)| {
+                [
+                    Key::new(key).display_repr().into_owned(),
+                    Value::from(value.as_str()).to_string(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let mut input = vec![
+            name_key.as_bytes(),
+            command.as_bytes(),
+            args.as_bytes(),
+            if disabled { b"true" } else { b"false" },
+        ];
+        input.extend(environment.iter().map(|value| value.as_bytes()));
+        let (status, [data]) = library.invoke(OP_STAGE_MCP, &input, 1 << 20)?;
+        let data = data
+            .strip_prefix(b"plan\0")
+            .filter(|_| status == ap_abi::ERR_OK)
+            .ok_or("invalid Grok MCP staging response")?;
+        let parsed = parse(data)?;
+        let value = parsed
+            .get("mcp_servers")
+            .and_then(|servers| servers.get(name))
+            .ok_or("missing Grok MCP server projection")?;
+        servers.insert(name, value.clone());
+        if !disabled {
+            code.insert(name, projection);
+        }
+    }
+    write_private(&path, config.to_string().as_bytes())?;
+    let stage = bundle
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing Grok staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "grok", code)
 }
 
 pub(super) fn sync_credentials(

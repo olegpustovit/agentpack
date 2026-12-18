@@ -21,7 +21,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-func testRustCodexLaunchGoParity(t *testing.T, mode string) {
+func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	isolateRustLaunchFixture(t)
 	host := rustHost(t)
 	pm, library := os.Getenv("AGENTPACK_RUST_PM"), os.Getenv("AGENTPACK_RUST_CODEX")
@@ -59,7 +59,11 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string) {
 	write(fake, "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$CODEX_HOME\" \"$@\"\n", 0700)
 	t.Setenv("CODEX_PATH", fake)
 	native := filepath.Join(os.Getenv("HOME"), ".codex")
-	write(filepath.Join(native, "config.toml"), "commit_attribution = 'fixture'\nmodel = 'fixture'\n", 0644)
+	config := "commit_attribution = 'fixture'\nmodel = 'fixture'\n"
+	if withMCP {
+		config += "\n[mcp_servers.shadowed]\ncommand = 'native-tool'\n"
+	}
+	write(filepath.Join(native, "config.toml"), config, 0644)
 	write(filepath.Join(native, "auth.json"), `{"OPENAI_API_KEY":"fixture"}`, 0600)
 	history := filepath.Join(native, "history.jsonl")
 	write(history, "fixture", 0600)
@@ -70,6 +74,16 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	writeLaunchMode(t, project, mode)
+	if withMCP {
+		path := paths.ManifestPath(project)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const mcp = "\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
+			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\n[mcp.enabled]\ndisabled = false\n"
+		write(path, string(data)+mcp, 0644)
+	}
 	lock := lockfile.EmptyForProject(project)
 	source := t.TempDir()
 	write(filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n", 0644)
@@ -176,6 +190,14 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string) {
 	}
 	if want, got := inventory(goStage), inventory(stageRoot); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rust Codex inventory %v, Go inventory %v", got, want)
+	}
+	if withMCP {
+		const relative = "plugins/agentpack-bundle/mcp-code-servers.json"
+		want, goErr := os.ReadFile(filepath.Join(goStage, relative))
+		got, rustErr := os.ReadFile(filepath.Join(stageRoot, relative))
+		if goErr != nil || rustErr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Rust code-mode MCP %s (%v), Go %s (%v)", got, rustErr, want, goErr)
+		}
 	}
 	if mode != "default" {
 		assertRustPreflightMaterialization(t, binary, project, mode, "codex")

@@ -11,7 +11,7 @@ pub(crate) use unix::lock_publication_reader;
 #[cfg(unix)]
 pub(crate) use unix::provenance;
 #[cfg(unix)]
-pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication};
+pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
 use std::{path::Path, process::ExitCode};
 
@@ -167,6 +167,7 @@ pub(crate) fn prepare_codex<T>(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
+        Option<&serde_json::Value>,
     ) -> Result<(std::path::PathBuf, T), String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
@@ -182,7 +183,7 @@ pub(crate) fn prepare_grok<T>(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, String> {
     unix::launch::prepare_grok(project, workspace, mode, strict_external, inherited, verify, render, finish)
@@ -196,7 +197,7 @@ pub(crate) fn prepare_cursor(
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }

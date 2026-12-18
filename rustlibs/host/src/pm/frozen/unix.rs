@@ -68,7 +68,7 @@ struct Lock {
     #[serde(default)]
     legacy_content_hashes: usize,
     #[serde(default)]
-    mcp_servers: Vec<serde::de::IgnoredAny>,
+    mcp_servers: Vec<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -174,7 +174,7 @@ fn sync_with_pm(
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), || {
+    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, || {
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
@@ -191,6 +191,7 @@ fn render_packages(
     builder: Option<&generation::Builder>,
     raw_manifest: Option<&[u8]>,
     raw_lock: Option<&[u8]>,
+    mut plugin_mcp: Option<&mut std::collections::BTreeMap<String, crate::cli::definition::mcp::Entry>>,
     validate: impl FnOnce() -> Result<(), Error>,
 ) -> Result<serde_json::Value, Error> {
     use super::Output;
@@ -208,7 +209,7 @@ fn render_packages(
         .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
     let supports_mcp = match output {
-        Output::ClaudeLaunch(_, _) => true,
+        Output::ClaudeLaunch(_, _) | Output::ModeOverlay(_) => true,
         Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
         _ => false,
     };
@@ -271,6 +272,8 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut inputs = inputs;
+        inputs.sort_by_key(|entry| &entry.package.cache_key);
         for entry in inputs {
             if !entry.stage && !entry.restore {
                 continue;
@@ -288,8 +291,14 @@ fn render_packages(
             if entry.stage {
                 if entry.package.kind == "plugin" {
                     let layout = match output {
+                        Output::ModeOverlay(_) => {
+                            if let Some(servers) = plugin_mcp.as_deref_mut() {
+                                crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
+                            }
+                            plugin::Layout::Mode
+                        }
                         Output::LaunchOverlay(_, "cursor") => plugin::Layout::Cursor,
-                        Output::LaunchOverlay(_, _) | Output::ModeOverlay(_) => plugin::Layout::Skills,
+                        Output::LaunchOverlay(_, _) => plugin::Layout::Skills,
                         _ => plugin::Layout::Claude,
                     };
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout)?;
@@ -499,7 +508,7 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
 }
 
 fn supports_direct_mcp(target: &str) -> bool {
-    matches!(target, "claude" | "agy" | "omp" | "opencode")
+    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
 fn staging_profile<'a>(
@@ -510,8 +519,9 @@ fn staging_profile<'a>(
     direct_mcp: bool,
 ) -> Result<ModeSelection<'a>, Error> {
     check_dot_agents(project)?;
-    if !lock.mcp_servers.is_empty()
-        || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
+    if lock.mcp_servers.iter().any(|server| {
+        !direct_mcp || !matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
+    }) || !direct_mcp && manifest.is_some_and(|manifest| manifest.mcp.is_some())
     {
         return Err(unsupported("MCP staging"));
     }

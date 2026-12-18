@@ -22,6 +22,7 @@ pub(super) enum Layout {
     Claude,
     Cursor,
     Skills,
+    Mode,
 }
 
 // shortcut: enable native package components for each layout as its planners move.
@@ -41,7 +42,10 @@ pub(super) fn stage(
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
-            check_manifest(&snapshot.join(path), relative, module)?;
+            check_manifest_fields(&snapshot.join(path), relative, module, matches!(layout, Layout::Mode))?;
+            continue;
+        }
+        if matches!(layout, Layout::Mode) && matches!(relative, ".mcp.json" | "mcp.json") {
             continue;
         }
         let mut parts = relative.split('/');
@@ -55,7 +59,7 @@ pub(super) fn stage(
                 "commands" | "agents" | "rules" | "core" | "examples" | "utils" | "matchers"
                 | "assets" | "scripts" | "tools" | "prompts" | "extensions",
                 Some(_),
-            ) if matches!(layout, Layout::Skills) => {
+            ) if matches!(layout, Layout::Skills | Layout::Mode) => {
                 return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
             }
             (
@@ -165,9 +169,14 @@ fn named_artifact(name: &str) -> bool {
 }
 
 pub(super) fn check_manifest(path: &Path, relative: &str, module: &str) -> Result<(), Error> {
+    check_manifest_fields(path, relative, module, false)
+}
+
+fn check_manifest_fields(path: &Path, relative: &str, module: &str, mode_mcp: bool) -> Result<(), Error> {
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
+        if mode_mcp && field == "mcpServers" { continue; }
         if !matches!(
             field.as_str(),
             "name"

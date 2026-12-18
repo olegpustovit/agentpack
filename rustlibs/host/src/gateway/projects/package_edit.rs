@@ -195,6 +195,9 @@ fn edit(
     let original = pack::journal::Journal::from_snapshot(&definition, before)?;
     let bindings = settings
         .map(|settings| {
+            if !settings.logins.as_ref().unwrap().is_empty() || !settings.plugin_logins.as_ref().unwrap().is_empty() {
+                super::super::credentials::mcp::write_index(g.db, home)?;
+            }
             mcp_bindings::prepare(
                 home,
                 &definition,

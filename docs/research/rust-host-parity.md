@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 43 | 3 | 1 | 0 |
 | tasks | 63 | 48 | 12 | 3 | 0 |
 | tools | 53 | 45 | 3 | 5 | 0 |
-| harness | 83 | 37 | 26 | 20 | 0 |
+| harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
 <!-- /inventory:summary -->
 
@@ -147,6 +147,12 @@ Accept: `TestRustLaunchGoParity` (new; identical staged trees and `.staged.json`
 `TestRustStageInventoryGoParity`, `TestRustFrozenSyncGoParity`, and the startup budgets
 (`BenchmarkCodexSetup` cold < 20 ms, warm < 1 ms; `BenchmarkMaterializationHome` < 1 ms) on the
 Linux ARM64 reference host.
+
+All seven Unix launchers use harness-library writers for direct local command MCP.
+Full-mode sync and environment restore use the same writers and publish a single
+code-mode configuration with one entry per harness. The CLI parity fixture checks
+the staged inventory and code-mode bytes after sync, verification and restore.
+Remote MCP, pinned MCP trees and the remaining staging shapes keep their partial status.
 
 ### WP05 Session worker and PTY runtime
 
@@ -242,14 +248,17 @@ status fixture checks a checkout edited after folding against the Library head.
 
 `TestRustProjectsGoParity` covers account-bound MCP login settings, stale plugin selections and
 publication of supported package stages before an idle restart. Direct and plugin bindings use
-the same private files as Go. Full-mode MCP staging and runtime use of those bindings remain open.
+the same private files as Go. The scoped-plugin fixture compares the bridge command written by
+full-mode staging. The staged command references the account credential ID and leaves secret
+delivery to the bridge.
 
 `TestRustLibraryGoParity` compares exact version lookup and catalog entries through a loopback
 upstream, draft review of changed pins and unavailable package bytes, and artifact previews for
-multiple modes. The Go peer test checks that equivalent Library heads merge to the same revision
-digest. Divergent snapshots still need matching TOML encoding and linked project packs need a local
-reconciliation pass before their replicated heads merge. Artifact apply needs the reviewed future
-checkout view during staging and crash recovery for Git and publication changes. The Go
+multiple modes. The Go peer test compares the revision digest for equivalent and independently edited heads and
+checks that the merged revision materializes in a linked folded pack. Artifact extract and put-back
+apply to tracked skill trees whose projection can be verified in every mode. A process-kill test
+covers recovery of the selected Git index entries, definition files and mode pointers. Other artifact
+shapes and moves with unverified projections remain partial. The Go
 `/api/library/` fallback exists for gateways without a Library store. The Rust gateway opens the
 registry tables through the required state database.
 
@@ -972,7 +981,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `codex/hooks.go` | missing | — | — | WP04 |
 | `codex/limits.go` | done | `rustlibs/harness_codex/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_codex/src/limits.rs#limit_window_matches_fixture` | — |
 | `codex/login.go` | done | `rustlibs/harness_codex/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `codex/mcp.go` | missing | — | — | WP04 |
+| `codex/mcp.go` | partial | `rustlibs/harness_codex/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `codex/mcp_auth.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#codex_reconcile_mcp_credentials` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `codex/native.go` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]`; `internal/harness/codex/native_plan_test.go` | WP04 |
 | `codex/probe.go` | missing | — | — | WP03 |
@@ -988,7 +997,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `cursor/limits.go` | done | `rustlibs/harness_cursor/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_cursor/src/limits.rs#limit_window_matches_fixture` | — |
 | `cursor/login.go` | done | `rustlibs/harness_cursor/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `cursor/manifests.go` | done | `rustlibs/harness_cursor/src/lib.rs#OP_STAGE_BUNDLE` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `cursor/mcp.go` | partial | `rustlibs/host/src/launch/cursor.rs#mcpServers` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `cursor/mcp.go` | partial | `rustlibs/harness_cursor/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `cursor/overlay.go` | partial | `rustlibs/host/src/launch/cursor.rs#fn install` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `grok/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `grok/auth.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#sync_local_grok_sign_in` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
@@ -998,7 +1007,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `grok/limits.go` | done | `rustlibs/harness_grok/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_grok/src/limits.rs#limit_window_matches_fixture` | — |
 | `grok/login.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `grok/lsp.go` | missing | — | — | WP04 |
-| `grok/mcp.go` | missing | — | — | WP04 |
+| `grok/mcp.go` | partial | `rustlibs/harness_grok/src/staging.rs#fn local_mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `grok/refresh.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_grok` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `omp/artifacts.go` | missing | — | — | WP04 |
