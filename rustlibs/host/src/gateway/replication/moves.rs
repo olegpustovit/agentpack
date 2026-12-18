@@ -341,13 +341,47 @@ fn snapshot(
         offer,
     ))
 }
+fn scp_origin(raw: &str) -> bool {
+    let Some((address, path)) = raw.split_once(':') else {
+        return false;
+    };
+    let (user, host) = address.split_once('@').unwrap_or(("", address));
+    host.len() > 1
+        && ssh_host(host)
+        && ssh_user(user)
+        && !path.is_empty()
+        && !path.starts_with(':')
+        && !path.starts_with("//")
+        && !path.contains(char::is_control)
+}
+
+fn ssh_host(host: &str) -> bool {
+    !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn ssh_user(user: &str) -> bool {
+    !user.starts_with('-')
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
 fn move_origin(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if scp_origin(raw) {
+        return Some(raw.into());
+    }
     let mut origin = if Path::new(raw).is_absolute() {
         url::Url::from_file_path(raw).ok()?
     } else {
         url::Url::parse(raw).ok()?
     };
-    if matches!(origin.scheme(), "http" | "https") {
+    if origin.scheme() == "ssh" {
+        origin.set_password(None).ok()?;
+    } else if matches!(origin.scheme(), "http" | "https") {
         origin.set_password(None).ok()?;
         origin.set_username("").ok()?;
     }
@@ -360,19 +394,24 @@ fn safe_origin(raw: &str) -> bool {
     if Path::new(raw).is_absolute() {
         return !projects::protected::background_read_blocked(Path::new(raw));
     }
-    url::Url::parse(raw).is_ok_and(|url| {
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && match url.scheme() {
-                "http" | "https" => url.host_str().is_some(),
-                "file" => url
-                    .to_file_path()
-                    .is_ok_and(|path| !projects::protected::background_read_blocked(&path)),
-                _ => false,
-            }
-    })
+    scp_origin(raw)
+        || url::Url::parse(raw).is_ok_and(|url| {
+            (url.username().is_empty() || url.scheme() == "ssh" && ssh_user(url.username()))
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && match url.scheme() {
+                    "http" | "https" => url.host_str().is_some(),
+                    "ssh" => {
+                        url.host_str().is_some_and(ssh_host)
+                            && !url.path().trim_matches('/').is_empty()
+                    }
+                    "file" => url
+                        .to_file_path()
+                        .is_ok_and(|path| !projects::protected::background_read_blocked(&path)),
+                    _ => false,
+                }
+        })
 }
 
 pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Call) {
@@ -794,6 +833,7 @@ fn checkout(
     node: &str,
     account: &lifecycle::LocalAccount,
     offer: &Offer,
+    trace: Arc<Mutex<obs::Event>>,
 ) -> Result<Ready, Failure> {
     let addr = target(db, node)?;
     let client = lifecycle::local_client(Duration::from_secs(900));
@@ -868,6 +908,7 @@ fn checkout(
         node,
         &offer.id,
         &offer.origin,
+        trace,
     )
     .map_err(|_| (502, "could not load the account’s Git identity"))?;
     let cloned = !reused
@@ -1102,14 +1143,22 @@ pub(in crate::gateway) fn receive(
     if !incoming.lock().unwrap().insert(offer.id.clone()) {
         return Err(BUSY);
     }
+    let parent = {
+        let current = g.logs.hook.current.borrow();
+        let event = current.lock().unwrap();
+        format!("00-{}-{}-01", event.trace_id, event.span_id)
+    };
     std::thread::spawn(move || {
         let _slot = slot;
+        let mut event = obs::Event::new(&logs.node, "gateway", "background", "gateway.move_in", &parent);
+        event.session_id = offer.id.clone();
+        let trace = Arc::new(Mutex::new(event));
         let result = (|| {
             let mut db = connection().map_err(|_| UNAVAILABLE)?;
-            let (path, body) = match checkout(&mut db, &node, &account, &offer) {
+            let (path, body) = match checkout(&mut db, &node, &account, &offer, trace.clone()) {
                 Ok(ready) => ("ready", json!(ready)),
                 Err((_, reason)) => {
-                    failure(&logs, "gateway.move_in", reason);
+                    trace.lock().unwrap().fail(reason);
                     ("failed", json!({"reason":reason}))
                 }
             };
@@ -1122,9 +1171,37 @@ pub(in crate::gateway) fn receive(
             )
         })();
         if let Err((_, message)) = result {
-            failure(&logs, "gateway.move_in", message)
+            trace.lock().unwrap().fail(message);
         }
+        logs.record(trace.lock().unwrap().clone());
         incoming.lock().unwrap().remove(&offer.id);
     });
     Ok(Response::from_data(Vec::new()).with_status_code(202))
+}
+
+#[cfg(test)]
+#[test]
+fn move_ssh_origins() {
+    for raw in [
+        "git@fixture.invalid:owner/repo.git",
+        "ssh://git@fixture.invalid:443/owner/repo.git",
+    ] {
+        assert_eq!(move_origin(raw).as_deref(), Some(raw));
+        assert!(safe_origin(raw));
+    }
+    let raw = "ssh://git:password@fixture.invalid/owner/repo.git";
+    assert!(!safe_origin(raw));
+    assert_eq!(
+        move_origin(raw).as_deref(),
+        Some("ssh://git@fixture.invalid/owner/repo.git")
+    );
+    for raw in [
+        "ext::fixture",
+        "git@-fixture.invalid:owner/repo.git",
+        "-o@fixture.invalid:repo",
+        "dir/file:repo",
+        "ssh://-o@fixture.invalid/repo",
+    ] {
+        assert!(!safe_origin(raw), "{raw}");
+    }
 }

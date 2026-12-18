@@ -5,6 +5,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -310,22 +312,90 @@ func rustMoveRepo(t *testing.T) string {
 }
 
 func TestRustMoveGoParity(t *testing.T) {
-	rustMoveDestination(t, false, false)
+	rustMoveDestination(t, false, false, "https://move-fixture.invalid/")
 	if os.Getenv("AGENTPACK_RECORD_PARITY") == "" {
-		t.Run("clones_before_requesting_full_history", func(t *testing.T) { rustMoveDestination(t, true, false) })
+		t.Run("clones_ssh_before_requesting_full_history", func(t *testing.T) {
+			rustMoveDestination(t, true, false, "git@move-fixture.invalid:")
+		})
+		t.Run("clones_with_the_organizations_identity", func(t *testing.T) {
+			rustMoveDestination(t, true, false, "https://github.com/")
+		})
 		t.Run("carries_lfs_objects", func(t *testing.T) {
 			if _, err := exec.LookPath("git-lfs"); err != nil {
 				t.Skip("git lfs is not installed")
 			}
-			rustMoveDestination(t, false, true)
+			rustMoveDestination(t, false, true, "https://move-fixture.invalid/")
 		})
 	}
 }
 
-func rustMoveDestination(t *testing.T, clone, lfs bool) {
+func rustMoveDestination(t *testing.T, clone, lfs bool, originPrefix string) {
 	t.Helper()
 	repo := rustMoveRepo(t)
 	recording := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
+	t.Setenv("GIT_SSH_COMMAND", "false")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	const orgToken = "fixture-org-token"
+	const defaultToken = "fixture-default-token"
+	var githubAPI *httptest.Server
+	var probes atomic.Int32
+	path := os.Getenv("PATH")
+	if originPrefix == "https://github.com/" {
+		githubAPI = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/user/orgs" {
+				http.NotFound(w, r)
+				return
+			}
+			probes.Add(1)
+			switch r.Header.Get("Authorization") {
+			case "Bearer " + orgToken:
+				fmt.Fprint(w, `[{"login":"OWNER"}]`)
+			case "Bearer " + defaultToken:
+				fmt.Fprint(w, `[]`)
+			default:
+				t.Error("organization discovery used an unexpected credential")
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		}))
+		t.Cleanup(githubAPI.Close)
+		t.Setenv("AGENTPACK_GITHUB_API_URL", githubAPI.URL)
+		exe, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim := filepath.Join(t.TempDir(), "git")
+		write(t, shim, `#!/bin/sh
+if [ "$7" = "https://github.com/owner/repo.git" ]; then
+  [ "$GIT_CONFIG_KEY_1" = "http.https://github.com/.extraHeader" ] || exit 1
+  [ "$GIT_CONFIG_VALUE_1" = "$AP_MOVE_FIXTURE_HEADER" ] || exit 1
+fi
+exec "$AP_MOVE_FIXTURE_GIT" "$@"
+`)
+		if err := os.Chmod(shim, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AP_MOVE_FIXTURE_GIT", exe)
+		t.Setenv("AP_MOVE_FIXTURE_HEADER", "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+orgToken)))
+		t.Setenv("PATH", filepath.Dir(shim)+string(os.PathListSeparator)+path)
+	}
+	seedGitIdentities := func(target *Gateway) {
+		if githubAPI == nil {
+			return
+		}
+		creds := target.store.Credentials()
+		for id, token := range map[string]string{"personal": defaultToken, "work": orgToken} {
+			identity := state.GitIdentity{ID: id, Account: testBrowserEmail, Name: id, Email: id + "@example.invalid",
+				Secret: native.GitIdentitySecret{GHLogin: id, GHToken: native.NewGitHubToken(token)}}
+			if err := creds.InsertGitIdentity(t.Context(), identity); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := creds.SetGitIdentityDefault(t.Context(), testBrowserEmail, "personal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origin := originPrefix + "owner/repo.git"
+	var gitConfig string
 	if !recording {
 		upstream := t.TempDir()
 		if clone {
@@ -335,10 +405,9 @@ func rustMoveDestination(t *testing.T, clone, lfs bool) {
 			}
 			git(t, repo, "clone", "--bare", "-q", repo, filepath.Join(owner, "repo.git"))
 		}
-		config := filepath.Join(t.TempDir(), "gitconfig")
-		git(t, repo, "config", "--file", config, "url.file://"+filepath.ToSlash(upstream)+"/.insteadOf", "https://move-fixture.invalid/")
-		t.Setenv("GIT_CONFIG_GLOBAL", config)
+		gitConfig = filepath.Join(t.TempDir(), "gitconfig")
 		if lfs {
+			t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
 			git(t, repo, "lfs", "install", "--skip-repo")
 			git(t, repo, "config", "lfs.storage", filepath.Join(t.TempDir(), "lfs-cache"))
 			git(t, repo, "lfs", "track", "*.bin")
@@ -349,13 +418,21 @@ func rustMoveDestination(t *testing.T, clone, lfs bool) {
 				t.Fatalf("expected a Git LFS pointer")
 			}
 			write(t, filepath.Join(repo, "data.bin"), "edited large-object content\n")
+		} else {
+			git(t, repo, "config", "--file", gitConfig, "url.file://"+filepath.ToSlash(upstream)+"/.insteadOf", originPrefix)
 		}
-		git(t, repo, "remote", "add", "origin", "https://move-fixture.invalid/owner/repo.git")
+		git(t, repo, "remote", "add", "origin", origin)
 		git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	}
 	var tape moveTape
 	var thin, full atomic.Bool
 	peer := tape.peer(t)
+	var restoreConfig func()
+	if gitConfig != "" {
+		previous := os.Getenv("GIT_CONFIG_GLOBAL")
+		t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
+		restoreConfig = func() { t.Setenv("GIT_CONFIG_GLOBAL", previous) }
+	}
 	goNode, rustNode, _, _, addr := rustMeshPairObserved(t, false, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if strings.HasSuffix(r.URL.Path, "/bundle") {
 			if r.URL.RawQuery == "" {
@@ -369,7 +446,14 @@ func rustMoveDestination(t *testing.T, clone, lfs bool) {
 		if err := target.setNodeSetting(t.Context(), settingWorkspaceFolder, t.TempDir()); err != nil {
 			t.Fatal(err)
 		}
+		seedGitIdentities(target)
 	})
+	if githubAPI != nil {
+		t.Setenv("PATH", path)
+	}
+	if restoreConfig != nil {
+		restoreConfig()
+	}
 	target, err := url.Parse("http://" + addr)
 	if err != nil {
 		t.Fatal(err)
@@ -407,6 +491,17 @@ func rustMoveDestination(t *testing.T, clone, lfs bool) {
 	}
 	if !recording && (!thin.Load() || full.Load() == clone) {
 		t.Fatalf("bundle negotiation: asked for thin=%t full=%t with clone=%t", thin.Load(), full.Load(), clone)
+	}
+	if githubAPI != nil {
+		if probes.Load() != 2 {
+			t.Fatalf("Rust move probed %d GitHub identities, want 2", probes.Load())
+		}
+		seedGitIdentities(goNode)
+		goNode.gitHubAPIBase = githubAPI.URL
+		token, err := goNode.moveGitHubToken(t.Context(), pair.bID, testBrowserEmail, moveOffer{Origin: origin})
+		if err != nil || token.Digest() != native.NewGitHubToken(orgToken).Digest() || probes.Load() != 4 {
+			t.Fatalf("Go move did not resolve an organization identity: %v", err)
+		}
 	}
 	tape.record(t, row, nil, repo)
 }
