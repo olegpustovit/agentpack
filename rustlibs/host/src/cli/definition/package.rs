@@ -851,12 +851,10 @@ pub(super) fn cache_mismatch(
         return Err(format!("invalid cache key for {}", pkg.module));
     }
     let path = home.join("cache").join(&pkg.cache_key);
-    if !path.symlink_metadata().is_ok_and(|info| info.is_dir()) {
-        return Err(format!(
-            "verify {}: cache entry {} is not a directory",
-            pkg.module,
-            path.display()
-        ));
+    match path.symlink_metadata() {
+        Ok(info) if info.is_dir() => (),
+        Ok(_) => return Err(format!("verify {}: package tree {} is not a directory", pkg.module, path.display())),
+        Err(error) => return Err(format!("verify {}: inspect package tree {}: lstat {}: {}", pkg.module, path.display(), path.display(), io_detail(&error))),
     }
     let bytes = path.as_os_str().as_encoded_bytes();
     let (status, _) =
@@ -873,6 +871,33 @@ pub(super) fn cache_mismatch(
         ));
     }
     Ok(Some(String::from_utf8_lossy(&actual).into_owned()))
+}
+
+pub(super) fn check_cache_integrity(pm: &mut Handle, home: &Path, lock: &Lock) -> Result<(), String> {
+    for package in &lock.packages {
+        if let Some(actual) = cache_mismatch(pm, home, package)? {
+            let path = home.join("cache").join(&package.cache_key);
+            let module = &package.module;
+            let expected = &package.content_hash;
+            let commit = &package.commit;
+            return Err(format!("content hash mismatch for {module}: the cache entry {} is {actual} but pack.lock pins {expected}; nothing was staged from it; inspect the directory, then run \x60agentpack sync --repair\x60 to re-fetch commit {commit} and verify it again", path.display()));
+        }
+    }
+    for package in lock.packages.iter().filter(|package| !package.cache_key.is_empty()) {
+        if !valid_cache_key(&package.cache_key) {
+            return Err(format!("invalid cache key for {}", package.module));
+        }
+        let root = home.join("cache").join(&package.cache_key);
+        let ready = [".claude-plugin", ".cursor-plugin", ".codex-plugin", ".omp-plugin"].into_iter()
+            .any(|vendor| root.join(vendor).join("plugin.json").is_file());
+        let ready = ready || package.kind != "plugin" && ["SKILL.md", "agentpack.toml", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json", ".omp-plugin/marketplace.json"]
+            .into_iter().any(|marker| root.join(marker).is_file());
+        if !ready {
+            let kind = if package.kind == "plugin" { "plugin" } else { "skill" };
+            return Err(format!("{kind} cache not ready for {}", package.cache_key));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_unverified(lock: &Lock, root: &Path) -> Result<(), String> {

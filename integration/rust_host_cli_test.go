@@ -531,6 +531,50 @@ func TestRustCLIGoParity(t *testing.T) {
 		if reports[0].OverallStatus != reports[1].OverallStatus || len(want) != 1 || !reflect.DeepEqual(got, want) {
 			t.Fatalf("targetless preflight differs: Go %s %+v, Rust %s %+v", reports[0].OverallStatus, want, reports[1].OverallStatus, got)
 		}
+		t.Run("cache_integrity", func(t *testing.T) {
+			lock, err := lockfile.Load(project)
+			if err != nil || len(lock.Packages) != 1 {
+				t.Fatalf("fixture lock: %+v (%v)", lock, err)
+			}
+			entry, err := cache.EntryDir(lock.Packages[0].CacheKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compareCacheFailure := func() {
+				t.Helper()
+				inspect := func(binary string) (string, []environment.ArtifactRecord) {
+					t.Helper()
+					response := run(t, binary, args)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil || response.code != 5 || report.OK {
+						t.Fatalf("%s accepted an invalid cache: %+v (%v)", filepath.Base(binary), response, err)
+					}
+					for _, finding := range report.Findings {
+						if finding.Code == "CACHE_INTEGRITY" && finding.Severity == environment.SeverityError {
+							return finding.Message, packageArtifacts(report)
+						}
+					}
+					t.Fatalf("%s did not describe invalid cache contents: %+v", filepath.Base(binary), report.Findings)
+					return "", nil
+				}
+				wantMsg, want := inspect(goHost)
+				gotMsg, got := inspect(rust)
+				if wantMsg != gotMsg || len(want) != 1 || !reflect.DeepEqual(got, want) {
+					t.Fatalf("cache diagnostics differ\nGo: %s %+v\nRust: %s %+v", wantMsg, want, gotMsg, got)
+				}
+			}
+			if err := os.Rename(entry, entry+"-missing"); err != nil {
+				t.Fatal(err)
+			}
+			compareCacheFailure()
+			if err := os.Rename(entry+"-missing", entry); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(entry, "SKILL.md"), []byte("modified cache fixture"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			compareCacheFailure()
+		})
 	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")

@@ -293,18 +293,18 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         }
         item
     };
-    for pkg in &lock.packages {
-        let issue = match package::cache_mismatch(&mut pm, &home, pkg) {
-            Ok(None) => continue,
-            Ok(Some(_)) => format!(
-                "content hash mismatch for {}: nothing was staged from the cache entry",
-                pkg.module
-            ),
-            Err(error) => error,
-        };
-        findings.push(finding("CACHE_INTEGRITY", "error", &issue, ""));
-        break;
-    }
+    let cache_ready = match package::check_cache_integrity(&mut pm, &home, &lock) {
+        Ok(()) => true,
+        Err(issue) => {
+            let mut item = finding("CACHE_INTEGRITY", "error", &issue, "");
+            remedy(&mut item, "run \x60agentpack sync --repair\x60 (mutates cache) then re-run preflight");
+            item["consequence"] = "The cached package does not match its recorded content digest.".into();
+            item["property"] = "package_input".into();
+            item["remediation"]["argv"] = json!(["agentpack", "--definition-root", root, "--workspace", workspace, "--mode", mode, "sync", "--repair"]);
+            findings.push(item);
+            false
+        }
+    };
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
         match options.target {
@@ -579,7 +579,7 @@ strict={}
     #[cfg(not(unix))]
     let pure = false;
     #[cfg(unix)]
-    if !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY") {
+    if cache_ready {
         if let Some((artifacts, complete_inputs)) = crate::pm::frozen::planned_artifacts(
             &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
         ).map_err(operational)? {
@@ -592,6 +592,20 @@ strict={}
                 report["artifacts"] = artifacts.into();
             }
         }
+    }
+    if !cache_ready {
+        let mut packages: Vec<_> = lock.packages.iter().collect();
+        packages.sort_by_key(|pkg| (pkg.kind.as_str(), pkg.cache_key.as_str()));
+        report["artifacts"] = packages.into_iter().map(|pkg| {
+            let name = if pkg.kind == "plugin" {
+                pkg.name.as_str()
+            } else {
+                Path::new(&pkg.path).file_name().and_then(|name| name.to_str()).unwrap_or(&pkg.repo)
+            };
+            json!({"id":pkg.module,"kind":pkg.kind,"name":name,"module":pkg.module,"winner":"package","evidence":"declared","omitted":true,"reason":"locked cache unavailable","properties":{"source_digest":pkg.content_hash}})
+        }).collect::<Vec<_>>().into();
+        report["skills"] = 0.into();
+        report["plugins"] = 0.into();
     }
     #[cfg(unix)]
     if let Ok(stage) = &stage {
