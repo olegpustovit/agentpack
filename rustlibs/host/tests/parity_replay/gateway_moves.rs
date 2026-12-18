@@ -1,12 +1,12 @@
-use super::super::{fs, recording, Duration, Replay};
+use super::super::{fs, libraries, recording, Duration, Replay};
 use super::replication::browser;
 use super::{
-    await_state, db_value, gateway_db, mesh, peer_http, pin_home, seed_mesh_owner, serve, sql,
+    await_state, db_value, mesh, open_db, peer_http, pin_home, seed_mesh_owner, serve, sql,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -63,6 +63,33 @@ fn verify_files(root: &Path, files: &Value) {
     }
 }
 
+fn move_db(replay: &Replay, library: &Path) -> libraries::Handle {
+    // Regenerate with a pinned host's `state init` in an empty home, then gzip -n state.db.
+    let schema = include_bytes!(
+        "../../../../testdata/parity/TestRustMoveSourceGoParity/fresh-state-v75.db.gz"
+    );
+    let path = replay.home.join("state.db");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    std::io::copy(
+        &mut flate2::read::GzDecoder::new(schema.as_slice()),
+        &mut file,
+    )
+    .unwrap();
+    let mut db = open_db(library, &path);
+    sql(&mut db, "PRAGMA synchronous=OFF");
+    seed_mesh_owner(&mut db);
+    sql(
+        &mut db,
+        "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)",
+    );
+    db
+}
+
 #[test]
 fn recorded_gateway_move_destination() {
     let name = "TestRustMoveGoParity";
@@ -70,12 +97,7 @@ fn recorded_gateway_move_destination() {
     let Some(library) = pin_home(&replay.home, "db") else {
         return;
     };
-    let mut db = gateway_db(&replay, &library);
-    seed_mesh_owner(&mut db);
-    sql(
-        &mut db,
-        "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)",
-    );
+    drop(move_db(&replay, &library));
     let offer = recording::<mesh::Exchange>(name, "to-rust.json")
         .pop()
         .unwrap();
@@ -148,8 +170,7 @@ fn replay_source(name: &str, fail: bool) {
     let Some(library) = pin_home(&replay.home, "db") else {
         return;
     };
-    let mut db = gateway_db(&replay, &library);
-    seed_mesh_owner(&mut db);
+    let mut db = move_db(&replay, &library);
     let bin = git_bin(&replay);
     let checkout = replay.root().join("001");
     fs::create_dir(&checkout).unwrap();
@@ -169,8 +190,7 @@ fn replay_source(name: &str, fail: bool) {
     sql(
         &mut db,
         &format!(
-            r#"INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1);
-        INSERT INTO sessions(id,node_id,directory,harness,transport,agent_session_id,started_by,ended_at) VALUES
+            r#"INSERT INTO sessions(id,node_id,directory,harness,transport,agent_session_id,started_by,ended_at) VALUES
         ('{id}','rust-node','{}','claude','acp','native','{{"kind":"browser","incarnation":"mesh-owner","user":"owner@example.com"}}',1750000000000000000)"#,
             checkout.display()
         ),
