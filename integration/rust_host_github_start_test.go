@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/session"
@@ -52,7 +53,11 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 	}
 	git(repo, "init", "-q", "-b", "main")
 	check(os.WriteFile(filepath.Join(repo, "README"), []byte("main"), 0600))
-	git(repo, "add", "README")
+	check(os.Mkdir(filepath.Join(repo, "skill"), 0700))
+	check(os.WriteFile(filepath.Join(repo, "skill", "SKILL.md"), []byte("---\nname: fixture-skill\ndescription: GitHub start test fixture\n---\n"), 0600))
+	check(os.WriteFile(filepath.Join(repo, "agentpack.toml"), []byte("[package]\nname = \"fixture\"\nversion = \"0.0.1\"\n\n[dependencies]\n"), 0600))
+	check(lockfile.PackLock{}.Save(repo))
+	git(repo, "add", "README", "skill", "agentpack.toml", "pack.lock")
 	git(repo, "commit", "-qm", "main")
 	git(repo, "switch", "-qc", "feature")
 	check(os.WriteFile(filepath.Join(repo, "README"), []byte("feature"), 0600))
@@ -62,6 +67,12 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 	git(repo, "config", "--file", config, "url."+repo+".insteadOf", "https://github.com/fixture/start.git")
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	t.Setenv("AGENTPACK_HOME", goHome)
+	binary := installBrowserParity(t, root, host, db)
+	pm := os.Getenv("AGENTPACK_RUST_PM")
+	if pm != "" {
+		installProjectParityLibrary(t, root, "pm", pm)
+	}
 	seedLifecycleState(t, goHome, "github-start")
 	seed := openCrewThreadStore(t, goHome)
 	check(seed.Credentials().InsertGitIdentity(t.Context(), state.GitIdentity{
@@ -69,9 +80,10 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 		Secret: native.GitIdentitySecret{GHToken: native.NewGitHubToken("fixture-clone-token")},
 	}))
 	check(seed.Close())
-	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, db)
+	goRecord, rustRecord := startCrewThreadParityBinary(t, goHome, rustHome, binary)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	t.Cleanup(client.CloseIdleConnections)
+	var packageHash string
 	for i, record := range []network.NodeRecord{goRecord, rustRecord} {
 		home := []string{goHome, rustHome}[i]
 		state := openCrewThreadStore(t, home)
@@ -114,6 +126,9 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 		for index, branch := range []string{"main", "feature"} {
 			id := ids[index]
 			input := map[string]any{"id": id, "transport": "acp", "harness": "codex", "mode": "default", "github": map[string]string{"account": "github-fixture", "owner": "fixture", "name": "start", "branch": branch}}
+			if index == 0 && pm != "" {
+				input["packages"] = []string{"./skill"}
+			}
 			stopAtCleanup(t, []string{home}, id)
 			result := call("POST", "/api/sessions", input, 200)
 			var pending session.SessionInfo
@@ -131,6 +146,18 @@ func TestRustGitHubStartGoParity(t *testing.T) {
 			}
 			if index == 0 {
 				main = row.Directory
+				if pm != "" {
+					lock, err := lockfile.LoadFromPath(filepath.Join(main, "pack.lock"))
+					check(err)
+					if len(lock.Packages) != 1 || lock.Packages[0].Module != "skill" || lock.Packages[0].Kind != "skill" || !lock.Packages[0].Direct || lock.Packages[0].ContentHash == "" {
+						t.Fatalf("clone did not install its requested skill before starting: %+v", lock.Packages)
+					}
+					if i == 0 {
+						packageHash = lock.Packages[0].ContentHash
+					} else if lock.Packages[0].ContentHash != packageHash {
+						t.Fatalf("package hash differs from Go: got %s, want %s", lock.Packages[0].ContentHash, packageHash)
+					}
+				}
 				if row.WorktreeOf != "" || !strings.HasPrefix(main, filepath.Join(workspace, "projects")+string(os.PathSeparator)) {
 					t.Fatalf("clone is outside workspace: %+v", row)
 				}
