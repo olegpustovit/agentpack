@@ -60,15 +60,26 @@ func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.Response
 	check(os.MkdirAll(filepath.Dir(lib), 0700))
 	hash := sha256.Sum256(copyFile(db, lib))
 	manifest := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, hash)
-	if pm := os.Getenv("AGENTPACK_RUST_PM"); pm != "" && len(prepare) > 0 {
-		path := filepath.Join(root, "agentpack-libs", "pm", "1.2.3", filepath.Base(pm))
-		check(os.MkdirAll(filepath.Dir(path), 0700))
-		digest := sha256.Sum256(copyFile(pm, path))
-		manifest = strings.TrimSuffix(manifest, "]}") + fmt.Sprintf(`,{"name":"pm","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, digest)
+	if len(prepare) > 0 {
+		pin := func(name, source string) {
+			if source == "" {
+				return
+			}
+			path := filepath.Join(root, "agentpack-libs", name, "1.2.3", filepath.Base(source))
+			check(os.MkdirAll(filepath.Dir(path), 0700))
+			digest := sha256.Sum256(copyFile(source, path))
+			manifest = strings.TrimSuffix(manifest, "]}") + fmt.Sprintf(`,{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, name, runtime.GOOS, runtime.GOARCH, digest)
+		}
+		pin("pm", os.Getenv("AGENTPACK_RUST_PM"))
+		for _, name := range []string{"agy", "claude", "codex", "cursor", "grok", "omp", "opencode"} {
+			pin("harness_"+name, os.Getenv("AGENTPACK_RUST_"+strings.ToUpper(name)))
+		}
 	}
 	check(os.WriteFile(filepath.Join(root, "release-manifest.json"), []byte(manifest), 0600))
 	goNode, _ = registryGateway(t, "go-node", "rust-node")
-	rustNode, _ = identityGateway(t, t.TempDir(), nil)
+	rustHome, err := filepath.EvalSymlinks(t.TempDir())
+	check(err)
+	rustNode, _ = identityGateway(t, rustHome, nil)
 	owner = session.Actor{Kind: "browser", User: testBrowserEmail, Incarnation: "mesh-owner"}
 	for name, g := range map[string]*Gateway{"go": goNode, "rust": rustNode} {
 		_, err := g.store.DB.Exec("UPDATE users SET incarnation=? WHERE email=?", owner.Incarnation, owner.User)

@@ -49,6 +49,9 @@ func TestRustSessionStartGoParity(t *testing.T) {
 	store := openCrewThreadStore(t, goHome)
 	owner := session.BrowserActor("owner@example.com")
 	owner.Incarnation = "owner-fixture"
+	if _, err := store.DB.Exec("INSERT INTO git_identities(id,account,name) VALUES ('fixture-git',?,'Fixture'),('other-git','member@example.com','Other Fixture')", owner.User); err != nil {
+		t.Fatal(err)
+	}
 	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: "session-start-known", Directory: project, FolderID: identity, Harness: "codex", Mode: "default", Transport: "acp", StartedBy: &owner, LastUsed: time.Unix(1700000000, 0)}); err != nil {
 		t.Fatal(err)
 	}
@@ -101,12 +104,13 @@ func TestRustSessionStartGoParity(t *testing.T) {
 		return goBody
 	}
 	const id = "session-0123456789abcdef0123456789abcdef"
-	start := `{"id":"` + id + `","directory":"` + project + `","harness":"codex","mode":"default","transport":"acp","name":"Start <one>","first_message":"hello <world>"}`
+	start := `{"id":"` + id + `","directory":"` + project + `","harness":"codex","mode":"default","transport":"acp","name":"Start <one>","first_message":"hello <world>","git_identity":"fixture-git"}`
 	compare(`{"id":"session-bad","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+root+`/missing","harness":"codex","mode":"default","transport":"acp"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","name":"`+strings.Repeat("x", 81)+`"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","model":" padded"}`, 400)
 	compare(`{"id":"`+id+`","directory":"`+project+`","harness":"codex","mode":"default","transport":"acp","unknown":1}`, 400)
+	compare(strings.Replace(start, "fixture-git", "other-git", 1), 400)
 	stopAtCleanup(t, []string{goHome, rustHome}, id)
 	compare(start, 200)
 	compare(strings.Replace(start, "hello", "other", 1), 409)
@@ -222,10 +226,12 @@ func stopFixtureWorker(t *testing.T, home, id string) {
 	defer cancel()
 	// A worker refuses to stop while its agent starts, so ask until it has gone.
 	for ; ; time.Sleep(20 * time.Millisecond) {
-		stopErr := network.StopWorker(ctx, home, id)
-		if _, err := network.ReadWorkerRecord(home, id); err != nil {
+		record, err := network.ReadWorkerRecord(home, id)
+		// HTTP-only fixtures publish an endpoint with no worker process to stop.
+		if err != nil || record.PID <= 0 {
 			return
 		}
+		stopErr := network.StopWorker(ctx, home, id)
 		if ctx.Err() != nil {
 			t.Errorf("worker %s in %s did not stop: %v", id, home, stopErr)
 			return

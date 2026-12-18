@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
+	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/paths"
+	"github.com/olegpustovit/agentpack/internal/session"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
 
@@ -136,6 +138,99 @@ func TestRustReplicationGoParity(t *testing.T) {
 	if released != 1 {
 		t.Fatal("wrong epoch released")
 	}
+}
+
+func TestRustAutoResumeFromMainGoParity(t *testing.T) {
+	root := t.TempDir()
+	fixture := filepath.Join(root, "replay.jsonl")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(os.WriteFile(fixture, []byte("{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n"), 0600))
+	t.Setenv("AGENTPACK_TEST_ACP", "2")
+	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	const id = "session-77777777777777777777777777777777"
+	goNode, rustNode, _, base, _ := rustMeshPair(t, false, func(g *Gateway) {
+		check(g.store.BindNode(t.Context(), "rust-node"))
+		_, err := g.store.DB.Exec("INSERT INTO registry_peers(node_id,mesh,removed) VALUES ('go-node',1,0)")
+		check(err)
+		_, err = g.store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('main_node','offline-main')")
+		check(err)
+		identity, err := network.FolderIdentity(root)
+		check(err)
+		owner := session.BrowserActor(testBrowserEmail)
+		owner.Incarnation = "mesh-owner"
+		check(session.UpsertSession(t.Context(), g.store.DB, session.SessionInfo{
+			ID: id, Directory: root, FolderID: identity, Harness: "codex", Mode: "default",
+			Transport: "acp", AgentSessionID: "test-session", ConversationState: "working", StartedBy: &owner,
+		}))
+		_, err = g.store.DB.Exec("UPDATE sessions SET ended_at=? WHERE id=?", time.Now().UnixNano(), id)
+		check(err)
+		appendStoredEvent(t, g, id, "prompt", json.RawMessage(`{"text":{"text":"Interrupted"}}`))
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := network.StopWorker(ctx, rustNode.options.Home, id); err != nil {
+			t.Error(err)
+		}
+	})
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	request := func(method, path, body string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		check(err)
+		req.Header.Set("Origin", base)
+		req.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "viewer"})
+		resp, err := client.Do(req)
+		check(err)
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		check(err)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s %s: %d %s", method, path, resp.StatusCode, data)
+		}
+		return string(data)
+	}
+
+	_, err := goNode.store.DB.Exec("INSERT INTO mesh_settings(key,value) VALUES ('fixture-auto-resume-pull','ready')")
+	check(err)
+	request("POST", "/api/library/replication/sync", `{"peer":"go-node"}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	await := func(label string, ready func() bool) {
+		t.Helper()
+		for !ready() {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("%s: %s\n%s", label, request("GET", "/api/sessions/"+id, ""),
+					request("GET", "/api/sessions/"+id+"/conversation", ""))
+			case <-tick.C:
+			}
+		}
+	}
+	await("Go peer never replicated to Rust", func() bool {
+		var received bool
+		check(rustNode.store.Reader.QueryRow("SELECT EXISTS(SELECT 1 FROM mesh_settings WHERE key='fixture-auto-resume-pull')").Scan(&received))
+		return received
+	})
+	if row := request("GET", "/api/sessions/"+id, ""); !strings.Contains(row, `"resume_pending":true`) {
+		t.Fatalf("a pull from a non-Main gateway advanced the resume: %s", row)
+	}
+	_, err = rustNode.store.DB.Exec("UPDATE mesh_settings SET value='go-node' WHERE key='main_node'")
+	check(err)
+	await("chat did not resume after catching up to Main", func() bool {
+		var resumed bool
+		check(rustNode.store.Reader.QueryRow(`SELECT ended_at=0 AND conversation_state='idle'
+ FROM sessions WHERE id=?`, id).Scan(&resumed))
+		return resumed
+	})
 }
 
 func rustMoveRepo(t *testing.T) string {

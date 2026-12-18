@@ -41,7 +41,7 @@ func TestRustGatewayEntrypointGoParity(t *testing.T) {
 	assertHomes(t)
 	binary := installBrowserParity(t, root, host, library)
 	goBinary := filepath.Join(root, "agentpack-go")
-	copyParityFile(t, os.Getenv("AGENTPACK_TEST_GO_ENTRYPOINT"), goBinary, 0700)
+	copyParityFile(t, CompiledGoCLI(t), goBinary, 0700)
 	browser := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		browser = "open"
@@ -62,21 +62,28 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 	t.Setenv("AGENTPACK_SESSION", "")
 	for _, impl := range []struct{ name, executable string }{{"go", goBinary}, {"rust", binary}} {
 		t.Run(impl.name, func(t *testing.T) {
+			t.Parallel()
 			home := filepath.Join(root, impl.name)
 			browserLog := filepath.Join(root, "browser-"+impl.name)
-			t.Setenv("AGENTPACK_HOME", home)
 			ready := browserLog + ".ready"
 			if err := syscall.Mkfifo(ready, 0600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("ENTRYPOINT_BROWSER", browserLog)
-			t.Setenv("ENTRYPOINT_BROWSER_READY", ready)
-			t.Setenv("ENTRYPOINT_FIXTURE_SECRET", "synthetic-only")
-			t.Setenv("AGENTPACK_SHARED_ENV", "ENTRYPOINT_FIXTURE_SECRET")
+			env := os.Environ()
+			session := ""
+			environment := func() []string {
+				return mergeEnv(env, map[string]string{
+					"AGENTPACK_HOME": home, "AGENTPACK_SESSION": session,
+					"ENTRYPOINT_BROWSER": browserLog, "ENTRYPOINT_BROWSER_READY": ready,
+					"ENTRYPOINT_FIXTURE_SECRET": "synthetic-only", "AGENTPACK_SHARED_ENV": "ENTRYPOINT_FIXTURE_SECRET",
+				}, nil)
+			}
 			run := func(args ...string) ([]byte, error) {
 				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 				defer cancel()
-				return exec.CommandContext(ctx, impl.executable, args...).CombinedOutput()
+				cmd := exec.CommandContext(ctx, impl.executable, args...)
+				cmd.Env = environment()
+				return cmd.CombinedOutput()
 			}
 			if out, err := run(); err != nil || !strings.Contains(strings.ToLower(string(out)), "usage") {
 				t.Fatalf("bare command without a terminal: %v %s", err, out)
@@ -85,6 +92,7 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 				t.Fatalf("bare command without a terminal touched its home: %v", err)
 			}
 			status := exec.CommandContext(t.Context(), impl.executable, "gateway", "status")
+			status.Env = environment()
 			if out, err := status.Output(); err == nil || status.ProcessState == nil || status.ProcessState.ExitCode() != 1 || string(out) != "{\"running\":false}\n" {
 				t.Fatalf("missing gateway status: %v %q", err, out)
 			}
@@ -170,6 +178,7 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 				defer cancel()
 				// The opener signals after writing the log, while the shell still owns the terminal.
 				command := exec.CommandContext(ctx, "/bin/sh", "-c", `"$1"; code=$?; if [ "$code" -eq 0 ] && [ -z "$AGENTPACK_SESSION" ]; then read -r ready < "$ENTRYPOINT_BROWSER_READY"; fi; exit "$code"`, "sh", impl.executable)
+				command.Env = environment()
 				terminal, err := pty.Start(command)
 				if err != nil {
 					t.Fatal(err)
@@ -199,7 +208,7 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			if err := os.Remove(browserLog); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTPACK_SESSION", "1")
+			session = "1"
 			if out := onTerminal(); out != origin+"\n"+claim {
 				t.Fatalf("terminal command inside a session: %q", out)
 			}
@@ -230,7 +239,7 @@ printf '%s\n' done > "$ENTRYPOINT_BROWSER_READY"
 			if enabled, err := gateway.GatewayEnabled(home); err != nil || !enabled {
 				t.Fatalf("start did not enable the gateway: %t %v", enabled, err)
 			}
-			t.Setenv("AGENTPACK_SESSION", "")
+			session = ""
 			previous, err := network.LoadNode(home)
 			if err != nil {
 				t.Fatal(err)

@@ -14,13 +14,17 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/olegpustovit/agentpack/integration"
 	"github.com/olegpustovit/agentpack/internal/cli"
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/harness/codex"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
-var agentpackBinary string
+func compiledCLI(t *testing.T) string {
+	t.Helper()
+	return integration.CompiledGoCLI(t)
+}
 
 func TestMain(m *testing.M) {
 	paths.ClearGitLocalEnv()
@@ -28,24 +32,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" || os.Getenv("AGENTPACK_TEST_MCP_STDIO") != "" {
 		os.Exit(paths.RunIsolated(m))
 	}
-	_, source, _, _ := runtime.Caller(0)
-	repositoryRoot := filepath.Dir(filepath.Dir(source))
 	buildRoot, err := os.MkdirTemp("", "agentpack-integration-")
 	if err != nil {
 		panic(err)
 	}
-	agentpackBinary = filepath.Join(buildRoot, "agentpack")
-	if runtime.GOOS == "windows" {
-		agentpackBinary += ".exe"
-	}
-	command := exec.Command("go", "build", "-tags", "agentpack_integration", "-o", agentpackBinary, "./cmd/agentpack")
-	command.Dir = repositoryRoot
-	if output, err := command.CombinedOutput(); err != nil {
-		_ = os.RemoveAll(buildRoot)
-		panic(string(output) + err.Error())
-	}
-	// The internal parity tests use this same binary for the tagged Go entrypoint.
-	if err := os.Setenv("AGENTPACK_TEST_GO_ENTRYPOINT", agentpackBinary); err != nil {
+	if err := os.Setenv("AGENTPACK_TEST_CLI_BUILD_ROOT", buildRoot); err != nil {
 		panic(err)
 	}
 	// os.Exit skips deferred calls, so the build directory is removed first.
@@ -572,7 +563,7 @@ func runCLIWithEnv(t *testing.T, workingDirectory string, arguments []string, ex
 			}
 		}
 	})
-	command := exec.Command(agentpackBinary, arguments...)
+	command := exec.Command(compiledCLI(t), arguments...)
 	command.Dir = workingDirectory
 	overrides := []string{"HOME=" + home, "USERPROFILE=" + home, "AGENTPACK_HOME=" + agentpackHome, "AGENTPACK_STAGING_ROOT=" + stagingRoot}
 	command.Env = installerEnvironment(append(overrides, extraEnvironment...)...)
@@ -662,7 +653,7 @@ func TestCompiledCLIStagesHooksThatDoNotDependOnPath(t *testing.T) {
 	if result := runCLI(t, project, "sync"); result.err != nil {
 		t.Fatalf("sync: stderr=%q err=%v", result.stderr, result.err)
 	}
-	executable, err := filepath.EvalSymlinks(agentpackBinary)
+	executable, err := filepath.EvalSymlinks(compiledCLI(t))
 	if err != nil {
 		t.Fatal(err)
 	}

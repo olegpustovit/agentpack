@@ -198,14 +198,24 @@ func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) 
 		}
 	})
 	rustRecord, _, _ := startManagedRust(t, binary, rustHome)
-	if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
-		t.Fatal(err)
+	if _, err := gateway.NodeRequest(t.Context(), goHome, "GET", "/healthz"); err != nil {
+		if err := gateway.WaitForGateway(t.Context(), goHome); err != nil {
+			t.Fatal(err)
+		}
 	}
 	goRecord, err := network.LoadNode(goHome)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return goRecord, rustRecord
+}
+
+// Both gateways keep their own state, so comparing a request can overlap their work.
+func parityReplies[T any](fromGo, fromRust func() T) (T, T) {
+	ready := make(chan T, 1)
+	go func() { ready <- fromGo() }()
+	rust := fromRust()
+	return <-ready, rust
 }
 
 func seedCrewThreadReads(t *testing.T, home string) {

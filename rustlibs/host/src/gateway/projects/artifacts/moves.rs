@@ -190,8 +190,20 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     let index = git::clean_index(&directory, &paths)?;
     let head = checkout::git(&directory, &["rev-parse", "--verify", "HEAD"]).ok_or(GIT)?;
     let before = definition(&root, Snapshot::read(&root)?)?;
+    const CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
+    #[cfg(unix)]
+    if let Some(lock) = before[1].bytes.as_deref() {
+        crate::pm::frozen::check_artifact_providers(
+            &mut pm()?,
+            home,
+            lock,
+            chosen.iter().map(|item| item.id.as_str()),
+        )
+        .map_err(|_| CONFLICT)?;
+    }
+    #[cfg(not(unix))]
     if !packages::read_packages(home, &directory, &node)?.is_empty() {
-        return Err((409, "A selected item has a packaging conflict."));
+        return Err(CONFLICT);
     }
     let declared = declared_modes(before[0].bytes.as_deref())?;
     let modes = with_default(declared);
