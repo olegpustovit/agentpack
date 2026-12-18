@@ -43,6 +43,9 @@ type LibraryOptions struct {
 
 func (g *Service) RegisterLibrary(mux libraryRegistrar, library LibraryOptions) {
 	if library.Store == nil {
+		mux.HandleFunc("/api/library/", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "library unavailable", http.StatusServiceUnavailable)
+		})
 		return
 	}
 	mux.HandleFunc("GET /api/library/packages", func(w http.ResponseWriter, r *http.Request) {

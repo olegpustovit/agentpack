@@ -7,8 +7,8 @@
   "target": "grok",
   "policy": "ci",
   "strict_external": false,
-  "workspace_digest": "sha256:9b1a7034fb130d572b720acca2b301b9a03b333f57983cd10fb9a6f42d351354",
-  "generation_id": "sha256:7b31082d63e6c5bd8a5b5d543181558988b8f661fb904fe38a1a402945ab1f90",
+  "workspace_digest": "sha256:7ff595f9cf555b616646fd4e3e7d36dc926555b342a056a643313b22cebd9fc0",
+  "generation_id": "sha256:662c32f54ca7963ad360c94baf5de9548d20320a27564fc61f81b9c1a2837a59",
   "policy_digest": "sha256:409739949c42f6d34a4bb4e91d8e71802334fede50c3b630aeac7c6a6754d9fc",
   "expected_target": {
     "adapter": "grok"

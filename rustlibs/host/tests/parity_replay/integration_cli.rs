@@ -800,14 +800,14 @@ impl ProbeFixture {
             .join(format!("{id}.json"))
     }
 
-    fn native(&self) -> Value {
+    fn native(&self, code: i32) -> Value {
         let actual = self
             .command()
             .env("ANTHROPIC_API_KEY", "fixture-only")
             .args(["probe", "--agent", self.target, "--json"])
             .output()
             .unwrap();
-        assert!(actual.status.success(), "{actual:?}");
+        assert_eq!(actual.status.code(), Some(code), "{actual:?}");
         let receipt: Value = serde_json::from_slice(&actual.stdout).unwrap();
         let id = receipt["receipt_id"].as_str().unwrap();
         let stored: Value =
@@ -1039,7 +1039,7 @@ fn recorded_cli_claude_native_probe() {
     fixture.launch();
     let script = &recording::<String>(CLI, "preflight_inputs/native_probe/adapter.json")[0];
     write_adapter(&fixture.adapter, script);
-    let mut receipt = fixture.native();
+    let mut receipt = fixture.native(0);
     let id = receipt["receipt_id"].as_str().unwrap().to_owned();
     assert_eq!(receipt["effects"]["model_calls"], false);
     assert_eq!(receipt["diagnostic_refs"].as_array().unwrap().len(), 4);
@@ -1069,6 +1069,59 @@ fn recorded_cli_claude_native_probe() {
     assert_eq!(receipt, expected);
     fixture.check();
 }
+
+fn claude_native_case(case: &str) {
+    let Some(fixture) = ProbeFixture::new("claude", Some("claude_native_cases")) else {
+        return;
+    };
+    fixture.launch();
+    let base = format!("claude_native_cases/{case}");
+    let script = &recording::<String>(CLI, &format!("{base}/adapter.json"))[0];
+    write_adapter(&fixture.adapter, script);
+    let expected = recording::<Value>(CLI, &format!("{base}/probe.json"));
+    let mut receipt = fixture.native(expected[0].as_i64().unwrap() as i32);
+    let mut want = expected[1].clone();
+    for key in ["workspace_digest", "generation_id"] {
+        assert!(receipt[key].as_str().unwrap().starts_with("sha256:"));
+        want[key] = receipt[key].clone();
+    }
+    let paths = receipt["diagnostic_refs"].as_array_mut().unwrap();
+    for path in paths {
+        let file = Path::new(path.as_str().unwrap());
+        assert!(file.is_file());
+        *path = file.file_name().unwrap().to_str().unwrap().into();
+    }
+    receipt["created_at"] = want["created_at"].clone();
+    receipt["receipt_id"] = want["receipt_id"].clone();
+    strip_native_evidence(&mut receipt["properties"]);
+    assert_eq!(receipt, want);
+    fixture.check();
+}
+
+macro_rules! claude_native_cases {
+    ($($test:ident: $case:literal),+ $(,)?) => {
+        $(#[test]
+        fn $test() {
+            claude_native_case($case);
+        })+
+    };
+}
+
+claude_native_cases!(
+    recorded_cli_claude_probe_version_failed: "version_failed",
+    recorded_cli_claude_probe_version_malformed: "version_malformed",
+    recorded_cli_claude_probe_version_unvalidated: "version_unvalidated",
+    recorded_cli_claude_probe_catalog_invalid: "catalog_invalid",
+    recorded_cli_claude_probe_catalog_absent: "catalog_absent",
+    recorded_cli_claude_probe_details_failed: "details_failed",
+    recorded_cli_claude_probe_details_legacy: "details_legacy",
+    recorded_cli_claude_probe_details_invalid_legacy: "details_invalid_legacy",
+    recorded_cli_claude_probe_session_fallback: "session_fallback",
+    recorded_cli_claude_probe_session_order: "session_order",
+    recorded_cli_claude_probe_session_missing_categories: "session_missing_categories",
+    recorded_cli_claude_probe_session_malformed: "session_malformed",
+    recorded_cli_claude_probe_session_duplicate: "session_duplicate",
+);
 
 #[test]
 fn recorded_cli_preflight_stale_claude_instructions() {
@@ -1103,7 +1156,7 @@ fn native_probe(target: &'static str, folder: &str, properties: &str) {
         return;
     };
     fixture.launch();
-    let mut receipt = fixture.native();
+    let mut receipt = fixture.native(0);
     strip_native_evidence(&mut receipt["properties"]);
     assert_eq!(
         receipt["properties"],

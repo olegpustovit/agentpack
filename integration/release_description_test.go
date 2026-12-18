@@ -524,8 +524,8 @@ func TestReleaseQualifiesUnsignedRustHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	type step struct {
-		Run, Uses string
-		With      map[string]string
+		If, Run, Uses string
+		With          map[string]string
 	}
 	var workflow struct {
 		Jobs map[string]struct {
@@ -548,10 +548,11 @@ func TestReleaseQualifiesUnsignedRustHost(t *testing.T) {
 		}
 	}
 	if !slices.ContainsFunc(inputs.Steps, func(s step) bool {
-		return strings.Contains(s.Run, "grep -Fxq 'library=db'") && strings.Contains(s.Run, "publishedAt") &&
-			strings.Contains(s.Run, "ui-release-pin scripts/release-ui-pin.json") && strings.Contains(s.Run, "verify-ui-run")
+		return strings.Contains(s.Run, "ui-release-pin scripts/release-ui-pin.json") && strings.Contains(s.Run, "verify-ui-run")
 	}) || !slices.ContainsFunc(inputs.Steps, func(s step) bool {
-		return strings.Contains(s.Run, "independent-asset") && strings.Contains(s.Run, "cat scripts/release-pm-version") &&
+		return s.If == "inputs.mode == 'rust-host-qualification'" &&
+			strings.Contains(s.Run, "grep -Fxq 'library=db'") && strings.Contains(s.Run, "publishedAt") &&
+			strings.Contains(s.Run, "independent-asset") && strings.Contains(s.Run, "cat scripts/release-pm-version") &&
 			strings.Contains(s.Run, "release-native.py ui-stage") && strings.Contains(s.Run, "--external-only")
 	}) {
 		t.Fatal("Rust host inputs must verify the published DB, PM and UI pins")
@@ -564,7 +565,7 @@ func TestReleaseQualifiesUnsignedRustHost(t *testing.T) {
 	if !slices.Equal(qualify.Needs, []string{"rust-host-inputs"}) ||
 		!slices.Equal(targets, []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}) ||
 		!slices.ContainsFunc(qualify.Steps, func(s step) bool {
-			return strings.Contains(s.Run, "python3 -u scripts/qualify-rust-host.py") &&
+			return s.If == "inputs.mode == 'rust-host-qualification'" && strings.Contains(s.Run, "python3 -u scripts/qualify-rust-host.py") &&
 				strings.Contains(s.Run, "$DB_TAG == lib/db/v0.1.1") && strings.Contains(s.Run, "args+=(--require-bootstrap)")
 		}) {
 		t.Fatal("Rust host qualification must use the verified inputs on all five targets")

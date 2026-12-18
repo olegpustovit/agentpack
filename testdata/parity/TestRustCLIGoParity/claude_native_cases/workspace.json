@@ -1,0 +1,17 @@
+[
+  {
+    "path": "native-probe/agentpack.toml",
+    "mode": 384,
+    "body": "name = 'claude-probe'\n[dependencies]\n"
+  },
+  {
+    "path": "native-probe/claude",
+    "mode": 448,
+    "body": "#!/bin/sh\n: \u003e launched\nexit 1\n"
+  },
+  {
+    "path": "native-probe/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '001'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/probe-fixture'\nkind = 'plugin'\nurl = 'file:///fixture/claude'\nowner = 'path'\nrepo = 'probe-fixture'\ncommit = '583724c4da2be52b8e8058233f1ae2dd54409956'\ncache_key = 'eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594'\ncontent_hash = 'sha256-tree-v2:ea52d5e1e52b28554837bb65ac7571b94e18d94d8267cfb6ae585c4943e56d08'\n"
+  }
+]

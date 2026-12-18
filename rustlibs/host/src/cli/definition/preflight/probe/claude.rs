@@ -40,7 +40,7 @@ pub(super) fn observe(probe: &mut Probe<'_>, bundle: &Path, plan: &Value) -> Res
     probe.receipt["target"]["native_version"] = text.into();
     let release = number
         .strip_prefix("2.1.")
-        .and_then(|patch| patch.parse::<u32>().ok());
+        .and_then(|patch| patch.parse::<isize>().ok());
     if release.is_none_or(|patch| patch < 295) {
         probe.coverage(CONTROLLED, "plugin", "none", UNVALIDATED);
         probe.finding(
@@ -77,7 +77,7 @@ pub(super) fn observe(probe: &mut Probe<'_>, bundle: &Path, plan: &Value) -> Res
         #[serde(default)]
         id: String,
         #[serde(default, rename = "enabled")]
-        _enabled: bool,
+        _enabled: Option<bool>,
     }
     let plugins = serde_json::from_str::<Vec<Plugin>>(&list.stdout)
         .ok()
@@ -156,6 +156,7 @@ pub(super) fn observe(probe: &mut Probe<'_>, bundle: &Path, plan: &Value) -> Res
             Ok(skills) => {
                 probe.coverage(CONTROLLED, "plugin", "complete", "");
                 probe.coverage(CONTROLLED, "skill", "partial", "names observed in isolated plugin inventory; ambient user plugins and skills excluded; source bytes/digests not attributed by Claude");
+                let expected = std::mem::take(&mut names[0]);
                 for name in skills {
                     let id = format!("agentpack-bundle/skills/{name}");
                     probe.property(
@@ -173,7 +174,12 @@ pub(super) fn observe(probe: &mut Probe<'_>, bundle: &Path, plan: &Value) -> Res
                         json!({"scope": CONTROLLED, "category": "skill", "artifact_id": id,
                         "property": "source_digest", "value": null, "evidence": "unknown", "reason": "Native interface does not attribute source bytes."}),
                     );
-                    names[0].insert(name.to_owned());
+                    names[0].push(name.to_owned());
+                }
+                for name in expected {
+                    if !names[0].contains(&name) {
+                        names[0].push(name);
+                    }
                 }
                 if !session {
                     probe.coverage(
@@ -240,7 +246,7 @@ pub(super) fn observe(probe: &mut Probe<'_>, bundle: &Path, plan: &Value) -> Res
             45,
         )?;
         let evidence = probe.evidence("session-init", &output)?;
-        let observed = if output.timed_out || output.truncated {
+        let observed = if output.timed_out || output.canceled || output.truncated {
             Err("session did not complete within bounds")
         } else {
             session_init(&output.stdout)
@@ -358,12 +364,23 @@ fn session_init(text: &str) -> Result<Value, &'static str> {
     const INVALID: &str = "native session init event is missing or malformed";
     let event: Value =
         serde_json::from_str(text.lines().next().unwrap_or_default()).map_err(|_| INVALID)?;
-    if event["type"] != "system" || event["subtype"] != "init" || !event["skills"].is_array() {
+    if event["type"] != "system"
+        || event["subtype"] != "init"
+        || !event["skills"].is_array()
+        || !matches!(event["apiKeySource"], Value::Null | Value::String(_))
+    {
         return Err(INVALID);
     }
     for key in ["skills", "slash_commands", "agents"] {
         match &event[key] {
             Value::Null => (),
+            Value::Array(names)
+                if names
+                    .iter()
+                    .any(|name| !name.is_null() && !name.is_string()) =>
+            {
+                return Err(INVALID);
+            }
             Value::Array(names)
                 if unique(names.iter().map(|value| value.as_str().unwrap_or_default())) =>
             {

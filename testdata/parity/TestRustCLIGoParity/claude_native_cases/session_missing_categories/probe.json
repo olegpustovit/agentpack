@@ -1,0 +1,125 @@
+[
+  0,
+  {
+    "diagnostic_refs": [
+      "version.json",
+      "plugin-list.json",
+      "plugin-details.json",
+      "session-init.json"
+    ],
+    "schema_version": 1,
+    "phase": "probe",
+    "receipt_id": "",
+    "source_id": "sha256-source-v1:3cdac4bb742a5d3d2c410ff22c59a8046d4d58b2d06a8ca7ef9d6f2053982b71",
+    "lock_digest": "sha256:2bdd60f5fa533252556c0026ebc957475e8d7531a58d2cf97e03ad93cfca0ba8",
+    "workspace_digest": "$WORKSPACE_DIGEST",
+    "generation_id": "$GENERATION_ID",
+    "mode": "default",
+    "policy_digest": "sha256:81efc713020619d6783b7e73c179f38cbfadb4eb43a664f773d177caa7523ded",
+    "target": {
+      "adapter": "claude",
+      "adapter_revision": "claude-observe-2026-10",
+      "executable_identity": "sha256:d5b4bf623b059b03fde446374e45af15a50fcf50732804efdff8824cd15e8ae9",
+      "native_version": "2.1.296",
+      "capability_revision": "claude-probe-v4"
+    },
+    "created_at": "0001-01-01T00:00:00Z",
+    "coverage": [
+      {
+        "category": "plugin",
+        "scope": "controlled_projection",
+        "completeness": "complete"
+      },
+      {
+        "category": "skill",
+        "scope": "controlled_projection",
+        "completeness": "partial",
+        "reason": "names observed in isolated plugin inventory; ambient user plugins and skills excluded; source bytes/digests not attributed by Claude"
+      },
+      {
+        "category": "skill",
+        "scope": "workspace_session",
+        "completeness": "partial",
+        "reason": "session started in the checkout with the staged bundle and an empty user home; user-level configuration excluded"
+      },
+      {
+        "category": "command",
+        "scope": "workspace_session",
+        "completeness": "none",
+        "reason": "the session init event carries no command listing"
+      },
+      {
+        "category": "agent",
+        "scope": "workspace_session",
+        "completeness": "none",
+        "reason": "the session init event carries no agent listing"
+      }
+    ],
+    "properties": [
+      {
+        "scope": "controlled_projection",
+        "category": "plugin",
+        "property": "catalog_complete",
+        "value": true,
+        "evidence": "observed",
+        "method": "native_catalog"
+      },
+      {
+        "scope": "controlled_projection",
+        "category": "plugin",
+        "artifact_id": "agentpack-bundle",
+        "property": "presence",
+        "value": true,
+        "evidence": "observed",
+        "method": "native_catalog"
+      },
+      {
+        "scope": "controlled_projection",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/zeta",
+        "property": "presence",
+        "value": true,
+        "evidence": "observed",
+        "method": "native_catalog"
+      },
+      {
+        "scope": "controlled_projection",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/zeta",
+        "property": "source_digest",
+        "value": null,
+        "evidence": "unknown",
+        "reason": "Native interface does not attribute source bytes."
+      },
+      {
+        "scope": "workspace_session",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/zeta",
+        "property": "presence",
+        "value": false,
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/alpha",
+        "property": "presence",
+        "value": false,
+        "evidence": "observed",
+        "method": "session_init"
+      }
+    ],
+    "findings": [],
+    "effects": {
+      "model_calls": false,
+      "network": "not_measured",
+      "write_scope": "managed_diagnostic_home; native_other_effects_unmeasured"
+    },
+    "termination": {
+      "status": "completed",
+      "native_exit_code": 0
+    },
+    "overall_status": "ready_with_warnings"
+  }
+]

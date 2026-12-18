@@ -155,7 +155,7 @@ pub(super) fn observe(probe: &mut Probe<'_>, source: &Path, plan: &Value) -> Res
         if managed {
             let winner = if count > 1 { "ambiguous" } else { "package" };
             for category in std::iter::once("skill").chain(converted.iter()
-                .filter(|(_, names)| names.contains(name.as_str())).map(|(category, _)| *category)) {
+                .filter(|(_, names)| names.contains(&name)).map(|(category, _)| *category)) {
                 probe.property(SESSION, category, &id, "presence", true.into(), "native_catalog", &evidence);
                 probe.property(SESSION, category, &id, "winner", winner.into(), "native_catalog", &evidence);
             }

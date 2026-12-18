@@ -1,0 +1,37 @@
+[
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"probe-fixture\",\"version\":\"1.0.0\"}"
+  },
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"probe-fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"probe-fixture\",\n  \"name\": \"probe-fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/agents/helper.md",
+    "mode": 420,
+    "body": "---\nname: helper\ndescription: Tests agent discovery\n---\nBody\n"
+  },
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/commands/ship.md",
+    "mode": 420,
+    "body": "---\ndescription: Tests command discovery\n---\nBody\n"
+  },
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/skills/alpha/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: alpha\ndescription: Tests a dropped skill\n---\nBody\n"
+  },
+  {
+    "path": "cache/eabe85811f5a4178d226ec0e72c4b3ed501cfb32da4cff088bf3bbdef73ae594/skills/zeta/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: zeta\ndescription: Tests an ambient winner\n---\nBody\n"
+  }
+]

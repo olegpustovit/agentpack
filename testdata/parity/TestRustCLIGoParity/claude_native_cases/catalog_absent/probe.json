@@ -1,0 +1,166 @@
+[
+  0,
+  {
+    "diagnostic_refs": [
+      "version.json",
+      "plugin-list.json",
+      "session-init.json"
+    ],
+    "schema_version": 1,
+    "phase": "probe",
+    "receipt_id": "",
+    "source_id": "sha256-source-v1:3cdac4bb742a5d3d2c410ff22c59a8046d4d58b2d06a8ca7ef9d6f2053982b71",
+    "lock_digest": "sha256:2bdd60f5fa533252556c0026ebc957475e8d7531a58d2cf97e03ad93cfca0ba8",
+    "workspace_digest": "$WORKSPACE_DIGEST",
+    "generation_id": "$GENERATION_ID",
+    "mode": "default",
+    "policy_digest": "sha256:81efc713020619d6783b7e73c179f38cbfadb4eb43a664f773d177caa7523ded",
+    "target": {
+      "adapter": "claude",
+      "adapter_revision": "claude-observe-2026-10",
+      "executable_identity": "sha256:a6d20f80ce3b8ce943aefe488aee5e7d909240b3b0d05d7dcef358307e610c34",
+      "native_version": "2.1.296",
+      "capability_revision": "claude-probe-v4"
+    },
+    "created_at": "0001-01-01T00:00:00Z",
+    "coverage": [
+      {
+        "category": "plugin",
+        "scope": "controlled_projection",
+        "completeness": "complete",
+        "reason": "plugin list returned successfully; agentpack-bundle not present"
+      },
+      {
+        "category": "skill",
+        "scope": "controlled_projection",
+        "completeness": "none",
+        "reason": "skill inventory requires a discovered plugin id"
+      },
+      {
+        "category": "skill",
+        "scope": "workspace_session",
+        "completeness": "partial",
+        "reason": "session started in the checkout with the staged bundle and an empty user home; user-level configuration excluded"
+      },
+      {
+        "category": "command",
+        "scope": "workspace_session",
+        "completeness": "partial",
+        "reason": "session started in the checkout with the staged bundle and an empty user home; user-level configuration excluded"
+      },
+      {
+        "category": "agent",
+        "scope": "workspace_session",
+        "completeness": "partial",
+        "reason": "session started in the checkout with the staged bundle and an empty user home; user-level configuration excluded"
+      }
+    ],
+    "properties": [
+      {
+        "scope": "controlled_projection",
+        "category": "plugin",
+        "property": "catalog_complete",
+        "value": true,
+        "evidence": "observed",
+        "method": "native_catalog"
+      },
+      {
+        "scope": "controlled_projection",
+        "category": "plugin",
+        "artifact_id": "agentpack-bundle",
+        "property": "presence",
+        "value": false,
+        "evidence": "observed",
+        "method": "native_catalog"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/alpha",
+        "property": "presence",
+        "value": false,
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/zeta",
+        "property": "presence",
+        "value": true,
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "skill",
+        "artifact_id": "agentpack-bundle/skills/zeta",
+        "property": "winner",
+        "value": "ambient",
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "command",
+        "artifact_id": "agentpack-bundle/commands/ship",
+        "property": "presence",
+        "value": true,
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "command",
+        "artifact_id": "agentpack-bundle/commands/ship",
+        "property": "winner",
+        "value": "package",
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "agent",
+        "artifact_id": "agentpack-bundle/agents/helper",
+        "property": "presence",
+        "value": true,
+        "evidence": "observed",
+        "method": "session_init"
+      },
+      {
+        "scope": "workspace_session",
+        "category": "agent",
+        "artifact_id": "agentpack-bundle/agents/helper",
+        "property": "winner",
+        "value": "package",
+        "evidence": "observed",
+        "method": "session_init"
+      }
+    ],
+    "findings": [
+      {
+        "code": "OBSERVATION_UNAVAILABLE",
+        "severity": "warning",
+        "target": "claude",
+        "message": "agentpack-bundle was not listed by the native plugin catalog",
+        "remedy": "run agentpack sync then probe again with the staged Claude bundle",
+        "consequence": "The required native evidence is unavailable or changed.",
+        "remediation": {
+          "message": "run agentpack sync then probe again with the staged Claude bundle"
+        },
+        "property": "evidence",
+        "evidence": "observed"
+      }
+    ],
+    "effects": {
+      "model_calls": false,
+      "network": "not_measured",
+      "write_scope": "managed_diagnostic_home; native_other_effects_unmeasured"
+    },
+    "termination": {
+      "status": "completed",
+      "native_exit_code": 0
+    },
+    "overall_status": "ready_with_warnings"
+  }
+]

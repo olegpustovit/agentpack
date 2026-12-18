@@ -1446,6 +1446,127 @@ FIXTURE_TRACE = ''
 		}
 	})
 
+	t.Run("claude_native_cases", func(t *testing.T) {
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" || claudeLibrary == "" {
+			t.Skip("requires Unix staging and a pinned Claude library")
+		}
+		setParityAgentpackHome(t, root, "claude-probe-home")
+		staging := filepath.Join(root, "claude-probe-staging")
+		if err := os.Mkdir(staging, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENTPACK_STAGING_ROOT", staging)
+		folder, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := func(path, contents string, mode os.FileMode) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		source := t.TempDir()
+		for name, contents := range map[string]string{
+			".claude-plugin/plugin.json": "{\"name\":\"probe-fixture\",\"version\":\"1.0.0\"}",
+			"skills/alpha/SKILL.md":      "---\nname: alpha\ndescription: Tests a dropped skill\n---\nBody\n",
+			"skills/zeta/SKILL.md":       "---\nname: zeta\ndescription: Tests an ambient winner\n---\nBody\n",
+			"commands/ship.md":           "---\ndescription: Tests command discovery\n---\nBody\n",
+			"agents/helper.md":           "---\nname: helper\ndescription: Tests agent discovery\n---\nBody\n",
+		} {
+			write(filepath.Join(source, name), contents, 0600)
+		}
+		key, commit, cached, digest, err := cache.CopyPackageDirToCache(source, "fixture:claude-probe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pack := lockfile.EmptyForProject(folder)
+		pack.Packages = []lockfile.Package{{Module: "local/probe-fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "probe-fixture", URL: "file:///fixture/claude", Commit: commit, CacheKey: key, ContentHash: digest}}
+		if err := pack.Save(folder); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(folder, "agentpack.toml"), "name = 'claude-probe'\n[dependencies]\n", 0600)
+		fake := filepath.Join(folder, "claude")
+		write(fake, "#!/bin/sh\n: > launched\nexit 1\n", 0700)
+		if goParityFixtureDir(t) != "" {
+			recordGoParity(t, "workspace.json", captureStagingReplayTree(t, folder, "native-probe", strings.NewReplacer()))
+			recordGoParity(t, "cache.json", captureStagingReplayTree(t, cached, "cache/"+key, strings.NewReplacer()))
+		}
+		t.Setenv("CLAUDE_CODE_PATH", fake)
+		t.Setenv("ANTHROPIC_API_KEY", "fixture-only")
+		roots := []string{"--workspace", folder, "--definition-root", folder, "--no-progress"}
+		if result := run(t, goHost, append(slices.Clone(roots), "claude")); result.code != 1 {
+			t.Fatalf("Go launch did not stage the fixture: %+v", result)
+		}
+		const catalog = "[{\"id\":\"unrelated\"},{\"id\":\"agentpack-bundle@fixture\",\"enabled\":null}]"
+		const session = "{\"type\":\"system\",\"subtype\":\"init\",\"skills\":[\"zeta\",\"agentpack-bundle:zeta\"],\"slash_commands\":[\"agentpack-bundle:ship\"],\"agents\":[\"agentpack-bundle:helper\"],\"apiKeySource\":\"none\"}"
+		for _, tc := range []struct {
+			name, version, list, details, init       string
+			versionExit, detailsExit, exit, evidence int
+		}{
+			{"version_failed", "", "", "", "", 9, 0, 5, 1},
+			{"version_malformed", "Claude Code dev build", "", "", "", 0, 0, 5, 1},
+			{"version_unvalidated", "2.2.0 (Claude Code)", "", "", "", 0, 0, 4, 1},
+			{"catalog_invalid", "2.1.296", "[{\"id\":\"agentpack-bundle\"},{\"id\":\"agentpack-bundle\"}]", "", "", 0, 0, 4, 2},
+			{"catalog_absent", "2.1.296", "[]", "", session, 0, 0, 0, 3},
+			{"details_failed", "2.1.296", catalog, "", "", 0, 17, 4, 3},
+			{"details_legacy", "2.1.295", catalog, "Skills (0)\nAgents (1) helper", "", 0, 0, 0, 3},
+			{"details_invalid_legacy", "2.1.295", catalog, "Skills (3) zeta, zeta", "", 0, 0, 4, 3},
+			{"session_fallback", "2.1.296", catalog, "Skills (2) zeta, zeta", strings.Replace(session, "\"apiKeySource\":\"none\"", "\"apiKeySource\":\"fixture-token\"", 1), 0, 0, 0, 4},
+			{"session_order", "2.1.296", catalog, "Skills (1) zeta", session, 0, 0, 0, 4},
+			{"session_missing_categories", "2.1.296", catalog, "Skills (1) zeta", "{\"type\":\"system\",\"subtype\":\"init\",\"skills\":[]}", 0, 0, 0, 4},
+			{"session_malformed", "2.1.296", catalog, "Skills (1) zeta", strings.Replace(session, "\"apiKeySource\":\"none\"", "\"apiKeySource\":true", 1), 0, 0, 0, 4},
+			{"session_duplicate", "2.1.296", catalog, "Skills (1) zeta", strings.Replace(session, "\"zeta\",\"agentpack-bundle:zeta\"", "\"zeta\",\"zeta\"", 1), 0, 0, 0, 4},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				script := fmt.Sprintf("#!/bin/sh\n"+
+					"if [ \"$1\" = --version ]; then printf '%%s\\n' '%s'; exit %d; fi\n"+
+					"case \"$HOME\" in */probe-diagnostics/*) ;; *) exit 127 ;; esac\n"+
+					"[ -z \"$ANTHROPIC_API_KEY\" ] || exit 127\n"+
+					"case \"$*\" in\n"+
+					"  *'plugin list --json') printf '%%s\\n' '%s' ;;\n"+
+					"  *'plugin details agentpack-bundle@fixture') printf '%%s\\n' '%s'; exit %d ;;\n"+
+					"  '-p '*'--strict-mcp-config --settings '*disableAllHooks*) printf '%%s\\n' '%s'; exit 1 ;;\n"+
+					"  *) exit 127 ;;\nesac\n", tc.version, tc.versionExit, tc.list, tc.details, tc.detailsExit, tc.init)
+				write(fake, script, 0700)
+				command := append(slices.Clone(roots), "probe", "--agent", "claude", "--json")
+				observe := func(host string) environment.Receipt {
+					t.Helper()
+					actual := run(t, host, command)
+					var receipt environment.Receipt
+					if err := json.Unmarshal([]byte(actual.stdout), &receipt); err != nil || actual.code != tc.exit || len(receipt.DiagnosticRefs) != tc.evidence {
+						t.Fatalf("%s probe exit %d, want %d with %d diagnostic refs: %+v (%v)", filepath.Base(host), actual.code, tc.exit, tc.evidence, actual, err)
+					}
+					stored, err := environment.LoadReceipt(folder, receipt.ReceiptID)
+					if err != nil || !reflect.DeepEqual(stored, receipt) {
+						t.Fatalf("%s stored receipt differs: %+v (%v)", filepath.Base(host), stored, err)
+					}
+					for i, path := range receipt.DiagnosticRefs {
+						receipt.DiagnosticRefs[i] = filepath.Base(path)
+					}
+					receipt.ReceiptID = ""
+					receipt.CreatedAt = time.Time{}
+					for i := range receipt.Properties {
+						receipt.Properties[i].EvidenceRef = ""
+						receipt.Properties[i].EvidenceDigest = ""
+					}
+					return receipt
+				}
+				want := observe(goHost)
+				recordGoParity(t, "adapter.json", []string{script})
+				recorded := want
+				recorded.WorkspaceDigest, recorded.GenerationID = "$WORKSPACE_DIGEST", "$GENERATION_ID"
+				recordGoParity(t, "probe.json", []any{tc.exit, recorded})
+				if got := observe(rust); !reflect.DeepEqual(got, want) {
+					t.Fatalf("Rust receipt %+v; Go receipt %+v", got, want)
+				}
+			})
+		}
+	})
+
 	t.Run("opencode_native_inputs", func(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			t.Skip("requires Unix staging")
