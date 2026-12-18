@@ -133,7 +133,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         login.as_ref().map(|directory| directory.path()),
         || {
             let (status, [action]) = library.invoke(OP_AUTH_EXIT, &fields[1..], 32)?;
-            match (status, action) {
+            match (status, action.as_slice()) {
                 (ap_abi::ERR_OK, b"logout") => Ok(true),
                 (ap_abi::ERR_OK, b"restore") => Ok(false),
                 _ => Err("invalid Codex credential exit plan".into()),
