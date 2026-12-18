@@ -117,7 +117,7 @@ done
 					}
 				}
 			}
-			awaitNative(source, "fixture-native-source")
+			sourceNative := awaitNative(source, "fixture-native-source")
 			identity, err := network.FolderIdentity(project)
 			if err != nil {
 				t.Fatal(err)
@@ -159,6 +159,8 @@ done
 			if err := os.Remove(listCalls); err != nil {
 				t.Fatal(err)
 			}
+			post("/api/sessions/"+source+"/stop", "")
+			waitWorkerGone(t, lane.home, source)
 			if started := post("/api/sessions/"+source+"/fork", fmt.Sprintf(`{"id":%q}`, fork)); started.ID != fork {
 				t.Fatalf("fork start returned %s", started.ID)
 			}
@@ -168,16 +170,14 @@ done
 				t.Fatalf("%s native calls %q: %v", filepath.Base(lane.home), calls, err)
 			}
 			if lane.home == lanes[0].home && goParityFixtureDir(t) != "" {
-				recordGoParity(t, "fork.json", []any{map[string]any{"adapter": adapter, "source": source, "fork": fork, "native": native, "calls": string(calls)}})
+				recordGoParity(t, "fork.json", []any{map[string]any{"adapter": adapter, "source": source, "source_native": sourceNative, "fork": fork, "native": native, "calls": string(calls)}})
 			}
 			if err := os.Remove(file); err != nil {
 				t.Fatal(err)
 			}
-			// Stop both workers while the scratch gateway and the adapter are still reachable.
+			// Stop the fork worker while the scratch gateway and adapter are still reachable.
 			post("/api/sessions/"+fork+"/stop", "")
-			post("/api/sessions/"+source+"/stop", "")
 			waitWorkerGone(t, lane.home, fork)
-			waitWorkerGone(t, lane.home, source)
 			t.Run("stop before worker ready", func(t *testing.T) {
 				const pending = "session-33333333333333333333333333333333"
 				stopAtCleanup(t, []string{lane.home}, pending)

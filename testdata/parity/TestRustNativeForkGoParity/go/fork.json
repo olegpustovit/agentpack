@@ -1,9 +1,10 @@
 [
   {
-    "adapter": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.0.0; exit; fi\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"method\":\"initialize\"'*) result='{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"fork\":{}}}}' ;;\n    *'\"method\":\"session/new\"'*) result='{\"sessionId\":\"fixture-native-source\"}' ;;\n    *'\"method\":\"session/fork\"'*'\"sessionId\":\"fixture-native-source\"'*) echo fork \u003e\u003e fork-calls; result='{\"sessionId\":\"fixture-native-child\"}' ;;\n    *'\"method\":\"session/load\"'*'\"sessionId\":\"fixture-native-child\"'*) echo load \u003e\u003e fork-calls; result='{}' ;;\n    *) exit 9 ;;\n  esac\n  printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"$id\" \"$result\"\ndone\n",
+    "adapter": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.0.0; exit; fi\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"method\":\"initialize\"'*) result='{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"fork\":{}}}}' ;;\n    *'\"method\":\"session/list\"'*)\n      printf 'list\\n' \u003e\u003e list-calls\n      result=$(printf '{\"sessions\":[{\"sessionId\":\"fixture-listed\",\"cwd\":\"%s\",\"title\":\"Local fixture\"},{\"sessionId\":\"fixture-archived\",\"cwd\":\"%s\"}]}' \"$PWD\" \"$PWD\") ;;\n    *'\"method\":\"session/new\"'*)\n      if [ -f pause-start ]; then\n        : \u003e start-paused\n        while [ -f pause-start ]; do sleep 0.02; done\n      fi\n      result='{\"sessionId\":\"fixture-native-source\"}' ;;\n    *'\"method\":\"session/fork\"'*'\"sessionId\":\"fixture-native-source\"'*) echo fork \u003e\u003e fork-calls; result='{\"sessionId\":\"fixture-native-child\"}' ;;\n    *'\"method\":\"session/load\"'*'\"sessionId\":\"fixture-native-child\"'*) echo load \u003e\u003e fork-calls; result='{}' ;;\n    *) exit 9 ;;\n  esac\n  printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"$id\" \"$result\"\ndone\n",
     "calls": "fork\nload\n",
     "fork": "session-22222222222222222222222222222222",
     "native": "fixture-native-child",
-    "source": "session-11111111111111111111111111111111"
+    "source": "session-11111111111111111111111111111111",
+    "source_native": "fixture-native-source"
   }
 ]
