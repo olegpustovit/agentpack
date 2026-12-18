@@ -358,7 +358,7 @@ pub(crate) fn mode_input(
     ))
 }
 
-pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
+pub(super) fn dot_agents_files(root: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     fn collect(root: &Path, path: &Path, files: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -389,11 +389,19 @@ pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    // Go sorts complete native path strings, rather than walking component order.
+    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
+    Ok(files)
+}
+
+pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
+    dot_agents_digest(root, &dot_agents_files(root)?)
+}
+
+pub(super) fn dot_agents_digest(root: &Path, files: &[(PathBuf, u64)]) -> io::Result<String> {
     if files.is_empty() {
         return Ok(hex(b"__dot_agents_absent__"));
     }
-    // Go sorts complete native path strings, rather than walking component order.
-    files.sort_unstable_by(|(left, _), (right, _)| left.as_os_str().cmp(right.as_os_str()));
     let mut hash = Sha256::new();
     for (path, size) in files {
         hash.update(
@@ -404,7 +412,7 @@ pub(super) fn dot_agents(root: &Path) -> io::Result<String> {
         );
         hash.update(b"\0");
         hash.update(size.to_le_bytes());
-        hash_file(&mut regular(&path, true)?, &mut hash)?;
+        hash_file(&mut regular(path, true)?, &mut hash)?;
     }
     Ok(hex(&hash.finalize()))
 }
@@ -618,7 +626,7 @@ pub(crate) fn regular(path: &Path, nofollow: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
+pub(super) fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     let mut buffer = [0; 8192];
     loop {
         let count = file.read(&mut buffer)?;

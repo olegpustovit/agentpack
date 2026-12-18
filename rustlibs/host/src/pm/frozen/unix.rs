@@ -346,7 +346,7 @@ fn render_packages(
             }
         }
         if !hooks.is_empty() {
-            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), &effective)? {
+            if let Some((authored, source)) = hooks::authored_snapshot(workspace, scratch.path(), &effective)? {
                 let root = workspace.join(".agents");
                 let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &root };
                 for (hooks, path, published) in &mut hooks {
@@ -763,15 +763,21 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
             let name = entry.file_name();
-            if directory == &agents && (authored::component(&name) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
-            {
-                continue;
-            }
-            if directory == &agents && authored::DOCUMENTS.iter().any(|name| entry.file_name() == *name)
-                && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_file()
-            {
-                continue;
+            if directory == &agents && name != allowed {
+                let kind = entry.file_type().map_err(|error| io_error(&entry.path(), error))?;
+                let accepted = if authored::component(&name)
+                    || name.as_encoded_bytes().starts_with(b".agentpack-bundle-")
+                {
+                    kind.is_dir()
+                } else if authored::DOCUMENTS.iter().any(|document| name == *document) {
+                    kind.is_file()
+                } else {
+                    (kind.is_file() || kind.is_dir())
+                        && agents.join("hooks/hooks.json").symlink_metadata().is_ok_and(|info| info.is_file())
+                };
+                if accepted {
+                    continue;
+                }
             }
             if name != allowed {
                 return Err(unsupported("workspace .agents inputs"));
@@ -1017,7 +1023,7 @@ fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result
     } else {
         None
     };
-    copy_input(entry, output)?;
+    copy_package_files(&entry.source, &entry.files, output)?;
     if entry.restore {
         prepare_local(pm, output, entry.package)?;
     } else {
@@ -1026,10 +1032,10 @@ fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result
     Ok(())
 }
 
-fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
-    let root = fsops::directory(&entry.source).map_err(|error| io_error(&entry.source, error))?;
-    for relative in &entry.files {
-        let source = entry.source.join(relative);
+fn copy_package_files(source_root: &Path, files: &[PathBuf], output: &Path) -> Result<(), Error> {
+    let root = open_package_root(source_root)?;
+    for relative in files {
+        let source = source_root.join(relative);
         let target = output.join(relative);
         let parent = target.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
@@ -1045,7 +1051,7 @@ fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
                     Component::ParentDir if depth > 0 => { depth -= 1; true }
                     _ => false,
                 });
-                let canonical = entry.source.canonicalize().map_err(|error| io_error(&entry.source, error))?;
+                let canonical = source_root.canonicalize().map_err(|error| io_error(source_root, error))?;
                 if !inside || source.canonicalize().is_ok_and(|path| !path.starts_with(&canonical)) {
                     return Err(rejected(format!("package link {} points outside its package", relative.display())));
                 }
@@ -1074,6 +1080,10 @@ fn package_parent<'a>(root: &File, path: &'a Path) -> io::Result<(Option<File>, 
         directory = Some(fsops::child(directory.as_ref().unwrap_or(root), part, true)?);
     }
     Ok((directory, name))
+}
+
+fn open_package_root(path: &Path) -> Result<File, Error> {
+    fsops::directory(path).map_err(|error| io_error(path, error))
 }
 
 fn open_package_file(root: &File, path: &Path) -> io::Result<File> {

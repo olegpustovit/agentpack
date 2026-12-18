@@ -40,6 +40,9 @@ func TestPlanTargetCapturesSupportAndRenderedBytes(t *testing.T) {
 	if len(plan.Files) != 3 || plan.Files[0].Source != origin.SourceFile || plan.Files[0].Module != origin.Module {
 		t.Fatalf("planned files = %#v", plan.Files)
 	}
+	if _, err := os.Stat(filepath.Join(target, "hooks")); !os.IsNotExist(err) {
+		t.Fatalf("planning created the hooks directory: %v", err)
+	}
 	if err := ApplyTargetPlan(plan); err != nil {
 		t.Fatal(err)
 	}

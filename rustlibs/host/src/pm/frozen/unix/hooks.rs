@@ -1,7 +1,7 @@
-use super::{document, io_error, libraries, rejected, write_rendered, Error, Handle, Selection};
+use super::{Error, Handle, Selection, document, io_error, libraries, rejected, write_rendered};
 use crate::launch::hook::{execution_handler, payload_timeout};
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -80,7 +80,6 @@ struct ExecutionSpec<'a> {
 }
 
 pub(super) fn authored_snapshot(
-    pm: &mut Handle,
     workspace: &Path,
     scratch: &Path,
     selected: &Selection,
@@ -95,20 +94,22 @@ pub(super) fn authored_snapshot(
     if !super::exists(&source.join(relative))? {
         return Ok(None);
     }
-    let stamp = super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))?;
-    let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
-    let entries =
-        ["hooks", "skills", "mcp.json", "commands", "agents"].map(std::ffi::OsString::from);
-    crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
-    for path in super::list_files(pm, snapshot.path())? {
-        if !selected.authored(
-            path.to_str()
-                .ok_or_else(|| rejected("invalid authored hook input"))?,
-        ) {
-            let path = snapshot.path().join(path);
-            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+    let inputs =
+        super::provenance::dot_agents_files(&source).map_err(|error| io_error(&source, error))?;
+    let stamp = super::provenance::dot_agents_digest(&source, &inputs)
+        .map_err(|error| io_error(&source, error))?;
+    let mut files = Vec::new();
+    for (path, _) in inputs {
+        let relative = path.strip_prefix(&source).unwrap();
+        let key = relative
+            .to_str()
+            .ok_or_else(|| rejected("invalid authored hook input"))?;
+        if selected.authored(key) {
+            files.push(relative.to_owned());
         }
     }
+    let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
+    super::copy_package_files(&source, &files, snapshot.path())?;
     if super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))? != stamp {
         return Err(rejected("authored hook inputs changed during staging"));
     }
@@ -265,32 +266,247 @@ fn dialect_for(target: &str, inputs: &[Input<'_>]) -> Option<Dialect> {
         })
 }
 
-pub(super) fn planned_records(
-    plan: &mut Vec<Value>,
-    target: &str,
-    module: &str,
-    root: &Path,
-    sources: &[Source],
-) {
-    use crate::launch::registry::HARNESSES;
-    let inputs = inputs(sources);
-    for harness in HARNESSES.iter().filter(|harness| {
-        harness.renders_hooks() && (target.is_empty() || harness.target() == target)
-    }) {
-        let target = harness.target();
-        let selected = dialect_for(target, &inputs);
-        for hook in inputs.iter().filter(|hook| Some(hook.source.dialect) == selected) {
-            let [event, group, index] = hook.indices;
-            let relative = &hook.source.relative;
-            let source = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
-            plan.push(json!({
-                "id": format!("hook:{target}:{module}:{relative}:{event}:{group}:{index}"),
-                "kind": "hook", "name": hook.event, "module": module,
-                "winner": "hook", "evidence": "generated", "properties": {
-                    "target": target, "source_path": root.join(source), "handler": hook.handler["type"],
-                },
-            }));
+pub(super) struct HookArtifacts {
+    records: Vec<Value>,
+    outputs: BTreeMap<String, usize>,
+    renderers: BTreeMap<&'static str, (PathBuf, Hooks)>,
+}
+
+impl HookArtifacts {
+    pub(super) fn new(target: &str, stage: &Path, codex: Option<&Path>) -> Self {
+        use crate::launch::registry::HARNESSES;
+        let renderers = HARNESSES
+            .iter()
+            .filter(|harness| {
+                harness.renders_hooks() && (target.is_empty() || harness.target() == target)
+            })
+            .map(|harness| {
+                let target = harness.target();
+                let root = match (target, codex) {
+                    ("codex", Some(root)) => root.to_owned(),
+                    _ => stage.join(harness.bundle),
+                };
+                (target, (root, Hooks::new(target)))
+            })
+            .collect();
+        Self {
+            records: Vec::new(),
+            outputs: BTreeMap::new(),
+            renderers,
         }
+    }
+
+    pub(super) fn add_origin(
+        &mut self,
+        pm: &mut Handle,
+        origin: &Origin<'_>,
+        sources: &[Source],
+        selection: &Selection,
+    ) -> Result<(), Error> {
+        let Origin {
+            module, key, root, ..
+        } = *origin;
+        let inputs = inputs(sources);
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        let mut files = None;
+        for (&target, (stage, renderer)) in &mut self.renderers {
+            let selected = dialect_for(target, &inputs);
+            let mut origins = BTreeMap::new();
+            for hook in inputs
+                .iter()
+                .filter(|hook| Some(hook.source.dialect) == selected)
+            {
+                let [event, group, index] = hook.indices;
+                let relative = &hook.source.relative;
+                let source = relative
+                    .split_once("#hooks[")
+                    .map_or(relative.as_str(), |(path, _)| path);
+                origins.insert(relative, source);
+                self.records.push(json!({
+                    "id": format!("hook:{target}:{module}:{relative}:{event}:{group}:{index}"),
+                    "kind": "hook", "name": hook.event, "module": module,
+                    "winner": "hook", "evidence": "generated", "properties": {
+                        "target": target, "source_path": root.join(source), "handler": hook.handler["type"],
+                    },
+                }));
+            }
+            if origins.is_empty() {
+                continue;
+            }
+            if files.is_none() {
+                files = Some(support_digests(pm, origin, selection)?);
+            }
+            let assets = asset_root(target);
+            for source in origins.into_values() {
+                for (file, digest) in files.as_ref().unwrap() {
+                    let output = format!("{assets}/{key}/package/{file}");
+                    Self::record_file(
+                        &mut self.records,
+                        &mut self.outputs,
+                        target,
+                        Path::new(&output),
+                        &root.join(source),
+                        module,
+                        digest,
+                    );
+                }
+            }
+            let relative = Path::new(assets).join(key);
+            if let Some(specs) =
+                renderer.render_origin(&stage.join(&relative), origin, sources, false)?
+            {
+                for (file, contents) in specs {
+                    Self::record_file(
+                        &mut self.records,
+                        &mut self.outputs,
+                        target,
+                        &relative.join("specs").join(file),
+                        Path::new("hook-renderer"),
+                        "",
+                        &content_digest(contents.as_bytes()),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self, workspace: &Path) -> Result<Vec<Value>, Error> {
+        for (target, (root, renderer)) in self.renderers {
+            let mut did_render = false;
+            let mut record = |path: &Path, contents: String| {
+                let relative = path
+                    .strip_prefix(&root)
+                    .map_err(|_| rejected("hook projection escaped its target"))?;
+                Self::record_file(
+                    &mut self.records,
+                    &mut self.outputs,
+                    target,
+                    relative,
+                    Path::new("hook-renderer"),
+                    "",
+                    &content_digest(contents.as_bytes()),
+                );
+                Ok(())
+            };
+            renderer.render(&root, |path, contents| {
+                did_render = true;
+                record(path, contents)
+            })?;
+            if target == "opencode" && did_render {
+                let (path, contents) =
+                    crate::launch::opencode::project_hook_settings(&root, workspace)?;
+                record(&path, contents)?;
+            }
+        }
+        Ok(self.records)
+    }
+
+    fn record_file(
+        records: &mut Vec<Value>,
+        outputs: &mut BTreeMap<String, usize>,
+        target: &str,
+        output: &Path,
+        source: &Path,
+        module: &str,
+        digest: &str,
+    ) {
+        let id = format!("hook-file:{target}:{}", output.display());
+        let mut record = json!({
+            "id": id, "kind": "hook_file", "name": output.file_name().unwrap().to_string_lossy(),
+            "winner": "hook", "output_path": output, "evidence": "generated",
+            "properties": {"target": target, "source_path": source, "rendered_digest": digest},
+        });
+        if !module.is_empty() {
+            record["module"] = module.into();
+        }
+        if let Some(previous) = outputs.insert(id.clone(), records.len()) {
+            record["properties"]["overrides"] = id.clone().into();
+            let previous = &mut records[previous];
+            previous["omitted"] = true.into();
+            previous["winner"] = id.into();
+            previous["reason"] = "overridden by later hook output".into();
+        }
+        records.push(record);
+    }
+}
+
+fn content_digest(contents: &[u8]) -> String {
+    format!(
+        "sha256:{}",
+        super::provenance::hex(&Sha256::digest(contents))
+    )
+}
+
+fn support_digests(
+    pm: &mut Handle,
+    origin: &Origin<'_>,
+    selection: &Selection,
+) -> Result<Vec<(String, String)>, Error> {
+    let Origin {
+        module,
+        root,
+        layer,
+        ..
+    } = *origin;
+    let authored = layer == 3;
+    let directory = super::open_package_root(root)?;
+    let files = if authored {
+        super::provenance::dot_agents_files(root)
+            .map_err(|error| io_error(root, error))?
+            .into_iter()
+            .map(|(path, _)| path.strip_prefix(root).unwrap().to_owned())
+            .collect()
+    } else {
+        super::list_files(pm, root)?
+    };
+    let mut digests = Vec::new();
+    for path in files {
+        let relative = path
+            .to_str()
+            .ok_or_else(|| rejected("invalid hook support path"))?;
+        let allowed = if authored {
+            selection.authored(relative)
+        } else {
+            selection.package(module, relative)
+        };
+        if !allowed {
+            continue;
+        }
+        let full_path = root.join(&path);
+        let info = full_path
+            .symlink_metadata()
+            .map_err(|error| io_error(&full_path, error))?;
+        if !info.is_file() {
+            continue;
+        }
+        let mut file = super::open_package_file(&directory, &path)
+            .map_err(|error| io_error(&full_path, error))?;
+        if !file
+            .metadata()
+            .map_err(|error| io_error(&full_path, error))?
+            .is_file()
+        {
+            return Err(rejected("hook support file changed while planning"));
+        }
+        let mut hash = Sha256::new();
+        super::provenance::hash_file(&mut file, &mut hash)
+            .map_err(|error| io_error(&full_path, error))?;
+        digests.push((
+            relative.to_owned(),
+            format!("sha256:{}", super::provenance::hex(&hash.finalize())),
+        ));
+    }
+    Ok(digests)
+}
+
+fn asset_root(target: &str) -> &'static str {
+    if target == "opencode" {
+        "agentpack-hooks/assets"
+    } else {
+        ASSETS
     }
 }
 
@@ -429,19 +645,51 @@ impl Hooks {
         origin: &Origin<'_>,
         sources: &[Source],
     ) -> Result<bool, Error> {
-        let Origin { module, key, layer, root } = *origin;
-        let inputs = inputs(sources);
-        let selected = dialect_for(self.target, &inputs);
         if sources.is_empty() {
             return Ok(false);
         }
-        let assets = if self.target == "opencode" {
-            "agentpack-hooks/assets"
-        } else {
-            ASSETS
+        let assets = asset_root(self.target);
+        let stage_assets = stage.join(assets).join(origin.key);
+        let published_assets = published.join(assets).join(origin.key);
+        if let Some(planned) = self.render_origin(&published_assets, origin, sources, true)? {
+            let package = stage_assets.join("package");
+            fs::create_dir_all(&package).map_err(|error| io_error(&package, error))?;
+            let entries = fs::read_dir(snapshot)
+                .and_then(|entries| {
+                    entries
+                        .map(|entry| entry.map(|entry| entry.file_name()))
+                        .collect::<std::io::Result<Vec<_>>>()
+                })
+                .map_err(|error| io_error(snapshot, error))?;
+            crate::launch::copy_seed_using(pm, snapshot, &package, &entries)?;
+            if !planned.is_empty() {
+                let specs = stage_assets.join("specs");
+                fs::create_dir(&specs).map_err(|error| io_error(&specs, error))?;
+                for (name, contents) in planned {
+                    write_rendered(&specs.join(name), contents)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn render_origin(
+        &mut self,
+        published_assets: &Path,
+        origin: &Origin<'_>,
+        sources: &[Source],
+        warn: bool,
+    ) -> Result<Option<Vec<(String, String)>>, Error> {
+        let Origin {
+            module,
+            layer,
+            root,
+            ..
+        } = *origin;
+        let inputs = inputs(sources);
+        let Some(selected) = dialect_for(self.target, &inputs) else {
+            return Ok(None);
         };
-        let stage_assets = stage.join(assets).join(key);
-        let published_assets = published.join(assets).join(key);
         let mut planned = Vec::new();
         for Input {
             source,
@@ -454,7 +702,7 @@ impl Hooks {
         } in inputs
         {
             let dialect = source.dialect;
-            if Some(dialect) != selected || !EVENTS.contains(&event) && self.target != "cursor" {
+            if dialect != selected || !EVENTS.contains(&event) && self.target != "cursor" {
                 continue;
             }
             let [event_index, group_index, hook_index] = indices;
@@ -465,7 +713,7 @@ impl Hooks {
                     &handler,
                     payload,
                     matcher.as_deref(),
-                    &published_assets,
+                    published_assets,
                 )?;
                 let warning = match (planned_hook.is_some(), event) {
                     (false, _) => Some(format!("skipping {event} hook: Antigravity has no equivalent hook event")),
@@ -473,9 +721,15 @@ impl Hooks {
                     (true, "UserPromptSubmit") => Some("Antigravity has no prompt-submit event; the hook runs as PreInvocation, before each model call".into()),
                     _ => None,
                 };
-                if let Some(warning) = warning {
-                    let relative = source.relative.split_once("#hooks[").map_or(source.relative.as_str(), |(path, _)| path);
-                    eprintln!("warning: {module} ({}): {warning}", root.join(relative).display());
+                if let Some(warning) = warning.filter(|_| warn) {
+                    let relative = source
+                        .relative
+                        .split_once("#hooks[")
+                        .map_or(source.relative.as_str(), |(path, _)| path);
+                    eprintln!(
+                        "warning: {module} ({}): {warning}",
+                        root.join(relative).display()
+                    );
                 }
                 if let Some((settings, spec)) = planned_hook {
                     let filename =
@@ -493,7 +747,7 @@ impl Hooks {
                     payload,
                     matcher.as_deref(),
                     dialect,
-                    &published_assets,
+                    published_assets,
                     &filename,
                 )? {
                     if let Some(spec) = spec {
@@ -507,7 +761,7 @@ impl Hooks {
                 let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
                 let path = published_assets.join("specs").join(&filename);
                 if let Some(entry) = self.extension(event, &handler, matcher.as_deref(), &path)? {
-                    let spec = self.spec(event, payload, matcher.as_deref(), &published_assets);
+                    let spec = self.spec(event, payload, matcher.as_deref(), published_assets);
                     planned.push((filename, spec));
                     self.events.insert(event_key, (event.into(), entry));
                 }
@@ -535,7 +789,7 @@ impl Hooks {
                 } else {
                     planned.push((
                         filename,
-                        self.spec(event, payload, matcher.as_deref(), &published_assets),
+                        self.spec(event, payload, matcher.as_deref(), published_assets),
                     ));
                     json!({"type":"command","command":command})
                 };
@@ -558,7 +812,7 @@ impl Hooks {
                 }
                 let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
                 let spec = published_assets.join("specs").join(&filename);
-                let contents = self.spec(event, payload, matcher.as_deref(), &published_assets);
+                let contents = self.spec(event, payload, matcher.as_deref(), published_assets);
                 planned.push((filename, contents));
                 let command = self.hook_plan(&spec, &[spec.as_os_str().as_encoded_bytes()])?;
                 fields.insert("command".into(), command.into());
@@ -578,27 +832,8 @@ impl Hooks {
             group.insert("hooks".into(), json!([output]));
             self.events.insert(event_key, (event.into(), group.into()));
         }
-        if selected.is_some() {
-            self.has_selected_hooks = true;
-            let package = stage_assets.join("package");
-            fs::create_dir_all(&package).map_err(|error| io_error(&package, error))?;
-            let entries = fs::read_dir(snapshot)
-                .and_then(|entries| {
-                    entries
-                        .map(|entry| entry.map(|entry| entry.file_name()))
-                        .collect::<std::io::Result<Vec<_>>>()
-                })
-                .map_err(|error| io_error(snapshot, error))?;
-            crate::launch::copy_seed_using(pm, snapshot, &package, &entries)?;
-            if !planned.is_empty() {
-                let specs = stage_assets.join("specs");
-                fs::create_dir(&specs).map_err(|error| io_error(&specs, error))?;
-                for (name, contents) in planned {
-                    write_rendered(&specs.join(name), contents)?;
-                }
-            }
-        }
-        Ok(true)
+        self.has_selected_hooks = true;
+        Ok(Some(planned))
     }
 
     fn cursor(
@@ -758,7 +993,11 @@ impl Hooks {
         Ok(Some((settings, self.spec(event, payload, matcher, assets))))
     }
 
-    fn write_agy(self, stage: &Path) -> Result<(), Error> {
+    fn write_agy(
+        self,
+        stage: &Path,
+        mut emit: impl FnMut(&Path, String) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut events = BTreeMap::<String, Vec<Value>>::new();
         let mut seen = BTreeSet::new();
         let mut timeouts = BTreeMap::<String, u64>::new();
@@ -789,7 +1028,7 @@ impl Hooks {
             }
         }
         if !events.is_empty() {
-            write_rendered(
+            emit(
                 &stage.join("hooks.json"),
                 pretty(&json!({"agentpack":events})),
             )?;
@@ -797,7 +1036,11 @@ impl Hooks {
         Ok(())
     }
 
-    fn write_extension(mut self, stage: &Path) -> Result<(), Error> {
+    fn write_extension(
+        mut self,
+        stage: &Path,
+        mut emit: impl FnMut(&Path, String) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if self.events.is_empty() {
             return Ok(());
         }
@@ -814,7 +1057,6 @@ impl Hooks {
             )
         };
         let root = stage.join(subdir);
-        fs::create_dir_all(&root).map_err(|error| io_error(&root, error))?;
         let (status, [data]) = self.library()?.invoke(op, &[argument], 1 << 20)?;
         let script = root.join(script);
         let data = String::from_utf8(data)
@@ -826,7 +1068,7 @@ impl Hooks {
                     self.target
                 ))
             })?;
-        write_rendered(&script, data)?;
+        emit(&script, data)?;
         let executable = std::env::current_exe()
             .and_then(fs::canonicalize)
             .map_err(|error| io_error(stage, error))?;
@@ -836,15 +1078,27 @@ impl Hooks {
             .map(|(_, entry)| entry)
             .collect::<Vec<_>>();
         let contents = pretty(&json!({"agentpack":executable,"hooks":entries}));
-        write_rendered(&root.join(config), contents)
+        emit(&root.join(config), contents)
     }
 
     pub(super) fn write(self, stage: &Path) -> Result<(), Error> {
+        self.render(stage, |path, contents| {
+            let parent = path.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            write_rendered(path, contents)
+        })
+    }
+
+    fn render(
+        self,
+        stage: &Path,
+        mut emit: impl FnMut(&Path, String) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if matches!(self.target, "omp" | "opencode") {
-            return self.write_extension(stage);
+            return self.write_extension(stage, emit);
         }
         if self.target == "agy" {
-            return self.write_agy(stage);
+            return self.write_agy(stage, emit);
         }
         if self.target == "cursor" {
             let mut events = BTreeMap::<String, Vec<Value>>::new();
@@ -859,7 +1113,7 @@ impl Hooks {
                 }
             }
             if !events.is_empty() {
-                write_rendered(
+                emit(
                     &stage.join("hooks/hooks.json"),
                     pretty(&json!({"version":1,"hooks":events})),
                 )?;
@@ -879,7 +1133,7 @@ impl Hooks {
             "hooks/hooks.json"
         });
         let contents = serde_json::to_string_pretty(&json!({"hooks": events})).unwrap();
-        write_rendered(&path, crate::pm::go_json_escapes(&contents) + "\n")
+        emit(&path, crate::pm::go_json_escapes(&contents) + "\n")
     }
 }
 

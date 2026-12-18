@@ -46,6 +46,17 @@ fn plan(
     let cache = home.join("cache");
     super::validate_selectors(&selected, workspace, &cache, Some(&manifest), &lock)?;
     let mut plan = Vec::new();
+    let (_, state, modes) = super::generation::locations(definition)?;
+    let component = crate::cli::definition::mode_component(mode);
+    let published = super::generation::lease_published(&modes, &state, &component)?;
+    let legacy = modes.join(&component);
+    let stage = published.as_ref().map_or(legacy.as_path(), |(root, _)| root);
+    let codex = if matches!(target, "" | "codex") {
+        crate::launch::codex::generation::Home::current(definition, stage, &state, mode)?
+    } else {
+        None
+    };
+    let mut hooks = hooks::HookArtifacts::new(target, stage, codex.as_ref().map(|home| home.root.as_path()));
     let mut mcp = BTreeMap::new();
     let mut agy = None;
     for (package, flags) in packages {
@@ -66,8 +77,7 @@ fn plan(
                 None
             }
         };
-        let root = super::fsops::directory(&source)
-        .map_err(|error| io_error(&source, error.into()))?;
+        let root = super::open_package_root(&source)?;
         if !package.content_hash.is_empty() {
             verify(pm, &source, &package.content_hash)?;
         }
@@ -78,7 +88,8 @@ fn plan(
                     .map_or(input.relative.as_str(), |(path, _)| path);
                 selected.package(&package.module, relative)
             });
-            hooks::planned_records(&mut plan, target, &package.module, &source, &sources);
+            let origin = hooks::Origin { module: &package.module, key: &package.cache_key, layer: if package.kind == "skill" { 2 } else { 1 }, root: &source };
+            hooks.add_origin(pm, &origin, &sources, &selected)?;
         }
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
@@ -361,12 +372,14 @@ fn plan(
     let dot_agents = workspace.join(".agents");
     if selected.authored("hooks/hooks.json") {
         if let Some(source) = hooks::authored_source(&dot_agents)? {
-            hooks::planned_records(&mut plan, target, "dot-agents", &dot_agents, &[source]);
+            let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3, root: &dot_agents };
+            hooks.add_origin(pm, &origin, &[source], &selected)?;
         }
     }
+    plan.extend(hooks.finish(workspace)?);
     if target == "claude" {
         let mcp = super::mcp_stage::finish(mcp, authored.mcp().as_ref(), Some(&manifest), &selected);
-        mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, mode)?;
+        mcp_plan::claude_artifacts(pm, &mut plan, mcp, &lock, &selected, definition, &cache, stage)?;
     }
     authored.validate(pm, workspace)?;
     Ok(plan)
@@ -427,28 +440,55 @@ fn add_artifact(
         record["omitted"] = true.into();
         record["reason"] = reason.into();
     } else {
-        let target = record["properties"]["target"].as_str();
-        for prior in plan.iter_mut().filter(|prior| {
-            prior["omitted"] != true
-                && match (target, prior["properties"]["target"].as_str()) {
-                    (Some(current), Some(previous)) => current == previous,
-                    _ => true,
-                }
-                && if output.is_empty() {
-                    prior["kind"] == record["kind"] && prior["name"] == record["name"]
-                } else {
-                    prior["output_path"] == output
-                }
-        }) {
-            prior["omitted"] = true.into();
-            prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
-            prior["winner"] = record["winner"].clone();
-        }
         if !output.is_empty() {
             record["output_path"] = output.into();
             record["properties"]["output_path"] = output.into();
             record["properties"]["rendered_digest"] = digest(rendered).into();
         }
+        let target = record["properties"]["target"].as_str();
+        let mut overrides = Vec::new();
+        for prior in plan.iter_mut().filter(|prior| {
+            match (target, prior["properties"]["target"].as_str()) {
+                (Some(current), Some(previous)) => current == previous,
+                _ => true,
+            }
+        }) {
+            let same_output = if output.is_empty() {
+                prior["kind"] == record["kind"] && prior["name"] == record["name"]
+            } else {
+                prior["output_path"] == output
+            };
+            if same_output && prior["omitted"] != true {
+                prior["omitted"] = true.into();
+                prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
+                prior["winner"] = record["winner"].clone();
+            }
+            let overlaps: Vec<_> = artifact_outputs(&record)
+                .filter(|path| !(*path == output && prior["output_path"] == *path))
+                .filter(|path| artifact_outputs(prior).any(|earlier| earlier == *path))
+                .collect();
+            for path in overlaps {
+                let overwritten = prior["properties"].as_object_mut().unwrap()
+                    .entry("overwritten_outputs").or_insert_with(|| json!([]));
+                let overwritten = overwritten.as_array_mut().unwrap();
+                if !overwritten.iter().any(|previous| previous == path) {
+                    overwritten.push(path.into());
+                }
+                if !overrides.contains(&path) {
+                    overrides.push(path);
+                }
+            }
+        }
+        if !overrides.is_empty() {
+            record["properties"]["overrides_outputs"] = json!(overrides);
+        }
     }
     plan.push(record);
+}
+
+fn artifact_outputs(record: &Value) -> impl Iterator<Item = &str> {
+    record["output_path"].as_str().into_iter().chain(
+        record["properties"]["additional_outputs"]
+            .as_array().into_iter().flatten().filter_map(Value::as_str),
+    )
 }

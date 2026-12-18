@@ -1734,7 +1734,80 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		})
 	})
+	t.Run("codex_agent_output_collisions", func(t *testing.T) {
+		project, source := t.TempDir(), t.TempDir()
+		write := func(root, path, data string) {
+			t.Helper()
+			file := filepath.Join(root, path)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(project, "agentpack.toml", "name = 'fixture'\n")
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
+		write(source, "agents/ops/reviewer.md", "---\ndescription: Ops review\n---\nReview operations.\n")
+		write(source, "agents/team/reviewer.md", "---\ndescription: Team review\n---\nReview changes.\n")
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-agent-collision")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock := lockfile.EmptyForProject(project)
+		lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		if err := lock.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		inspect := func(binary string) map[string][3]any {
+			t.Helper()
+			response := run(t, binary, []string{"--workspace", project, "preflight", "--target", "codex", "--json"})
+			var report environment.Report
+			if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+				t.Fatalf("%s: %+v: %v", binary, response, err)
+			}
+			records := map[string][3]any{}
+			for _, record := range report.Artifacts {
+				if strings.HasPrefix(record.ID, "local/fixture:agents/") {
+					records[record.ID] = [3]any{record.Properties["additional_outputs"], record.Properties["overwritten_outputs"], record.Properties["overrides_outputs"]}
+				}
+			}
+			return records
+		}
+		want, got := inspect(goHost), inspect(rust)
+		toml := []any{"agents/reviewer.toml"}
+		if len(want) != 2 || !reflect.DeepEqual(want["local/fixture:agents/ops/reviewer.md"][1], toml) || !reflect.DeepEqual(want["local/fixture:agents/team/reviewer.md"][2], toml) || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Codex additional outputs Rust %+v, Go %+v", got, want)
+		}
+	})
 	t.Run("projected_hooks", func(t *testing.T) {
+		pins := filepath.Join(root, "release-manifest.json")
+		original, err := os.ReadFile(pins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(pins, original, 0600); err != nil {
+				t.Error(err)
+			}
+		})
+		if claudeLibrary == "" {
+			t.Skip("set candidate Claude library")
+		}
+		for _, target := range []string{"agy", "codex", "cursor", "omp", "opencode"} {
+			library := os.Getenv("AGENTPACK_RUST_" + strings.ToUpper(target))
+			if library == "" {
+				t.Skipf("set candidate %s library", target)
+			}
+			appendLaunchLibrary(t, rust, "harness_"+target, library)
+		}
+		// Rendered commands contain the executable path, so compare both hosts at the same path.
+		executable := filepath.Join(filepath.Dir(rust), "hook-preflight-host")
+		opencode := filepath.Join(t.TempDir(), "opencode")
+		if err := os.WriteFile(opencode, []byte("#!/bin/sh\nprintf '2.1.0\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OPENCODE_PATH", opencode)
 		project, source := t.TempDir(), t.TempDir()
 		write := func(root, path, data string) {
 			t.Helper()
@@ -1748,7 +1821,10 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 		}
 		write(project, "agentpack.toml", "name = 'fixture'\n[modes.review]\nbase = 'all'\ndisable = ['.agents:hooks/hooks.json']\n")
 		write(project, ".agents/hooks/hooks.json", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture-must-not-run"},{"type":"http","url":"http://127.0.0.1:1/hooks"}]}]}}`)
+		write(project, ".agents/scripts/support.sh", "authored support bytes")
+		write(project, ".agents/.agentpack-bundle-fixture/output", "generated overlay bytes")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"fixture-must-not-run"}]}]}}`)
+		write(source, "scripts/support.sh", "package support bytes")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-hooks")
 		if err != nil {
 			t.Fatal(err)
@@ -1770,23 +1846,47 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			t.Run(tc.name, func(t *testing.T) {
 				inspect := func(binary string) map[string]environment.ArtifactRecord {
 					t.Helper()
+					if err := os.Link(binary, executable); err != nil {
+						t.Fatal(err)
+					}
+					defer os.Remove(executable)
 					command := append([]string{"--workspace", project, "preflight", "--json"}, tc.args...)
-					response := run(t, binary, command)
+					response := run(t, executable, command)
 					var report environment.Report
 					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
 						t.Fatalf("%s: %+v: %v", binary, response, err)
 					}
 					records := map[string]environment.ArtifactRecord{}
 					for _, record := range report.Artifacts {
-						if record.Kind == "hook" {
+						if record.Kind == "hook" || record.Kind == "hook_file" ||
+							tc.name != "all" && record.ID == "settings:claude:agentpack-overlay" {
 							records[record.ID] = record
 						}
 					}
 					return records
 				}
 				want, got := inspect(goHost), inspect(rust)
-				if len(want) != tc.count || !reflect.DeepEqual(got, want) {
-					t.Fatalf("projected hooks Rust %+v, Go %+v, want %d hooks", got, want, tc.count)
+				hooks, files := 0, 0
+				for _, record := range want {
+					if record.Kind == "hook" {
+						hooks++
+					} else if record.Kind == "hook_file" {
+						files++
+						if strings.Contains(record.OutputPath, ".agentpack-bundle-fixture") {
+							t.Fatalf("preflight included generated overlay state: %+v", record)
+						}
+					}
+				}
+				if hooks != tc.count || files == 0 {
+					t.Fatalf("Go projected %d hooks and %d files, want %d hooks and files", hooks, files, tc.count)
+				}
+				if len(got) != len(want) {
+					t.Errorf("Rust projected %d hook artifacts, Go projected %d", len(got), len(want))
+				}
+				for id, expected := range want {
+					if !reflect.DeepEqual(got[id], expected) {
+						t.Errorf("%s: Rust %+v, Go %+v", id, got[id], expected)
+					}
 				}
 			})
 		}

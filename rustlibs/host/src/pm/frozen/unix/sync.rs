@@ -302,8 +302,7 @@ fn restore_package(
         };
         let prepared =
             tempfile::tempdir_in(cache).map_err(|error| super::io_error(cache, error))?;
-        super::copy_input(&input, prepared.path())?;
-        super::prepare_local(pm, prepared.path(), package)?;
+        super::prepare_snapshot(pm, &input, prepared.path())?;
         if replace {
             github::replace_cache_tree(prepared.path(), &slot)?;
         } else if let Err(error) =

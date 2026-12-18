@@ -136,7 +136,7 @@ pub(super) fn prepare(
     )
 }
 
-pub(super) fn companions(
+pub(crate) fn companions(
     library: &mut crate::libraries::Handle,
 ) -> Result<(bool, Vec<u8>), String> {
     let keep_attribution = keep_attribution();
