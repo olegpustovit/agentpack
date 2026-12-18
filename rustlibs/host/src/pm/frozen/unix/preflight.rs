@@ -430,28 +430,55 @@ fn add_artifact(
         record["omitted"] = true.into();
         record["reason"] = reason.into();
     } else {
-        let target = record["properties"]["target"].as_str();
-        for prior in plan.iter_mut().filter(|prior| {
-            prior["omitted"] != true
-                && match (target, prior["properties"]["target"].as_str()) {
-                    (Some(current), Some(previous)) => current == previous,
-                    _ => true,
-                }
-                && if output.is_empty() {
-                    prior["kind"] == record["kind"] && prior["name"] == record["name"]
-                } else {
-                    prior["output_path"] == output
-                }
-        }) {
-            prior["omitted"] = true.into();
-            prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
-            prior["winner"] = record["winner"].clone();
-        }
         if !output.is_empty() {
             record["output_path"] = output.into();
             record["properties"]["output_path"] = output.into();
             record["properties"]["rendered_digest"] = digest(rendered).into();
         }
+        let target = record["properties"]["target"].as_str();
+        let mut overrides = Vec::new();
+        for prior in plan.iter_mut().filter(|prior| {
+            match (target, prior["properties"]["target"].as_str()) {
+                (Some(current), Some(previous)) => current == previous,
+                _ => true,
+            }
+        }) {
+            let same_output = if output.is_empty() {
+                prior["kind"] == record["kind"] && prior["name"] == record["name"]
+            } else {
+                prior["output_path"] == output
+            };
+            if same_output && prior["omitted"] != true {
+                prior["omitted"] = true.into();
+                prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
+                prior["winner"] = record["winner"].clone();
+            }
+            let overlaps: Vec<_> = artifact_outputs(&record)
+                .filter(|path| !(*path == output && prior["output_path"] == *path))
+                .filter(|path| artifact_outputs(prior).any(|earlier| earlier == *path))
+                .collect();
+            for path in overlaps {
+                let overwritten = prior["properties"].as_object_mut().unwrap()
+                    .entry("overwritten_outputs").or_insert_with(|| json!([]));
+                let overwritten = overwritten.as_array_mut().unwrap();
+                if !overwritten.iter().any(|previous| previous == path) {
+                    overwritten.push(path.into());
+                }
+                if !overrides.contains(&path) {
+                    overrides.push(path);
+                }
+            }
+        }
+        if !overrides.is_empty() {
+            record["properties"]["overrides_outputs"] = json!(overrides);
+        }
     }
     plan.push(record);
+}
+
+fn artifact_outputs(record: &Value) -> impl Iterator<Item = &str> {
+    record["output_path"].as_str().into_iter().chain(
+        record["properties"]["additional_outputs"]
+            .as_array().into_iter().flatten().filter_map(Value::as_str),
+    )
 }

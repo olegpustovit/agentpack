@@ -1734,6 +1734,52 @@ disable = [".agents:codex/skills/opt-in/SKILL.md"]
 			}
 		})
 	})
+	t.Run("codex_agent_output_collisions", func(t *testing.T) {
+		project, source := t.TempDir(), t.TempDir()
+		write := func(root, path, data string) {
+			t.Helper()
+			file := filepath.Join(root, path)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(project, "agentpack.toml", "name = 'fixture'\n")
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
+		write(source, "agents/ops/reviewer.md", "---\ndescription: Ops review\n---\nReview operations.\n")
+		write(source, "agents/team/reviewer.md", "---\ndescription: Team review\n---\nReview changes.\n")
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-agent-collision")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock := lockfile.EmptyForProject(project)
+		lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		if err := lock.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		inspect := func(binary string) map[string][3]any {
+			t.Helper()
+			response := run(t, binary, []string{"--workspace", project, "preflight", "--target", "codex", "--json"})
+			var report environment.Report
+			if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+				t.Fatalf("%s: %+v: %v", binary, response, err)
+			}
+			records := map[string][3]any{}
+			for _, record := range report.Artifacts {
+				if strings.HasPrefix(record.ID, "local/fixture:agents/") {
+					records[record.ID] = [3]any{record.Properties["additional_outputs"], record.Properties["overwritten_outputs"], record.Properties["overrides_outputs"]}
+				}
+			}
+			return records
+		}
+		want, got := inspect(goHost), inspect(rust)
+		toml := []any{"agents/reviewer.toml"}
+		if len(want) != 2 || !reflect.DeepEqual(want["local/fixture:agents/ops/reviewer.md"][1], toml) || !reflect.DeepEqual(want["local/fixture:agents/team/reviewer.md"][2], toml) || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Codex additional outputs Rust %+v, Go %+v", got, want)
+		}
+	})
 	t.Run("projected_hooks", func(t *testing.T) {
 		project, source := t.TempDir(), t.TempDir()
 		write := func(root, path, data string) {

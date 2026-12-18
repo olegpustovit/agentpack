@@ -218,7 +218,8 @@ and dropped fields for all seven harnesses. The
 contract fixture compares those records, native Codex skill discovery, and Claude authored
 skill links with Go. Authored commands and agents retain their inodes in Claude
 staging. Codex stages them as skills, and the launch and preflight fixtures check both
-projections against Go. Claude flattens authored workspace rules into the bundle with
+projections against Go. Preflight also records when two agents write the same native Codex TOML
+path, even when their primary outputs differ. Claude flattens authored workspace rules into the bundle with
 checkout inodes intact. Always-on rules follow package guidance, and the preflight
 fixture checks the authored rule’s output path, digests and mode selection. Preflight
 plans native Claude and Codex authored subtrees before common resources, preserving
