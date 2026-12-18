@@ -17,6 +17,8 @@ const MAX_DEPTH: usize = 32;
 #[derive(Default)]
 pub(crate) struct Scratch {
     root: PathBuf,
+    #[cfg(not(windows))]
+    source: PathBuf,
     paths: LinkPaths,
     virtual_path: Vec<u8>,
 }
@@ -87,6 +89,23 @@ fn is_file(meta: &Metadata) -> bool {
 }
 
 impl Scratch {
+    #[cfg(not(windows))]
+    pub(crate) fn follow_relative(
+        &mut self,
+        root: &Path,
+        relative: &[u8],
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut source = std::mem::take(&mut self.source);
+        source.clear();
+        source.push(root);
+        source.push(OsStr::from_bytes(relative));
+        let result = self.follow(root, &source, relative, out);
+        self.source = source;
+        result
+    }
+
     pub(crate) fn follow(
         &mut self,
         root: &Path,

@@ -159,9 +159,8 @@ impl TreeScratch {
             record.path.push(name);
             append_relative(&mut self.paths, root, &record.path);
         } else {
-            if cfg!(windows) || kind == b'l' {
-                record.path.push(path);
-            }
+            #[cfg(windows)]
+            record.path.push(path);
             append_relative(&mut self.paths, root, path);
         }
         record.relative = start..self.paths.len();
@@ -499,7 +498,10 @@ impl TreeScratch {
             if record.kind != b'l' {
                 crate::package_inventory::file(&mut output, relative, relative);
             } else if !plugin || crate::package_inventory::under_component(relative) {
+                #[cfg(windows)]
                 self.inventory.follow(root, &record.path, relative, &mut output)?;
+                #[cfg(not(windows))]
+                self.inventory.follow_relative(root, relative, &mut output)?;
             }
         }
         Ok(output)
