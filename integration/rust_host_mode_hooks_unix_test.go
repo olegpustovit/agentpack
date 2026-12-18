@@ -80,6 +80,13 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 	write(source, "hooks/check.sh", "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
 	write(source, "scripts/lsp.sh", "#!/bin/sh\nexit 0\n", 0755)
 	write(source, ".mcp.json", `{"local":{"command":"sh","args":["${PLUGIN_ROOT}/scripts/lsp.sh"],"cwd":"."}}`, 0600)
+	definitionPath := paths.ManifestPath(project)
+	definitionBytes, err := os.ReadFile(definitionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(project, "agentpack.toml", strings.Replace(string(definitionBytes), "[modes.review]\nbase = \"all\"", "[modes.review]\nbase = \"all\"\ndisable = [\".agents:mcp.json\"]", 1), 0600)
+	write(project, ".agents/mcp.json", "{\"excluded\":{\"url\":\"http://127.0.0.1:1/mcp\"}}", 0600)
 	write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n", 0644)
 	write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)

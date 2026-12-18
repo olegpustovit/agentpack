@@ -578,6 +578,7 @@ hidden = false
 	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"fixture","mcpServers":["servers.json",{"inline":{"url":"http://127.0.0.1:8080/inline"}}]}`, 0600)
 	write(filepath.Join(plugin, "servers.json"), `{"plugin":{"url":"http://127.0.0.1:8080/plugin"},"hidden":{"url":"http://127.0.0.1:8080/hidden"}}`, 0600)
 	if scoped {
+		write(filepath.Join(project, ".agents", "mcp.json"), "{\n// Authored override\n\"override\":{\"url\":\"http://127.0.0.1:8080/authored\"},\n}\n", 0600)
 		write(filepath.Join(plugin, ".omp-plugin", "plugin.json"), `{"name":"fixture","mcpServers":[{"local":{"command":"fixture-program","args":["${PLUGIN_ROOT}/scripts/service.sh"],"cwd":"scripts/..","env":{"CACHE":"${PLUGIN_DATA}"}}},"omp-servers.json"]}`, 0600)
 		write(filepath.Join(plugin, "scripts", "service.sh"), "#!/bin/sh\nexit 0\n", 0755)
 		write(filepath.Join(plugin, "omp-servers.json"), "{\n// Vendor file before inline settings\n\"local\":{\"command\":\"file-only\"},\n\"inline\":{\"url\":\"http://127.0.0.1:8080/omp\"},\n}\n", 0600)

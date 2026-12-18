@@ -184,8 +184,7 @@ pub(super) fn stage_mode(
         || Ok(()),
     )?;
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    crate::cli::definition::mcp::merge_project(&mut servers, authored_workspace, project_mcp.unwrap_or(&serde_json::Value::Null));
-    servers.retain(|name, _| selected.allows("mcp:", name));
+    let mut servers = super::mcp_stage::finish(servers, authored_workspace, project.as_ref(), &selected);
     let mut trees = super::mcp::Trees::new(stage.root);
     if !servers.is_empty() {
         let lock = read_lock(pm, Some(lock))?;

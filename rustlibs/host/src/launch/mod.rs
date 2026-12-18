@@ -8,7 +8,7 @@ pub(crate) const LSP_INPUT: &str = ".agentpack-lsp.json";
 #[cfg(unix)]
 mod agy;
 #[cfg(unix)]
-mod claude;
+pub(crate) mod claude;
 #[cfg(unix)]
 pub(crate) mod codex;
 #[cfg(unix)]

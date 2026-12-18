@@ -1212,10 +1212,12 @@ func TestRustCLIGoParity(t *testing.T) {
 		write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n")
 		write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n")
 		write(project, ".agents/rules/team/workspace.mdc", "---\ndescription: Review workspace inputs\n---\nReview workspace inputs.\n")
+		write(project, ".agents/mcp.json", "{\n// Workspace MCP source\n\"authored\":{\"url\":\"http://127.0.0.1:1/sse\",\"type\":\"sse\",\"credential\":\"fixture-login-reference\"},\n}\n")
 		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
 		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n")
 		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
 		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
+		write(source, ".mcp.json", "{\"service\":{\"command\":\"fixture-tool\",\"cwd\":\"/fixture\"}}")
 		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
 		if err != nil {
 			t.Fatal(err)
@@ -1241,7 +1243,7 @@ func TestRustCLIGoParity(t *testing.T) {
 					{"id":"command","selector":{"category":%q,"name":"inspect"},"predicate":"present"},
 					{"id":"agent","selector":{"category":%q,"name":"review"},"predicate":"present"},
 					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"}
-				]}`, command, agent, rule))
+					]}`, command, agent, rule))
 				args := []string{"--workspace", project, "preflight", "--target", target, "--contract", filepath.Join(project, "contract.json"), "--json"}
 				inspect := func(binary string) (map[string]environment.ArtifactRecord, environment.Report) {
 					response := run(t, binary, args)
@@ -1251,7 +1253,11 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 					artifacts := map[string]environment.ArtifactRecord{}
 					for _, item := range report.Artifacts {
-						if item.Module == "local/fixture" || item.Module == ".agents" {
+						if item.Kind == "mcp_server" {
+							if target == "claude" {
+								artifacts[item.ID] = item
+							}
+						} else if item.Module == "local/fixture" || item.Module == ".agents" {
 							artifacts[item.ID] = item
 						}
 					}
@@ -1264,10 +1270,10 @@ func TestRustCLIGoParity(t *testing.T) {
 					count += 3
 				}
 				if target == "claude" {
-					count++
+					count += 3
 				}
 				if len(want) != count || !reflect.DeepEqual(got, want) {
-					t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)
+					t.Fatalf("Rust artifact plan %+v differs from Go %+v. Rust findings: %+v. Go findings: %+v", got, want, rustReport.Findings, goReport.Findings)
 				}
 				if len(goReport.ContractResults) != 3 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
 					t.Fatalf("Rust contract %+v differs from Go %+v", rustReport.ContractResults, goReport.ContractResults)
@@ -1283,7 +1289,7 @@ func TestRustCLIGoParity(t *testing.T) {
 [modes.audit]
 base = "all"
 enable = ["package-path:local/fixture:commands/inspect.md"]
-disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc"]
+disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc", ".agents:mcp.json"]
 `)
 					t.Cleanup(func() { write(project, "agentpack.toml", base) })
 					args = append(args, "--mode", "audit")
@@ -1294,6 +1300,9 @@ disable = ["package:local/fixture", ".agents:rules/team/workspace.mdc"]
 					}
 					if got["local/fixture:commands/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted || !got[".agents:rules/team/workspace.mdc:claude"].Omitted {
 						t.Fatalf("artifact selectors did not apply: %+v", got)
+					}
+					if _, present := got["mcp:authored:claude"]; present {
+						t.Fatal("excluded authored MCP file contributed to preflight")
 					}
 				}
 			})

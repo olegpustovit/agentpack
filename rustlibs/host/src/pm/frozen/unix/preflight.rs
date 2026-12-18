@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 pub(crate) fn planned_artifacts(
     pm: &mut Handle,
@@ -70,6 +70,7 @@ fn plan(
     packages.sort_by_key(|(package, _)| (package.kind.as_str(), package.cache_key.as_str()));
     let cache = home.join("cache");
     let mut plan = Vec::new();
+    let mut mcp = BTreeMap::new();
     for (package, flags) in packages {
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
@@ -111,6 +112,11 @@ fn plan(
                 false,
             )?;
         } else {
+            if target == "claude" && flags == 0
+                && selected.allows_package_path(&package.module, Path::new("mcp.json"))
+            {
+                crate::cli::definition::mcp::plugin_entries(&mut mcp, &source, &package.module);
+            }
             let folder = if package.name.is_empty() {
                 skill_folder(package)?
             } else {
@@ -358,6 +364,34 @@ fn plan(
                 add_artifact(&mut plan, record, output.to_str().unwrap(), rendered, reason);
             }
             tree.validate(pm)?;
+        }
+    }
+    if target == "claude" {
+        use crate::launch::claude::{mcp_warning, project_mcp};
+        let mcp = super::mcp_stage::finish(mcp, workspace, Some(&manifest), &selected);
+        let definitions: BTreeMap<_, _> = mcp.iter().map(|(name, entry)| {
+            let mut server = entry.server.clone();
+            if let Some(fields) = server.as_object_mut() {
+                fields.remove("credential");
+            }
+            (name, server)
+        }).collect();
+        let config = json!({"servers": definitions});
+        let projection = project_mcp(&config)?;
+        for (name, entry) in mcp {
+            let mut properties = json!({"target": target, "source": entry.source});
+            if let Some(field) = projection.as_ref().and_then(|projection| projection.omissions.get(name.as_str())) {
+                properties["dropped_fields"] = json!([field]);
+                properties["warnings"] = json!([mcp_warning(&name, field)]);
+            }
+            let mut record = json!({
+                "id": format!("mcp:{name}:{target}"), "kind": "mcp_server", "name": name,
+                "winner": entry.source, "evidence": "generated", "properties": properties,
+            });
+            if let Some(module) = entry.module {
+                record["module"] = module.into();
+            }
+            plan.push(record);
         }
     }
     Ok(plan)

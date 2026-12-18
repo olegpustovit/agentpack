@@ -809,7 +809,7 @@ fn staging_profile<'a>(
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
                 if !Path::new(&path).components().next().is_some_and(|part| {
-                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules" | "AGENTS.md" | "CLAUDE.md"))
+                    matches!(part.as_os_str().to_str(), Some("skills" | "hooks" | "commands" | "agents" | "rules" | "AGENTS.md" | "CLAUDE.md" | "mcp.json"))
                 })
                 || !project.join(".agents").join(&path)
                     .symlink_metadata().is_ok_and(|info| info.is_file())

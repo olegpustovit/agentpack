@@ -206,7 +206,7 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
 }
 
 pub(crate) struct Entry {
-    source: &'static str,
+    pub(crate) source: &'static str,
     pub(crate) module: Option<String>,
     pub(crate) server: Value,
 }
@@ -233,17 +233,14 @@ pub(super) fn entries(
         let root = home.join("cache").join(&plugin.cache_key);
         plugin_entries(&mut output, &root, &plugin.module);
     }
-    merge_project(&mut output, root, &project["mcp"]);
+    merge_project(&mut output, root, &project["mcp"], true);
     output
 }
 
-pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value) {
+pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value, include_authored: bool) {
     manifest_entries(output, project_mcp);
-    let dot = root.join(".agents/mcp.json");
-    if dot.is_file() {
-        if let Ok(value) = fs::read(&dot).ok().map_or(Err(()), |bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|_| ())
-        }) {
+    if include_authored {
+        if let Some(value) = read_mcp_json(&root.join(".agents/mcp.json")) {
             merge_file(output, &value, ".agents", None);
         }
     }
@@ -252,6 +249,12 @@ pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, p
             entry.server["disabled"] = json!(!enabled);
         }
     }
+}
+
+fn read_mcp_json(path: &Path) -> Option<Value> {
+    let data = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
+    let text = std::str::from_utf8(&data).ok()?;
+    jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()
 }
 
 pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
@@ -265,9 +268,7 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
         if !path.starts_with(&root) || !path.is_file() {
             return None;
         }
-        let data = crate::gateway::worker::conversation::cache::small_file(&path, 1 << 20).ok()?;
-        let text = std::str::from_utf8(&data).ok()?;
-        let parsed = jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()?;
+        let parsed = read_mcp_json(&path)?;
         Some((path, parsed))
     };
     let mut seen = BTreeSet::new();

@@ -1,6 +1,6 @@
 mod proxy;
 
-use std::{env, path::Path, process::ExitCode};
+use std::{collections::BTreeMap, env, path::Path, process::ExitCode};
 
 use serde_json::{Map, Value};
 
@@ -110,14 +110,58 @@ pub(super) fn stage_direct_mcp(
     attribution: bool,
     mcp: &Value,
 ) -> Result<(), String> {
+    let Some(projection) = project_mcp(mcp)? else { return Ok(()) };
+    for (name, field) in projection.omissions {
+        eprintln!("warning: {}", mcp_warning(name, field));
+    }
+    let names = serde_json::to_string_pretty(&projection.servers.keys().collect::<Vec<_>>())
+        .map_err(|_| "encode Claude MCP allowlist")?;
+    let servers = serde_json::to_string_pretty(&projection.servers).map_err(|_| "encode Claude MCP config")?;
+    let names = crate::pm::go_json_escapes(&names);
+    let servers = crate::pm::go_json_escapes(&servers);
+    let (status, [data]) = library.invoke(
+        OP_STAGE_MCP,
+        &[
+            if attribution { b"true" } else { b"false" },
+            names.as_bytes(),
+            servers.as_bytes(),
+        ],
+        1 << 20,
+    )?;
+    let invalid_response = || "invalid Claude MCP staging response".to_owned();
+    let mut files = data
+        .strip_prefix(b"mcp\0")
+        .filter(|_| status == ap_abi::ERR_OK)
+        .ok_or_else(invalid_response)?
+        .splitn(2, |byte| *byte == 0);
+    let settings = files.next().unwrap();
+    let config = files.next().ok_or_else(invalid_response)?;
+    std::fs::write(bundle.join("agentpack-settings.json"), settings)
+        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
+        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
+    super::mcp::write_code_servers(bundle, "claude", projection.code, mcp)
+}
+
+pub(crate) struct McpProjection<'a> {
+    servers: Map<String, Value>,
+    code: BTreeMap<&'a String, super::mcp::CodeServer>,
+    pub(crate) omissions: BTreeMap<&'a str, &'static str>,
+}
+
+pub(crate) fn mcp_warning(name: &str, field: &str) -> String {
+    format!("MCP server {name}: Claude Code has no setting for {field}; the server is staged for it without it")
+}
+
+pub(crate) fn project_mcp(mcp: &Value) -> Result<Option<McpProjection<'_>>, String> {
     let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
-        return Ok(());
+        return Ok(None);
     };
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let mut servers = Map::new();
-    let mut code = std::collections::BTreeMap::new();
+    let mut code = BTreeMap::new();
+    let mut omissions = BTreeMap::new();
     for (name, server) in entries {
         if super::mcp::disabled(mcp, name, server) == Some(true) {
             continue;
@@ -141,7 +185,7 @@ pub(super) fn stage_direct_mcp(
                     client.insert("scopes".into(), scopes.join(" ").into());
                 }
                 if !oauth.client_secret.is_empty() {
-                    eprintln!("agentpack: MCP server {name}: Claude Code has no setting for an OAuth client secret in the file (set MCP_CLIENT_SECRET or use claude mcp add --client-secret); the server is staged for it without it");
+                    omissions.insert(name.as_str(), "an OAuth client secret in the file (set MCP_CLIENT_SECRET or use claude mcp add --client-secret)");
                 }
                 if !client.is_empty() {
                     projection["oauth"] = client.into();
@@ -158,9 +202,7 @@ pub(super) fn stage_direct_mcp(
             serde_json::to_value(&config).map_err(|_| "encode Claude MCP config")?;
         let object = projection.as_object_mut().unwrap();
         if object.remove("cwd").is_some() {
-            eprintln!(
-                "agentpack: MCP server {name}: Claude Code has no setting for a working directory (cwd); the server is staged for it without it"
-            );
+            omissions.insert(name.as_str(), "a working directory (cwd)");
         }
         if server.get("type").is_some() {
             object.insert("type".into(), "stdio".into());
@@ -168,30 +210,5 @@ pub(super) fn stage_direct_mcp(
         code.insert(name, config.into());
         servers.insert(name.clone(), projection);
     }
-    let names = serde_json::to_string_pretty(&servers.keys().collect::<Vec<_>>())
-        .map_err(|_| "encode Claude MCP allowlist")?;
-    let servers = serde_json::to_string_pretty(&servers).map_err(|_| "encode Claude MCP config")?;
-    let names = crate::pm::go_json_escapes(&names);
-    let servers = crate::pm::go_json_escapes(&servers);
-    let (status, [data]) = library.invoke(
-        OP_STAGE_MCP,
-        &[
-            if attribution { b"true" } else { b"false" },
-            names.as_bytes(),
-            servers.as_bytes(),
-        ],
-        1 << 20,
-    )?;
-    let invalid_response = || "invalid Claude MCP staging response".to_owned();
-    let mut files = data
-        .strip_prefix(b"mcp\0")
-        .filter(|_| status == ap_abi::ERR_OK)
-        .ok_or_else(invalid_response)?
-        .splitn(2, |byte| *byte == 0);
-    let settings = files.next().unwrap();
-    let config = files.next().ok_or_else(invalid_response)?;
-    std::fs::write(bundle.join("agentpack-settings.json"), settings)
-        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
-        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
-    super::mcp::write_code_servers(bundle, "claude", code, mcp)
+    Ok(Some(McpProjection { servers, code, omissions }))
 }

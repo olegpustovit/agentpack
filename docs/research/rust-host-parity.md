@@ -204,8 +204,10 @@ fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP
 resolve relative working directories and plugin root and data variables from verified
 inputs. Targeted launches and full-mode sync share native MCP projection and scoped login
 bindings. The launch fixture checks native configuration and code-mode metadata for a
-synthetic scoped bridge. The full-mode fixture checks the catalogue and its executable
-assets.
+synthetic scoped bridge and a JSONC workspace override. Full-mode sync and preflight
+apply the same authored MCP file selector. Claude preflight exposes the effective
+server sources and the fields its native configuration omits, using the launch
+projection. The full-mode fixture checks the catalogue and its executable assets.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.
