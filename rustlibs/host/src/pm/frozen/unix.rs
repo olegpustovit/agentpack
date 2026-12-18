@@ -457,7 +457,7 @@ fn render_packages(
                 }
             }
             mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, effective, project, root)?;
-            trees.write()?;
+            trees.write((target == Some("claude")).then_some(stage.as_path()))?;
             let (home, state, _) = generation::locations(project)?;
             mcp_stage::write_native_config(&stage, &home, &state, servers, manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()))?;
         }

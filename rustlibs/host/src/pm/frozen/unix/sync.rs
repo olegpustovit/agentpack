@@ -202,7 +202,7 @@ pub(super) fn stage_mode(
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), codex, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
-    trees.write()?;
+    trees.write(None)?;
     drop(scratch);
     let (_, claude) = harnesses.roots.iter()
         .find(|(target, _)| *target == "claude")
