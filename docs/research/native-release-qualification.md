@@ -214,6 +214,46 @@ passes from the candidate, four rebuilt libraries, published ABI 1.0 and
 forced Go. Each subprocess checks its staged home and Code Mode settings
 and sends a retry frame through the host adapter.
 
+### Phase 7 candidate comparison on December 18, 2026
+
+The candidate baseline is `66e3f7a4`. The previous ABI and capability bits below
+come from the published Darwin arm64 libraries after SHA-256 verification against
+each release manifest. The candidate values come from the Rust ABI exports at
+that revision. PM capabilities vary by platform.
+
+| Library | Previous tag | Published macOS arm64 ABI and caps | Candidate macOS arm64 ABI and caps |
+| --- | --- | --- | --- |
+| PM | `lib/pm/v0.1.3` | 1.21, `0xdffdff` | 1.30, `0x47fdffdff` |
+| DB | `lib/db/v0.1.0` | 1.0, `0x3ff` | 1.19, `0x3fffffff` |
+| Secrets | `lib/secrets/v0.1.0` | 1.0, `0x1` | 1.3, `0xfff` |
+| Code Mode | First release | — | 1.0, `0x1` |
+| Antigravity | `lib/harness/agy/v0.1.0` | 1.0, `0x0` | 1.4, `0x101f` |
+| Claude | `lib/harness/claude/v0.1.0` | 1.0, `0x0` | 1.6, `0x81e00` |
+| Codex | `lib/harness/codex/v0.1.0` | 1.0, `0x0` | 1.8, `0x7c00` |
+| Cursor | `lib/harness/cursor/v0.1.0` | 1.0, `0x0` | 1.5, `0x407f` |
+| Grok | `lib/harness/grok/v0.1.0` | 1.0, `0x0` | 1.4, `0x9e000` |
+| OMP | `lib/harness/omp/v0.1.0` | 1.0, `0x0` | 1.5, `0x201f` |
+| OpenCode | `lib/harness/opencode/v0.1.0` | 1.0, `0x0` | 1.4, `0x807f` |
+
+PM adds tree normalization (25), peer archive entry classification (26), Git
+ref, cache key and tag handling (27–29), and staged manifests and seeds (30–31).
+After serializing the process-wide allocator tests, PM 0.1.5 passed both Linux
+build lanes. On Windows amd64 the strict allocation test reported the following
+warm-call counts in [run 50260212324](https://github.com/olegpustovit/agentpack/actions/runs/50260212324).
+
+| PM operation | Allocations | Bytes |
+| --- | ---: | ---: |
+| 1 Tree digest | 14 | 1,435 |
+| 3 Cache verification | 14 | 1,435 |
+| 4 Stage files | 8 | 624 |
+| 18 Prepare tree | 21 | 2,575 |
+| 19 Prepare project tree | 74 | 8,491 |
+| 20 Marketplace | 68 | 12,585 |
+| 22 Windows linked marketplace | 70 | 12,815 |
+| 25 Normalize tree | 7 | 1,140 |
+
+Both existing zero-allocation checks remain in force.
+
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
