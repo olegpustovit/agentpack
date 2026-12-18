@@ -36,14 +36,19 @@ pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, Stri
                 json!({"short": dependency})
             } else if dependency.is_object() {
                 let table = dependency.as_object_mut().unwrap();
-                for field in ["path", "commit", "branch", "tag", "version"] {
-                    if table.get(field).is_some_and(|item| !item.is_string()) {
-                        return Err(format!("dependency {key:?} {field} must be a string"));
+                let known = |field: &str| matches!(field, "path" | "commit" | "branch" | "tag" | "version");
+                for (field, item) in table.iter() {
+                    if !item.is_string() {
+                        return Err(format!("parse agentpack.toml: dependency {key:?} field {field:?} must be a string"));
+                    }
+                    if key.starts_with("library/") && !known(field) {
+                        return Err(format!("unknown Library dependency field {field:?}"));
                     }
                 }
+                table.retain(|field, _| known(field));
                 json!({"table": table})
             } else {
-                return Err(format!("dependency {key:?} must be a string or table"));
+                return Err(format!("parse agentpack.toml: dependency {key:?} must be a string or table"));
             };
         }
     }
@@ -55,12 +60,12 @@ pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, Stri
             if !mode.is_object() {
                 return Err(format!("mode {name:?} must be a table"));
             }
-            if mode.get("base").is_none() {
+            if mode.get("base").is_none() || mode["base"] == "" {
                 mode["base"] = json!("all");
             }
             if !matches!(mode["base"].as_str(), Some("all" | "none")) {
                 return Err(format!(
-                    "mode: invalid mode base {}: expected all or none",
+                    "parse agentpack.toml: mode: invalid mode base {}: expected all or none",
                     mode["base"]
                 ));
             }

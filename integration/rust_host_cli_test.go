@@ -1219,6 +1219,32 @@ func TestRustCLIGoParity(t *testing.T) {
 			compare(t, args, run(t, rust, args), run(t, goHost, args))
 		}
 	})
+	t.Run("manifest_compatibility", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "manifest-compatibility")
+		dir := t.TempDir()
+		args := []string{"--workspace", dir, "mode", "show", "test"}
+		for _, fixture := range []struct {
+			name, manifest string
+			status         int
+		}{
+			{"empty_base_and_ignored_field", "[modes.test]\nbase = ''\n[dependencies]\n'github.com/test/repo' = { future = 'ignored' }\n", 0},
+			{"invalid_mode_base", "[modes.test]\nbase = 'bad'\n", 1},
+			{"invalid_library_field", "[dependencies]\n'library/test' = { typo = 'value' }\n", 1},
+			{"invalid_dependency_field", "[dependencies]\n'github.com/test/repo' = { typo = false }\n", 1},
+			{"invalid_dependency_type", "[dependencies]\n'github.com/test/repo' = false\n", 1},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte(fixture.manifest), 0600); err != nil {
+					t.Fatal(err)
+				}
+				want := run(t, goHost, args)
+				if want.code != fixture.status {
+					t.Fatalf("Go manifest status: %+v", want)
+				}
+				compare(t, args, run(t, rust, args), want)
+			})
+		}
+	})
 	t.Run("definition_bytes", func(t *testing.T) {
 		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.EscapedPath() != "/@agentpack%2Ffixture/latest" {

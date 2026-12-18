@@ -580,7 +580,7 @@ pub(crate) fn decode_manifest(
     match status {
         ERR_OK => Ok(value),
         _ if value["error"] == "invalidModeBase" => Err(format!(
-            "mode: invalid mode base {}: expected all or none",
+            "parse agentpack.toml: mode: invalid mode base {}: expected all or none",
             value["value"]
         )),
         _ => Err("could not decode agentpack.toml".into()),
