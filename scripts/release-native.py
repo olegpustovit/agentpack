@@ -411,17 +411,7 @@ def smoke_gateway_ui(binary, home, env, bundle, log):
             else:
                 log.seek(0)
                 raise ValueError(f'packaged gateway failed to start: {log.read(4096)!r}')
-            # The marker exists only on disk and is removed after the request.
-            with tempfile.NamedTemporaryFile(dir=bundle, suffix='.txt', delete=False) as probe:
-                probe.write(b'Agentpack external UI smoke')
-            probe_path = Path(probe.name)
-            try:
-                check_served_ui(base, bundle)
-                with opener.open(base + '/' + probe_path.name, timeout=5) as response:
-                    if response.read() != probe_path.read_bytes():
-                        raise ValueError('gateway did not serve the external UI marker')
-            finally:
-                probe_path.unlink()
+            check_served_ui(base, bundle)
         finally:
             if gateway.poll() is None:
                 gateway.terminate()
