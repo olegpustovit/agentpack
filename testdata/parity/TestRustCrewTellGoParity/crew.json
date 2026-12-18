@@ -1,0 +1,38 @@
+{
+  "node": "fixture-tell-node",
+  "sql": [
+    "INSERT INTO crew_agents(id,account,spec) VALUES ('lead','owner-fixture','{\"name\":\"Σketch\",\"rev\":1}'), ('shadow','owner-fixture','{\"name\":\"Shadow\",\"rev\":1}')",
+    "INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('tell','owner-fixture','fixture-tell-node','{\"lead\":\"lead\",\"rev\":1}')",
+    "INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('tell','lead','owner-fixture','{\"active\":true,\"joined_seq\":1}')",
+    "INSERT INTO sessions(id,node_id,name,title,transport,tools,started_by,last_seq) VALUES ('session-tell','fixture-tell-node','Owner chat','Owner chat','acp',1,'{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"account\":true}',1)"
+  ],
+  "normalize": [
+    "tell-result"
+  ],
+  "state": [
+    {
+      "query": "SELECT json_extract(body,'$.payload.mentions') FROM conversation_events WHERE session_id='session-tell' AND kind='queued_prompt'",
+      "want": [
+        {
+          "id": "lead",
+          "name": "Σketch"
+        }
+      ],
+      "after_http": 2
+    },
+    {
+      "query": "SELECT json_group_array(json_array(i.seq,i.op_id GLOB 'tell-*',json(i.body),p.text)) FROM crew_items i LEFT JOIN crew_tell_posts p ON p.op_id=i.op_id WHERE i.thread_id='tell'",
+      "want": [
+        [
+          1,
+          1,
+          {
+            "text": "Check this\n\nFrom [Owner chat](/sessions/fixture-tell-node/session-tell)"
+          },
+          ""
+        ]
+      ]
+    }
+  ],
+  "tools": "session-tell"
+}

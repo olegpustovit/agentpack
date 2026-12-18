@@ -1,0 +1,180 @@
+{
+  "input": "{\"toolCall\":{\"name\":\"run_command\"}}",
+  "files": {
+    "agent.json": {
+      "text": "{\"target\":\"\",\"event\":\"UserPromptSubmit\",\"handler\":{\"Agent\":{\"agent\":\"fixture\",\"prompt\":\"Describe the fixture\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    },
+    "command.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"args\":[\"-c\",\"cat; printf %s \\\"$CURSOR_PLUGIN_ROOT\\\" \\u003e\\u00262; printf %s \\\"$0\\\"; exit 7\",\"${CLAUDE_PLUGIN_ROOT}\"],\"command\":\"/bin/sh\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    },
+    "dispatch/a.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"command\":\"printf '{\\\"decision\\\":\\\"ask\\\",\\\"additional_context\\\":\\\"first\\\"}'\"}},\"working_dir\":\"$ROOT\",\"matcher\":\"Bash\"}",
+      "mode": 384
+    },
+    "dispatch/b.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"command\":\"printf '{\\\"updated_input\\\":{\\\"ok\\\":true}}'; printf denied \\u003e\\u00262; exit 2\"}},\"working_dir\":\"$ROOT\",\"matcher\":\".*\"}",
+      "mode": 384
+    },
+    "dispatch/bad.json": {
+      "text": "{",
+      "mode": 384
+    },
+    "dispatch/c.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"command\":\"printf '{\\\"message\\\":\\\"invalid matcher ran\\\"}'\"}},\"working_dir\":\"$ROOT\",\"matcher\":\"(\"}",
+      "mode": 384
+    },
+    "fake-codex": {
+      "text": "#!/bin/sh\nprintf 'heading\\n{\"decision\":\"ask\",\"additional_context\":\"fixture\"}\\n'\n",
+      "mode": 448
+    },
+    "guidance.md": {
+      "text": "Guide \u0026 fixtures\n",
+      "mode": 384
+    },
+    "http.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Http\":{\"headers\":{\"X-Test\":\"fixture\"},\"url\":\"$HOOK_URL\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    },
+    "prompt.json": {
+      "text": "{\"target\":\"\",\"event\":\"SessionStart\",\"handler\":{\"Prompt\":{\"model\":\"fixture\",\"prompt\":\"Describe the fixture\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    }
+  },
+  "commands": [
+    {
+      "args": [
+        "hook-exec",
+        "command",
+        "--target=claude",
+        "--spec",
+        "$ROOT/command.json"
+      ],
+      "exit": 7,
+      "stdout": "{\"toolCall\":{\"name\":\"run_command\"}}$ROOT",
+      "stderr": "$ROOT",
+      "json": false
+    },
+    {
+      "args": [
+        "hook-exec",
+        "http",
+        "--target=cursor",
+        "--spec",
+        "$ROOT/http.json"
+      ],
+      "exit": 0,
+      "stdout": "{\"permission\":\"ask\",\"updated_input\":{\"ok\":true},\"user_message\":\"hook HTTP request failed with status 400 Bad Request\"}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "prompt",
+        "--target=agy",
+        "--spec",
+        "$ROOT/prompt.json"
+      ],
+      "exit": 0,
+      "stdout": "{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"fixture\"}}]}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "agent",
+        "--target=opencode",
+        "--spec",
+        "$ROOT/agent.json"
+      ],
+      "exit": 0,
+      "stdout": "{\"decision\":\"ask\",\"additional_context\":\"fixture\"}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "inject-guidance",
+        "--target=claude",
+        "--event=session-start",
+        "--file",
+        "$ROOT/guidance.md"
+      ],
+      "exit": 0,
+      "stdout": "{\"hookSpecificOutput\":{\"additionalContext\":\"Guide \u0026 fixtures\\n\",\"hookEventName\":\"SessionStart\"}}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "code-mode",
+        "--target=cursor"
+      ],
+      "exit": 0,
+      "stdout": "{\"permission\":\"deny\",\"user_message\":\"Code mode: do this inside an agentpack execute script (sh, write, edit, apply_patch, MCP tools).\"}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "dispatch",
+        "--target=claude",
+        "--event=pre-tool-use",
+        "--specs-dir",
+        "$ROOT/dispatch"
+      ],
+      "exit": 2,
+      "stdout": "{\"additional_context\":\"first\",\"decision\":\"deny\",\"message\":\"denied\",\"metadata\":{},\"updated_input\":{\"ok\":true},\"updated_tool_output\":null}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "dispatch",
+        "--target=agy",
+        "--event=preToolUse",
+        "--specs-dir",
+        "$ROOT/dispatch"
+      ],
+      "exit": 0,
+      "stdout": "{\"decision\":\"deny\",\"overwrite\":{\"ok\":true},\"reason\":\"denied\"}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "dispatch",
+        "--target=agy",
+        "--event=PreToolUse",
+        "--specs-dir",
+        "$ROOT/missing"
+      ],
+      "exit": 0,
+      "stdout": "{\"decision\":\"allow\"}\n",
+      "stderr": "",
+      "json": true
+    },
+    {
+      "args": [
+        "hook-exec",
+        "dispatch",
+        "--target=codex",
+        "--event=Stop",
+        "--specs-dir",
+        "$ROOT/dispatch"
+      ],
+      "exit": 0,
+      "stdout": "{}\n",
+      "stderr": "",
+      "json": true
+    }
+  ]
+}

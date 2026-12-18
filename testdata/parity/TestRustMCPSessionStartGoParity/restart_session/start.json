@@ -1,0 +1,9 @@
+[
+  {
+    "args": "{\"session_id\":\"session-mcp-stopped\",\"operation_id\":\"op-0123456789abcdef\"}",
+    "result": {
+      "restarted": true
+    },
+    "tool": "restart_session"
+  }
+]

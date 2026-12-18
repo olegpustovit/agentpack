@@ -1199,6 +1199,90 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		compare(t, args, run(t, rust, args), want)
 	})
+	t.Run("projected_artifact_contract", func(t *testing.T) {
+		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			t.Skip("requires Unix staging")
+		}
+		project, source := t.TempDir(), t.TempDir()
+		write := func(root, name, data string) {
+			t.Helper()
+			file := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(project, "agentpack.toml", "name = 'artifact-fixture'\n")
+		write(project, ".agents/skills/authored/SKILL.md", "---\nname: authored\ndescription: Authored skill\n---\nAuthored body\n")
+		write(project, ".agents/commands/project-check.md", "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n")
+		write(project, ".agents/agents/team/project-review.md", "---\nname: Project review\ndescription: Review project files\n---\nReview project files.\n")
+		write(source, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
+		write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n")
+		write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n")
+		write(source, "rules/scoped.mdc", "---\ndescription: Review Go code\nglobs: ['**/*.go']\n---\nCheck the changed code.\n")
+		key, commit, _, content, err := cache.CopyPackageDirToCache(source, "fixture:preflight-projections")
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition := lockfile.EmptyForProject(project)
+		definition.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: commit, CacheKey: key, ContentHash: content}}
+		if err := definition.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{"claude", "codex", "cursor", "agy", "opencode", "omp", "grok"} {
+			t.Run(target, func(t *testing.T) {
+				command, agent, rule := "command", "agent", "rule"
+				if target == "codex" || target == "agy" {
+					command = "skill"
+				}
+				if target == "codex" {
+					agent = "skill"
+				}
+				if target != "agy" && target != "cursor" && target != "omp" {
+					rule = "skill"
+				}
+				write(project, "contract.json", fmt.Sprintf(`{"schema_version":1,"requirements":[
+					{"id":"command","selector":{"category":%q,"name":"inspect"},"predicate":"present"},
+					{"id":"agent","selector":{"category":%q,"name":"review"},"predicate":"present"},
+					{"id":"rule","selector":{"category":%q,"name":"scoped"},"predicate":"present"}
+				]}`, command, agent, rule))
+				args := []string{"--workspace", project, "preflight", "--target", target, "--contract", filepath.Join(project, "contract.json"), "--json"}
+				inspect := func(binary string) (map[string]environment.ArtifactRecord, environment.Report) {
+					response := run(t, binary, args)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(response.stdout), &report); err != nil {
+						t.Fatalf("%s: %+v: %v", binary, response, err)
+					}
+					artifacts := map[string]environment.ArtifactRecord{}
+					for _, item := range report.Artifacts {
+						if item.Module == "local/fixture" || item.Module == ".agents" {
+							artifacts[item.ID] = item
+						}
+					}
+					return artifacts, report
+				}
+				want, goReport := inspect(goHost)
+				got, rustReport := inspect(rust)
+				count := 4
+				if target == "claude" || target == "codex" {
+					count += 3
+				}
+				if len(want) != count || !reflect.DeepEqual(got, want) {
+					t.Fatalf("Rust artifact plan %+v differs from Go %+v", got, want)
+				}
+				if len(goReport.ContractResults) != 3 || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+					t.Fatalf("Rust contract %+v differs from Go %+v", rustReport.ContractResults, goReport.ContractResults)
+				}
+				for _, outcome := range rustReport.ContractResults {
+					if outcome.Result != "satisfied" {
+						t.Fatalf("contract outcome %+v", outcome)
+					}
+				}
+			})
+		}
+	})
 	t.Run("full_frozen_staging", func(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			t.Skip("requires Unix staging")

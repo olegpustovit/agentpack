@@ -46,7 +46,10 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err("invalid Claude terminal plan".into());
     };
     let mut command = super::process::command("Claude", "CLAUDE_CODE_PATH", "claude", &workspace)?;
-    let proxy = launch.proxy.then(proxy::Proxy::start).transpose()?;
+    let proxy = launch
+        .proxy
+        .then(|| proxy::Proxy::start(&definition))
+        .transpose()?;
     if let Some(proxy) = &proxy {
         proxy.apply(&mut command, launch.debug);
     }

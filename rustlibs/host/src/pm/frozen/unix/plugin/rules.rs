@@ -1,6 +1,140 @@
-use super::super::{Error, io_error, required_document, stage_member, unsupported, write_rendered};
-use crate::launch::staging::rule::{Rule, markdown_stem};
-use std::{collections::BTreeSet, fs, path::Path};
+use super::super::{io_error, required_document, stage_member, unsupported, write_rendered, Error};
+use crate::launch::staging::rule::{markdown_stem, Rule};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Default)]
+pub(in crate::pm::frozen::unix) struct Guidance {
+    seen: BTreeSet<String>,
+    sections: String,
+}
+
+impl Guidance {
+    fn add(&mut self, rule: &Rule<'_>) {
+        use std::fmt::Write;
+        if !rule.always || !self.seen.insert(rule.name.clone()) {
+            return;
+        }
+        write!(&mut self.sections, "---\n\n## {}\n\n", rule.name).unwrap();
+        let description = rule.description.trim();
+        if !description.is_empty() {
+            write!(&mut self.sections, "_{description}_\n\n").unwrap();
+        }
+        write!(&mut self.sections, "{}\n\n", rule.body.trim()).unwrap();
+    }
+
+    pub(in crate::pm::frozen::unix) fn write(
+        self,
+        stage: &Path,
+        published: &Path,
+    ) -> Result<(), Error> {
+        use super::super::{document, libraries, rejected};
+        if self.sections.is_empty() {
+            return Ok(());
+        }
+        let file = "_agentpack/guidance.md";
+        let normalized = published.join(file);
+        let executable = std::env::current_exe()
+            .and_then(fs::canonicalize)
+            .map_err(|error| io_error(published, error))?;
+        let mut library = libraries::load_pinned("harness_claude")?.allocate()?;
+        let (status, [data]) = library.invoke(
+            15,
+            &[
+                executable.as_os_str().as_encoded_bytes(),
+                normalized.as_os_str().as_encoded_bytes(),
+            ],
+            1 << 16,
+        )?;
+        let command = data
+            .strip_prefix(b"plan\0")
+            .filter(|_| status == ap_abi::ERR_OK)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or_else(|| rejected("pinned Claude library cannot stage guidance"))?;
+        let hooks = stage.join("hooks/hooks.json");
+        let mut root: Value = document(&hooks)?
+            .as_deref()
+            .and_then(|data| serde_json::from_slice(data).ok())
+            .unwrap_or_else(|| json!({"hooks":{}}));
+        let sessions = root["hooks"]
+            .as_object_mut()
+            .ok_or_else(|| rejected("invalid Claude guidance hook configuration"))?
+            .entry("SessionStart")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| rejected("invalid Claude SessionStart hook groups"))?;
+        sessions.retain(|group| !group.to_string().contains(" hook-exec inject-guidance "));
+        sessions.push(json!({"hooks":[{"type":"command","command":command}]}));
+        let header = "# Agentpack-injected guidance\n\n_The following rules were declared with \x60alwaysApply: true\x60 in one or more pinned plugins. They are injected into every supported harness for consistency._\n\n";
+        for (path, text) in [
+            (stage.join(file), header.to_owned() + &self.sections),
+            (
+                hooks,
+                crate::pm::go_json_escapes(&serde_json::to_string_pretty(&root).unwrap()),
+            ),
+        ] {
+            let parent = path.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            write_rendered(&path, text)?;
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::pm::frozen::unix) struct Projection {
+    pub path: PathBuf,
+    pub rendered: String,
+    pub loses_scope: bool,
+}
+
+pub(in crate::pm::frozen::unix) fn project_rule(
+    source: &Path,
+    text: &str,
+    target: &str,
+    names: &mut BTreeSet<String>,
+    guidance: Option<&mut Guidance>,
+) -> Option<Projection> {
+    let stem = markdown_stem(source.file_name()?.to_str()?)?;
+    let rule = Rule::parse(text, stem);
+    if let Some(guidance) = guidance {
+        guidance.add(&rule);
+    }
+    if matches!(target, "agy" | "cursor" | "omp") {
+        let path = if source.starts_with("rules") {
+            source.to_owned()
+        } else {
+            source.iter().skip(1).collect()
+        };
+        let path = if target == "agy" {
+            path.with_extension("md")
+        } else {
+            path
+        };
+        return Some(Projection {
+            path,
+            rendered: rule.native(target),
+            loses_scope: false,
+        });
+    }
+    let mut folder = stem.to_owned();
+    if !names.insert(folder.clone()) {
+        folder = format!("{stem}-rule");
+        let mut suffix = 2;
+        while !names.insert(folder.clone()) {
+            folder = format!("{stem}-rule-{suffix}");
+            suffix += 1;
+        }
+    }
+    Some(Projection {
+        path: Path::new("skills").join(&folder).join("SKILL.md"),
+        rendered: rule.skill((folder != stem).then_some(&folder)),
+        loses_scope: !rule.globs.is_empty(),
+    })
+}
 
 pub(super) fn project(
     snapshot: &Path,
@@ -9,6 +143,7 @@ pub(super) fn project(
     target: &str,
     files: &[&Path],
     skills: &BTreeSet<String>,
+    mut guidance: Option<&mut Guidance>,
 ) -> Result<usize, Error> {
     if files.is_empty() {
         return Ok(0);
@@ -21,51 +156,19 @@ pub(super) fn project(
     let raw = !matches!(target, "codex" | "opencode");
     for &source in files {
         let direct = source.starts_with("rules");
-        let virtual_path = if direct {
-            source.to_owned()
-        } else {
-            source.iter().skip(1).collect()
-        };
         let filename = source.file_name().unwrap().to_str().unwrap();
-        let parsed = if let Some(stem) = markdown_stem(filename) {
+        let parsed = if markdown_stem(filename).is_some() {
             let data = required_document(&snapshot.join(source))?;
             let text = std::str::from_utf8(&data)
                 .map_err(|_| unsupported(format!("rule encoding in {filename} for {module}")))?;
-            let rule = Rule::parse(text, stem);
-            let relative = if native {
-                if target == "agy" {
-                    virtual_path.with_extension("md")
-                } else {
-                    virtual_path.to_owned()
-                }
+            let result =
+                project_rule(source, text, target, &mut names, guidance.as_deref_mut()).unwrap();
+            members.insert(if native {
+                result.path.clone()
             } else {
-                let mut folder = stem.to_owned();
-                if !names.insert(folder.clone()) {
-                    folder = format!("{stem}-rule");
-                    let mut suffix = 2;
-                    while !names.insert(folder.clone()) {
-                        folder = format!("{stem}-rule-{suffix}");
-                        suffix += 1;
-                    }
-                }
-                let directory = Path::new("skills").join(&folder);
-                members.insert(directory.clone());
-                directory.join("SKILL.md")
-            };
-            let rendered = if native {
-                members.insert(relative.clone());
-                rule.native(target)
-            } else {
-                let name = relative
-                    .parent()
-                    .unwrap()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap();
-                rule.skill((name != stem).then_some(name))
-            };
-            Some((relative, rendered))
+                result.path.parent().unwrap().to_owned()
+            });
+            Some((result.path, result.rendered))
         } else {
             None
         };

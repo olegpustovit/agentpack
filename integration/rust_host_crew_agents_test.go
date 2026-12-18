@@ -7,7 +7,9 @@ import (
 
 // TestRustCrewAgentsGoParity drives the same Crew agent edits through Go and Rust.
 func TestRustCrewAgentsGoParity(t *testing.T) {
-	p := startCrewParity(t, "fixture-agents", nil)
+	const node = "fixture-agents"
+	p := startCrewParity(t, node, nil)
+	p.record(node, nil)
 	check := p.check
 	const agents = "/api/crew/agents"
 	check("GET", agents, "", "", 401, "login required")

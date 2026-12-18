@@ -1,0 +1,334 @@
+{
+  "attempt": "crew-a5b94b4907cccb4e63a5e4d964537218e94a705e74d387507d3926824c229ec8",
+  "denials": 10,
+  "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"synthetic reply\"}}}\n",
+  "sql": [
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,1)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)"
+  ],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 401,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "login required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-private/restart",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 404,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session not found\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart?node=another-node",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session belongs to another node\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"short\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "restart requires a valid operation_id\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}{}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "expected one JSON object\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-archived/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "archived\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-missing/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 502,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "restart outcome unavailable; retry with the same operation_id\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-remote/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 502,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "The machine is unavailable. Try again when it reconnects.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"text\":\"before restart\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": null,
+      "replies": 1
+    },
+    {
+      "method": "DELETE",
+      "path": "/conversation/crew-attempts/crew-a5b94b4907cccb4e63a5e4d964537218e94a705e74d387507d3926824c229ec8",
+      "request": {
+        "Authorization": "Bearer $WORKER_TOKEN",
+        "Idempotency-Key": ""
+      },
+      "status": 204,
+      "headers": [
+        ""
+      ],
+      "body": [
+        ""
+      ],
+      "worker": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN",
+        "Idempotency-Key": "ignored-browser-header"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-002\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-002\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ],
+      "fixture": "remove"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-003\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session restart was rejected\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-004\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ],
+      "fixture": "restore"
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/prompt",
+      "request": {
+        "Authorization": "Bearer $WORKER_TOKEN",
+        "Idempotency-Key": "crew-a5b94b4907cccb4e63a5e4d964537218e94a705e74d387507d3926824c229ec8"
+      },
+      "input": "{\"text\":\"stale attempt\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true,\"delivered\":true,\"queued\":\"crew-a5b94b4907cccb4e63a5e4d964537218e94a705e74d387507d3926824c229ec8\"}\n"
+      ],
+      "worker": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/conversation/prompt",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"text\":\"after recovery\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": null,
+      "replies": 2
+    }
+  ]
+}

@@ -19,14 +19,44 @@ import (
 
 const installerFixtureVersion = "9.8.7"
 
+// The same installer cases can exercise a qualified archive served over loopback.
+func installerRelease(t *testing.T) (root, version string) {
+	t.Helper()
+	if root := os.Getenv("AGENTPACK_RUST_RELEASE_DIR"); root != "" {
+		version := os.Getenv("AGENTPACK_RUST_RELEASE_VERSION")
+		if version == "" {
+			t.Fatal("AGENTPACK_RUST_RELEASE_VERSION is required with AGENTPACK_RUST_RELEASE_DIR")
+		}
+		return root, version
+	}
+	root = t.TempDir()
+	writeInstallerFixture(t, root)
+	return root, installerFixtureVersion
+}
+
+func checkInstallerExecutable(t *testing.T, path, version string) {
+	t.Helper()
+	if os.Getenv("AGENTPACK_RUST_RELEASE_DIR") != "" {
+		command := exec.CommandContext(t.Context(), path, "--version")
+		if output, err := command.CombinedOutput(); err != nil || string(output) != "agentpack "+version+"\n" {
+			t.Fatalf("installed executable: %q, %v", output, err)
+		}
+		return
+	}
+	if contents, err := os.ReadFile(path); err != nil || string(contents) != installerFixtureBinary() {
+		t.Fatalf("installed executable: %q, %v", contents, err)
+	}
+}
+
 func TestReleaseInstallerDefaultsToRenderedVersion(t *testing.T) {
 	_, source, _, _ := runtime.Caller(0)
 	repositoryRoot := filepath.Dir(filepath.Dir(source))
 	if runtime.GOOS == "windows" {
 		t.Skip("release installer renderer runs on the Linux release runner")
 	}
+	releaseRoot, version := installerRelease(t)
 	outputDir := t.TempDir()
-	render := exec.Command("sh", filepath.Join(repositoryRoot, "scripts", "render-installers.sh"), installerFixtureVersion, outputDir)
+	render := exec.Command("sh", filepath.Join(repositoryRoot, "scripts", "render-installers.sh"), version, outputDir)
 	if output, err := render.CombinedOutput(); err != nil {
 		t.Fatalf("render installers: %v\n%s", err, output)
 	}
@@ -35,13 +65,11 @@ func TestReleaseInstallerDefaultsToRenderedVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(contents), "@AGENTPACK_VERSION@") || !strings.Contains(string(contents), installerFixtureVersion) {
+		if strings.Contains(string(contents), "@AGENTPACK_VERSION@") || !strings.Contains(string(contents), version) {
 			t.Errorf("%s does not contain the rendered release version", name)
 		}
 	}
 
-	releaseRoot := t.TempDir()
-	writeInstallerFixture(t, releaseRoot)
 	server := httptest.NewServer(http.FileServer(http.Dir(releaseRoot)))
 	defer server.Close()
 	installDir := filepath.Join(t.TempDir(), "bin")
@@ -54,18 +82,11 @@ func TestReleaseInstallerDefaultsToRenderedVersion(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("rendered installer failed without a version override: %v\n%s", err, output)
 	}
-	contents, err := os.ReadFile(filepath.Join(installDir, "ap"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(contents) != installerFixtureBinary() {
-		t.Fatalf("installed contents = %q", contents)
-	}
+	checkInstallerExecutable(t, filepath.Join(installDir, "ap"), version)
 }
 
 func TestReleaseInstallerDownloadsVerifiesAndInstalls(t *testing.T) {
-	releaseRoot := t.TempDir()
-	archiveName := writeInstallerFixture(t, releaseRoot)
+	releaseRoot, version := installerRelease(t)
 	server := httptest.NewServer(http.FileServer(http.Dir(releaseRoot)))
 	defer server.Close()
 
@@ -83,7 +104,7 @@ func TestReleaseInstallerDownloadsVerifiesAndInstalls(t *testing.T) {
 	for attempt := range 2 {
 		command := installerCommand(t)
 		command.Env = installerEnvironment(
-			"AGENTPACK_VERSION="+installerFixtureVersion,
+			"AGENTPACK_VERSION="+version,
 			"AGENTPACK_DOWNLOAD_URL="+server.URL,
 			"AGENTPACK_INSTALL_DIR="+installDir,
 		)
@@ -91,10 +112,13 @@ func TestReleaseInstallerDownloadsVerifiesAndInstalls(t *testing.T) {
 			t.Fatalf("installer attempt %d failed: %v\n%s", attempt+1, err, output)
 		}
 	}
-	uiHash := strings.Repeat("a", 64)
 	pointer, err := os.ReadFile(filepath.Join(installDir, "ui.current"))
-	if err != nil || strings.TrimSpace(string(pointer)) != uiHash {
+	uiHash := strings.TrimSpace(string(pointer))
+	if err != nil || len(uiHash) != 64 {
 		t.Fatalf("installed UI pointer = %q, err %v", pointer, err)
+	}
+	if os.Getenv("AGENTPACK_RUST_RELEASE_DIR") == "" && uiHash != strings.Repeat("a", 64) {
+		t.Fatalf("installed fixture UI pointer = %q", uiHash)
 	}
 	if _, err := os.Stat(filepath.Join(installDir, "ui", uiHash, "index.html")); err != nil {
 		t.Fatal(err)
@@ -103,17 +127,8 @@ func TestReleaseInstallerDownloadsVerifiesAndInstalls(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		binaryName += ".exe"
 	}
-	contents, err := os.ReadFile(filepath.Join(installDir, binaryName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(contents) != installerFixtureBinary() {
-		t.Fatalf("installed contents = %q from %s", contents, archiveName)
-	}
-	aliasContents, err := os.ReadFile(filepath.Join(installDir, aliasName))
-	if err != nil || string(aliasContents) != installerFixtureBinary() {
-		t.Fatalf("existing agentpack executable = %q, err %v", aliasContents, err)
-	}
+	checkInstallerExecutable(t, filepath.Join(installDir, binaryName), version)
+	checkInstallerExecutable(t, filepath.Join(installDir, aliasName), version)
 }
 
 func TestReleaseInstallerRejectsCorruptPMBeforeInstalling(t *testing.T) {
@@ -142,8 +157,7 @@ func TestReleaseInstallerDefaultsToLocalBinWithoutModifyingShellEnvironment(t *t
 		t.Skip("POSIX shell profile regression test")
 	}
 
-	releaseRoot := t.TempDir()
-	writeInstallerFixture(t, releaseRoot)
+	releaseRoot, version := installerRelease(t)
 	server := httptest.NewServer(http.FileServer(http.Dir(releaseRoot)))
 	defer server.Close()
 
@@ -157,7 +171,7 @@ func TestReleaseInstallerDefaultsToLocalBinWithoutModifyingShellEnvironment(t *t
 
 	command := installerCommand(t)
 	command.Env = installerEnvironment(
-		"AGENTPACK_VERSION="+installerFixtureVersion,
+		"AGENTPACK_VERSION="+version,
 		"AGENTPACK_DOWNLOAD_URL="+server.URL,
 		"AGENTPACK_INSTALL_DIR=",
 		"HOME="+home,

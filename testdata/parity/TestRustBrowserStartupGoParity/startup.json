@@ -1,0 +1,81 @@
+{
+  "claim": "{\"email\":\"owner@example.com\",\"password\":\"fixture-password\"}",
+  "config_build": "bootstrap",
+  "http": [
+    {
+      "method": "GET",
+      "path": "/",
+      "status": 200,
+      "headers": [
+        "bytes",
+        "",
+        "",
+        "no-cache",
+        "Accept-Encoding",
+        "",
+        "",
+        "text/html; charset=utf-8"
+      ],
+      "body": [
+        "\u003c!doctype html\u003e\u003cscript type=\"module\" src=\"/assets/index-bootstrap.js\"\u003e\u003c/script\u003e"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/login",
+      "status": 200,
+      "headers": [
+        "bytes",
+        "",
+        "",
+        "no-cache",
+        "Accept-Encoding",
+        "",
+        "",
+        "text/html; charset=utf-8"
+      ],
+      "body": [
+        "\u003c!doctype html\u003e\u003cscript type=\"module\" src=\"/assets/index-bootstrap.js\"\u003e\u003c/script\u003e"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "status": 200,
+      "headers": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "application/json"
+      ],
+      "body": [
+        "{\"ok\":true}\n"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/config",
+      "status": 403,
+      "headers": [
+        "",
+        "",
+        "",
+        "no-store",
+        "",
+        "",
+        "",
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "unclaimed\n"
+      ]
+    }
+  ],
+  "page": "\u003c!doctype html\u003e\u003cscript type=\"module\" src=\"/assets/index-bootstrap.js\"\u003e\u003c/script\u003e",
+  "schema_sha256": "5bd04adee0e31e571d00f7aefd74827d3edd13375ce662a146946d892e033775",
+  "schema_version": 75
+}

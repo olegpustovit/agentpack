@@ -1,5 +1,8 @@
 use super::{checkout, pack::journal, *};
-use crate::{cli::definition::mcp::settings::PluginLogin, gateway::credentials::mcp};
+use crate::{
+    cli::definition::mcp::{Entry, settings::{self, PluginLogin}},
+    gateway::credentials::mcp,
+};
 use serde::de::DeserializeOwned;
 use std::{collections::BTreeMap, io, path::PathBuf};
 
@@ -31,6 +34,41 @@ pub(super) fn validate(
         login.url = mcp::validate_project_login(db, &account.email, &login.url, &login.credential)?;
     }
     Ok(())
+}
+
+pub(super) fn for_started_plugins(
+    db: &mut Handle,
+    home: &Path,
+    workspace: &Path,
+    definition: &Path,
+    account: &str,
+    before: &BTreeMap<String, Entry>,
+) -> Result<BTreeMap<String, PluginLogin>, Failure> {
+    let mut logins = BTreeMap::new();
+    if !lifecycle::local_account(db).is_ok_and(|bound| bound.is_some_and(|user| user.email == account)) {
+        return Ok(logins);
+    }
+    let after = settings::project_entries(home, workspace, definition)?;
+    let (_, existing) = read::<PluginLogin>(&checkout::state_dir(home, definition).join("mcp-plugin-logins.json"))?;
+    let credentials = mcp::list_mcp_infos(db, account)?;
+    for (name, entry) in after {
+        let (Some(module), Some(url)) = (entry.module.as_ref(), settings::plugin_login_url(&entry)) else {
+            continue;
+        };
+        if before.get(&name).is_some_and(|old| old.module.as_ref() == Some(module))
+            || existing.get(&name).is_some_and(|login| &login.module == module && login.url == url)
+        {
+            continue;
+        }
+        // Staging uses the oldest login for a URL unless the project has made a selection.
+        if let Some(login) = credentials.iter()
+            .find(|login| login.kind != "env" && login.match_url == url)
+            .filter(|login| !login.plugins.contains(module))
+        {
+            logins.insert(name, PluginLogin { module: module.clone(), url, credential: login.id.clone() });
+        }
+    }
+    Ok(logins)
 }
 
 pub(super) struct Change {

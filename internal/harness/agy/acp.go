@@ -2,7 +2,6 @@ package agy
 
 import (
 	"bytes"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,12 +14,6 @@ import (
 // session/prompt RPC and no idle signal; each model step ends with usage_update, and
 // a final reply leaves it quiet (a tool-calling step follows with tool_call right away).
 const unpromptedUsageSettle = 2 * time.Second
-
-// Antigravity 1.5.0 added native ACP mid-turn steering by sending another session/prompt while a
-// turn is running (https://antigravity.google/docs/ide/extensions/acp).
-const antigravityACPServerName = "Antigravity ACP Server"
-
-var minPromptSteerVersion = semver.MustParse("1.5.0")
 
 func acpArguments(codeMode bool) []string {
 	if codeMode {
@@ -73,11 +66,8 @@ func nativeACPLaunch(ctx base.LaunchContext, plan planCall) (base.ACPLaunch, err
 	return result, nil
 }
 
-// Antigravity reports a spent quota as the turn's only message and then ends the turn normally.
-var quotaMessage = regexp.MustCompile(`^\s*⚠\s*Individual quota reached`)
-
 func adaptAgentLine(line []byte) base.AgentAdaptResult {
-	return adaptAgentLineWithPlan(line, nil)
+	return adaptAgentLineWithPlan(line, nativePlan)
 }
 
 func adaptAgentLineWithPlan(line []byte, plan planCall) base.AgentAdaptResult {
@@ -88,18 +78,14 @@ func adaptAgentLineWithPlan(line []byte, plan planCall) base.AgentAdaptResult {
 	if !ok {
 		return base.AgentAdaptResult{}
 	}
-	var decision []string
-	if plan != nil {
-		decision = plan(5, text)
-	}
-	if native, ok := nativeBool(decision); (ok && native) || (!ok && quotaMessage.MatchString(text)) {
+	if exhausted, _ := nativeBool(plan(5, text)); exhausted {
 		return base.AgentAdaptResult{Log: []base.LogKind{base.TurnFailedNotice("Antigravity quota reached", strings.TrimSpace(text))}}
 	}
 	return base.AgentAdaptResult{}
 }
 
 func supportsPromptSteering(info base.ACPInitializeInfo) bool {
-	return promptSteering(info, nil)
+	return promptSteering(info, nativePlan)
 }
 
 func promptSteering(info base.ACPInitializeInfo, plan planCall) bool {
@@ -108,15 +94,11 @@ func promptSteering(info base.ACPInitializeInfo, plan planCall) bool {
 		return false
 	}
 	_, antigravityMeta := info.CapabilitiesMeta["antigravity"]
-	if plan != nil {
-		decision := plan(opPromptSteering, info.AgentName, strconv.FormatBool(antigravityMeta),
-			strconv.FormatUint(version.Major(), 10), strconv.FormatUint(version.Minor(), 10),
-			strconv.FormatUint(version.Patch(), 10), strconv.FormatBool(version.Prerelease() != ""))
-		if enabled, ok := nativeBool(decision); ok {
-			return enabled
-		}
-	}
-	return (info.AgentName == antigravityACPServerName || antigravityMeta) && !version.LessThan(minPromptSteerVersion)
+	decision := plan(opPromptSteering, info.AgentName, strconv.FormatBool(antigravityMeta),
+		strconv.FormatUint(version.Major(), 10), strconv.FormatUint(version.Minor(), 10),
+		strconv.FormatUint(version.Patch(), 10), strconv.FormatBool(version.Prerelease() != ""))
+	enabled, _ := nativeBool(decision)
+	return enabled
 }
 
 // codeModeAgent is the staged main agent a code mode chat runs as. Its tools allowlist leaves

@@ -2,7 +2,7 @@ use super::*;
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-mod apps;
+pub(in crate::gateway) mod apps;
 mod apps_config;
 pub(super) mod artifacts;
 pub(in crate::gateway) mod checkout;

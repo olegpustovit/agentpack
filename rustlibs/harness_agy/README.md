@@ -19,8 +19,7 @@ NUL-delimited output buffer.
 Only operation 8 allocates Rust output. It allocates exactly the response size
 and frees it through `libap_harness_agy_free`. Launch plans with NUL bytes in
 arguments or more than 1 MiB of output use the Go path. The Go adapter also
-handles missing libraries and unsupported operations. Set
-`AGENTPACK_IMPL_HARNESS_AGY=go` to force that path.
+handles missing libraries and unsupported operations where a compatibility path exists.
 
 `scripts/qualify-release-lib.sh lib/harness/agy/v0.1.0` runs the scoped Go ABI
 parity test. It builds and loads a release library by default. To test a packaged

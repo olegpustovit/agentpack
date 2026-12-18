@@ -1,0 +1,64 @@
+[
+  {
+    "command": {
+      "args": [
+        "hook-exec",
+        "session-state",
+        "--session",
+        "session-fixture",
+        "--state",
+        "idle",
+        "--target",
+        "claude"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stdin": "{\"session_id\":\"from-hook\"}"
+    },
+    "report": {
+      "agent_session_id": "from-hook",
+      "state": "idle"
+    }
+  },
+  {
+    "command": {
+      "args": [
+        "hook-exec",
+        "session-state",
+        "--session",
+        "session-fixture",
+        "--state",
+        "idle",
+        "--target",
+        "codex",
+        "{\"type\":\"agent-turn-complete\",\"thread-id\":\"from-notify\"}"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stdin": "{}"
+    },
+    "report": {
+      "agent_session_id": "from-notify",
+      "state": "idle"
+    }
+  },
+  {
+    "command": {
+      "args": [
+        "hook-exec",
+        "session-state",
+        "--session",
+        "session-fixture",
+        "--state",
+        "idle",
+        "--target",
+        "codex",
+        "{\"type\":\"other\"}"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stdin": "{}"
+    },
+    "report": null
+  }
+]

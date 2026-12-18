@@ -1,10 +1,10 @@
 mod extras;
 pub(crate) mod named;
-mod rules;
+pub(super) mod rules;
 
 use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
-    Error, Handle, Selection,
+    Error, Handle,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -33,9 +33,9 @@ pub(super) fn stage(
     output: &Path,
     module: &str,
     layout: Layout<'_>,
-    selection: &Selection,
     code_mcp: bool,
     default_hooks: bool,
+    guidance: &mut rules::Guidance,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -49,16 +49,12 @@ pub(super) fn stage(
             check_manifest_fields(&snapshot.join(path), relative, module, code_mcp, default_hooks)?;
             continue;
         }
-        if !selection.package(module, relative) {
-            let path = snapshot.join(path);
-            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
-            continue;
-        }
         let mut parts = relative.split('/');
         let first = parts.next().unwrap();
         let second = parts.next();
         match (first, second) {
             ("rules", Some(_)) => rule_files.push(path.as_path()),
+            ("hooks", Some(_)) if default_hooks && matches!(layout, Layout::Target("agy" | "opencode" | "codex")) => (),
             ("hooks", Some(member)) if default_hooks && member != "_packages" => {
                 if member != "hooks.json" || !output.join("hooks/hooks.json").exists() {
                     members.insert(PathBuf::from(first).join(member));
@@ -108,14 +104,13 @@ pub(super) fn stage(
         }
     }
     let rule_skills = match layout {
-        Layout::Target(target) => rules::project(snapshot, output, module, target, &rule_files, &skills)?,
+        Layout::Target(target) => rules::project(snapshot, output, module, target, &rule_files, &skills, (target == "claude").then_some(&mut *guidance))?,
         Layout::Mode => {
-            use crate::launch::staging::{MODE_RULES, TARGETS};
+            use crate::launch::staging::{MODE_ARTIFACTS, TARGETS};
             let mut count = 0;
             for (target, _) in TARGETS {
-                let overlay = output.join(MODE_RULES).join(target);
-                let projected = rules::project(snapshot, &overlay, module, target, &rule_files, &skills)?;
-                count = count.max(projected);
+                let rules = rules::project(snapshot, &output.join(MODE_ARTIFACTS).join(target), module, target, &rule_files, &skills, (target == "claude").then_some(&mut *guidance))?;
+                count = count.max(rules);
             }
             count
         }

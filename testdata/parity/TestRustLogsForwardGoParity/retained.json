@@ -1,0 +1,16 @@
+[
+  {
+    "error_trace": true,
+    "kind": "worker",
+    "name": "failure",
+    "original_node": true,
+    "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "error_trace": true,
+    "kind": "http",
+    "name": "parent",
+    "original_node": true,
+    "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+]

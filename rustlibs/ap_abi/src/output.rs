@@ -44,6 +44,25 @@ pub unsafe fn reclaim(buf: ApBuf) -> Vec<u8> {
     unsafe { Vec::from_raw_parts(buf.ptr, buf.len, capacity) }
 }
 
+/// Append one POSIX shell word using the hook configuration's quoting rules.
+pub fn shell_word(output: &mut Vec<u8>, word: &[u8]) {
+    if !word.is_empty()
+        && word.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(byte))
+    {
+        output.extend_from_slice(word);
+        return;
+    }
+    output.push(b'\'');
+    for &byte in word {
+        if byte == b'\'' {
+            output.extend_from_slice(b"'\\''");
+        } else {
+            output.push(byte);
+        }
+    }
+    output.push(b'\'');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

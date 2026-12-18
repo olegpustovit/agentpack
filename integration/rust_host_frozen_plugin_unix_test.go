@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
@@ -46,6 +47,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 	}
 	frontmatter := "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+	sources := map[string]string{}
 	seed := func(t *testing.T, source, name string, kind lockfile.PackageKind, missing bool) lockfile.Package {
 		t.Helper()
 		t.Setenv("AGENTPACK_HOME", goHome)
@@ -53,6 +55,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		sources[key] = source
 		entry := lockfile.Package{
 			Module: "local/" + name, Kind: kind, Owner: "path", Repo: name,
 			URL: cache.FileURL(source), CacheKey: key, Commit: commit, ContentHash: digest,
@@ -182,8 +185,25 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		}
 	}
 
+	var replayBase []stagingReplayFile
+	if goParityFixtureDir(t) != "" {
+		replayBase = recordFrozenInputs(t, project, rustHome, sources, nil)
+		var overlay []stagingReplayFile
+		digests := map[string]string{}
+		for _, directory := range []string{"skills", "utils", "commands", "agents", "rules"} {
+			overlay = append(overlay, captureStagingReplayTree(t, filepath.Join(goBundle, directory), directory, strings.NewReplacer())...)
+			digests[directory] = treeDigest(filepath.Join(goBundle, directory))
+		}
+		recordGoParity(t, "overlay.json", overlay)
+		recordGoParity(t, "details.json", []any{map[string]any{"digests": digests, "warm": warm.CacheKey,
+			"content_hash": warm.ContentHash, "restore": restore.CacheKey}})
+	}
 	assertFailure := func(t *testing.T, status int, diagnostic string) {
 		t.Helper()
+		if goParityFixtureDir(t) != "" {
+			recordFrozenInputs(t, project, rustHome, sources, replayBase)
+			recordGoParity(t, "refusal.json", []any{map[string]any{"status": status, "diagnostic": diagnostic}})
+		}
 		parent := t.TempDir()
 		out, err := command(filepath.Join(parent, "published")).CombinedOutput()
 		if failure, ok := err.(*exec.ExitError); !ok || failure.ExitCode() != status || !bytes.Contains(out, []byte(diagnostic)) {

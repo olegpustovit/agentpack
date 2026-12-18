@@ -1,0 +1,16 @@
+{
+  "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"reply\"}}}\n",
+  "node": "fixture-auto-resume-node",
+  "query": "SELECT json_array(conversation_state,ended_at,(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind='prompt' AND json_extract(body,'$.payload.text.text') LIKE 'Your last turn was cut off%'), (SELECT json_group_array(json_extract(body,'$.payload.text.text')) FROM conversation_events WHERE session_id=sessions.id AND kind='agent_message_chunk')) FROM sessions WHERE id='session-22222222222222222222222222222222'",
+  "sql": [
+    "INSERT INTO sessions(id,node_id,directory,folder_id,harness,mode,transport,agent_session_id,conversation_state,started_by,ended_at,last_seq,state) VALUES ('session-22222222222222222222222222222222','fixture-auto-resume-node','$DIR','$FOLDER','codex','default','acp','test-session','working','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"Macmini.fritz.box\"}',$ENDED,1,'{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0}')",
+    "INSERT INTO node_settings(node_id,key,value) VALUES ('fixture-auto-resume-node','sharing','{\"enabled\":false}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-22222222222222222222222222222222',1,'{\"seq\":1,\"ts\":1000,\"kind\":\"prompt\",\"payload\":{\"text\":{\"text\":\"Interrupted\"}}}')"
+  ],
+  "want": [
+    "idle",
+    0,
+    1,
+    "[\"reply\"]"
+  ]
+}

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -32,6 +33,11 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
+	var recordedWorker []goParityHTTP
+	var workerMu sync.Mutex
+	recording := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
+	var captureWorker atomic.Bool
+	captureWorker.Store(recording)
 	const first, next, question = "permission-first", "permission-next", "elicitation-first"
 	type lane struct {
 		name    string
@@ -79,7 +85,32 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 				return
 			}
 			l.calls.Add(1)
-			mux.ServeHTTP(w, r)
+			if !captureWorker.Load() || name != "Go" {
+				mux.ServeHTTP(w, r)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			workerMu.Lock()
+			index := len(recordedWorker)
+			recordedWorker = append(recordedWorker, goParityHTTP{Method: r.Method, Path: strings.TrimSuffix(r.URL.RequestURI(), "?"), Input: string(body)})
+			workerMu.Unlock()
+			out := httptest.NewRecorder()
+			mux.ServeHTTP(out, r)
+			workerMu.Lock()
+			recordedWorker[index].Status = out.Code
+			recordedWorker[index].Headers = []string{out.Header().Get("Content-Type")}
+			recordedWorker[index].Body = []string{out.Body.String()}
+			workerMu.Unlock()
+			for k, values := range out.Header() {
+				w.Header()[k] = values
+			}
+			w.WriteHeader(out.Code)
+			_, _ = w.Write(out.Body.Bytes())
 		}))
 		t.Cleanup(server.Close)
 		t.Cleanup(l.release)
@@ -94,6 +125,11 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 	remote := rustLane.worker
 	remote.ID = "session-cancel-remote"
 	putFixtureWorker(t, rustHome, remote.ID, remote)
+	t.Cleanup(func() {
+		for _, id := range []string{cancelFixtureID, remote.ID} {
+			_ = os.Remove(filepath.Join(rustHome, "network", "sessions", id, "worker.json"))
+		}
+	})
 	client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	t.Cleanup(client.CloseIdleConnections)
 	type reply struct {
@@ -134,12 +170,39 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 		}
 		return r.reply
 	}
+	var before, after []goParityHTTP
+	var afterRace bool
+	var raceFixture []goParityHTTP
+	recordRequest := func(method, path, body, actor string, reply reply) goParityHTTP {
+		headers := map[string]string{}
+		if actor == "cli" {
+			headers["Authorization"] = "Bearer $NODE_TOKEN"
+		} else if actor != "" {
+			headers["Origin"] = "$ORIGIN"
+			if actor != "anonymous" {
+				headers["Cookie"] = "agentpack_session=" + actor
+			}
+		}
+		if len(body) == 1<<20+1 && strings.TrimSpace(body) == "" {
+			body = "$OVERSIZED_WHITESPACE"
+		}
+		return goParityHTTP{Method: method, Path: path, Input: body, Request: headers, Status: reply.code,
+			Headers: []string{reply.contentType}, Body: []string{reply.body}}
+	}
 	compare := func(path, body, actor string, code int) {
 		t.Helper()
 		goReply := must(call(goLane, "POST", path, body, actor))
 		rustReply := must(call(rustLane, "POST", path, body, actor))
 		if goReply.code != code || rustReply != goReply {
 			t.Fatalf("%s expected %d, Go %+v, Rust %+v", path, code, goReply, rustReply)
+		}
+		if recording {
+			step := recordRequest("POST", path, body, actor, goReply)
+			if afterRace {
+				after = append(after, step)
+			} else {
+				before = append(before, step)
+			}
 		}
 	}
 	const base = "/api/sessions/" + cancelFixtureID + "/conversation/"
@@ -158,9 +221,12 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 	}
 	compare(base+"permission", "{}", "owner", 400)
 	compare(base+"elicitation", "{}", "owner", 400)
-	before := rustLane.calls.Load()
+	priorCalls := rustLane.calls.Load()
+	// Go may open an upstream request before rejecting the oversized body.
+	captureWorker.Store(false)
 	compare(base+"elicitation", strings.Repeat(" ", 1<<20+1), "owner", 502)
-	if rustLane.calls.Load() != before {
+	captureWorker.Store(recording)
+	if rustLane.calls.Load() != priorCalls {
 		t.Fatal("oversized answer reached the Rust worker")
 	}
 
@@ -177,8 +243,9 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 			t.Fatalf("%s answer did not reach broker", l.name)
 		}
 		duplicate := must(call(l, "POST", base+"permission", deny, "cli"))
-		if got := must(call(l, "GET", "/healthz", "", "")); got.code != 200 {
-			t.Fatalf("%s stopped serving health: %+v", l.name, got)
+		health := must(call(l, "GET", "/healthz", "", ""))
+		if health.code != 200 {
+			t.Fatalf("%s stopped serving health: %+v", l.name, health)
 		}
 		l.release()
 		winner := must(<-won)
@@ -194,16 +261,28 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 		wait(first, "allow")
 		l.broker.End(first)
 		stale := must(call(l, "POST", base+"permission", deny, "owner"))
-		second := must(call(l, "POST", base+"permission", `{"request_id":"permission-next","option_id":"allow-next"}`, "cli"))
+		const nextAnswer = `{"request_id":"permission-next","option_id":"allow-next"}`
+		second := must(call(l, "POST", base+"permission", nextAnswer, "cli"))
 		wait(next, "allow-next")
+		if recording && l == goLane {
+			raceFixture = []goParityHTTP{
+				recordRequest("POST", base+"permission", allow, "owner", winner),
+				recordRequest("POST", base+"permission", deny, "cli", duplicate),
+				recordRequest("GET", "/healthz", "", "", health),
+				recordRequest("POST", base+"permission", deny, "owner", stale),
+				recordRequest("POST", base+"permission", nextAnswer, "cli", second),
+			}
+		}
 		return raceResult{duplicate, winner, stale, second}
 	}
 	want, got := race(goLane), race(rustLane)
 	if want != got || got.duplicate.code != 409 || got.winner.code != 200 || got.stale.code != 409 || got.next.code != 200 {
 		t.Fatalf("permission race differs, Go %+v, Rust %+v", want, got)
 	}
+	afterRace = true
 	compare(base+"elicitation", answer, "owner", 200)
 	compare(base+"elicitation", answer, "cli", 409)
+	var goCounts map[string]int
 	for _, l := range []*lane{goLane, rustLane} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		value, err := l.broker.Wait(ctx, question)
@@ -218,5 +297,16 @@ func TestRustWorkerAnswerGoParity(t *testing.T) {
 		if counts["permission_result"] != 2 || counts["elicitation_result"] != 1 {
 			t.Fatalf("%s logged %v", l.name, counts)
 		}
+		if l == goLane {
+			goCounts = counts
+		}
+	}
+	if recording {
+		store := openCrewThreadStore(t, goHome)
+		seed := goParitySeedRows(t, store.DB, "sessions", "id,node_id,transport,started_by,account_private,archived_at")
+		workerMu.Lock()
+		defer workerMu.Unlock()
+		recordGoParity(t, "answer.json", map[string]any{"before": before, "race": raceFixture, "after": after,
+			"worker": recordedWorker, "sql": seed, "result_counts": goCounts})
 	}
 }

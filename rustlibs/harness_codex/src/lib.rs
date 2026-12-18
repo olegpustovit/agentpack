@@ -23,6 +23,7 @@ const OP_RENDER_AGENT: u32 = 13;
 const OP_STAGE_CONFIG: u32 = 14;
 const OP_STAGE_MCP: u32 = 15;
 const OP_STAGE_REMOTE_MCP: u32 = 16;
+const OP_STAGE_HOOK: u32 = 17;
 
 /// # Safety
 /// `out` must be null or writable for one ABI record.
@@ -32,13 +33,14 @@ pub unsafe extern "C" fn libap_harness_codex_abi(out: *mut AbiInfo) -> i32 {
         return ERR_FAILED;
     }
     let mut info = ap_abi::info();
-    info.abi_minor = 9;
+    info.abi_minor = 10;
     info.caps = (1 << (OP_LIMITS - 1))
         | (1 << (OP_ACP_BOOTSTRAP - 1))
         | (1 << (OP_RENDER_AGENT - 1))
         | (1 << (OP_STAGE_CONFIG - 1))
         | (1 << (OP_STAGE_MCP - 1))
-        | (1 << (OP_STAGE_REMOTE_MCP - 1));
+        | (1 << (OP_STAGE_REMOTE_MCP - 1))
+        | (1 << (OP_STAGE_HOOK - 1));
     unsafe { out.write(info) };
     ERR_OK
 }
@@ -95,6 +97,16 @@ pub unsafe extern "C" fn libap_harness_codex_call(
     }
     if op == OP_STAGE_REMOTE_MCP {
         return unsafe { staging::remote_mcp(input, out) };
+    }
+    if let (OP_STAGE_HOOK, [exe, event, kind, path]) = (op, input) {
+        let fields = [exe, event, kind, path].map(|arg| unsafe { input_bytes(arg) });
+        let mut bytes = PLAN.with(Output::take);
+        if !staging::hook(fields, &mut bytes) {
+            PLAN.with(|slot| slot.recycle(bytes));
+            return ERR_UNSUPPORTED;
+        }
+        unsafe { out.write(publish(bytes)) };
+        return ERR_OK;
     }
     let output: &[u8] = match (op, input) {
         (1, argv) => match unsafe { approval_index(argv) } {
@@ -410,6 +422,7 @@ fn warm_calls_do_not_allocate() {
         (OP_ACP_BOOTSTRAP, &[input(b"true"), input(b"true")]),
         (OP_RENDER_AGENT, &[input(b"check"), input(b"Check work"), input(b"Check it.\n")]),
         (OP_STAGE_CONFIG, &[input(b"/tmp/home/.codex")]),
+        (OP_STAGE_HOOK, &[input(b"/ap"), input(b"SessionStart"), input(b"command"), input(b"/tmp/home/spec.json")]),
         (
             OP_STAGE_REMOTE_MCP,
             &[

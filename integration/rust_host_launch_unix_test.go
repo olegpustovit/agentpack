@@ -26,23 +26,39 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
 	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false, false, false) })
 	t.Run("claude_hooks", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", false, false, false, true) })
+	t.Run("full_mode_hooks", testRustFullModeHooksGoParity)
 	t.Run("claude_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, false, true, false) })
 	t.Run("external_definition", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, false, false) })
 	t.Run("external_authored_skills", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "review", false, true, true, false) })
+	t.Run("agy_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, true)
+	})
+	t.Run("grok_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false, true)
+	})
 	t.Run("agy_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", true, false)
 	})
 	t.Run("omp_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", true, false)
 	})
 	t.Run("opencode_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", true, false)
 	})
 	t.Run("grok_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", true, false)
+	})
+	t.Run("omp_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false, true)
+	})
+	t.Run("opencode_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false, true)
+	})
+	t.Run("cursor_hooks", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "default", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false, true)
 	})
 	t.Run("cursor_direct_mcp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true)
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true, false)
 	})
 }
 
@@ -51,19 +67,19 @@ func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, false) })
 	t.Run("codex_direct_mcp", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, true) })
 	t.Run("cursor", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false, false)
 	})
 	t.Run("opencode", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", false, false)
 	})
 	t.Run("grok", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", false, false)
 	})
 	t.Run("omp", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "omp", "AGENTPACK_RUST_OMP", "OMP_PATH", false, false)
 	})
 	t.Run("agy", func(t *testing.T) {
-		testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false)
+		testRustStagedLaunchGoParity(t, mode, "agy", "AGENTPACK_RUST_AGY", "AGY_PATH", false, false)
 	})
 }
 
@@ -191,7 +207,7 @@ disabled = false
 			t.Fatal(err)
 		}
 		write(filepath.Join(bare, "SKILL.md"), "---\nname: Bare\ndescription: Tests hook layering\n---\nBody\n", 0644)
-		write(filepath.Join(bare, "hooks", "hooks.json"), `{"hooks":{"SessionStart":[{"matcher":"bare","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
+		write(filepath.Join(bare, "hooks", "hooks.json"), `{"version":1,"hooks":{"sessionStart":[{"matcher":"bare","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"failClosed":true}]}}`, 0644)
 		write(filepath.Join(bare, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/SKILL.md\"\n", 0755)
 		key, commit, _, content, err := cache.CopyPackageDirToCache(bare, "fixture:bare-hook")
 		if err != nil {
@@ -215,12 +231,17 @@ disabled = false
 		args = append(args, "--env", project, "--strict-external")
 	}
 	authoredSkill := filepath.Join(workspace, ".agents", "skills", "authored", "SKILL.md")
+	authoredCommand := filepath.Join(workspace, ".agents", "commands", "project-check.md")
 	backgroundOutput := filepath.Join(workspace, ".agents", ".agentpack-bundle-fixture", "output")
 	if authored {
 		if err := os.MkdirAll(filepath.Dir(authoredSkill), 0700); err != nil {
 			t.Fatal(err)
 		}
 		write(authoredSkill, "---\nname: authored\ndescription: Tests the authored workspace overlay\n---\nBody\n", 0644)
+		if err := os.MkdirAll(filepath.Dir(authoredCommand), 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(authoredCommand, "---\nname: Project check\ndescription: Check project files\n---\nCheck project files.\n", 0644)
 		if err := os.Mkdir(filepath.Dir(backgroundOutput), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -414,13 +435,19 @@ disabled = false
 		t.Fatalf("Rust inventory %v, Go inventory %v", got, want)
 	}
 	if authored {
-		original, err := os.Stat(authoredSkill)
-		if err != nil {
-			t.Fatal(err)
-		}
-		linked, err := os.Stat(filepath.Join(rustBundle, "skills", "authored", "SKILL.md"))
-		if err != nil || !os.SameFile(original, linked) {
-			t.Fatalf("expected the authored workspace skill to be hard-linked: %v", err)
+		for _, source := range []string{authoredSkill, authoredCommand} {
+			original, err := os.Stat(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			relative, err := filepath.Rel(filepath.Join(workspace, ".agents"), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			linked, err := os.Stat(filepath.Join(rustBundle, relative))
+			if err != nil || !os.SameFile(original, linked) {
+				t.Fatalf("expected the authored workspace file %s to be hard-linked: %v", relative, err)
+			}
 		}
 		if own := inventory(rustBundle)["claude"]["skills/authored/SKILL.md"]["project"] == true; own == external {
 			t.Fatalf("incorrect project ownership for authored skill, external=%t", external)
@@ -568,6 +595,14 @@ hidden = false
 		}
 		if lane == "go" {
 			want = catalogue
+			if goParityFixtureDir(t) != "" {
+				paths := strings.NewReplacer(root, "$ROOT")
+				files := captureStagingReplayTree(t, project, "workspace", paths)
+				files = append(files, captureStagingReplayTree(t, plugin, "plugin", paths)...)
+				files = append(files, captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("home", "cache", key), paths)...)
+				recordGoParity(t, "files.json", files)
+				recordGoParity(t, "catalogue.json", []any{catalogue})
+			}
 		} else if !reflect.DeepEqual(want, catalogue) {
 			t.Fatalf("Rust catalogue %+v, Go %+v", catalogue, want)
 		}

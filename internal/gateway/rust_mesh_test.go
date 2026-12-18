@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,11 @@ import (
 
 // Exercise the real Go peer dispatcher and proxy. Only the daemon and workers are fixtures.
 func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
+	t.Helper()
+	return rustMeshPairObserved(t, workers, nil, prepare...)
+}
+
+func rustMeshPairObserved(t *testing.T, workers bool, observe func(http.ResponseWriter, *http.Request, http.Handler), prepare ...func(*Gateway)) (goNode, rustNode *Gateway, owner session.Actor, base, addr string) {
 	t.Helper()
 	host, db := os.Getenv("AGENTPACK_RUST_HOST"), os.Getenv("AGENTPACK_RUST_DB")
 	if host == "" || db == "" {
@@ -51,7 +57,7 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 		return data
 	}
 	copyFile(host, binary)
-	lib := filepath.Join(root, "agentpack-libs", "db", "1.2.3", filepath.Base(db))
+	lib := filepath.Join(root, "agentpack-libs", "db", "1.2.3", "libap_db"+filepath.Ext(db))
 	check(os.MkdirAll(filepath.Dir(lib), 0700))
 	hash := sha256.Sum256(copyFile(db, lib))
 	manifest := fmt.Sprintf(`{"abi_major":1,"libraries":[{"name":"db","version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, runtime.GOOS, runtime.GOARCH, hash)
@@ -60,7 +66,7 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 			if source == "" {
 				return
 			}
-			path := filepath.Join(root, "agentpack-libs", name, "1.2.3", filepath.Base(source))
+			path := filepath.Join(root, "agentpack-libs", name, "1.2.3", "libap_"+name+filepath.Ext(source))
 			check(os.MkdirAll(filepath.Dir(path), 0700))
 			digest := sha256.Sum256(copyFile(source, path))
 			manifest = strings.TrimSuffix(manifest, "]}") + fmt.Sprintf(`,{"name":%q,"version":"1.2.3","sha256":{"%s/%s":"%x"}}]}`, name, runtime.GOOS, runtime.GOARCH, digest)
@@ -107,11 +113,11 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 			body, _ := io.ReadAll(r.Body)
 			// Gateways probe each published worker on startup, as a real worker answers.
 			if r.URL.Path == "/state" && r.Method == http.MethodGet {
-				fmt.Fprint(w, "{}")
+				fmt.Fprint(w, `{"running":true,"exit_code":-1}`)
 				return
 			}
 			if r.URL.Path != "/conversation/cancel" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) || string(body) != "{}" {
-				t.Error("worker got unexpected request")
+				t.Errorf("worker got unexpected request: %s %s", r.Method, r.URL.RequestURI())
 			}
 			fmt.Fprintf(w, `{"worker":%q}`, name)
 		}))
@@ -137,11 +143,15 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.URL.Query().Has("node") || r.Header.Get("Origin") != "" {
 			t.Error("credentials or routing headers reached peer")
 		}
+		next := handler
 		if r.URL.Path == "/api/sessions/saved/conversation" {
-			http.Error(w, "offline", 503)
-			return
+			next = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "offline", 503) })
 		}
-		handler.ServeHTTP(w, r)
+		if observe == nil {
+			next.ServeHTTP(w, r)
+		} else {
+			observe(w, r, next)
+		}
 		if r.URL.Path == "/peer" {
 			select {
 			case probe <- struct{}{}:
@@ -201,7 +211,30 @@ func rustMeshPair(t *testing.T, workers bool, prepare ...func(*Gateway)) (goNode
 }
 
 func TestRustMeshGoParity(t *testing.T) {
-	goNode, rustNode, owner, base, addr := rustMeshPair(t, true)
+	var peers []goPeerExchange
+	var mu sync.Mutex
+	goNode, rustNode, owner, base, addr := rustMeshPairObserved(t, true, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		switch r.URL.Path {
+		case "/api/sessions/saved/conversation", "/api/agents/defaults", "/api/sessions/session-go/conversation/cancel":
+			if os.Getenv("AGENTPACK_RECORD_PARITY") != "" {
+				exchange := observeGoPeer(w, r, next)
+				mu.Lock()
+				peers = append(peers, exchange)
+				mu.Unlock()
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	type step struct {
+		Method      string `json:"method"`
+		Path        string `json:"path"`
+		Status      int    `json:"status"`
+		Want        string `json:"want"`
+		Incarnation string `json:"incarnation,omitempty"`
+	}
+	var browser, inbound []step
+	var frames = map[string][]any{}
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -230,6 +263,7 @@ func TestRustMeshGoParity(t *testing.T) {
 		if resp.StatusCode != code || !strings.Contains(string(data), want) {
 			t.Fatalf("Rust %s got %d %s", path, resp.StatusCode, data)
 		}
+		browser = append(browser, step{Method: method, Path: path, Status: resp.StatusCode, Want: want})
 	}
 	goNode.options.PublicURL = "https://gateway.test"
 	check(goNode.loadPublic(t.Context()))
@@ -275,6 +309,7 @@ func TestRustMeshGoParity(t *testing.T) {
 		if w.Code != code || !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("Go %s got %d %s", path, w.Code, w.Body.String())
 		}
+		inbound = append(inbound, step{Method: method, Path: path, Status: w.Code, Want: want, Incarnation: owner.Incarnation})
 	}
 	fromGo("GET", "/api/agents/defaults", 200, "agentpack_tools")
 	fromGo("POST", "/api/sessions/session-rust/conversation/cancel", 200, `"worker":"rust"`)
@@ -301,6 +336,7 @@ func TestRustMeshGoParity(t *testing.T) {
 		if err != nil || kind != websocket.BinaryMessage || string(data) != node+":test" {
 			t.Fatalf("terminal on %s: %d %q %v", node, kind, data, err)
 		}
+		frames[node] = []any{kind, "test", string(data)}
 	}
 	owner.Incarnation = "obsolete"
 	fromGo("POST", "/api/sessions/session-rust/conversation/cancel", 403, "forwarded account refused")
@@ -312,4 +348,10 @@ func TestRustMeshGoParity(t *testing.T) {
 	_, err = rustNode.store.DB.Exec("UPDATE registry_peers SET mesh=0,removed=1 WHERE node_id='go-node'")
 	check(err)
 	fromGo("GET", "/api/agents/defaults", 403, "peer is not enrolled")
+	mu.Lock()
+	defer mu.Unlock()
+	recordGoParity(t, "peer.json", peers)
+	recordGoParity(t, "browser.json", browser)
+	recordGoParity(t, "inbound.json", inbound)
+	recordGoParity(t, "terminal.json", []any{frames})
 }

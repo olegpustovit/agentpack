@@ -1,5 +1,85 @@
 # Home-workspace startup performance
 
+## Phase 7 Linux ARM64 reference (2026-12-18)
+
+The Linux ARM64 Colima VM (glibc 2.39) ran five alternating pairs of the Go
+host benchmarks with 40 iterations per sample and a 32 MiB history fixture.
+The baseline was `147a3f49` and the Phase 7 build was `032465d7`. Both used the
+checksum-verified Linux ARM64 PM `v0.1.3` and Codex `v0.1.2` release libraries.
+All three required Phase 7 medians met the AGENTS.md startup budgets.
+
+| Benchmark | Before median (ms) | Phase 7 median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.551 | 0.665 | <1 |
+| `BenchmarkCodexSetup/cold` | 6.929 | 8.419 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.321 | 0.298 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 9.940 | 10.150 | — |
+
+| Benchmark | Baseline samples (ns/op) | Phase 7 samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 821381, 531046, 622790, 522998, 551085 | 556365, 501517, 711734, 664729, 744101 |
+| CodexSetup/cold | 10202959, 6929238, 8353248, 6702265, 6781332 | 8419075, 9626789, 8025943, 6664215, 8448276 |
+| CodexSetup/warm | 352883, 343148, 306244, 321131, 289416 | 287350, 405055, 297535, 328899, 289463 |
+| CodexSetup/warm-packages | 10235020, 9496255, 10249402, 9940226, 9766138 | 10150355, 10293795, 10181449, 9845188, 10096898 |
+
+Use the benchmark command in the Darwin section below. Cross-build each test
+binary with Go 1.27.3 and `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`, then run in
+Colima with the libraries, test binaries and isolated test directories under
+`/dev/shm`. Both lanes used `GOMAXPROCS=2` and `-test.cpu=2`.
+
+### With the PM 0.1.6 cutover
+
+Five more alternating pairs compared the same `147a3f49` baseline with
+`97ba4740`, the Go host after retiring the Go tree digest. The baseline
+used PM `v0.1.3`, the cutover used published PM `v0.1.6`, and both used the
+same Codex `v0.1.2` asset. The cutover PM library matched the manifest SHA-256
+`c80050f02a78664215159eeaf648921870f6c0233b5ab783c61f926b61714e8c`.
+All three cutover medians passed their budgets.
+
+| Benchmark | Before median (ms) | Cutover median (ms) | Budget (ms) |
+| --- | ---: | ---: | ---: |
+| `BenchmarkMaterializationHome` | 0.450 | 0.443 | <1 |
+| `BenchmarkCodexSetup/cold` | 7.864 | 5.233 | <20 |
+| `BenchmarkCodexSetup/warm` | 0.280 | 0.264 | <1 |
+| `BenchmarkCodexSetup/warm-packages` | 8.168 | 8.296 | — |
+
+| Benchmark | Baseline samples (ns/op) | Cutover samples (ns/op) |
+| --- | --- | --- |
+| MaterializationHome | 912044, 434192, 444829, 469668, 449828 | 567596, 461412, 402422, 442620, 406421 |
+| CodexSetup/cold | 10282301, 7864289, 4636632, 5271598, 27961742 | 7767375, 6049091, 5233190, 5040496, 4079737 |
+| CodexSetup/warm | 331680, 280006, 280148, 296118, 263583 | 281396, 256524, 264183, 276796, 259947 |
+| CodexSetup/warm-packages | 8395623, 8234370, 7974261, 8157431, 8167859 | 8218985, 8201538, 8837742, 8433267, 8295784 |
+
+## Phase 7 strict-launch preflight (2026-12-18)
+
+Five alternating pairs compared `147a3f49` and `d028ae93` on the shared Apple
+M1 Mac mini with Go 1.27.3, the 32 MiB history fixture, published PM `v0.1.3`
+and Codex `v0.1.2`. Each sample ran 40 iterations with `GOMAXPROCS=2` and
+`-test.cpu=2` in a scratch directory on the local filesystem.
+
+| Benchmark | Before median (ms) | After median (ms) |
+| --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 1.080 | 0.923 |
+| `BenchmarkCodexSetup/cold` | 75.215 | 56.995 |
+| `BenchmarkCodexSetup/warm` | 0.968 | 0.865 |
+| `BenchmarkCodexSetup/warm-packages` | 24.478 | 27.663 |
+
+The observed cold samples ranged from 55 to 98 ms across both builds, and
+the warm-package samples ranged from 23 to 57 ms. The local measurements
+compare the usual Go setup paths. The strict-launch regression separately
+checks that preflight can reuse the held definition lock. The published
+Linux ARM64 budgets use the reference VM and tmpfs.
+
+Build each revision with `CGO_ENABLED=0 go test -c -o sync.test ./internal/sync`.
+Point `AGENTPACK_LIB_PM` and `AGENTPACK_LIB_HARNESS_CODEX` at the named Darwin
+arm64 release libraries. With an isolated `HOME`, `AGENTPACK_HOME` and
+`TMPDIR`, run each binary as follows, alternating the order of the pairs.
+
+```sh
+GOMAXPROCS=2 ./sync.test -test.run='^$' -test.cpu=2 -test.benchtime=40x \
+  -test.bench='^BenchmarkMaterializationHome$|^BenchmarkCodexSetup$'
+```
+
 ## WP04 Go baseline check (2026-12-17)
 
 Five runs of 40 iterations on the same Linux ARM64 Colima VM used the Go
@@ -80,6 +160,8 @@ of history. Medians are in milliseconds.
 | `2d534038` | 0.161 | 4.546 | 0.103 |
 | `c749f843` (packaged rules and Claude eject) | 0.232 | 5.207 | 0.109 |
 | `44707319` (remote MCP across all harnesses) | 0.293 | 5.829 | 0.107 |
+| `4ac0242c` (full-mode hooks and Codex home reservation) | 0.089 | 4.543 | 0.106 |
+| `3cc6e48e` (legacy proxy credential import) | 0.169 | 4.449 | 0.113 |
 
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.

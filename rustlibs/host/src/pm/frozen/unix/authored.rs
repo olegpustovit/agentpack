@@ -18,6 +18,9 @@ use std::{
 const COMPONENTS: [&str; 6] = ["skills", "commands", "agents", "rules", "claude", "codex"];
 
 pub(super) fn component(name: &std::ffi::OsStr) -> bool {
+    if name == "hooks" {
+        return true;
+    }
     COMPONENTS.iter().any(|component| name == *component)
 }
 

@@ -1,0 +1,152 @@
+{
+  "baseline": [
+    {
+      "topic": "projects",
+      "node": ""
+    },
+    {
+      "topic": "sessions",
+      "node": ""
+    },
+    {
+      "topic": "state",
+      "node": ""
+    }
+  ],
+  "changes": [
+    {
+      "method": "GET",
+      "path": "/api/events",
+      "request": {
+        "Cookie": "agentpack_session=",
+        "Origin": "$ORIGIN"
+      },
+      "status": 401,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "login required\n"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/sessions/session-cancel-fixture",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"name\":\"events\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"node_id\":\"fixture-event-node\",\"reachable\":false,\"id\":\"session-cancel-fixture\",\"name\":\"events\",\"directory\":\"\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "status": 204,
+      "headers": [
+        ""
+      ],
+      "body": [
+        ""
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/agents/defaults",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"code_mode\":false}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"agentpack_tools\":true,\"replace_subagents\":true,\"bypass_permissions\":false,\"auto_approve_helpers\":false,\"code_mode\":false,\"remote_commands\":true}\n"
+      ]
+    }
+  ],
+  "follows": [
+    {
+      "path": "/api/events?session=session-follow-stored",
+      "worker": false,
+      "frames": [
+        "conversation session-follow-stored:1 {\"seq\":1,\"ts\":5,\"kind\":\"prompt\",\"payload\":{\"text\":{\"text\":\"stored \\u003cone\\u003e\"}}}",
+        "conversation session-follow-stored:2 {\"seq\":2,\"ts\":6,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"two\"}}}"
+      ]
+    },
+    {
+      "path": "/api/events?session=session-follow-stored\u0026since=1",
+      "worker": false,
+      "frames": [
+        "conversation session-follow-stored:2 {\"seq\":2,\"ts\":6,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"two\"}}}"
+      ]
+    },
+    {
+      "path": "/api/events?session=session-follow-live",
+      "worker": true,
+      "frames": [
+        "conversation session-follow-live:1 {\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"live \u003creply\u003e\"}}}"
+      ]
+    },
+    {
+      "path": "/api/events?session=session-follow-archived",
+      "worker": false,
+      "frames": [
+        "conversation_fallback  {}"
+      ]
+    },
+    {
+      "path": "/api/sessions/session-follow-live/conversation?stream=1",
+      "worker": true,
+      "frames": [
+        "conversation 1 {\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"live \u003creply\u003e\"}}}"
+      ]
+    }
+  ],
+  "headers": [
+    "text/event-stream",
+    "no-store"
+  ],
+  "node": "fixture-event-node",
+  "observed": [
+    {
+      "topic": "state",
+      "node": "",
+      "tables": [
+        "sessions"
+      ]
+    },
+    {
+      "topic": "sessions",
+      "node": ""
+    },
+    {
+      "topic": "state",
+      "node": "",
+      "tables": [
+        "agent_defaults"
+      ]
+    }
+  ],
+  "sql": [
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,archived_at,last_seq) VALUES ('session-cancel-fixture','fixture-event-node','codex','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,archived_at,last_seq) VALUES ('session-follow-archived','fixture-event-node','codex','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,archived_at,last_seq) VALUES ('session-follow-live','fixture-event-node','codex','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,harness,transport,started_by,archived_at,last_seq) VALUES ('session-follow-stored','fixture-event-node','codex','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,2)",
+    "INSERT INTO node_settings(node_id,key,value) VALUES ('fixture-event-node','sharing','{\"enabled\":false}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-follow-stored',1,'{\"seq\":1,\"ts\":5,\"kind\":\"prompt\",\"payload\":{\"text\":{\"text\":\"stored \u003cone\u003e\"}}}')",
+    "INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-follow-stored',2,'{ \"kind\": \"agent_message_chunk\", \"seq\": 2, \"ts\": 6, \"payload\": { \"text\": {\"text\":\"two\"} } }')"
+  ]
+}

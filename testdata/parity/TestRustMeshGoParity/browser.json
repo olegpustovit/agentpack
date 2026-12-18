@@ -1,0 +1,56 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/settings",
+    "status": 200,
+    "want": "\"pinned\":true"
+  },
+  {
+    "method": "POST",
+    "path": "/api/settings/public",
+    "status": 409,
+    "want": "AGENTPACK_PUBLIC_URL"
+  },
+  {
+    "method": "GET",
+    "path": "/api/nodes?discover=1",
+    "status": 200,
+    "want": "go-node"
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions?node=go-node",
+    "status": 200,
+    "want": "\"id\":\"saved\""
+  },
+  {
+    "method": "GET",
+    "path": "/api/sessions/saved/conversation?stream=1",
+    "status": 200,
+    "want": "id: 1\ndata:"
+  },
+  {
+    "method": "GET",
+    "path": "/api/topology",
+    "status": 200,
+    "want": "not-allowed"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults?node=go-node",
+    "status": 200,
+    "want": "agentpack_tools"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-go/conversation/cancel?node=go-node",
+    "status": 200,
+    "want": "\"worker\":\"go\""
+  },
+  {
+    "method": "GET",
+    "path": "/api/settings?node=go-node",
+    "status": 400,
+    "want": "route unavailable"
+  }
+]

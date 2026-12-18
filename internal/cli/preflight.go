@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 
@@ -10,7 +11,7 @@ import (
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 )
 
-func (runner Runner) runPreflight(definitionRoot, workspaceRoot string, invocation Invocation) (code int, resultErr error) {
+func (runner Runner) runPreflight(ctx context.Context, definitionRoot, workspaceRoot string, invocation Invocation) (code int, resultErr error) {
 	mode, quiet, jsonOut := invocation.Global.Mode, invocation.Global.Quiet, boolFlag(invocation, "json")
 	written := false
 	defer func() {
@@ -43,7 +44,7 @@ func (runner Runner) runPreflight(definitionRoot, workspaceRoot string, invocati
 		}
 		target = &parsed
 	}
-	report, err := runner.Service.Preflight(definitionRoot, packSync.PreflightOptions{
+	report, err := runner.Service.Preflight(ctx, definitionRoot, packSync.PreflightOptions{
 		Mode:           mode,
 		Target:         target,
 		Policy:         policy,

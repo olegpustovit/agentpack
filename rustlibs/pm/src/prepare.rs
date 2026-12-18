@@ -1,13 +1,22 @@
+#[cfg(windows)]
+use crate::windows_fs::{self, Metadata};
 use crate::{
     normalize::{manifest_stubs, project_manifest_stubs},
     tree, Digest,
 };
+#[cfg(not(windows))]
+use std::fs::{self, DirBuilder, Metadata, OpenOptions};
 use std::{
     cell::RefCell,
-    fs::{self, DirBuilder, File, Metadata, OpenOptions},
+    fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+#[cfg(not(windows))]
+pub(crate) use std::fs::symlink_metadata;
+#[cfg(windows)]
+pub(crate) use windows_fs::symlink_metadata;
 
 const VENDOR_DIRS: [&str; 3] = [".claude-plugin", ".cursor-plugin", ".codex-plugin"];
 const MARKETPLACES: [&str; 4] = [
@@ -34,7 +43,12 @@ thread_local! {
 fn join<'a>(path: &'a mut PathBuf, root: &Path, relative: &str) -> &'a Path {
     path.clear();
     path.push(root);
+    #[cfg(not(windows))]
     path.push(relative);
+    #[cfg(windows)]
+    for name in relative.split('/') {
+        windows_fs::push_component(path, std::ffi::OsStr::new(name));
+    }
     path
 }
 
@@ -144,7 +158,7 @@ fn normalize_layout(
             Some(source) => {
                 let path = &manifests[source];
                 json.clear();
-                let mut file = io_at("open JSON", path, File::open(path))?;
+                let mut file = io_at("open JSON", path, open_read(path))?;
                 io_at("read JSON", path, file.read_to_end(json))?;
                 Some(manifest_stubs(json).ok_or(Unsupported)?)
             }
@@ -182,7 +196,7 @@ fn normalize_layout(
         Ok(PreparedKind::Skill)
     } else if MARKETPLACES
         .iter()
-        .any(|name| join(probe, root, name).is_file())
+        .any(|name| is_file(join(probe, root, name)))
     {
         Err(Unsupported)
     } else {
@@ -244,6 +258,10 @@ fn apply_plugin_layout(
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) use windows_fs::create_directory;
+
+#[cfg(not(windows))]
 pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
     let builder = &mut DirBuilder::new();
     #[cfg(unix)]
@@ -260,7 +278,10 @@ pub(crate) fn copy_package_file(
     mode: u32,
     overwrite: bool,
 ) -> io::Result<()> {
-    let mut input = File::open(source)?;
+    let mut input = open_read(source)?;
+    #[cfg(windows)]
+    let mut output = windows_fs::create_file(destination, overwrite)?;
+    #[cfg(not(windows))]
     let mut output = if overwrite {
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -282,18 +303,7 @@ pub(crate) fn copy_package_file(
     #[cfg(windows)]
     {
         drop(output);
-        let stream = tree::windows_executable_stream(destination);
-        if mode & 0o111 != 0 {
-            fs::write(stream, b"x")?;
-        } else if overwrite {
-            if let Err(error) = fs::remove_file(stream) {
-                if error.kind() != io::ErrorKind::NotFound
-                    && !matches!(error.raw_os_error(), Some(50 | 123))
-                {
-                    return Err(error);
-                }
-            }
-        }
+        windows_fs::set_executable(destination, mode & 0o111 != 0, overwrite)?;
     }
     Ok(())
 }
@@ -306,7 +316,7 @@ pub(crate) fn copy_mode(_path: &Path, meta: &Metadata) -> io::Result<u32> {
 
 #[cfg(windows)]
 pub(crate) fn copy_mode(path: &Path, _meta: &Metadata) -> io::Result<u32> {
-    let executable = tree::windows_executable(path)?;
+    let executable = windows_fs::executable(path)?;
     Ok(if executable { 0o755 } else { 0o644 })
 }
 
@@ -315,6 +325,25 @@ pub(crate) fn copy_mode(_path: &Path, _meta: &Metadata) -> io::Result<u32> {
     Ok(0o644)
 }
 
+#[cfg(not(windows))]
+fn open_read(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+#[cfg(windows)]
+use windows_fs::{is_file, open_read};
+
+#[cfg(not(windows))]
+fn is_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(windows)]
+fn create_file(path: &Path, _mode: u32) -> io::Result<File> {
+    windows_fs::create_file(path, false)
+}
+
+#[cfg(not(windows))]
 fn create_file(path: &Path, _mode: u32) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -327,7 +356,7 @@ fn create_file(path: &Path, _mode: u32) -> io::Result<File> {
 }
 
 fn metadata(path: &Path, directory: bool) -> Result<Option<Metadata>, PrepareTreeError> {
-    let meta = match fs::symlink_metadata(path) {
+    let meta = match symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(PrepareTreeError::Unsupported),
@@ -344,16 +373,14 @@ fn metadata(path: &Path, directory: bool) -> Result<Option<Metadata>, PrepareTre
     }
 }
 
+#[cfg(not(windows))]
 pub(crate) fn is_link(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & REPARSE_POINT != 0 {
-            return true;
-        }
-    }
     meta.is_symlink()
+}
+
+#[cfg(windows)]
+pub(crate) fn is_link(meta: &Metadata) -> bool {
+    meta.is_reparse()
 }
 
 fn io_at<T>(operation: &str, path: &Path, result: io::Result<T>) -> Result<T, PrepareTreeError> {

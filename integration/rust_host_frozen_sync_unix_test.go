@@ -499,7 +499,7 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		}()
 		preflight := func(wantStale bool) {
 			t.Helper()
-			report, err := packsync.NewService().Preflight(project, packsync.PreflightOptions{WorkspaceRoot: project, Target: &target})
+			report, err := packsync.NewService().Preflight(t.Context(), project, packsync.PreflightOptions{WorkspaceRoot: project, Target: &target})
 			if err != nil {
 				t.Fatal(err)
 			}

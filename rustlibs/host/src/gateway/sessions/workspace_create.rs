@@ -5,21 +5,24 @@ use worktrees::{files, git};
 
 const SLOW: Duration = Duration::from_secs(120);
 
-pub(super) struct NewWorktree {
+pub(in crate::gateway::sessions::start) struct NewWorktree {
     project: PathBuf,
     relative: PathBuf,
     project_id: String,
     name: String,
     carry: bool,
+    base: String,
     trusted_root: String,
     definition_root: String,
 }
 
-pub(super) fn plan(
-    g: &mut Gateway,
+pub(in crate::gateway::sessions::start) fn plan(
+    db: &mut Handle,
+    home: &Path,
     main: &str,
     name: &str,
     carry: bool,
+    base: &str,
 ) -> Result<NewWorktree, Failure> {
     let (project, relative) =
         project_location(main).map_err(|_| (422, "folder is outside its repository"))?;
@@ -32,8 +35,9 @@ pub(super) fn plan(
         relative,
         name: name.to_owned(),
         carry,
-        trusted_root: worktrees::workspace_folder(g.db, g.archive.home),
-        definition_root: worktrees::definition_root_for(g.db, main),
+        base: base.to_owned(),
+        trusted_root: worktrees::workspace_folder(db, home),
+        definition_root: worktrees::definition_root_for(db, main),
     })
 }
 
@@ -64,11 +68,16 @@ fn check_source(project: &Path, carry: bool) -> Result<String, &'static str> {
 }
 
 impl NewWorktree {
-    pub(super) fn create(self) -> Result<Selection, String> {
+    pub(in crate::gateway::sessions::start) fn create(self) -> Result<Selection, String> {
         if presence::folder_id(&self.project).as_deref().ok() != Some(self.project_id.as_str()) {
             return Err("the main folder changed during workspace preparation".into());
         }
         let head = check_source(&self.project, self.carry)?;
+        let head = if self.base.is_empty() {
+            head
+        } else {
+            git::line(&self.project, &["rev-parse", "--verify", &self.base])?
+        };
         let project = self.project.to_str().ok_or("invalid project path")?;
         let hash = git::project_hash(project);
         let worktrees = Path::new(&self.trusted_root).join("worktrees");
@@ -103,7 +112,7 @@ impl NewWorktree {
         Ok(Selection {
             directory,
             workspace,
-            trusted_root: self.trusted_root,
+            trusted_root: Some(self.trusted_root),
             created: Some(checkout),
         })
     }

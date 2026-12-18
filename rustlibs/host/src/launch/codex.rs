@@ -150,9 +150,11 @@ pub(super) fn setup(
             Ok(true)
         },
         |bundle, state, pm, mcp| {
-            let staged = LaunchHome::stage(
-                project, mode, state, native, ap_home, bundle, library, pm, mcp,
-            )?;
+            use crate::pm::frozen;
+            let staged = LaunchHome::reserve(project, mode, state, native, ap_home)?;
+            frozen::sync_with_pm(project, workspace, mode, frozen::Output::CodexLaunch(bundle, staged.root()), pm)
+                .map_err(frozen::launch_error)?;
+            staged.stage(native, bundle, library, pm, mcp)?;
             Ok((
                 staged.root().to_owned(),
                 (bundle.parent().unwrap().to_owned(), staged),
@@ -181,22 +183,29 @@ impl LaunchHome {
         self.home.reclaim_alongside_launch(self.credentials.clone());
     }
 
-    pub(super) fn stage(
+    pub(crate) fn reserve(
         project: &Path,
         mode: &str,
         state: &Path,
         native: &Path,
         ap_home: &Path,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            home: Home::reserve(project, state, mode)?,
+            credentials: Credentials::new(native, ap_home, state),
+        })
+    }
+
+    pub(super) fn stage(
+        &self,
+        native: &Path,
         bundle: &Path,
         library: &mut Handle,
         pm: &mut Handle,
         mcp: Option<&serde_json::Value>,
-    ) -> Result<Self, String> {
-        let home = Home::reserve(project, state, mode)?;
-        let credentials = Credentials::new(native, ap_home, state);
-        prepare_home(&home.root, native, bundle, pm, &credentials)?;
-        stage_config(&home.root, native, bundle.parent().unwrap(), library, mcp)?;
-        Ok(Self { home, credentials })
+    ) -> Result<(), String> {
+        prepare_home(self.root(), native, bundle, pm, &self.credentials)?;
+        stage_config(self.root(), native, bundle.parent().unwrap(), library, mcp)
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -230,6 +239,12 @@ fn prepare_home(
     fs::create_dir_all(native).map_err(|error| format!("create native Codex home: {error}"))?;
     let entries = [CONFIG, "hooks.json", "skills", "themes"].map(OsString::from);
     super::copy_seed_using(pm, native, root, &entries)?;
+    let hooks = root.join("hooks.json");
+    let seeded_hooks = if bundle.join("hooks.json").is_file() {
+        super::files::read_regular(&hooks)?
+    } else {
+        None
+    };
     let entries = fs::read_dir(bundle)
         .and_then(|entries| {
             entries
@@ -239,6 +254,9 @@ fn prepare_home(
         .map_err(|error| error.to_string())?;
     if !entries.is_empty() {
         super::copy_seed_using(pm, bundle, root, &entries)?;
+    }
+    if let Some(seed) = seeded_hooks {
+        merge_seeded_hooks(&hooks, &seed)?;
     }
     fs::remove_dir_all(bundle).map_err(|error| format!("remove Codex staging input: {error}"))?;
     for name in DURABLE_DIRECTORIES {
@@ -267,6 +285,33 @@ fn prepare_home(
         Err(error) => return Err(format!("link Codex history: {error}")),
     }
     credentials.stage(root)
+}
+
+fn merge_seeded_hooks(path: &Path, seed: &[u8]) -> Result<(), String> {
+    let seed: serde_json::Value = serde_json::from_slice(seed).map_err(|_| "invalid native Codex hooks")?;
+    let seed = seed.get("hooks").unwrap_or(&seed).as_object().ok_or("invalid native Codex hook events")?;
+    let file = super::files::read_regular(path)?.ok_or("missing staged Codex hooks")?;
+    let mut staged: serde_json::Value = serde_json::from_slice(&file).map_err(|_| "invalid staged Codex hooks")?;
+    let events = staged["hooks"].as_object_mut().ok_or("invalid staged Codex hook events")?;
+    for (event, seeded) in seed {
+        let mut groups = seeded.as_array().cloned().ok_or("invalid native Codex hook groups")?;
+        for group in &mut groups {
+            if group.get("hooks").is_none() {
+                let mut handler = group.take();
+                let matcher = handler.as_object_mut().ok_or("invalid native Codex hook")?.remove("matcher");
+                *group = serde_json::json!({"hooks":[handler]});
+                if let Some(matcher) = matcher {
+                    group["matcher"] = matcher;
+                }
+            }
+        }
+        if let Some(packaged) = events.remove(event) {
+            groups.extend(packaged.as_array().ok_or("invalid staged Codex hook groups")?.iter().cloned());
+        }
+        events.insert(event.to_owned(), groups.into());
+    }
+    let output = crate::pm::go_json_escapes(&serde_json::to_string_pretty(&staged).unwrap()) + "\n";
+    super::files::write_private(path, output.as_bytes())
 }
 
 fn parse_config(data: &[u8]) -> Result<DocumentMut, String> {

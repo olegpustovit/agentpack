@@ -1,0 +1,102 @@
+[
+  {
+    "index": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "positions": [
+        {
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "seq": 4
+        }
+      ],
+      "next": 0
+    },
+    "origin": "42424242424242424242424242424242",
+    "page": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "next": 4,
+      "changes": [
+        {
+          "table": "sessions",
+          "pk": "WyJyZXBsaWNhdGVkIl0=",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "owner": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "sessions",
+          "pk": "WyJyZXBsaWNhdGVkIl0=",
+          "column": "name",
+          "value": {
+            "type": "text",
+            "data": "go"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "owner": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "sessions",
+          "pk": "WyJyZXBsaWNhdGVkIl0=",
+          "column": "node_id",
+          "value": {
+            "type": "text",
+            "data": "go-node"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "owner": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "agent_credentials",
+          "pk": "WyJmaXh0dXJlIl0=",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000000001,
+          "batch": 4,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 4,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "agent_credentials",
+          "pk": "WyJmaXh0dXJlIl0=",
+          "column": "value",
+          "value": {
+            "type": "text",
+            "data": "{\"rev\":3}"
+          },
+          "hlc": 114688000000000001,
+          "batch": 4,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 4,
+          "node": "go-node",
+          "op": "insert"
+        }
+      ]
+    }
+  }
+]

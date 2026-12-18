@@ -1,0 +1,29 @@
+{
+  "args": [
+    "logs",
+    "--json",
+    "ui-usage",
+    "--days",
+    "10",
+    "--all-nodes"
+  ],
+  "value": {
+    "days": 10,
+    "rows": [
+      {
+        "days": 1,
+        "id": "save",
+        "uses": 4
+      }
+    ],
+    "viewed": [
+      "view.home",
+      "view.peer"
+    ]
+  },
+  "requests": [
+    "/api/nodes",
+    "/api/ui-usage?days=10",
+    "/api/ui-usage?days=10\u0026node=other"
+  ]
+}

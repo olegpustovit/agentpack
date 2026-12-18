@@ -1,0 +1,379 @@
+{
+  "after": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/elicitation",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"elicitation_id\":\"elicitation-first\",\"value\":\"fixture answer\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/elicitation",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "input": "{\"elicitation_id\":\"elicitation-first\",\"value\":\"fixture answer\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "could not answer elicitation\n"
+      ]
+    }
+  ],
+  "before": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "origin required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 401,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "login required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/elicitation",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"elicitation_id\":\"elicitation-first\",\"value\":\"fixture answer\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission?node=foreign-fixture",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session belongs to another node\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-archived/conversation/permission",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "archived\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-remote/conversation/elicitation?node=foreign-fixture",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"elicitation_id\":\"elicitation-first\",\"value\":\"fixture answer\"}",
+      "status": 502,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "The machine is unavailable. Try again when it reconnects.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "request_id and option_id are required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/elicitation",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "elicitation_id is required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/elicitation",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "$OVERSIZED_WHITESPACE",
+      "status": 502,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "session unavailable\n"
+      ]
+    }
+  ],
+  "race": [
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"deny\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "This request is no longer waiting for an answer.\n"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"ok\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"deny\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "This request is no longer waiting for an answer.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-cancel-fixture/conversation/permission",
+      "request": {
+        "Authorization": "Bearer $NODE_TOKEN"
+      },
+      "input": "{\"request_id\":\"permission-next\",\"option_id\":\"allow-next\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    }
+  ],
+  "result_counts": {
+    "elicitation_result": 1,
+    "permission_result": 2
+  },
+  "sql": [
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-archived','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,1)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-fixture','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-missing','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)"
+  ],
+  "worker": [
+    {
+      "method": "POST",
+      "path": "/conversation/permission",
+      "input": "{}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "request_id and option_id are required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/elicitation",
+      "input": "{}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "elicitation_id is required\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/permission",
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"allow\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/permission",
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"deny\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "This request is no longer waiting for an answer.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/permission",
+      "input": "{\"request_id\":\"permission-first\",\"option_id\":\"deny\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "This request is no longer waiting for an answer.\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/permission",
+      "input": "{\"request_id\":\"permission-next\",\"option_id\":\"allow-next\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/elicitation",
+      "input": "{\"elicitation_id\":\"elicitation-first\",\"value\":\"fixture answer\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"accepted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/conversation/elicitation",
+      "input": "{\"elicitation_id\":\"elicitation-first\",\"value\":\"fixture answer\"}",
+      "status": 409,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "could not answer elicitation\n"
+      ]
+    }
+  ]
+}

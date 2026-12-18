@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/harness"
@@ -111,6 +113,12 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 		workers = append(workers, conversationWorker(t, home, lane.program, root, "opencode"))
 	}
 	image := []byte("\x89PNG\r\n\x1a\n" + "fixture")
+	type observation struct {
+		goParityHTTP
+		Page []json.RawMessage `json:"page,omitempty"`
+	}
+	var observations []observation
+	record := goParityFixtureDir(t) != ""
 	compare := func(method, path string, data []byte) []byte {
 		t.Helper()
 		wantStatus, want := conversationCall(t, workers[0], method, path, data)
@@ -151,6 +159,23 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 				t.Fatal("bad fixture read")
 			}
 		}
+		if record {
+			item := observation{goParityHTTP: goParityHTTP{Method: method, Path: path, Status: wantStatus, Headers: []string{}}}
+			if utf8.Valid(data) {
+				item.Input = string(data)
+			} else {
+				item.InputB64 = base64.StdEncoding.EncodeToString(data)
+			}
+			switch {
+			case method == "GET" && strings.HasPrefix(path, "/conversation"):
+				item.Page = conversationReplayPage(t, want)
+			case utf8.Valid(want):
+				item.Body = []string{string(want)}
+			default:
+				item.BodyB64 = base64.StdEncoding.EncodeToString(want)
+			}
+			observations = append(observations, item)
+		}
 		return want
 	}
 	compare("GET", "/conversation", nil)
@@ -183,6 +208,9 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	compare("PATCH", "/conversation/goal", []byte(`{"action":"pause"}`))
 	compare("DELETE", "/conversation/goal", nil)
 
+	normal := observations
+	observations = nil
+
 	// Two entries fall outside the 4 MiB memory tail. A reconnect after the first recovers the second from SQLite.
 	var stream bytes.Buffer
 	payload := strings.Repeat("x", 900<<10)
@@ -203,6 +231,8 @@ func TestRustWorkerConversationGoParity(t *testing.T) {
 	if got := compare("GET", "/conversation?since=1", nil); bytes.Count(got, []byte(`"kind":"notice"`)) != 5 {
 		t.Fatal("incomplete SQLite replay")
 	}
+	recordGoParity(t, "conversation.json", normal)
+	recordGoParity(t, "eviction.json", observations)
 }
 
 func TestRustWorkerConversationStoreGoParity(t *testing.T) {
@@ -217,7 +247,7 @@ func TestRustWorkerConversationStoreGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("AGENTPACK_TEST_ACP", "1")
 	fixture := filepath.Join(root, "store.jsonl")
-	if err := os.WriteFile(fixture, []byte(`{"seq":1,"ts":123456700,"kind":"prompt","payload":{"text":{"text":"start"}}}
+	events := `{"seq":1,"ts":123456700,"kind":"prompt","payload":{"text":{"text":"start"}}}
 {"seq":2,"ts":123456701,"kind":"agent_message_chunk","payload":{"text":{"text":"hel"}}}
 {"seq":3,"ts":123456702,"kind":"agent_message_chunk","payload":{"text":{"text":"lo"}}}
 {"seq":4,"ts":123456703,"kind":"agent_thought_chunk","payload":{"text":{"text":"deep"}}}
@@ -225,10 +255,15 @@ func TestRustWorkerConversationStoreGoParity(t *testing.T) {
 {"seq":6,"ts":123456705,"kind":"subagent_update","payload":{"sessionId":"child-A","state":{"state":"running"},"title":"fixture"}}
 {"seq":7,"ts":123456706,"kind":"usage_update","payload":{"used":123,"cost":{"amount":1.75,"currency":"USD"}}}
 {"seq":8,"ts":123456707,"kind":"usage_update","payload":{"used":456,"cost":{"amount":2.5,"currency":"USD"}}}
-{"seq":9,"ts":123456708,"kind":"turn_end","payload":{"stopReason":"end_turn","usage":{"inputTokens":123,"outputTokens":49,"thoughtTokens":2,"cachedReadTokens":11,"cachedWriteTokens":12},"_meta":{"modelId":"fixture-model"}}}`), 0600); err != nil {
+{"seq":9,"ts":123456708,"kind":"turn_end","payload":{"stopReason":"end_turn","usage":{"inputTokens":123,"outputTokens":49,"thoughtTokens":2,"cachedReadTokens":11,"cachedWriteTokens":12},"_meta":{"modelId":"fixture-model"}}}`
+	if err := os.WriteFile(fixture, []byte(events), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTPACK_TEST_ACP_FIXTURE", fixture)
+	const stateSQL = `SELECT json_array(turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_micros,model,
+   (SELECT group_concat(json_extract(body,'$.payload.text.text'),'|') FROM (SELECT body FROM conversation_events WHERE session_id=s.id AND kind IN ('agent_message_chunk','agent_thought_chunk') ORDER BY seq)),
+   (SELECT sum(agent_ms) FROM usage_hourly WHERE model='fixture-model'),json_extract(subagents,'$[0].id')) FROM sessions s WHERE id=?`
+	var pages []json.RawMessage
 	run := func(lane, program string) string {
 		home := filepath.Join(root, lane)
 		seedWorkerCancellation(t, home)
@@ -243,11 +278,12 @@ func TestRustWorkerConversationStoreGoParity(t *testing.T) {
 		}
 		defer db.Close()
 		var state string
-		err = db.QueryRowContext(t.Context(), `SELECT json_array(turns,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_micros,model,
-   (SELECT group_concat(json_extract(body,'$.payload.text.text'),'|') FROM (SELECT body FROM conversation_events WHERE session_id=s.id AND kind IN ('agent_message_chunk','agent_thought_chunk') ORDER BY seq)),
-   (SELECT sum(agent_ms) FROM usage_hourly WHERE model='fixture-model'),json_extract(subagents,'$[0].id')) FROM sessions s WHERE id=?`, worker.ID).Scan(&state)
+		err = db.QueryRowContext(t.Context(), stateSQL, worker.ID).Scan(&state)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if lane == "go" && goParityFixtureDir(t) != "" {
+			pages = conversationReplayPage(t, page)
 		}
 		return state
 	}
@@ -255,6 +291,43 @@ func TestRustWorkerConversationStoreGoParity(t *testing.T) {
 	if got := run("rust", binary); got != want || !strings.Contains(got, "hello|deep thought") {
 		t.Fatalf("stored conversation %s want %s", got, want)
 	}
+	recordGoParity(t, "worker.json", map[string]any{"events": events, "page": pages, "query": stateSQL, "state": json.RawMessage(want)})
+}
+
+func conversationReplayPage(t *testing.T, data []byte) []json.RawMessage {
+	t.Helper()
+	var page []json.RawMessage
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var event map[string]json.RawMessage
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if string(event["kind"]) == `"agent_configuration"` {
+			delete(event, "ts")
+		}
+		if len(event["payload"]) > 64<<10 {
+			var payload map[string]any
+			if err := json.Unmarshal(event["payload"], &payload); err != nil {
+				t.Fatal(err)
+			}
+			text, ok := payload["description"].(string)
+			if !ok {
+				t.Fatal("unexpected large fixture event")
+			}
+			payload["description"] = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text)))
+			compact, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event["payload"] = compact
+		}
+		body, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page = append(page, body)
+	}
+	return page
 }
 
 // Feed the same ACP update through Go's SDK replay agent and each real Rust harness recipe.
@@ -519,7 +592,7 @@ done
 				checkCodexRecovery(t, root, rec)
 			}
 			if harness == "agy" {
-				t.Setenv("AGENTPACK_IMPL_HARNESS_AGY", "go")
+				t.Setenv("AGENTPACK_LIB_HARNESS_AGY", filepath.Join(t.TempDir(), "unavailable-library"))
 				t.Setenv("AGENTPACK_HOME", goHome)
 				realGo := conversationWorker(t, goHome, "", root, harness)
 				run(t, realGo, "")
@@ -1081,7 +1154,7 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 		t.Setenv(key, fake)
 	}
 	writeACPFile(t, filepath.Join(home, "shared", "grok", "auth.json"), "{}")
-	writeACPFile(t, fake, `#!/bin/sh
+	const adapter = `#!/bin/sh
 if [ "$1" = --version ]; then echo 2.0.0; exit 0; fi
 while IFS= read -r line; do
  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -1094,11 +1167,21 @@ while IFS= read -r line; do
  esac
  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
-`)
+`
+	writeACPFile(t, fake, adapter)
 	lock.Packages = nil
 	empty, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if goParityFixtureDir(t) != "" {
+		if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		recordFrozenInputs(t, project, home, map[string]string{key: source}, nil)
+		adapters := captureStagingReplayTree(t, filepath.Join(home, "adapters"), "home/adapters", strings.NewReplacer())
+		recordGoParity(t, "adapters.json", adapters)
+		recordGoParity(t, "launch.json", []any{map[string]any{"adapter": adapter, "empty_lock": string(empty), "digest": want, "items": items}})
 	}
 	startManagedRust(t, binary, home)
 	for _, tc := range []struct{ name, host string }{{"Go", ""}, {"Rust", binary}} {
@@ -1133,6 +1216,13 @@ done
 			if len(plugins) == 0 || !strings.HasPrefix(plugins[0].Path, os.Getenv("AGENTPACK_STAGING_ROOT")+string(os.PathSeparator)) {
 				t.Fatal("Claude did not receive staged plugins")
 			}
+			if tc.name == "Go" && goParityFixtureDir(t) != "" {
+				paths := make([]string, len(plugins))
+				for i, plugin := range plugins {
+					paths[i] = filepath.Base(plugin.Path)
+				}
+				recordGoParity(t, "plugins.json", paths)
+			}
 			path := filepath.Join(home, "network", "sessions", id, "environment")
 			var env network.Environment
 			deadline := time.Now().Add(time.Second)
@@ -1165,6 +1255,9 @@ done
 			if !bytes.Contains(history, []byte("Reloaded: −"+items[0])) {
 				t.Fatal("missing removed skill notice")
 			}
+			if tc.name == "Go" {
+				recordGoParity(t, "reload.json", []any{map[string]any{"digest": after.Digest, "notice": "Reloaded: −" + items[0]}})
+			}
 		})
 	}
 	if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
@@ -1176,6 +1269,7 @@ done
 			if err != nil || len(items) == 0 {
 				t.Fatalf("select Go environment: %v", err)
 			}
+			recordGoParity(t, "selected.json", []any{map[string]any{"digest": digest, "items": items, "harness": target}})
 			rec := conversationWorker(t, home, binary, project, string(target))
 			data, err := os.ReadFile(filepath.Join(home, "network", "sessions", rec.ID, "environment"))
 			var env network.Environment

@@ -1,0 +1,19 @@
+[
+  {
+    "content": "# Authored by the Rust gateway\n",
+    "content_hash": "sha256-tree-v2:28e451a3933dcf8c6e7c17f1ac54676f6b4b0a151863294a6150b33d0c5f3edf",
+    "input": {
+      "directory": "$CHECKOUT",
+      "items": [
+        {
+          "content_hash": "sha256-tree-v2:3770621de2eecc6d242b9be0ff7f411aef80854e6d792f3348c4ec458fe772e2",
+          "id": "skill:authored"
+        }
+      ],
+      "name": "fixture-rust",
+      "operation_id": "dddddddddddddddddddddddddddddddd"
+    },
+    "location": ".claude/skills/authored/SKILL.md",
+    "status": 200
+  }
+]
