@@ -45,6 +45,7 @@ struct Launch {
     session: Value,
     transport: String,
     stage_in_worker: bool,
+    startup_cancel: Option<PathBuf>,
     fork_session_id: String,
     program: PathBuf,
     directory: PathBuf,

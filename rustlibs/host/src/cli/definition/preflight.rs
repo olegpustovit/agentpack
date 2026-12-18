@@ -53,7 +53,9 @@ struct ErrorReport<'a> {
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
     let report = inputs(inv, args, probe).and_then(|options| {
-        inspect(roots, options).map(|(report, complete)| (options, report, complete))
+        inspect(roots, options)
+            .map(|(report, complete)| (options, report, complete))
+            .map_err(|error| if probe { Failure::command(5, error.message) } else { error })
     });
     let report = match report {
         Ok((options, report, complete)) if probe => return run_probe(inv, roots, options, &report, complete),
@@ -223,6 +225,9 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
     {
         return Err(invalid(format!("unknown mode: {mode}")));
     }
+    if let Some(project) = &project {
+        super::mode::validate_selectors(project, Some(&lock), &roots.workspace, &home, mode).map_err(invalid)?;
+    }
     if manifest.is_none() {
         return Err(operational(format!(
             "identify source: open {}: no such file or directory",
@@ -293,18 +298,18 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
         }
         item
     };
-    for pkg in &lock.packages {
-        let issue = match package::cache_mismatch(&mut pm, &home, pkg) {
-            Ok(None) => continue,
-            Ok(Some(_)) => format!(
-                "content hash mismatch for {}: nothing was staged from the cache entry",
-                pkg.module
-            ),
-            Err(error) => error,
-        };
-        findings.push(finding("CACHE_INTEGRITY", "error", &issue, ""));
-        break;
-    }
+    let cache_ready = match package::check_cache_integrity(&mut pm, &home, &lock) {
+        Ok(()) => true,
+        Err(issue) => {
+            let mut item = finding("CACHE_INTEGRITY", "error", &issue, "");
+            remedy(&mut item, "run \x60agentpack sync --repair\x60 (mutates cache) then re-run preflight");
+            item["consequence"] = "The cached package does not match its recorded content digest.".into();
+            item["property"] = "package_input".into();
+            item["remediation"]["argv"] = json!(["agentpack", "--definition-root", root, "--workspace", workspace, "--mode", mode, "sync", "--repair"]);
+            findings.push(item);
+            false
+        }
+    };
     let target = by_target(options.target);
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
@@ -547,6 +552,11 @@ strict={}
         "coverage": [{"category": "skill", "scope": "native_catalog", "completeness": "none", "reason": "pure preflight does not execute native CLI discovery"}],
         "findings": findings,
     });
+    if let Ok(Some(binding)) = super::environment::binding(&home, workspace) {
+        if !binding.name.is_empty() {
+            report["environment"] = binding.name.into();
+        }
+    }
     if !options.target.is_empty() {
         report["target"] = json!(options.target);
         if let Some(path) = target.and_then(|target| target.overlay) {
@@ -558,18 +568,35 @@ strict={}
     #[cfg(not(unix))]
     let complete = false;
     #[cfg(unix)]
-    if !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY") {
-        if let Some(artifacts) = crate::pm::frozen::planned_artifacts(
-            &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
-        ).map_err(operational)? {
-            complete = true;
-            let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
-            report["skills"] = count("skill").into();
-            report["plugins"] = count("plugin").into();
-            if !artifacts.is_empty() {
-                report["artifacts"] = artifacts.into();
-            }
+    let mut pure = false;
+    #[cfg(not(unix))]
+    let pure = false;
+    #[cfg(unix)]
+    if let Some((artifacts, complete_inputs)) = crate::pm::frozen::planned_artifacts(
+        &mut pm, root, workspace, mode, options.target, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home, cache_ready,
+    ).map_err(operational)? {
+        complete = true;
+        pure = complete_inputs;
+        let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
+        report["skills"] = count("skill").into();
+        report["plugins"] = count("plugin").into();
+        if !artifacts.is_empty() {
+            report["artifacts"] = artifacts.into();
         }
+    }
+    if !cache_ready && report["artifacts"].is_null() {
+        let mut packages: Vec<_> = lock.packages.iter().collect();
+        packages.sort_by_key(|pkg| (pkg.kind.as_str(), pkg.cache_key.as_str()));
+        report["artifacts"] = packages.into_iter().map(|pkg| {
+            let name = if pkg.kind == "plugin" {
+                pkg.name.as_str()
+            } else {
+                Path::new(&pkg.path).file_name().and_then(|name| name.to_str()).unwrap_or(&pkg.repo)
+            };
+            json!({"id":pkg.module,"kind":pkg.kind,"name":name,"module":pkg.module,"winner":"package","evidence":"declared","omitted":true,"reason":"locked cache unavailable","properties":{"source_digest":pkg.content_hash}})
+        }).collect::<Vec<_>>().into();
+        report["skills"] = 0.into();
+        report["plugins"] = 0.into();
     }
     #[cfg(unix)]
     {
@@ -594,12 +621,21 @@ strict={}
         contract.apply(&mut report);
     }
     normalize_artifact_findings(&mut report);
-    let findings = report["findings"].as_array_mut().expect("preflight findings");
-    if !complete && !findings.iter().any(|item| item["severity"] == "error") {
-        findings.push(finding("OBSERVATION_UNAVAILABLE", "violation",
-            "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
-    }
-    let status = overall_status(findings);
+    let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty() && !workspace.join(".agents/mcp.json").exists()
+        && project.as_ref().is_some_and(|p| {
+            p["mcp"].as_object().is_none_or(|settings| settings.is_empty())
+                && super::document::table(&p["dependencies"]).next().is_none()
+        });
+    let verified_inputs = (pure || empty_definition) && !workspace.join(".agents/hooks").exists();
+    let findings = report["findings"].as_array_mut().unwrap();
+    let status = match overall_status(findings) {
+        "ready" | "ready_with_warnings" if !verified_inputs => {
+            // shortcut: report readiness once all effective artifact inputs can be verified.
+            findings.push(finding("OBSERVATION_UNAVAILABLE", "violation", "effective artifact and materialization input verification is unavailable in this Rust host", "unknown"));
+            "unknown"
+        }
+        status => status,
+    };
     report["overall_status"] = status.into();
     report["ok"] = matches!(status, "ready" | "ready_with_warnings").into();
     Ok((report, complete))
@@ -760,14 +796,13 @@ fn print_report(report: &Value) {
         field("mode"),
         field("policy")
     );
-    println!(
-        "definition	{}
-workspace	{}
-lock_digest	{}",
-        field("definition_root"),
-        field("workspace_root"),
-        field("lock_digest")
-    );
+    println!("definition\t{}\nworkspace\t{}", field("definition_root"), field("workspace_root"));
+    for key in ["environment", "source_identity", "lock_digest"] {
+        let value = field(key);
+        if !value.is_empty() {
+            println!("{key}\t{value}");
+        }
+    }
     if !field("target").is_empty() {
         println!("target	{}", field("target"));
     }
@@ -777,6 +812,9 @@ lock_digest	{}",
     );
     if report["strict_external"] == true {
         println!("strict_external	true");
+    }
+    for path in super::document::strings(&report["planned_writes"]) {
+        println!("planned_write\t{path}");
     }
     for item in report["findings"].as_array().into_iter().flatten() {
         let field = |key: &str| item[key].as_str().unwrap_or_default();

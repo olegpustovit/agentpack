@@ -1,6 +1,6 @@
 {
   "attempt": "crew-a5b94b4907cccb4e63a5e4d964537218e94a705e74d387507d3926824c229ec8",
-  "denials": 10,
+  "denials": 11,
   "events": "{\"seq\":1,\"ts\":1000,\"kind\":\"agent_message_chunk\",\"payload\":{\"text\":{\"text\":\"synthetic reply\"}}}\n",
   "sql": [
     "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-alias','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
@@ -10,7 +10,9 @@
     "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-private','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',1,0)",
     "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-redirect','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
     "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-remote','foreign-fixture','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
-    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)"
+    "INSERT INTO sessions(id,node_id,transport,started_by,account_private,archived_at) VALUES ('session-cancel-wrong-record','fixture-cancel-node','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\"}',0,0)",
+    "INSERT INTO git_identities(id,account,name) VALUES ('other','member@example.com','Other Fixture')",
+    "INSERT INTO git_identities(id,account,name) VALUES ('restart-git','owner@example.com','Fixture')"
   ],
   "steps": [
     {
@@ -183,6 +185,23 @@
     },
     {
       "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-001\",\"git_identity\":\"other\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "git identity unavailable for this account\n"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/sessions/session-restart-fixture/conversation/prompt",
       "request": {
         "Cookie": "agentpack_session=owner",
@@ -329,6 +348,74 @@
       ],
       "body": null,
       "replies": 2
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-select\",\"git_identity\":\"restart-git\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-select\",\"git_identity\":\"restart-git\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"operation_id\":\"fixture-restart-select\",\"git_identity\":\"\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "this restart operation already selected another git identity\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/session-restart-fixture/restart",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Idempotency-Key": "ignored-browser-header",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"git_identity\":\"\"}",
+      "status": 200,
+      "headers": [
+        "application/json"
+      ],
+      "body": [
+        "{\"restarted\":true}\n"
+      ]
     }
   ]
 }

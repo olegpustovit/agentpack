@@ -25,9 +25,6 @@ pub(super) fn run(
         no_args(args, 1)?;
         let lock = lock.ok_or_else(|| super::package::missing_lock(root))?;
         let merged = entries(home, root, &lock, project.as_ref().unwrap_or(&Value::Null));
-        if quiet {
-            return Ok(());
-        }
         if merged.is_empty() {
             println!("No MCP servers configured.");
         }
@@ -234,15 +231,24 @@ pub(crate) fn entries(
         let root = home.join("cache").join(&plugin.cache_key);
         plugin_entries(&mut output, &root, &plugin.module);
     }
-    merge_project(&mut output, root, &project["mcp"], true);
+    merge_project(&mut output, root, &project["mcp"], true, mcp_warning);
     output
 }
 
-pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, project_mcp: &Value, include_authored: bool) {
+pub(crate) fn merge_project(
+    output: &mut BTreeMap<String, Entry>,
+    root: &Path,
+    project_mcp: &Value,
+    include_authored: bool,
+    mut warn: impl FnMut(&str, &str),
+) {
     manifest_entries(output, project_mcp);
-    if include_authored {
-        if let Some(value) = read_mcp_json(&root.join(".agents/mcp.json")) {
-            authored_entries(output, &value);
+    let dot = root.join(".agents/mcp.json");
+    if include_authored && dot.is_file() {
+        if let Some(value) = read_mcp_json(&dot) {
+            merge_file(output, &value, ".agents", None, ".agents/mcp.json", &mut warn);
+        } else {
+            warn(".agents/mcp.json", "invalid MCP definition");
         }
     }
     apply_enabled(output, project_mcp);
@@ -262,15 +268,26 @@ fn read_mcp_json(path: &Path) -> Option<Value> {
 }
 
 pub(crate) fn parse_mcp_json(data: &[u8]) -> Option<Value> {
-    let text = std::str::from_utf8(data).ok()?;
-    jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()
+    let input = std::str::from_utf8(data).ok()?;
+    jsonc_parser::cst::CstRootNode::parse(input, &jsonc_parser::ParseOptions {
+        allow_comments: true,
+        allow_trailing_commas: true,
+        allow_loose_object_property_names: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+        allow_bare_decimal_point_numbers: false,
+        allow_non_finite_numbers: false,
+        allow_extended_string_escapes: false,
+    }).ok()?.to_serde_value()
 }
 
 pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) -> BTreeSet<PathBuf> {
     let Ok(root) = root.canonicalize() else { return BTreeSet::new() };
     let resolve = |relative: &str| {
         let relative = relative.replace('\\', "/");
-        if relative.starts_with('/') || relative.contains(':') {
+        if relative.starts_with('/') || relative.contains(':') || relative.split('/').any(|part| part == "..") {
             return None;
         }
         let path = root.join(relative).canonicalize().ok()?;
@@ -279,9 +296,11 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
     let mut seen = BTreeSet::new();
     let mut definitions = BTreeSet::new();
     let mut merge_file_source = |output: &mut BTreeMap<String, Entry>, path: PathBuf| {
-        if let Some(value) = read_mcp_json(&path) {
-            if seen.insert(path) {
-                merge_file(output, &value, "plugin", Some(module));
+        let label = format!("{module} {}", path.strip_prefix(&root).unwrap().display());
+        if seen.insert(path.clone()) {
+            match read_mcp_json(&path) {
+                Some(value) => merge_file(output, &value, "plugin", Some(module), &label, &mut mcp_warning),
+                None => mcp_warning(&label, "invalid MCP definition"),
             }
         }
     };
@@ -312,14 +331,14 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
             }
         }
         for item in items.iter().filter(|item| item.is_object()) {
-            merge_file(output, item, "plugin", Some(module));
+            merge_file(output, item, "plugin", Some(module), &format!("{module} {leaf} mcpServers"), &mut mcp_warning);
         }
     }
     definitions
 }
 
 pub(crate) fn authored_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
-    merge_file(output, mcp, ".agents", None);
+    merge_file(output, mcp, ".agents", None, ".agents/mcp.json", &mut mcp_warning);
 }
 
 pub(crate) fn manifest_entries(output: &mut BTreeMap<String, Entry>, mcp: &Value) {
@@ -333,25 +352,87 @@ fn merge_file(
     file: &Value,
     source: &'static str,
     module: Option<&str>,
+    label: &str,
+    warn: &mut impl FnMut(&str, &str),
 ) {
     let servers = file.get("mcpServers").unwrap_or(file);
-    for (name, server) in document::table(servers).filter(|(_, s)| s.is_object()) {
+    if !servers.is_object() && !servers.is_null() {
+        warn(label, "invalid MCP definition");
+        return;
+    }
+    for (name, server) in document::table(servers).filter(|(name, _)| !name.starts_with('$')) {
+        if !server.is_object() && !server.is_null() {
+            let kind = if server.is_array() { "array" } else if server.is_string() { "string" } else if server.is_boolean() { "bool" } else { "number" };
+            warn(label, &format!("invalid server entry: MCP server {name:?}: it is not a server definition (json: cannot unmarshal {kind} into Go value of type mcp.Server)"));
+            continue;
+        }
         let kinds = [
             ("command", server["command"].as_str()),
             ("url", server["url"].as_str()),
         ];
-        if !kinds.iter().any(|(_, val)| val.is_some()) && server["disabled"] != true {
+        if !kinds.iter().any(|(_, val)| val.is_some()) {
+            warn(label, &format!("invalid server entry: MCP server {name:?}: it has neither command nor url"));
             continue;
+        }
+        let oauth = decode_oauth(server);
+        let mut server = server.as_object().unwrap().clone();
+        let mut dropped = Vec::new();
+        server.retain(|key, _| match key.as_str() {
+            "type" | "command" | "args" | "env" | "url" | "disabled" | "headers" | "cwd" | "credential" => true,
+            "oauth" | "auth" | "scopes" => false,
+            _ => {
+                dropped.push(key.clone());
+                false
+            }
+        });
+        if !dropped.is_empty() {
+            dropped.sort_unstable();
+            warn(label, &format!("invalid server entry: field(s) {} of MCP server {name:?}, which agentpack does not carry over; the server is staged without them", dropped.join(", ")));
+        }
+        if let Some(oauth) = oauth {
+            server.insert("oauth".into(), oauth);
         }
         entries.insert(
             name.into(),
             Entry {
                 source,
                 module: module.map(str::to_owned),
-                server: server.clone(),
+                server: Value::Object(server),
             },
         );
     }
+}
+
+pub(crate) fn mcp_warning(label: &str, message: &str) {
+    eprintln!("warning: {label}: {message}");
+}
+
+fn decode_oauth(server: &Value) -> Option<Value> {
+    let scopes = |value: &Value| match value {
+        Value::String(text) => text.split_whitespace().map(|text| Value::String(text.into())).collect(),
+        Value::Array(values) => values.iter().filter(|value| value.is_string()).cloned().collect(),
+        _ => Vec::new(),
+    };
+    let mut oauth = serde_json::Map::new();
+    for field in ["oauth", "auth"] {
+        for (key, value) in document::table(&server[field]) {
+            let key = key.to_ascii_lowercase().replace('_', "");
+            let (field, value) = match key.as_str() {
+                "clientid" => ("client_id", json!(value.as_str().unwrap_or_default())),
+                "clientsecret" => ("client_secret", json!(value.as_str().unwrap_or_default())),
+                "callbackport" => ("callback_port", json!(value.as_f64().unwrap_or_default() as i64)),
+                "scope" | "scopes" => ("scopes", Value::Array(scopes(value))),
+                "authservermetadataurl" | "metadataurl" => ("metadata_url", json!(value.as_str().unwrap_or_default())),
+                _ => continue,
+            };
+            oauth.insert(field.into(), value);
+        }
+    }
+    let top = scopes(&server["scopes"]);
+    if !top.is_empty() {
+        oauth.insert("scopes".into(), Value::Array(top));
+    }
+    (!oauth.is_empty()).then_some(Value::Object(oauth))
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> &'a str {

@@ -3,7 +3,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 pub(in crate::gateway) mod apps;
-mod apps_config;
+pub(crate) mod apps_config;
 pub(super) mod artifacts;
 pub(in crate::gateway) mod checkout;
 pub(super) use apps::{apps, environment, logs, offline_apps, reap_apps};

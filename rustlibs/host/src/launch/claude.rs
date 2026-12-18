@@ -163,10 +163,28 @@ pub(super) fn stage_direct_mcp(
     attribution: bool,
     mcp: &Value,
 ) -> Result<(), String> {
-    let Some(projection) = project_mcp(mcp)? else { return Ok(()) };
-    for (name, field) in projection.omissions {
+    let Some(plan) = plan_direct_mcp(library, attribution, mcp)? else { return Ok(()) };
+    for (name, field) in &plan.projection.omissions {
         eprintln!("warning: {}", mcp_warning(name, field));
     }
+    std::fs::write(bundle.join("agentpack-settings.json"), &plan.settings)
+        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), &plan.config))
+        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
+    super::mcp::write_code_servers(bundle, "claude", plan.projection.code, mcp)
+}
+
+pub(crate) struct McpPlan<'a> {
+    pub(crate) settings: Vec<u8>,
+    pub(crate) config: Vec<u8>,
+    pub(crate) projection: McpProjection<'a>,
+}
+
+pub(crate) fn plan_direct_mcp<'a>(
+    library: &mut crate::libraries::Handle,
+    attribution: bool,
+    mcp: &'a Value,
+) -> Result<Option<McpPlan<'a>>, String> {
+    let Some(projection) = project_mcp(mcp)? else { return Ok(None) };
     let names = serde_json::to_string_pretty(&projection.servers.keys().collect::<Vec<_>>())
         .map_err(|_| "encode Claude MCP allowlist")?;
     let servers = serde_json::to_string_pretty(&projection.servers).map_err(|_| "encode Claude MCP config")?;
@@ -189,10 +207,9 @@ pub(super) fn stage_direct_mcp(
         .splitn(2, |byte| *byte == 0);
     let settings = files.next().unwrap();
     let config = files.next().ok_or_else(invalid_response)?;
-    std::fs::write(bundle.join("agentpack-settings.json"), settings)
-        .and_then(|()| std::fs::write(bundle.join(".mcp.json"), config))
-        .map_err(|error| format!("stage Claude MCP configuration: {error}"))?;
-    super::mcp::write_code_servers(bundle, "claude", projection.code, mcp)
+    Ok(Some(McpPlan {
+        settings: settings.to_vec(), config: config.to_vec(), projection,
+    }))
 }
 
 pub(crate) struct McpProjection<'a> {

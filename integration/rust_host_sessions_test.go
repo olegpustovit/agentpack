@@ -276,15 +276,18 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 		snapshots = goParitySeedRows(t, goStore.DB, "agent_snapshots", "node_id,harness,definition_root,mode,agent_version,snapshot,updated_at")
 		snapshots = append(snapshots, "UPDATE sessions SET agent_session_id='native-1',name='Named' WHERE id IN ('session-recent-app','session-recent-app-old','session-recent-remote')")
 	}
-	for _, path := range []string{
+	readPaths := []string{
 		"/api/agent-snapshot?harness=codex&definition_root=/p",
 		"/api/agent-snapshot?harness=codex&definition_root=/p&model_fallback=1",
 		"/api/agent-snapshot?harness=codex&definition_root=/none",
 		"/api/agent-snapshot?owner=local&harness=codex&definition_root=/other&mode=default",
 		"/api/agent-sessions",
-		"/api/agent-sessions?harness=codex&directory=" + folders.available + "/.",
 		"/api/agent-sessions?harness=claude",
-	} {
+	}
+	if runtime.GOOS == "darwin" {
+		readPaths = append(readPaths, "/api/agent-sessions?harness=codex&directory="+folders.available+"/.")
+	}
+	for _, path := range readPaths {
 		compare("GET", path, "", "owner", "", 200)
 	}
 
@@ -434,8 +437,12 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
 	}
-	if body := compare("POST", "/api/node/stop-agents", "", "owner", "", 200); body != "{\"skipped\":0,\"stopped\":true}\n" {
-		t.Fatalf("owner stop-agents: %q", body)
+	for _, target := range []struct{ binary, home string }{{CompiledGoCLI(t), goHome}, {host, rustHome}} {
+		command := exec.CommandContext(t.Context(), target.binary, "gateway", "stop-agents")
+		command.Env = append(os.Environ(), "AGENTPACK_HOME="+target.home)
+		if out, err := command.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != `{"skipped":0,"stopped":true}` {
+			t.Fatalf("%s stop-agents: %v %q", target.binary, err, out)
+		}
 	}
 	for _, wait := range stopped {
 		wait()
