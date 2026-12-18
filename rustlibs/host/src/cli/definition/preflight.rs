@@ -302,14 +302,20 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
         findings.push(finding("CACHE_INTEGRITY", "error", &issue, ""));
         break;
     }
+    let target = TARGETS.iter().find(|target| target.name == options.target);
     let notes = [
         Some("credentials, remote MCP services, npm/npx installs, and model answers stay outside the portable closure"),
+        target.map(|target| target.inheritance),
         (options.policy == "ci").then_some("CI policy treats undeclared inheritance as a violation"),
     ].into_iter().flatten().collect::<Vec<_>>();
     for note in &notes {
         findings.push(finding("INHERITANCE_BOUNDARY", "info", note, "declared"));
     }
-    let target = TARGETS.iter().find(|target| target.name == options.target);
+    #[cfg(unix)]
+    let inherited = crate::pm::frozen::provenance::preflight_inherited(workspace, options.target)
+        .map_err(operational)?;
+    #[cfg(unix)]
+    ambient::append_inheritance(&mut findings, &inherited, options.policy);
     if options.strict {
         let mut item = finding(
             "STRICT_EXTERNAL",
@@ -386,6 +392,21 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<(Val
                 "pin with \x60agentpack lock\x60, or accept explicitly under policy local",
             );
             findings.push(item);
+        }
+    }
+    for (name, server) in super::document::table(&project.as_ref().unwrap()["mcp"]["servers"]) {
+        for (key, _) in super::document::table(&server["env"]) {
+            let upper = key.to_uppercase();
+            if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|kind| upper.contains(kind))
+                && std::env::var_os(key).is_none_or(|value| value.is_empty())
+            {
+                let mut item = finding("SECRET_NAME_MISSING", "warning", &format!(
+                    "required environment variable {key} is unset (value not reported)"
+                ), "");
+                item["source"] = json!(format!("mcp:{name}"));
+                remedy(&mut item, &format!("export {key} in the process environment before launch"));
+                findings.push(item);
+            }
         }
     }
     let mut expected_target = json!({"adapter": options.target});
@@ -560,12 +581,15 @@ strict={}
         }
     }
     #[cfg(unix)]
-    if let Ok(stage) = &stage {
-        let (workspace, generation) = freshness::identities(
-            stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(),
-        ).map_err(operational)?;
-        report["workspace_digest"] = workspace.into();
-        report["generation_id"] = generation.into();
+    {
+        let workspace_digest = crate::pm::frozen::provenance::preflight_workspace(workspace, &inherited)
+            .map_err(operational)?;
+        if let Ok(stage) = &stage {
+            report["generation_id"] = freshness::generation_id(
+                stage, root, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(), &workspace_digest,
+            ).map_err(operational)?.into();
+        }
+        report["workspace_digest"] = workspace_digest.into();
     }
     #[cfg(unix)]
     if let Ok(native_home) = crate::launch::user_home() {
@@ -754,6 +778,7 @@ struct Harness {
     program: &'static str,
     override_var: &'static str,
     capability: &'static str,
+    inheritance: &'static str,
     overlay: Option<&'static str>,
 }
 
@@ -763,6 +788,7 @@ const TARGETS: &[Harness] = &[
         program: "claude",
         override_var: "CLAUDE_CODE_PATH",
         capability: "external: uses --plugin-dir and --settings; no workspace overlay",
+        inheritance: "Claude still reads real ~/.claude.json and ~/.claude/settings.json; agentpack only adds --plugin-dir/--settings",
         overlay: None,
     },
     Harness {
@@ -770,6 +796,7 @@ const TARGETS: &[Harness] = &[
         program: "codex",
         override_var: "CODEX_PATH",
         capability: "external-home: uses CODEX_HOME; native project instructions may still apply",
+        inheritance: "Codex keeps native history/auth continuity under CODEX_HOME bridging",
         overlay: None,
     },
     Harness {
@@ -777,6 +804,7 @@ const TARGETS: &[Harness] = &[
         program: "opencode",
         override_var: "OPENCODE_PATH",
         capability: "external: uses OPENCODE_CONFIG_DIR; no workspace overlay",
+        inheritance: "OpenCode keeps its native config root; agentpack composes pack assets with native config and plugins",
         overlay: None,
     },
     Harness {
@@ -784,6 +812,7 @@ const TARGETS: &[Harness] = &[
         program: "grok",
         override_var: "GROK_PATH",
         capability: "external-home: uses GROK_HOME; also reads real ~/.claude and ~/.grok",
+        inheritance: "Grok reads real ~/.grok and ~/.claude in addition to GROK_HOME",
         overlay: None,
     },
     Harness {
@@ -791,6 +820,7 @@ const TARGETS: &[Harness] = &[
         program: "cursor-agent",
         override_var: "CURSOR_AGENT_PATH",
         capability: "workspace-write: writes .cursor/agents when agent artifacts exist",
+        inheritance: "Cursor fake HOME bridges user cli-config/mcp, seeds ~/.cursor/skills, and may write .cursor/agents in the workspace",
         overlay: Some(".cursor/agents"),
     },
     Harness {
@@ -798,6 +828,7 @@ const TARGETS: &[Harness] = &[
         program: "agy",
         override_var: "AGY_PATH",
         capability: "workspace-write: writes .agents/plugins/agentpack-bundle",
+        inheritance: "Antigravity leaves HOME untouched and writes a copy of the pack as a workspace plugin",
         overlay: Some(".agents/plugins/agentpack-bundle"),
     },
     Harness {
@@ -806,6 +837,7 @@ const TARGETS: &[Harness] = &[
         override_var: "OMP_PATH",
         capability:
             "external: uses --plugin-dir; native profile, settings and credentials remain in place",
+        inheritance: "OMP uses an additive --plugin-dir and keeps native profile settings, credentials, sessions and project discovery",
         overlay: None,
     },
 ];

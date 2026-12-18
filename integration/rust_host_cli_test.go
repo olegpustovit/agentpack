@@ -634,6 +634,64 @@ func TestRustCLIGoParity(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return
 		}
+		t.Run("inheritance_and_secret_names", func(t *testing.T) {
+			project := t.TempDir()
+			write := func(path, contents string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const syntheticValue = "test-only-environment-value"
+			const syntheticConfig = "test-only-inherited-setting"
+			home := filepath.Join(root, "preflight-inheritance-home")
+			t.Setenv("HOME", home)
+			t.Setenv("FIXTURE_GATEWAY_TOKEN", "")
+			t.Setenv("FIXTURE_GATEWAY_PASSWORD", syntheticValue)
+			write(filepath.Join(home, ".claude.json"), "")
+			write(filepath.Join(home, ".claude", "settings.json"), fmt.Sprintf(`{"fixture":%q}`, syntheticConfig))
+			write(filepath.Join(project, "agentpack.toml"), `
+name = 'fixture'
+[mcp.servers.fixture]
+command = 'tool-fixture'
+[mcp.servers.fixture.env]
+FIXTURE_GATEWAY_TOKEN = 'fixture-missing-value'
+FIXTURE_GATEWAY_PASSWORD = 'fixture-configured-value'
+FIXTURE_TRACE = ''
+`)
+			write(filepath.Join(project, "pack.lock"), `lockfile_version = 2
+`)
+			inspect := func(host, policy string) ([]string, []environment.Finding) {
+				result := run(t, host, []string{"--definition-root", project, "--workspace", project,
+					"preflight", "--target", "claude", "--policy", policy, "--json"})
+				var report environment.Report
+				if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+					t.Fatalf("decode preflight: %+v (%v)", result, err)
+				}
+				for _, forbidden := range []string{syntheticValue, syntheticConfig, "fixture-missing-value", "fixture-configured-value"} {
+					if strings.Contains(result.stdout+result.stderr, forbidden) {
+						t.Fatal("preflight exposed a fixture setting or secret value")
+					}
+				}
+				var findings []environment.Finding
+				for _, finding := range report.Findings {
+					if finding.Code == "INHERITED_CONFIG" || finding.Code == "SECRET_NAME_MISSING" {
+						findings = append(findings, finding)
+					}
+				}
+				return report.Inheritance, findings
+			}
+			for _, policy := range []string{"local", "ci"} {
+				gotNotes, got := inspect(rust, policy)
+				wantNotes, want := inspect(goHost, policy)
+				if len(want) != 2 || !reflect.DeepEqual(gotNotes, wantNotes) || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s inheritance: Rust %v %+v; Go %v %+v", policy, gotNotes, got, wantNotes, want)
+				}
+			}
+		})
 		t.Setenv("AGENTPACK_SESSION_WORKER", "")
 		t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "")
 		socketDir, err := os.MkdirTemp("", "ap-cli-ts-")

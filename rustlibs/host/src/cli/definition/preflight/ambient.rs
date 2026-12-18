@@ -1,11 +1,30 @@
-use super::{Options, finding};
+use super::{Options, finding, remedy};
 use crate::launch::staging::collisions::{skill_directories, skill_marker, user_roots};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
-    path::Path,
+    fs, io,
+    path::{Path, PathBuf},
 };
+
+pub(super) fn append_inheritance(findings: &mut Vec<Value>, paths: &[PathBuf], policy: &str) {
+    for path in paths {
+        let mut item = match fs::metadata(path) {
+            Ok(info) if info.is_dir() || info.len() != 0 => {
+                let severity = if policy == "ci" { "violation" } else { "warning" };
+                let mut item = finding("INHERITED_CONFIG", severity,
+                    "native launch may read existing undeclared configuration", "generated");
+                remedy(&mut item, "use a controlled account/configuration home for CI, or use policy local");
+                item
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => finding("AMBIENT_SCAN_FAILED", "error", "cannot inspect inherited configuration", "unknown"),
+        };
+        item["source"] = json!(path);
+        findings.push(item);
+    }
+}
 
 pub(super) fn append(report: &mut Value, workspace: &Path, home: &Path, options: Options<'_>) {
     let mut users = BTreeMap::<String, BTreeSet<&str>>::new();
