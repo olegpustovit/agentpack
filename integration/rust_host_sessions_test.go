@@ -371,8 +371,12 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
 	}
-	if body := compare("POST", "/api/node/stop-agents", "", "owner", "", 200); body != "{\"skipped\":0,\"stopped\":true}\n" {
-		t.Fatalf("owner stop-agents: %q", body)
+	for _, target := range []struct{ binary, home string }{{CompiledGoCLI(t), goHome}, {host, rustHome}} {
+		command := exec.CommandContext(t.Context(), target.binary, "gateway", "stop-agents")
+		command.Env = append(os.Environ(), "AGENTPACK_HOME="+target.home)
+		if out, err := command.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != `{"skipped":0,"stopped":true}` {
+			t.Fatalf("%s stop-agents: %v %q", target.binary, err, out)
+		}
 	}
 	for _, wait := range stopped {
 		wait()

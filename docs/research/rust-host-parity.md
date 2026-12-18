@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 151 | 55 | 3 | 0 |
+| commands | 209 | 152 | 54 | 3 | 0 |
 | routes | 238 | 199 | 38 | 0 | 1 |
 | side-routes | 47 | 46 | 1 | 0 | 0 |
 | tasks | 63 | 56 | 7 | 0 | 0 |
@@ -413,7 +413,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap gateway start` | done | `rustlibs/host/src/main.rs#action == "start"`; `rustlibs/host/src/gateway/entrypoint.rs` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
 | `ap gateway status` | done | `rustlibs/host/src/gateway/lifecycle.rs#fn status` | `integration/rust_host_entrypoint_unix_test.go#TestRustGatewayEntrypointGoParity` | — |
 | `ap gateway stop` | done | `rustlibs/host/src/main.rs#action == "stop"`; `rustlibs/host/src/gateway/lifecycle.rs` | `integration/rust_host_lifecycle_test.go#TestRustGatewayLifecycleGoParity` | — |
-| `ap gateway stop-agents` | partial | `rustlibs/host/src/gateway/lifecycle.rs#fn stop_agents` | — | WP07 |
+| `ap gateway stop-agents` | done | `rustlibs/host/src/gateway/lifecycle.rs#fn stop_agents` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `ap gateway uninstall` | done | `rustlibs/host/src/main.rs#action == "uninstall"`; `rustlibs/host/src/gateway/service.rs`; `rustlibs/host/src/gateway/launchd.rs`; `rustlibs/host/src/gateway/scheduler.rs` | `integration/rust_host_registration_linux_test.go#TestRustGatewayRegistrationGoParity`; `integration/rust_host_registration_darwin_test.go#TestRustGatewayLaunchAgentGoParity`; `integration/rust_host_scheduler_windows_test.go#TestRustGatewayTaskSchedulerGoParity` | — |
 | `ap gateway user` | done | `rustlibs/host/src/state/accounts.rs#USER_HELP` | `integration/rust_host_gateway_test.go#TestRustGatewayAccountsGoParity` | — |
 | `ap gateway user add` | done | `rustlibs/host/src/main.rs#action == "add"`; `rustlibs/host/src/state/accounts.rs` | `integration/rust_host_accounts_unix_test.go#TestRustGatewayUsersGoParity` | — |
