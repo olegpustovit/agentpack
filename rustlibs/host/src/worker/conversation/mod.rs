@@ -169,7 +169,11 @@ pub(super) fn run(
             && env.is_some()
             && home.join("network/node.json").is_file()
         {
-            match relay::Relay::open(home, &endpoint, launch.session["crew_link"].is_object()) {
+            match relay::Relay::open(
+                home,
+                &endpoint,
+                launch.session["crew_link"]["turn_chat"] == true,
+            ) {
                 Ok(relay) => Some(relay),
                 Err(_) => {
                     failure("worker.chat_tools_relay", 500, "");

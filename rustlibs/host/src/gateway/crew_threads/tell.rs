@@ -67,7 +67,7 @@ pub(in crate::gateway) fn mcp_tell(
         let mention = rows(db, "SELECT coalesce('queue:'||nullif(json_extract(e.body,'$.payload.queueId'),''),'seq:'||e.seq)
             FROM conversation_events e, json_each(e.body,'$.payload.mentions') m WHERE e.session_id=?
             AND e.kind IN ('prompt','queued_prompt') AND json_extract(e.body,'$.payload.from') IS NULL
-            AND json_extract(m.value,'$.id')=? ORDER BY e.seq DESC LIMIT 1", &[&text_param(chat),&text_param(id)], 1, db_string)?.pop();
+            AND CASE WHEN m.type='object' THEN json_extract(m.value,'$.id') END=? ORDER BY e.seq DESC LIMIT 1", &[&text_param(chat),&text_param(id)], 1, db_string)?.pop();
         let Some(mention) = mention else {
             refused = format!("ask the person to name @{name} in their own message in this chat before using tell_agent");
             return Err(NOT_FOUND);

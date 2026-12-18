@@ -1,5 +1,7 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(all(test, unix))]
+use std::sync::atomic::Ordering;
 
 pub(in crate::gateway) const NO_ATTEMPT: Failure = (404, "no active Crew turn");
 

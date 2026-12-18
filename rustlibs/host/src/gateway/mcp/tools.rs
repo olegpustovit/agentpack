@@ -10,6 +10,23 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
     let actor = ctx.actor;
     let field = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
     match name {
+        "tell_agent" => {
+            let actor = actor.clone();
+            ctx.gateway(move |g| crew_threads::mcp_tell(g, &actor, input))??
+                .finish()
+        }
+        "ask_owner" | "ask_agent" | "handoff" | "start_build" | "report_progress"
+        | "post_update" | "recall" | "remember" | "forget" | "save_skill" | "update_charter" => {
+            let (token, proof) = actor.crew_delivery.clone().ok_or("crew tool call denied")?;
+            let chat = actor.chat.clone();
+            if name == "start_build" {
+                return ctx
+                    .gateway(move |g| crew_threads::mcp_build(g, &chat, &token, &proof, input))??
+                    .finish();
+            }
+            let name = name.to_owned();
+            ctx.gateway(move |g| crew_threads::mcp_tool(g, &chat, &token, &proof, &name, input))?
+        }
         "list_issues" => {
             let mut path = "/api/logs/issues".to_owned();
             if !field("status").is_empty() {

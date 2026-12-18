@@ -44,7 +44,10 @@ impl Attempt<'_> {
                 return Err(NO_ATTEMPT);
             }
             match wake::Run::from_turn(self.turn)? {
-                Some(run) => run.finish(db, self, status, self.visible(db)?),
+                Some(run) => {
+                    let visible = self.visible(db)?;
+                    run.finish(db, self, status, visible)
+                }
                 None => Ok(()),
             }
         })
