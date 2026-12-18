@@ -19,6 +19,7 @@ const UNKNOWN: &str = "unknown cell: a finished cell's result is kept for 10 min
 
 #[derive(Default)]
 pub(super) struct Engine {
+    pub(super) connected: connected::Clients,
     cells: Mutex<HashMap<String, Arc<Cell>>>,
     store: Mutex<HashMap<String, HashMap<String, String>>>,
 }
@@ -256,7 +257,11 @@ impl Cell {
 
 pub(super) fn call(ctx: &Ctx, flavour: &str, name: &str, input: Value) -> Result<Value, String> {
     if name == "tool_search" {
-        let out = search(flavour, &input);
+        let mut connected = connected::list(ctx)?;
+        for tool in &mut connected {
+            tool["declaration"] = connected::declaration(tool).into();
+        }
+        let out = search(flavour, &input, &connected);
         let text = saved_sessions::escape_json(&out.to_string());
         return Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":out}));
     }
@@ -409,7 +414,7 @@ fn catalog(flavour: &str) -> impl Iterator<Item = &Value> {
     SERVERS[flavour]["catalog"].as_array().into_iter().flatten()
 }
 
-fn search(flavour: &str, input: &Value) -> Value {
+fn search(flavour: &str, input: &Value, connected: &[Value]) -> Value {
     let query = input["query"].as_str().unwrap_or_default().to_lowercase();
     let terms: Vec<_> = query
         .split_whitespace()
@@ -418,7 +423,7 @@ fn search(flavour: &str, input: &Value) -> Value {
     let query = terms.join(" ");
     let limit = input["limit"].as_u64().filter(|n| *n > 0).unwrap_or(10) as usize;
     let mut hits = Vec::new();
-    for tool in catalog(flavour) {
+    for tool in catalog(flavour).chain(connected) {
         let name = tool["name"].as_str().unwrap_or_default();
         let description = tool["description"]
             .as_str()

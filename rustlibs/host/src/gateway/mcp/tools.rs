@@ -228,6 +228,54 @@ pub(super) fn call(ctx: &Ctx, name: &str, input: Value) -> Result<Value, String>
                 .collect();
             Ok(json!({"folders": if folders.is_empty() { Value::Null } else { folders.into() }}))
         }
+        "get_limits" => get(ctx, &on_node("/api/limits", &field("node"))),
+        "get_usage" => {
+            let parse = |value: &str| {
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                chrono::DateTime::parse_from_rfc3339(value)
+                    .map(|date| Some(date.timestamp()))
+                    .map_err(|_| "from and to must be RFC 3339 times")
+            };
+            let to = parse(&field("to"))?.unwrap_or_else(|| {
+                chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp()
+            });
+            let from = parse(&field("from"))?.unwrap_or(to - 7 * 86400);
+            let path = format!("/api/usage?from={from}&to={to}");
+            let data = ctx.api(Method::Get, &path, Vec::new()).map_err(|e| e.1)?;
+            if data.len() > RESULT_LIMIT / 3 {
+                return Err("usage for this range is too large; narrow from and to".into());
+            }
+            Ok(json!({"usage": decode(data)?}))
+        }
+        "list_project_artifacts" => {
+            let path = format!(
+                "/api/projects/artifacts?directory={}",
+                query(&field("directory"))
+            );
+            let data = ctx
+                .api(Method::Get, &on_node(&path, &field("node")), Vec::new())
+                .map_err(project_package_error)?;
+            decode(data)
+        }
+        "save_project_package" => {
+            let path = on_node("/api/library/packages", &field("node"));
+            let mut input = input;
+            input.as_object_mut().unwrap().remove("node");
+            let data = ctx
+                .api(Method::Post, &path, input.to_string().into_bytes())
+                .map_err(project_package_error)?;
+            decode(data)
+        }
+        "install_package" => {
+            let body = json!({"directory": input["directory"], "spec": input["spec"]});
+            let path = on_node("/api/packages", &field("node"));
+            let data = ctx
+                .api(Method::Post, &path, body.to_string().into_bytes())
+                .map_err(|(_, message)| message)?;
+            Ok(json!({"installed": decode(data)?["installed"] == true}))
+        }
         "list_packages" => {
             let path = format!("/api/packages?directory={}", query(&field("directory")));
             Ok(json!({"packages": get(ctx, &on_node(&path, &field("node")))?}))
@@ -368,7 +416,9 @@ fn list_secrets(ctx: &Ctx) -> Result<Value, String> {
     let email = ctx.actor.email.clone();
     if !email.is_empty() {
         let sealed = "CASE WHEN json_valid(secret) THEN json_type(secret,'$.seal_format') IS NOT NULL ELSE 0 END";
-        let sql = format!("SELECT id,label,coalesce(secret->>'gh_login',''),coalesce(secret->'gh_scopes','[]') FROM git_identities WHERE account=?1 AND (CASE WHEN ({sealed}) THEN coalesce(secret->>'gh_connected',0) ELSE coalesce(secret->>'gh_token','')<>'' END) AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id");
+        let sql = format!(
+            "SELECT id,label,coalesce(secret->>'gh_login',''),coalesce(secret->'gh_scopes','[]') FROM git_identities WHERE account=?1 AND (CASE WHEN ({sealed}) THEN coalesce(secret->>'gh_connected',0) ELSE coalesce(secret->>'gh_token','')<>'' END) AND EXISTS(SELECT 1 FROM users WHERE email=?1 AND disabled=0) ORDER BY created_at,id"
+        );
         let read = ctx.gateway(move |g| {
             let mut github = Vec::new();
             bound_rows(g.db, DB_PREPARE, sql.as_bytes(), &[&text_param(&email)], 4, |row| {
@@ -702,6 +752,16 @@ fn agent_may_change(ctx: &Ctx, node: &str, id: &str) -> Result<(), String> {
         id = parent.to_owned();
     }
     Err(AGENT_SCOPE.into())
+}
+
+fn project_package_error((status, message): (u16, String)) -> String {
+    if status == 404
+        && !serde_json::from_str::<Value>(&message)
+            .is_ok_and(|value| value["code"].as_str().is_some_and(|code| !code.is_empty()))
+    {
+        return "needs_update: The selected gateway lacks this capability or the owner account is required.".into();
+    }
+    message
 }
 
 fn unserved(name: &str) -> String {

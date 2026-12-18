@@ -57,10 +57,10 @@ row; WP15 decides which of them ship.
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | commands | 209 | 151 | 55 | 0 | 3 |
-| routes | 238 | 187 | 46 | 4 | 1 |
+| routes | 238 | 189 | 44 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
-| tasks | 63 | 48 | 12 | 3 | 0 |
-| tools | 53 | 45 | 3 | 5 | 0 |
+| tasks | 63 | 49 | 11 | 3 | 0 |
+| tools | 53 | 51 | 2 | 0 | 0 |
 | harness | 83 | 37 | 28 | 18 | 0 |
 | packages | 45 | 7 | 30 | 4 | 4 |
 <!-- /inventory:summary -->
@@ -199,6 +199,11 @@ Owns `rustlibs/host/src/gateway/mcp/`; promotes `gateway/crew_tool_auth` from te
 Accept: `TestRustMCPGoParity` (new; tool list, schemas and results for a scripted session),
 `TestToolInventory` names served by Rust, OAuth conformance fixture.
 
+`TestRustMCPCodeGoParity` checks the dynamic catalogue and calls through Streamable HTTP, SSE
+and stdio from a private chat snapshot. Full harness staging of remote and plugin bindings
+remains in WP04 and WP12. On-demand OAuth renewal stays on the credential authority until WP11
+exposes delegated refresh to connected calls.
+
 ### WP09 Mesh, tailnet, public access
 
 Tailscale LocalAPI client (Unix socket, macOS app TCP plus token, Windows pipe; never the
@@ -271,9 +276,12 @@ Accept: `TestRustCrewThreadsGoParity`, `TestRustCrewThreadWritesGoParity`, `Test
 `TestRustCrewWakeOutcomesGoParity` extended to scheduling, a full turn with a fake adapter.
 
 `TestRustCrewToolsGoParity` runs a fake ACP adapter through Code Mode. It checks a follow-up posted
-while the turn is active and verifies that the next prompt sees the saved skill in Claude's staged
-plugin. `TestRustCrewBuildMeshGoParity` verifies Build claims in both directions using authenticated
-Go and Rust peer handlers and a fake Tailscale LocalAPI.
+while the turn is active, verifies that Claude sees the saved skill on its next ACP launch, and
+stops a live turn through ACP cancellation. `TestRustCrewTellWakeGoParity` retries pending Crew posts
+when a wake is claimed and verifies one delivered post across both hosts. `TestRustCrewBuildGoParity`
+claims a checkout through an SSH alias and a cached GitHub rename. `TestRustCrewBuildMeshGoParity`
+verifies Build claims in both directions using authenticated Go and Rust peer handlers and a fake
+Tailscale LocalAPI.
 
 ### WP14 Usage, limits, push and updates
 
@@ -723,11 +731,11 @@ schema change. Preserve those cases in Rust before removing the Go parity harnes
 | `POST /api/crew/threads/{id}/continue` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/continue` | `integration/rust_host_crew_answer_test.go#TestRustCrewAnswerGoParity` | — |
 | `POST /api/crew/threads/{id}/items` | done | `rustlibs/host/src/gateway/crew_threads/steer.rs#fn post` | `integration/rust_host_crew_post_test.go#TestRustCrewPostGoParity`; `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `POST /api/crew/threads/{id}/items/{seq}/answer` | done | `rustlibs/host/src/gateway/crew_threads/write/answer.rs#fn answer` | `integration/rust_host_crew_answer_test.go#TestRustCrewAnswerGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
-| `POST /api/crew/threads/{id}/stop` | partial | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity` | WP13 |
+| `POST /api/crew/threads/{id}/stop` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/threads/{id}/stop` | `integration/rust_host_crew_archive_test.go#TestRustCrewArchiveGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `POST /api/crew/wakes` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/crew/wakes/{id}/run` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/crew/wakes/{id}/run` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakesGoParity` | — |
 | `POST /api/debug/timings` | done | `rustlibs/host/src/gateway/diagnostics.rs#fn timings` | `integration/rust_host_logs_test.go#TestRustLogsRoutesGoParity` | — |
-| `POST /api/exec` | partial | `rustlibs/host/src/gateway/mcp/code/remote.rs#fn serve` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | WP08 |
+| `POST /api/exec` | done | `rustlibs/host/src/gateway/mcp/code/remote.rs#fn serve` | `internal/gateway/rust_mcp_exec_test.go#TestRustMCPPeerExecGoParity` | — |
 | `POST /api/folders` | done | `rustlibs/host/src/gateway/sessions/folders.rs#fn create` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `POST /api/git-identities` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_create_git_identity` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
 | `POST /api/git-identities/github/login` | done | `rustlibs/host/src/gateway/credentials/git_identities.rs#serve_start_github_login` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/routes.rs#route_table_covers_mux` | WP11 |
@@ -903,7 +911,7 @@ schema change. Preserve those cases in Rust before removing the Go parity harnes
 | `gateway.close_stop` | done | `rustlibs/host/src/gateway/sessions/mod.rs#fn finish_closed` | `integration/rust_host_sessions_test.go#TestRustSessionLifecycleGoParity` | — |
 | `gateway.content_locations` | done | `rustlibs/host/src/gateway/replication/cache.rs#fn advertise` | `internal/gateway/rust_replication_test.go#TestRustContentLocationsGoParity` | — |
 | `gateway.crew` | done | `rustlibs/host/src/gateway/crew_threads/turns.rs#fn spawn` | `integration/rust_host_crew_turn_test.go#TestRustCrewTurnGoParity`; `integration/rust_host_crew_build_test.go#TestRustCrewBuildGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity` | — |
-| `gateway.crew_relay` | partial | `rustlibs/host/src/gateway/crew_threads/relay.rs#fn spawn` | `integration/rust_host_crew_relay_test.go#TestRustCrewRelayGoParity`; `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity` | WP13 |
+| `gateway.crew_relay` | done | `rustlibs/host/src/gateway/crew_threads/relay.rs#fn spawn` | `integration/rust_host_crew_relay_test.go#TestRustCrewRelayGoParity`; `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity`; `integration/rust_host_crew_tell_wake_test.go#TestRustCrewTellWakeGoParity` | — |
 | `gateway.crew_wakes` | done | `rustlibs/host/src/gateway/crew_threads/wakes.rs#fn spawn_scheduler` | `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `integration/rust_host_crew_ci_test.go#TestRustCrewCIWakeGoParity` | — |
 | `gateway.events.*` | partial | `rustlibs/host/src/gateway/events.rs#fn poll` | `integration/rust_host_events_test.go#TestRustEventsGoParity` | WP07 |
 | `gateway.events.nodes` | missing | — | — | WP07 |
@@ -964,17 +972,17 @@ schema change. Preserve those cases in Rust before removing the Go parity harnes
 | `fork_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn fork` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `get_limits` | missing | — | — | WP08 |
+| `get_limits` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_limits" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `get_trace` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_trace" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `get_usage` | missing | — | — | WP08 |
+| `get_usage` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_usage" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `handoff` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"handoff"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
-| `install_package` | missing | — | — | WP08 |
+| `install_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"install_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `list_apps` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"list_apps"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_chat_options` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_chat_options" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_issues` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_issues" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_nodes` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_nodes" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_packages` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_packages" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `list_project_artifacts` | missing | — | — | WP08 |
+| `list_project_artifacts` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_project_artifacts" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `list_recent_folders` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_recent_folders" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_secrets` | done | `rustlibs/host/src/gateway/mcp/tools.rs#fn list_secrets` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -990,7 +998,7 @@ schema change. Preserve those cases in Rust before removing the Go parity harnes
 | `respond_permission` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"respond_permission" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `restart_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"restart_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
 | `run_helper` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn helper` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity` | WP08 |
-| `save_project_package` | missing | — | — | WP08 |
+| `save_project_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"save_project_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `save_skill` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"save_skill"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `send_message` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"send_message" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `set_project_env` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"set_project_env"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -1002,7 +1010,7 @@ schema change. Preserve those cases in Rust before removing the Go parity harnes
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tell_agent` | done | `rustlibs/host/src/gateway/crew_threads/tell.rs#fn mcp_tell` | `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity` | — |
-| `tool_search` | partial | `rustlibs/host/src/gateway/mcp/code.rs#fn search` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | WP08 |
+| `tool_search` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn search` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
 | `update_charter` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"update_charter"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `wait` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"wait" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `wait_cell` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn wait` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |

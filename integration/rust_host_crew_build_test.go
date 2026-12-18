@@ -5,12 +5,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
 )
@@ -31,21 +33,41 @@ func TestRustCrewBuildGoParity(t *testing.T) {
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("TS_SOCKET", filepath.Join(root, "offline.sock"))
+	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
+	isolateCrewHome(t, root)
+	t.Setenv("AGENTPACK_HOME", goHome)
+	const node = "fixture-build-node"
+	seedLifecycleState(t, goHome, node)
 	checkout, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(checkout, "agentpack.toml"), nil, 0600); err != nil {
+	const ssh = "#!/bin/sh\n[ \"$1\" = -G ] && [ \"$2\" = -- ] && [ \"$3\" = fixture-build-ssh ] || exit 1\nprintf 'hostname github.com\\n'\n"
+	if err := os.WriteFile(filepath.Join(root, "ssh"), []byte(ssh), 0700); err != nil {
 		t.Fatal(err)
 	}
-	const node = "fixture-build-node"
-	project := network.ProjectKey(t.Context(), "", node, checkout)
-	folder, err := network.FolderIdentity(checkout)
-	if err != nil || project == "" {
-		t.Fatalf("checkout: %q, %v", project, err)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@fixture-build-ssh:prior-owner/prior-build.git"}} {
+		if output, err := exec.Command("git", append([]string{"-C", checkout}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, output)
+		}
 	}
-	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
-	seedLifecycleState(t, goHome, node)
+	index, err := indexdb.Open(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Exec("INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?)", []byte("github_repo_name"), []byte("prior-owner\x00prior-build"), []byte("{\"name\":\"new-owner/new-build\",\"checked_at_unix\":2000000000}")); err != nil {
+		_ = index.Close()
+		t.Fatal(err)
+	}
+	if err := index.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const project = "github.com/new-owner/new-build"
+	folder, err := network.FolderIdentity(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := openCrewThreadStore(t, goHome)
 	put := func(query string, args ...any) {
 		t.Helper()
@@ -66,6 +88,10 @@ func TestRustCrewBuildGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
+	if err := os.MkdirAll(filepath.Join(rustHome, "cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyParityFile(t, filepath.Join(goHome, "cache", "index.db"), filepath.Join(rustHome, "cache", "index.db"), 0600)
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	approve := func(record network.NodeRecord, token string, status int) state.CrewBuild {

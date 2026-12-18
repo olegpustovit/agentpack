@@ -25,7 +25,7 @@ var _ crew.Host = crewHost{}
 
 func (g *Gateway) crewRuntime() crew.ChatRuntime {
 	return crew.ChatRuntime{
-		Store: g.store, Home: g.options.Home, StartTimeout: sessionStartTimeout,
+		Store: g.store, Home: g.options.Home, StartTimeout: sessionStartTimeout, PollInterval: g.options.CrewPollInterval,
 		Start: func(ctx context.Context, actor session.Actor, info session.SessionInfo) (session.SessionInfo, error) {
 			tools := true
 			if err := g.applyAgentDefaults(ctx, &info, &tools); err != nil {
@@ -46,6 +46,7 @@ func (g *Gateway) crewRuntime() crew.ChatRuntime {
 func (g *Gateway) registerCrew(mux routeMux) {
 	g.crewInit.Do(func() {
 		g.crewService = crew.New(g.store, crewHost{g, g.crewRuntime()}, g.startCrewBuild).WithHome(g.options.Home)
+		g.crewService.PollInterval = g.options.CrewPollInterval
 		g.crewWakes = g.crewWakeScheduler()
 	})
 	g.crewService.Register(mux, g.crewWakes)

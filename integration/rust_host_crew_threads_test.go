@@ -1,11 +1,11 @@
 package integration
 
 import (
+	"context"
 	"crypto/sha256"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +15,7 @@ import (
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/network"
 	"github.com/olegpustovit/agentpack/internal/state"
+	"github.com/olegpustovit/agentpack/internal/state/statetest"
 )
 
 func TestRustCrewThreadsGoParity(t *testing.T) {
@@ -154,25 +155,37 @@ func TestRustCrewThreadsGoParity(t *testing.T) {
 
 func startCrewThreadParity(t *testing.T, root, goHome, rustHome, host, library string) (network.NodeRecord, network.NodeRecord) {
 	t.Helper()
-	return startCrewThreadParityBinary(t, goHome, rustHome, installBrowserParity(t, root, host, library))
+	if home := os.Getenv("AGENTPACK_TEST_HOME"); home != "" {
+		root = filepath.Join(home, "crew-rust-host")
+	}
+	if _, err := os.Stat(filepath.Join(root, "release-manifest.json")); os.IsNotExist(err) {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		installBrowserParity(t, root, host, library)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return startCrewThreadParityBinary(t, goHome, rustHome, filepath.Join(root, filepath.Base(host)))
 }
 
 func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) (network.NodeRecord, network.NodeRecord) {
 	t.Helper()
+	t.Setenv("AGENTPACK_TEST_CREW_POLL", "50ms")
 	if err := os.Mkdir(rustHome, 0700); err != nil {
 		t.Fatal(err)
 	}
 	copyParityFile(t, filepath.Join(goHome, "state.db"), filepath.Join(rustHome, "state.db"), 0600)
 
-	// The Go lifecycle subprocess uses a scratch Tailscale socket and only loopback.
-	// Its in-process workers must still be available to later test cleanups.
-	command := exec.Command(os.Args[0], "-test.run=^TestRustGatewayLifecycleGoParity$")
-	command.Env = append(os.Environ(), lifecycleGoFixture+"="+goHome)
-	command.Stderr = os.Stderr
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runLifecycleGoFixture(ctx, goHome) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
 	t.Cleanup(func() {
 		entries, err := os.ReadDir(filepath.Join(rustHome, "network", "sessions"))
 		if err != nil && !os.IsNotExist(err) {
@@ -197,11 +210,10 @@ func startCrewThreadParityBinary(t *testing.T, goHome, rustHome, binary string) 
 
 func seedCrewThreadReads(t *testing.T, home string) {
 	t.Helper()
-	store, err := state.Open(home)
-	if err != nil {
+	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.Open(t, home)
 	if err := store.BindNode(t.Context(), "crew-fixture-laptop"); err != nil {
 		t.Fatal(err)
 	}

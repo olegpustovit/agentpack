@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -52,8 +53,6 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		"INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('tools','owner-fixture','fixture-tools-node','{\"lead\":\"lead\",\"rev\":1}')",
 		"INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('tools','lead','owner-fixture','{\"active\":true,\"joined_seq\":1}')",
 		`INSERT INTO crew_agents(id,account,spec) VALUES ('router','owner-fixture','{"name":"Router","harness":"claude","builds":"ask","rev":1}')`,
-		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('question','owner-fixture','fixture-tools-node','{"lead":"router","rev":1}')`,
-		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('question','router','owner-fixture','{"active":true,"joined_seq":1}')`,
 		`INSERT INTO crew_agents(id,account,spec) VALUES ('peer','owner-fixture','{"name":"Peer","harness":"claude","rev":1}')`,
 		`INSERT INTO crew_threads(id,account,node_id,spec) VALUES ('routing','owner-fixture','fixture-tools-node','{"lead":"router","rev":1}')`,
 		`INSERT INTO crew_members(thread_id,agent_id,account,spec) VALUES ('routing','router','owner-fixture','{"active":true,"joined_seq":1}'), ('routing','peer','owner-fixture','{"active":true,"joined_seq":1}')`,
@@ -70,7 +69,7 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 	seedTestAdapters(t, rustHome)
 	client := &http.Client{Timeout: 4 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
-	request := func(record network.NodeRecord, method, path, body string) (int, []byte, http.Header) {
+	request := func(t *testing.T, record network.NodeRecord, method, path, body string) (int, []byte, http.Header) {
 		t.Helper()
 		origin := "http://" + record.Address
 		req, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(body))
@@ -91,19 +90,30 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		}
 		return res.StatusCode, result, res.Header
 	}
-	for _, record := range []network.NodeRecord{goRecord, rustRecord} {
-		if status, body, _ := request(record, "POST", "/api/crew/threads/tools/items", "{\"op_id\":\"tool-visit\",\"text\":\"Run the fake tool turn\"}"); status != 200 {
-			t.Fatalf("post: %d %s", status, body)
-		}
+	type lane struct {
+		name, home string
+		node       network.NodeRecord
 	}
-	for _, lane := range []struct {
-		home string
-		node network.NodeRecord
-	}{{goHome, goRecord}, {rustHome, rustRecord}} {
+	lanes := []lane{{"go", goHome, goRecord}, {"rust", rustHome, rustRecord}}
+	check := func(name string, run func(*testing.T, lane)) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, lane := range lanes {
+				t.Run(lane.name, func(t *testing.T) {
+					t.Parallel()
+					run(t, lane)
+				})
+			}
+		})
+	}
+	check("progress-and-staging", func(t *testing.T, lane lane) {
 		store := openCrewThreadStore(t, lane.home)
+		if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/tools/items", `{"op_id":"tool-visit","text":"Run the fake tool turn"}`); status != 200 {
+			t.Fatalf("start tools fixture: %d %s", status, body)
+		}
 		deadline := time.Now().Add(20 * time.Second)
 		for {
-			status, body, headers := request(lane.node, "GET", "/api/crew/threads/tools/progress", "")
+			status, body, headers := request(t, lane.node, "GET", "/api/crew/threads/tools/progress", "")
 			workspace := filepath.Join(lane.home, "crew", "agents", "lead")
 			if _, ready := os.Stat(filepath.Join(workspace, "steer-fixture")); status == 200 && ready == nil {
 				var result struct {
@@ -113,7 +123,7 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 				if json.Unmarshal(body, &result) != nil || result.Turn == "" || result.Text != "Drawing the sketch" || headers.Get("Cache-Control") != "no-store" {
 					t.Fatalf("%s: invalid progress %s", lane.home, body)
 				}
-				if status, body, _ := request(lane.node, "POST", "/api/crew/threads/tools/items", `{"op_id":"tool-steer","text":"Staged skill fixture"}`); status != 200 {
+				if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/tools/items", `{"op_id":"tool-steer","text":"Save skill fixture"}`); status != 200 {
 					t.Fatalf("post during progress: %d %s", status, body)
 				}
 				if err := os.WriteFile(filepath.Join(workspace, "finish-fixture"), nil, 0600); err != nil {
@@ -124,10 +134,10 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 			var state string
 			_ = store.Reader.QueryRow("SELECT json_extract(execution,'$.status') FROM crew_turns WHERE thread_id='tools'").Scan(&state)
 			if (status != 204 && status != 200) || state == "failed" || state == "completed" || time.Now().After(deadline) {
-				_, diagnostics, _ := request(lane.node, "GET", "/api/logs/issues", "")
+				_, diagnostics, _ := request(t, lane.node, "GET", "/api/logs/issues", "")
 				t.Fatalf("%s: progress HTTP %d, turn %s, diagnostics %s", lane.home, status, state, diagnostics)
 			}
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		for {
 			turns, err := store.CrewTurns(t.Context(), "owner-fixture", "tools", "")
@@ -136,17 +146,18 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 			}
 			if len(turns) == 2 && turns[0].Status == "completed" && turns[1].Status == "completed" {
 				final, err := store.CrewItemByOp(t.Context(), "owner-fixture", "tools", "final:"+turns[1].ID)
-				if err != nil || !strings.Contains(string(final.Body), "Saved skill was staged") {
-					t.Fatalf("%s: Claude did not see the saved skill in its staged plugin: %s (%v)", lane.home, final.Body, err)
+				if err != nil || !strings.Contains(string(final.Body), "The skill was saved.") {
+					t.Fatalf("%s: the follow-up did not save its skill: %s (%v)", lane.home, final.Body, err)
 				}
 				break
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: turn did not finish: %#v", lane.home, turns)
+			if len(turns) != 0 && turns[len(turns)-1].Status == "failed" || time.Now().After(deadline) {
+				_, diagnostics, _ := request(t, lane.node, "GET", "/api/logs/issues", "")
+				t.Fatalf("%s: tool turn did not finish, diagnostics %s", lane.home, diagnostics)
 			}
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
-		if status, body, _ := request(lane.node, "GET", "/api/crew/threads/tools/progress", ""); status != 204 {
+		if status, body, _ := request(t, lane.node, "GET", "/api/crew/threads/tools/progress", ""); status != 204 {
 			t.Fatalf("%s: progress survived turn: %d %s", lane.home, status, body)
 		}
 		items, _, err := store.CrewItems(t.Context(), "owner-fixture", "tools", 0, 20)
@@ -171,38 +182,23 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 		if updates != 1 || memories != 3 || charters != 1 || finals != 1 || followUps != 1 {
 			t.Fatalf("%s: unexpected progress, memory, charter and reply: %+v", lane.home, items)
 		}
-		skill, err := os.ReadFile(filepath.Join(lane.home, "crew", "agents", "lead", ".agents", "skills", "sketch-fixture", "SKILL.md"))
+		workspace := filepath.Join(lane.home, "crew", "agents", "lead")
+		staging, cancel := context.WithDeadline(t.Context(), deadline)
+		defer cancel()
+		awaitFixtureFile(t, staging, filepath.Join(workspace, "skill-staged"))
+		skill, err := os.ReadFile(filepath.Join(workspace, ".agents", "skills", "sketch-fixture", "SKILL.md"))
 		if err != nil || !strings.Contains(string(skill), "Draw a small reference sketch.") {
 			t.Fatalf("%s: fixture skill was not saved: %v", lane.home, err)
 		}
-		if status, body, _ := request(lane.node, "POST", "/api/crew/threads/question/items", `{"op_id":"tool-question","text":"Question fixture"}`); status != 200 {
-			t.Fatalf("post question: %d %s", status, body)
-		}
-		deadline = time.Now().Add(8 * time.Second)
-		for {
-			items, _, err := store.CrewItems(t.Context(), "owner-fixture", "question", 0, 20)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(items) == 2 && items[1].Kind == "question" && strings.Contains(string(items[1].Body), "Which sketch should I draw?") {
-				turns, err := store.CrewTurns(t.Context(), "owner-fixture", "question", "")
-				if err != nil || len(turns) != 1 || turns[0].Status != "needs_you" {
-					t.Fatalf("%s: owner question did not end the active turn", lane.home)
-				}
-				break
-			}
-			if time.Now().After(deadline) {
-				_, diagnostics, _ := request(lane.node, "GET", "/api/logs/issues", "")
-				t.Fatalf("%s: expected one owner question, diagnostics %s", lane.home, diagnostics)
-			}
-			time.Sleep(40 * time.Millisecond)
-		}
+	})
+	check("routing", func(t *testing.T, lane lane) {
+		store := openCrewThreadStore(t, lane.home)
 		for i, command := range []string{"Ask peer fixture", "Handoff fixture"} {
 			post, err := json.Marshal(map[string]string{"op_id": command, "text": command})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if status, body, _ := request(lane.node, "POST", "/api/crew/threads/routing/items", string(post)); status != 200 {
+			if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/routing/items", string(post)); status != 200 {
 				t.Fatalf("post routed turn: %d %s", status, body)
 			}
 			deadline := time.Now().Add(8 * time.Second)
@@ -223,11 +219,74 @@ func TestRustCrewToolsGoParity(t *testing.T) {
 					break
 				}
 				if time.Now().After(deadline) {
-					_, diagnostics, _ := request(lane.node, "GET", "/api/logs/issues", "")
+					_, diagnostics, _ := request(t, lane.node, "GET", "/api/logs/issues", "")
 					t.Fatalf("%s: no completed handoff, diagnostics %s", lane.home, diagnostics)
 				}
-				time.Sleep(40 * time.Millisecond)
+				time.Sleep(5 * time.Millisecond)
 			}
+		}
+		t.Run("live-stop", func(t *testing.T) {
+			if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/routing/items", `{"op_id":"stop-live","text":"Stop fixture","to":["peer"]}`); status != 200 {
+				t.Fatalf("start stop fixture: %d %s", status, body)
+			}
+			workspace := filepath.Join(lane.home, "crew", "agents", "peer")
+			stopCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			awaitFixtureFile(t, stopCtx, filepath.Join(workspace, "stop-started"))
+			if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/routing/stop", ""); status != 204 {
+				t.Fatalf("stop online turn: %d %s", status, body)
+			}
+			awaitFixtureFile(t, stopCtx, filepath.Join(workspace, "stop-ack"))
+			turns, err := store.CrewTurns(t.Context(), "owner-fixture", "routing", "")
+			if err != nil || len(turns) != 5 || turns[4].Status != "canceled" || turns[4].Attempt != 1 || turns[4].SessionID != turns[3].SessionID {
+				t.Fatalf("%s: expected one canceled live attempt: %+v (%v)", lane.home, turns, err)
+			}
+			items, _, err := store.CrewItems(t.Context(), "owner-fixture", "routing", 0, 20)
+			if err != nil || len(items) == 0 || items[len(items)-1].OpID != "stop-live" {
+				t.Fatalf("%s: stopped attempt posted a reply: %+v (%v)", lane.home, items, err)
+			}
+		})
+		t.Run("owner-question", func(t *testing.T) {
+			if status, body, _ := request(t, lane.node, "POST", "/api/crew/threads/routing/items", `{"op_id":"tool-question","text":"Question fixture","to":["router"]}`); status != 200 {
+				t.Fatalf("post question: %d %s", status, body)
+			}
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				items, _, err := store.CrewItems(t.Context(), "owner-fixture", "routing", 0, 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(items) > 0 && items[len(items)-1].Kind == "question" && strings.Contains(string(items[len(items)-1].Body), "Which sketch should I draw?") {
+					turns, err := store.CrewTurns(t.Context(), "owner-fixture", "routing", "")
+					if err != nil || len(turns) != 6 || turns[5].Status != "needs_you" {
+						t.Fatalf("%s: owner question did not end the active turn", lane.home)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					_, diagnostics, _ := request(t, lane.node, "GET", "/api/logs/issues", "")
+					t.Fatalf("%s: expected one owner question, diagnostics %s", lane.home, diagnostics)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	})
+}
+
+func awaitFixtureFile(t *testing.T, ctx context.Context, path string) {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", path, ctx.Err())
+		case <-ticker.C:
 		}
 	}
 }
@@ -265,7 +324,8 @@ for line in sys.stdin:
         workspace = params['cwd']
         server = next(s for s in params['mcpServers'] if s['name'] == 'agentpack')
         options = params.get('_meta', {}).get('claudeCode', {}).get('options', {})
-        staged_skill = has_staged_skill(options.get('plugins', []))
+        if has_staged_skill(options.get('plugins', [])):
+            open(os.path.join(workspace, 'skill-staged'), 'w').close()
         reply = {'sessionId': session}
     elif method == 'session/prompt':
         prompt = next(block['text'] for block in params['prompt'] if block['type'] == 'text')
@@ -274,9 +334,17 @@ for line in sys.stdin:
             continue
         trigger = json.loads(prompt.split('Respond to this triggering item:\n', 1)[1].splitlines()[0])
         text = trigger['body'].get('text', '')
-        if trigger['kind'] == 'handoff' or text == 'Staged skill fixture':
-            answer = 'Routed peer reply' if trigger['kind'] == 'handoff' else (
-                'Saved skill was staged' if staged_skill else 'Saved skill was not staged')
+        if text == 'Stop fixture':
+            open(os.path.join(workspace, 'stop-started'), 'w').close()
+            for control in sys.stdin:
+                cancel = json.loads(control)
+                if cancel.get('method') == 'session/cancel' and cancel['params']['sessionId'] == session:
+                    emit({'id': call['id'], 'result': {'stopReason': 'cancelled'}})
+                    open(os.path.join(workspace, 'stop-ack'), 'w').close()
+                    break
+            continue
+        if trigger['kind'] == 'handoff':
+            answer = 'Routed peer reply'
             emit({'method': 'session/update', 'params': {'sessionId': session, 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': answer}}}})
             emit({'id': call['id'], 'result': {'stopReason': 'end_turn'}})
             continue
@@ -297,6 +365,11 @@ try {
 } catch (e) {
     if (!String(e).includes('set to Never')) throw e;
 }
+return 'crew tools finished';
+"""
+        save = text == 'Save skill fixture'
+        if save:
+            code = """
 const skill = await tools.save_skill({name: 'sketch-fixture', description: 'Draw reference sketches', body: 'Draw a small reference sketch.'});
 if (skill.status !== 'saved') throw new Error('Skill was not saved');
 return 'crew tools finished';
@@ -333,10 +406,10 @@ if (request.kind !== 'build_request' || request.body.state !== 'requested' || re
         if text == 'Run the fake tool turn' and succeeded:
             open(os.path.join(workspace, 'steer-fixture'), 'w').close()
         deadline = time.monotonic() + 16
-        while succeeded and not routing and not os.path.exists(os.path.join(workspace, 'finish-fixture')) and time.monotonic() < deadline:
-            time.sleep(0.03)
+        while succeeded and text == 'Run the fake tool turn' and not os.path.exists(os.path.join(workspace, 'finish-fixture')) and time.monotonic() < deadline:
+            time.sleep(0.005)
         if not ask:
-            text = 'The tools succeeded.' if succeeded else 'The tools failed.'
+            text = ('The skill was saved.' if save else 'The tools succeeded.') if succeeded else 'The tools failed.'
             emit({'method': 'session/update', 'params': {'sessionId': session, 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}}})
         reply = {'stopReason': 'end_turn'}
     else:
