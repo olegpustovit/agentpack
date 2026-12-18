@@ -24,6 +24,7 @@ const (
 	secretGitDelivery        = 12
 	secretOAuthDelivery      = 13
 	secretStaticMCPDelivery  = 14
+	secretCredentialScreen   = 15
 	secretFormatVersion      = 1
 	secretHeaderSize         = 1 + 16
 )
@@ -46,6 +47,7 @@ type SecretCodec struct {
 	mcpEnvironment     func(name, value string) (string, error)
 	mcpHeaders         func(MCPBridgeHeaders) ([]byte, error)
 	mcpVaultScreen     func(data []byte, sent [][]byte) (bool, error)
+	credentialScreen   func(string) (bool, error)
 	agentSignInDecode  func([]byte) ([]byte, error)
 	gitDelivery        func(payload, key, aad []byte, generation int64) (GitIdentityDelivery, bool, error)
 	oauthDelivery      func(payload, key, aad []byte, generation int64) (OAuthDelivery, bool, error)

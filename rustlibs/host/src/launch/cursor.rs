@@ -105,11 +105,7 @@ pub(super) fn prepare(
         mode,
         &config_inputs(home),
         |bundle, state| verify(bundle, state, workspace),
-        |bundle, state, pm| {
-            stage(library, pm, bundle, home, &native)?;
-            Ok((bundle.to_owned(), state.to_owned()))
-        },
-        |(bundle, state)| install_overlay(&bundle, &state, workspace),
+        |bundle, pm| stage(library, pm, bundle, home, &native),
     )
 }
 
@@ -457,76 +453,100 @@ fn verify(bundle: &Path, state: &Path, workspace: &Path) -> Result<bool, String>
 }
 
 pub(crate) fn clear_overlay(state: &Path, workspace: &Path) -> Result<(), String> {
-    let paths = overlay_paths(state, workspace)?;
-    if !paths.is_empty() {
+    Overlay::install(None, state, workspace)?.commit()
+}
+
+struct LinkChange {
+    destination: PathBuf,
+    previous: Option<PathBuf>,
+    installed: Option<PathBuf>,
+}
+
+pub(crate) struct Overlay {
+    record: PathBuf,
+    changes: Vec<LinkChange>,
+    installed: Vec<u8>,
+    committed: bool,
+}
+
+impl Overlay {
+    pub(crate) fn install(bundle: Option<&Path>, state: &Path, workspace: &Path) -> Result<Self, String> {
         let parent = workspace.join(".cursor");
+        let previous = overlay_paths(state, workspace)?;
+        let mut overlay = Self { record: state.join(OVERLAY), changes: Vec::new(), installed: Vec::new(), committed: false };
+        if bundle.is_none() && previous.is_empty() {
+            return Ok(overlay);
+        }
         match parent.symlink_metadata() {
-            Ok(info) if info.is_dir() => {
-                for path in paths {
-                    if path.symlink_metadata().is_ok_and(|info| info.is_symlink()) {
-                        fs::remove_file(&path).map_err(|error| error.to_string())?;
-                    }
-                }
-            }
-            Ok(_) => return Err("Cursor workspace .cursor must be a directory".into()),
+            Ok(info) if !info.is_dir() => return Err("Cursor workspace .cursor must be a directory".into()),
+            Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(format!("inspect Cursor workspace: {error}")),
         }
+        for name in ["agents", "rules"] {
+            let destination = parent.join(name);
+            let source = match bundle.map(|bundle| bundle.join(name)) {
+                Some(source) if has_overlay(&source)? => Some(source),
+                _ => None,
+            };
+            let old = match destination.symlink_metadata() {
+                Ok(info) if previous.contains(&destination) && info.is_symlink() =>
+                    Some(fs::read_link(&destination).map_err(|error| error.to_string())?),
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("inspect Cursor overlay: {error}")),
+            };
+            if source.is_some() {
+                overlay.installed.extend_from_slice(destination.as_os_str().as_encoded_bytes());
+                overlay.installed.push(b'\n');
+            }
+            if old != source {
+                replace_link(&destination, old.is_some(), source.as_deref())?;
+                overlay.changes.push(LinkChange { destination, previous: old, installed: source });
+            }
+        }
+        Ok(overlay)
     }
-    match fs::remove_file(state.join(OVERLAY)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
+
+    pub(crate) fn commit(mut self) -> Result<(), String> {
+        if self.installed.is_empty() {
+            match fs::remove_file(&self.record) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
+                _ => (),
+            }
+        } else {
+            super::files::write_private(&self.record, &self.installed)?;
+        }
+        self.committed = true;
+        Ok(())
     }
 }
 
-fn install_overlay(bundle: &Path, state: &Path, workspace: &Path) -> Result<(), String> {
-    let parent = workspace.join(".cursor");
-    let previous = overlay_paths(state, workspace)?;
-    match parent.symlink_metadata() {
-        Ok(info) if !info.is_dir() => {
-            return Err("Cursor workspace .cursor must be a directory".into())
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
         }
-        Ok(_) => (),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(error) => return Err(format!("inspect Cursor workspace: {error}")),
-    }
-    let mut installed = Vec::new();
-    for name in ["agents", "rules"] {
-        let dest = parent.join(name);
-        let source = bundle.join(name);
-        let wanted = has_overlay(&source)?;
-        let info = dest.symlink_metadata();
-        match info {
-            Ok(info) if previous.contains(&dest) && info.is_symlink() => {
-                if !wanted {
-                    fs::remove_file(&dest).map_err(|error| error.to_string())?;
-                    continue;
-                }
-                let scratch = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
-                let link = scratch.path().join(name);
-                symlink(&source, &link)
-                    .and_then(|()| fs::rename(link, &dest))
-                    .map_err(|error| error.to_string())?;
+        for change in self.changes.iter().rev() {
+            let same = match fs::read_link(&change.destination) {
+                Ok(path) => change.installed.as_ref() == Some(&path),
+                Err(error) => change.installed.is_none() && error.kind() == io::ErrorKind::NotFound,
+            };
+            if same && replace_link(&change.destination, change.installed.is_some(), change.previous.as_deref()).is_err() {
+                crate::state::obs::command_failure(&["cursor".into()]);
             }
-            Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if !wanted {
-                    continue;
-                }
-                dir_link(&source, &dest)?;
-            }
-            Err(error) => return Err(format!("inspect Cursor overlay: {error}")),
         }
-        installed.extend_from_slice(dest.as_os_str().as_encoded_bytes());
-        installed.push(b'\n');
     }
-    let record = state.join(OVERLAY);
-    if installed.is_empty() {
-        match fs::remove_file(&record) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
-            _ => (),
-        }
-        return Ok(());
+}
+
+fn replace_link(destination: &Path, replace: bool, source: Option<&Path>) -> Result<(), String> {
+    let Some(source) = source else {
+        return fs::remove_file(destination).map_err(|error| error.to_string());
+    };
+    if !replace {
+        return dir_link(source, destination);
     }
-    super::files::write_private(&record, &installed)
+    let scratch = tempfile::tempdir_in(destination.parent().unwrap()).map_err(|error| error.to_string())?;
+    let link = scratch.path().join("overlay");
+    symlink(source, &link).and_then(|()| fs::rename(link, destination)).map_err(|error| error.to_string())
 }

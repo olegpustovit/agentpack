@@ -5,9 +5,11 @@ use std::{
 };
 
 use crate::libraries::{self, Handle};
+use serde_json::{json, Value};
 
 const OP_LAUNCH: u32 = 7;
 const OP_STAGE_COMPANION: u32 = 10;
+const OP_STAGE_MCP: u32 = 11;
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
     if launch.proxy {
@@ -72,8 +74,52 @@ pub(super) fn prepare(
         mode,
         strict_external,
         &inherited,
-        |root| write_companions(library, root),
+        |root, mcp| {
+            write_companions(library, root)?;
+            if let Some(mcp) = mcp {
+                write_mcp(library, root, mcp)?;
+            }
+            Ok(())
+        },
     )
+}
+
+fn write_mcp(library: &mut Handle, root: &Path, mcp: &Value) -> Result<(), String> {
+    let Some(entries) = mcp.get("servers").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut tokens = Vec::new();
+    let mut code = std::collections::BTreeMap::new();
+    for (name, server) in entries {
+        let config = super::mcp::local_server(name, server)?;
+        let enabled = super::mcp::disabled(mcp, name, server).map(|disabled| !disabled);
+        for value in [
+            Some(json!(name)),
+            (!config.args.is_empty()).then(|| json!(config.args)),
+            Some(json!(config.command)),
+            config.cwd.as_ref().map(|cwd| json!(cwd)),
+            enabled.map(|enabled| json!(enabled)),
+            (!config.env.is_empty()).then(|| json!(config.env)),
+            server.get("type").cloned(),
+        ] {
+            let token = value.as_ref().map(serde_json::to_string_pretty).transpose()
+                .map_err(|_| "encode OMP MCP config")?.unwrap_or_default();
+            tokens.push(crate::pm::go_json_escapes(&token));
+        }
+        if enabled != Some(false) {
+            code.insert(name, config);
+        }
+    }
+    let tokens = tokens.iter().map(|token| token.as_bytes()).collect::<Vec<_>>();
+    let (status, [data]) = library.invoke(OP_STAGE_MCP, &tokens, 1 << 20)?;
+    let data = data.strip_prefix(b"plan\0").filter(|_| status == ap_abi::ERR_OK)
+        .ok_or("invalid OMP MCP staging response")?;
+    super::files::write_private(&root.join(".mcp.json"), data)?;
+    let stage = root.parent().ok_or("missing OMP staging generation")?;
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "omp", code)
 }
 
 pub(super) fn write_companions(library: &mut Handle, root: &Path) -> Result<(), String> {

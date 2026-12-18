@@ -5,21 +5,35 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(super) mod capture;
+mod catalog;
+pub(in crate::gateway) use catalog::{catalog, latest};
 mod delete;
+mod details;
+mod draft_review;
+pub(in crate::gateway) use draft_review::{draft_state, review as review_draft};
+pub(in crate::gateway) mod merge;
 mod normalize;
-mod packages;
+pub(in crate::gateway) use merge::{conflict, resolve as resolve_conflict};
+pub(super) mod packages;
 mod preview;
 mod rename;
+pub(crate) mod saved;
+pub(in crate::gateway) use saved::save as save_package;
+mod restore;
 pub(in crate::gateway) use capture::save_agentpack;
 pub(in crate::gateway) use delete::delete_library_item;
+pub(in crate::gateway) use details::{agentpack, agentpacks};
 pub(in crate::gateway) use packages::library_packages;
+pub(super) use preview::compare_checkout;
 pub(in crate::gateway) use preview::restore_preview;
+pub(super) use rename::agentpack as pack_record;
 pub(in crate::gateway) use rename::rename_agentpack;
+pub(in crate::gateway) use restore::restore;
 
 const MISSING: Failure = (404, "library item not found");
 const INVALID_DRAFT: Failure = (400, "invalid registry draft");
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Pin {
     commit: String,

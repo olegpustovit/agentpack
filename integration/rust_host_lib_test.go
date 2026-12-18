@@ -203,7 +203,7 @@ func readLibraryParityLock(t *testing.T, home string) map[string]any {
 }
 
 // Both production clients fetch their normal release URL through this local TLS proxy.
-func rustProxyCertificate(t *testing.T) (tls.Certificate, *x509.CertPool, string) {
+func rustProxyCertificate(t *testing.T, domains ...string) (tls.Certificate, *x509.CertPool, string) {
 	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -227,7 +227,7 @@ func rustProxyCertificate(t *testing.T) (tls.Certificate, *x509.CertPool, string
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, DNSNames: []string{"github.com", "localhost"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, DNSNames: append([]string{"github.com", "localhost"}, domains...), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	certificate := tls.Certificate{Certificate: [][]byte{create(leaf, issuer, serverKey, caKey)}, PrivateKey: serverKey}
 	roots := x509.NewCertPool()
 	roots.AddCert(issuer)

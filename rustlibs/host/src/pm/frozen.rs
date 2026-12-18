@@ -8,8 +8,10 @@ pub(crate) use unix::worker::{launch_stamp, selected_environment};
 pub(crate) use unix::lease_published;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::lock_publication_reader;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) use unix::provenance;
+#[cfg(unix)]
+pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication};
 
 use std::{path::Path, process::ExitCode};
 
@@ -20,6 +22,8 @@ pub(crate) enum Output<'a> {
     ClaudeLaunch(&'a Path, &'a [u8]),
     #[cfg(unix)]
     LaunchOverlay(&'a Path, &'static str),
+    #[cfg(unix)]
+    ModeOverlay(&'a Path),
     CheckGeneration,
 }
 
@@ -131,7 +135,7 @@ pub(crate) fn prepare_omp(
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_omp(project, workspace, mode, strict_external, inherited, render).map_err(launch_error)
 }
@@ -144,7 +148,7 @@ pub(crate) fn prepare_agy<T>(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path) -> Result<T, String>,
+    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_agy(project, workspace, mode, strict_external, inherited, verify, render, finish)
@@ -186,16 +190,15 @@ pub(crate) fn prepare_grok<T>(
 }
 
 #[cfg(unix)]
-pub(crate) fn prepare_cursor<T>(
+pub(crate) fn prepare_cursor(
     project: &Path,
     workspace: &Path,
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, &mut crate::libraries::Handle) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnOnce(&Path, &mut crate::libraries::Handle) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render, finish).map_err(launch_error)
+    unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }
 
 #[cfg(unix)]
@@ -206,7 +209,7 @@ pub(crate) fn prepare_opencode(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path) -> Result<(), String>,
+    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, String> {
     unix::launch::prepare_opencode(project, workspace, mode, strict_external, inherited, verify, render)
         .map_err(launch_error)

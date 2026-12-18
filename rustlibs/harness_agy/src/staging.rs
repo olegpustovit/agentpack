@@ -1,3 +1,66 @@
+use super::{ApBuf, PLAN_LIMIT, input_bytes};
+
+pub(super) fn mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
+    let fields = [b"args".as_slice(), b"command", b"cwd", b"disabled", b"env"];
+    let servers = input.chunks_exact(fields.len() + 1);
+    if !servers.remainder().is_empty() {
+        return None;
+    }
+    output.extend_from_slice(b"plan\0{\n  \"mcpServers\": {");
+    for (index, server) in servers.enumerate() {
+        let name = unsafe { input_bytes(&server[0]) };
+        if !name.starts_with(b"\"")
+            || !name.ends_with(b"\"")
+            || name.contains(&0)
+            || name.len() > PLAN_LIMIT
+        {
+            return None;
+        }
+        if index != 0 {
+            output.push(b',');
+        }
+        output.extend_from_slice(b"\n    ");
+        output.extend_from_slice(name);
+        output.extend_from_slice(b": {");
+        let mut comma = false;
+        for (field, value) in fields.iter().zip(&server[1..]) {
+            let value = unsafe { input_bytes(value) };
+            if value.is_empty() {
+                continue;
+            }
+            if value.contains(&0) || value.len() > PLAN_LIMIT - output.len().min(PLAN_LIMIT) {
+                return None;
+            }
+            if comma {
+                output.push(b',');
+            }
+            comma = true;
+            output.extend_from_slice(b"\n      \"");
+            output.extend_from_slice(field);
+            output.extend_from_slice(b"\": ");
+            for (index, line) in value.split(|&byte| byte == b'\n').enumerate() {
+                if index != 0 {
+                    output.extend_from_slice(b"\n      ");
+                }
+                output.extend_from_slice(line);
+            }
+            if output.len() > PLAN_LIMIT {
+                return None;
+            }
+        }
+        if !comma {
+            return None;
+        }
+        output.extend_from_slice(b"\n    }");
+    }
+    output.extend_from_slice(if input.is_empty() {
+        b"}\n}"
+    } else {
+        b"\n  }\n}"
+    });
+    (output.len() <= PLAN_LIMIT).then_some(())
+}
+
 pub(super) fn companion(kind: &[u8]) -> Option<&'static [u8]> {
     Some(match kind {
         b"manifest" => br#"{

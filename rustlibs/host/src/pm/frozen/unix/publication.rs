@@ -142,7 +142,7 @@ pub(super) fn recover(state: &Path, owner: u32) -> Result<(), Error> {
             fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
             sync_directory(state)?;
         } else {
-            replace(&mut Disk, &path, want.as_bytes(), None)?;
+            replace(&mut Disk::default(), &path, want.as_bytes(), None)?;
         }
     }
     // A previous recovery may have stopped after a visible rename or unlink.
@@ -194,7 +194,7 @@ pub(super) fn publish(
         launch: launch.to_owned(),
     };
     journal.validate(&builder.state)?;
-    commit(&mut Disk, &builder.state, &builder.modes, &journal)
+    commit(&mut Disk::default(), &builder.state, &builder.modes, &journal)
 }
 
 fn current_name(modes: &Path, owner: u32) -> Result<String, Error> {
@@ -253,19 +253,19 @@ pub(super) fn publish_launch(
         sync_tree(root)?;
         sync_directory(&builder.modes)?;
         replace(
-            &mut Disk,
+            &mut Disk::default(),
             &builder.state.join(records::RECORD),
             journal.materialized.as_bytes(),
             None,
         )?;
         replace(
-            &mut Disk,
+            &mut Disk::default(),
             &builder.state.join(launch_state::RECORD),
             journal.launch.as_bytes(),
             None,
         )?;
         return replace(
-            &mut Disk,
+            &mut Disk::default(),
             &builder.modes.join("default.current"),
             format!(
                 "{}
@@ -277,7 +277,7 @@ pub(super) fn publish_launch(
         );
     }
     journal.validate(&builder.state)?;
-    commit(&mut Disk, &builder.state, &builder.modes, &journal)
+    commit(&mut Disk::default(), &builder.state, &builder.modes, &journal)
 }
 
 pub(super) fn publish_target(
@@ -303,10 +303,10 @@ pub(super) fn publish_generation(
     sync_directory(&builder.modes)?;
     finish()?;
     for (name, data) in records {
-        replace(&mut Disk, &builder.state.join(name), data.as_bytes(), None)?;
+        replace(&mut Disk::default(), &builder.state.join(name), data.as_bytes(), None)?;
     }
     let next = root.file_name().unwrap().to_str().unwrap();
-    replace(&mut Disk, &builder.pointer(), format!("{next}\n").as_bytes(), None)
+    replace(&mut Disk::default(), &builder.pointer(), format!("{next}\n").as_bytes(), None)
 }
 
 pub(super) fn referenced(builder: &Builder, root: &Path, record: &str) -> bool {
@@ -404,7 +404,13 @@ trait PublicationFs {
     fn sync_dir(&mut self, path: &Path) -> Result<(), Error>;
 }
 
-struct Disk;
+struct Disk(u32);
+
+impl Default for Disk {
+    fn default() -> Self {
+        Self(0o600)
+    }
+}
 
 impl PublicationFs for Disk {
     type Temp = tempfile::NamedTempFile;
@@ -417,7 +423,7 @@ impl PublicationFs for Disk {
             .and_then(|()| {
                 temporary
                     .as_file()
-                    .set_permissions(Permissions::from_mode(0o600))
+                    .set_permissions(Permissions::from_mode(self.0))
             })
             .map_err(|error| io_error(path, error))?;
         Ok(temporary)
@@ -481,7 +487,21 @@ fn replace(
     Ok(())
 }
 
-fn sync_tree(path: &Path) -> Result<(), Error> {
+pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Result<(), Error> {
+    let parent = path.parent().unwrap();
+    if let Some(bytes) = bytes {
+        return replace(&mut Disk(mode), path, bytes, None);
+    } else {
+        match fs::remove_file(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(io_error(path, error)),
+        }
+    }
+    sync_directory(parent)
+}
+
+pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
         let entry = entry.map_err(|error| io_error(path, error))?;
         let path = entry.path();
@@ -500,7 +520,7 @@ fn sync_tree(path: &Path) -> Result<(), Error> {
     sync_directory(path)
 }
 
-fn sync_directory(path: &Path) -> Result<(), Error> {
+pub(super) fn sync_directory(path: &Path) -> Result<(), Error> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| io_error(path, error))

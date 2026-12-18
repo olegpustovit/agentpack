@@ -18,13 +18,19 @@ pub(super) const MANIFESTS: [&str; 4] = [
     ".omp-plugin/plugin.json",
 ];
 
-// shortcut: stage the regular-file Claude package overlay, defer other plugin components until their planners move.
+pub(super) enum Layout {
+    Claude,
+    Cursor,
+    Skills,
+}
+
+// shortcut: enable native package components for each layout as its planners move.
 pub(super) fn stage(
     pm: &mut Handle,
     snapshot: &Path,
     output: &Path,
     module: &str,
-    cursor: bool,
+    layout: Layout,
 ) -> Result<usize, Error> {
     let files = list_files(pm, snapshot)?;
     let mut members = BTreeSet::new();
@@ -42,8 +48,15 @@ pub(super) fn stage(
         let first = parts.next().unwrap();
         let second = parts.next();
         match (first, second) {
-            ("rules", Some(_)) if cursor => {
+            ("rules", Some(_)) if matches!(layout, Layout::Cursor) => {
                 return Err(unsupported(format!("Cursor rule projection in {module}")));
+            }
+            (
+                "commands" | "agents" | "rules" | "core" | "examples" | "utils" | "matchers"
+                | "assets" | "scripts" | "tools" | "prompts" | "extensions",
+                Some(_),
+            ) if matches!(layout, Layout::Skills) => {
+                return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
             }
             (
                 "skills" | "commands" | "agents" | "rules" | "core" | "examples" | "utils"

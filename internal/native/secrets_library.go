@@ -59,6 +59,9 @@ func validateSecretsABI(info abiInfo) error {
 	if info.caps&(1<<10) != 0 && info.minor < 2 {
 		return errors.New("incompatible libap_secrets static MCP delivery ABI")
 	}
+	if info.caps&(1<<11) != 0 && info.minor < 3 {
+		return errors.New("incompatible libap_secrets credential screening ABI")
+	}
 	return nil
 }
 
@@ -257,6 +260,23 @@ func loadSecretCodec(path string) (SecretCodec, error) {
 			}
 			if status != 0 || out.ptr == nil || out.len != 1 || *out.ptr > 1 {
 				return false, errors.New("libap_secrets MCP Vault screening operation failed")
+			}
+			return *out.ptr == 1, nil
+		}
+	}
+	if info.caps&(1<<11) != 0 {
+		codec.credentialScreen = func(input string) (bool, error) {
+			arg := apBuf{ptr: unsafe.StringData(input), len: uintptr(len(input))}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var out apBuf
+			status := call(handle, secretCredentialScreen, &arg, 1, &out, 1)
+			runtime.KeepAlive(input)
+			if out.ptr != nil {
+				defer free(out)
+			}
+			if status != 0 || out.len != 1 || out.ptr == nil || *out.ptr > 1 {
+				return false, errors.New("libap_secrets credential screening failed")
 			}
 			return *out.ptr == 1, nil
 		}

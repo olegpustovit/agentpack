@@ -127,17 +127,31 @@ impl Home {
         }
     }
 
-    pub fn publish(&mut self, stage: &Path) -> Result<(), String> {
+    pub fn publication_guard(&self) -> Result<LockedFile, String> {
         let guard = lock_file(&self.pointer.with_extension("current.lock"))?;
         guard.lock().map_err(|error| error.to_string())?;
+        Ok(guard)
+    }
+
+    pub fn publication_files(&self, stage: &Path) -> [(PathBuf, Vec<u8>); 2] {
         let mut bound = self.root.as_os_str().as_encoded_bytes().to_vec();
         bound.push(0);
         bound.extend_from_slice(stage.as_os_str().as_encoded_bytes());
-        write_private(&binding(&self.pointer), &bound)?;
         let mut current = self.root.as_os_str().as_encoded_bytes().to_vec();
         current.push(b'\n');
-        write_private(&self.pointer, &current)?;
+        [(binding(&self.pointer), bound), (self.pointer.clone(), current)]
+    }
+
+    pub fn retain(&mut self) {
         self.published = true;
+    }
+
+    pub fn publish(&mut self, stage: &Path) -> Result<(), String> {
+        let _guard = self.publication_guard()?;
+        for (path, data) in self.publication_files(stage) {
+            write_private(&path, &data)?;
+        }
+        self.retain();
         Ok(())
     }
 }

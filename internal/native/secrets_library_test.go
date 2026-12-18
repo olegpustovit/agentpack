@@ -25,9 +25,10 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 	requireGitDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP12") == "1"
 	requireSealedOAuthDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP13") == "1"
 	requireSealedStaticMCPDelivery := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP14") == "1"
+	requireCredentialScreen := os.Getenv("AGENTPACK_TEST_SECRETS_REQUIRE_OP15") == "1"
 	lib := os.Getenv("AGENTPACK_TEST_SECRETS_LIBRARY")
 	if lib == "" {
-		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen || requireAgentSignInDecode || requireGitDelivery || requireSealedOAuthDelivery || requireSealedStaticMCPDelivery {
+		if requireOAuthAuthorization || requireGitHubRedaction || requireMCPEnvironment || requireMCPHeaders || requireMCPVaultScreen || requireAgentSignInDecode || requireGitDelivery || requireSealedOAuthDelivery || requireSealedStaticMCPDelivery || requireCredentialScreen {
 			t.Fatal("strict qualification requires a candidate libap_secrets")
 		}
 		t.Skip("set AGENTPACK_TEST_SECRETS_LIBRARY to a locally built ap_secrets library")
@@ -93,6 +94,15 @@ func TestSecretCodecNativeInterop(t *testing.T) {
 			t.Fatal("candidate libap_secrets lacks sealed static MCP delivery op 14")
 		}
 		checkSealedStaticMCPProjection(t, native)
+	})
+	t.Run("credential screen parity", func(t *testing.T) {
+		if native.credentialScreen == nil {
+			if requireCredentialScreen {
+				t.Fatal("candidate libap_secrets lacks credential screening op 15")
+			}
+			t.Skip("candidate lacks optional credential screening")
+		}
+		checkCredentialScreen(t, native)
 	})
 	t.Run("GitHub diagnostic redaction", func(t *testing.T) {
 		t.Logf("native GitHub redaction = %t", native.githubRedaction != nil)
@@ -206,6 +216,7 @@ func TestSecretsABIValidation(t *testing.T) {
 		{size: size, major: 1, minor: 0, caps: 0x1ff},
 		{size: size, major: 1, minor: 1, caps: 0x3ff},
 		{size: size, major: 1, minor: 2, caps: 0x7ff},
+		{size: size, major: 1, minor: 3, caps: 0xfff},
 	} {
 		if err := validateSecretsABI(valid); err != nil {
 			t.Errorf("valid ABI %+v rejected: %v", valid, err)
@@ -217,6 +228,7 @@ func TestSecretsABIValidation(t *testing.T) {
 		{size: size, major: 1, minor: 0, caps: 0},
 		{size: size, major: 1, minor: 0, caps: 0x3ff},
 		{size: size, major: 1, minor: 1, caps: 0x7ff},
+		{size: size, major: 1, minor: 2, caps: 0xfff},
 	} {
 		if err := validateSecretsABI(invalid); err == nil {
 			t.Errorf("invalid ABI %+v accepted", invalid)
@@ -230,7 +242,7 @@ func TestSecretsReleaseGateRequiresCurrentOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(script)
-	for op := 6; op <= 14; op++ {
+	for op := 6; op <= 15; op++ {
 		flag := fmt.Sprintf("AGENTPACK_TEST_SECRETS_REQUIRE_OP%d=1", op)
 		if !strings.Contains(text, flag) {
 			t.Errorf("qualify-release-lib.sh missing %s", flag)
