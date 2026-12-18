@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "ap_harness_codex"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ap_abi",
  "ap_mem",
