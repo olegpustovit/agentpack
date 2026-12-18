@@ -1,3 +1,5 @@
+mod proxy;
+
 use std::{env, path::Path, process::ExitCode};
 
 use serde_json::{Map, Value};
@@ -7,9 +9,6 @@ const OP_FROZEN_COMPANIONS: u32 = 12;
 const OP_STAGE_MCP: u32 = 13;
 
 pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
-    if launch.proxy {
-        return Err("Claude proxy is unavailable in the Rust host".into());
-    }
     let (definition, workspace, mode) = launch.frozen_roots()?;
     let mut library = crate::libraries::load_pinned("harness_claude")?.allocate()?;
     let prepared = prepare(
@@ -47,6 +46,10 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         return Err("invalid Claude terminal plan".into());
     };
     let mut command = super::process::command("Claude", "CLAUDE_CODE_PATH", "claude", &workspace)?;
+    let proxy = launch.proxy.then(proxy::Proxy::start).transpose()?;
+    if let Some(proxy) = &proxy {
+        proxy.apply(&mut command, launch.debug);
+    }
     let _signals = super::process::Signals::install()?;
     let child = command
         .arg("--settings")
