@@ -7,7 +7,7 @@ use crate::libraries::{self, Handle};
 
 pub(crate) mod rule;
 
-pub(crate) const MODE_RULES: &str = ".rule-projections";
+pub(crate) const MODE_ARTIFACTS: &str = ".artifact-projections";
 pub(crate) const MODE_HOOKS: &str = ".hook-projections";
 pub(crate) const TARGETS: [(&str, &str); 7] = [
     ("claude", "plugins/agentpack-bundle"),
@@ -59,7 +59,7 @@ impl ModeStage<'_> {
             .ok_or("cannot find the user home")?;
         let component = crate::cli::definition::mode_component(self.mode);
         let mut entries = overlay_entries(overlay)?;
-        entries.retain(|entry| entry != MODE_RULES && entry != MODE_HOOKS);
+        entries.retain(|entry| entry != MODE_ARTIFACTS && entry != MODE_HOOKS);
         let mut roots = Vec::with_capacity(TARGETS.len());
         let mut grok = None;
         for (target, relative) in TARGETS {
@@ -76,7 +76,7 @@ impl ModeStage<'_> {
             if hooks.is_dir() {
                 super::copy_seed_using(pm, &hooks, &root, &overlay_entries(&hooks)?)?;
             }
-            let rules = overlay.join(MODE_RULES).join(target);
+            let rules = overlay.join(MODE_ARTIFACTS).join(target);
             if rules.is_dir() {
                 let skills = rules.join("skills");
                 if skills.is_dir() {

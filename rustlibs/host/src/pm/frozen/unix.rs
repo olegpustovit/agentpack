@@ -318,6 +318,7 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut guidance = plugin::rules::Guidance::default();
         use crate::launch::staging::{MODE_HOOKS, TARGETS};
         let mut hooks = Vec::new();
         match output {
@@ -373,7 +374,7 @@ fn render_packages(
                     if target.is_some() {
                         crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
@@ -398,6 +399,11 @@ fn render_packages(
         validate()?;
         for (hooks, path, _) in hooks {
             hooks.write(&path)?;
+        }
+        match output {
+            Output::ClaudeLaunch(..) => guidance.write(&stage, &destination)?,
+            Output::ModeOverlay(_, root, _) => guidance.write(&stage.join(MODE_HOOKS).join("claude"), &root.join("plugins/agentpack-bundle"))?,
+            _ => (),
         }
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::CodexLaunch(_, _) | Output::ModeOverlay(..)) {
@@ -1066,6 +1072,7 @@ fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Err
     stage_member(snapshot, &target)
 }
 
+#[derive(Clone, Copy)]
 enum MarkdownKind {
     Skill,
     Command,
@@ -1105,7 +1112,13 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
 }
 
 // shortcut: render two plain scalar fields, defer richer frontmatter until the YAML renderer moves.
-fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
+struct Markdown<'a> {
+    name: &'a str,
+    description: &'a str,
+    body: &'a str,
+}
+
+fn parse_markdown<'a>(bytes: &'a [u8], kind: MarkdownKind, filename: &'a str) -> Option<Markdown<'a>> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("---\n")?;
     let (header, body) = text.split_once("\n---\n")?;
     let (name, description) = match header.split_once('\n') {
@@ -1126,19 +1139,23 @@ fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<S
     if !plain_scalar(name) || !plain_scalar(description) {
         return None;
     }
-    let body = body.trim_start_matches('\n');
-    let newline = if body.is_empty() || body.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
+    Some(Markdown { name, description, body: body.trim_start_matches('\n') })
+}
+
+fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
+    let Markdown { name, description, body } = parse_markdown(bytes, kind, filename)?;
     let fields = match kind {
         MarkdownKind::Skill | MarkdownKind::Agent => {
             format!("name: {name}\ndescription: {description}")
         }
         MarkdownKind::Command => format!("description: {description}\nname: {name}"),
     };
-    Some(format!("---\n{fields}\n---\n\n{body}{newline}"))
+    Some(markdown_output(&fields, body))
+}
+
+fn markdown_output(fields: &str, body: &str) -> String {
+    let newline = if body.is_empty() || body.ends_with('\n') { "" } else { "\n" };
+    format!("---\n{fields}\n---\n\n{body}{newline}")
 }
 
 fn plain_scalar(value: &str) -> bool {

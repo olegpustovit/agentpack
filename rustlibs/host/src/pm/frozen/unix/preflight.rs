@@ -162,7 +162,7 @@ fn plan(
                 let contents = bytes(&mut input, &source.join(path))?;
                 let text = std::str::from_utf8(&contents)
                     .map_err(|_| super::unsupported("invalid rule encoding"))?;
-                let rule = project_rule(path, text, target, &mut skill_names).unwrap();
+                let rule = project_rule(path, text, target, &mut skill_names, None).unwrap();
                 let converted = rule.path.starts_with("skills") && omission.is_none();
                 let name = if converted {
                     rule.path

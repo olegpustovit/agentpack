@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 46 | 1 | 0 | 0 |
 | tasks | 63 | 51 | 9 | 3 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 37 | 37 | 9 | 0 |
+| harness | 83 | 38 | 37 | 8 | 0 |
 | packages | 45 | 10 | 28 | 3 | 4 |
 <!-- /inventory:summary -->
 
@@ -174,6 +174,8 @@ raw plugin hook files. Full-mode sync stages those same hooks together and write
 against the leased durable home, including hooks from its native seed. Workspace `.agents` hooks
 use a verified snapshot for handlers and support files and keep their order after package hooks.
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
+It also executes Claude’s always-on rule guidance hook and compares each harness’s command and
+agent files, including Codex custom-agent TOML and command-to-skill conversion.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.
@@ -1004,7 +1006,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `agy/mcp.go` | partial | `rustlibs/harness_agy/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `agy/native.go` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]`; `internal/harness/agy/native_test.go` | WP04 |
 | `claude/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn`; `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
-| `claude/guidance.go` | missing | — | — | WP04 |
+| `claude/guidance.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/rules.rs#struct Guidance`; `rustlibs/harness_claude/src/staging.rs#fn hook_command` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | — |
 | `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/hooks.go` | partial | `rustlibs/host/src/pm/frozen/unix/hooks.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `claude/limits.go` | done | `rustlibs/harness_claude/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_claude/src/limits.rs#limit_window_matches_fixture` | — |

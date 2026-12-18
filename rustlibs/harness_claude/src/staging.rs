@@ -60,7 +60,7 @@ pub(super) fn mcp_companions(
     output.len() <= 1 << 20
 }
 
-pub(super) fn hook_command(output: &mut Vec<u8>, executable: &[u8], spec: &[u8]) -> bool {
+pub(super) fn hook_command(output: &mut Vec<u8>, executable: &[u8], spec: &[u8], guidance: bool) -> bool {
     use ap_abi::output::shell_word;
     if [executable, spec].into_iter().any(|path| {
         path.is_empty()
@@ -72,7 +72,11 @@ pub(super) fn hook_command(output: &mut Vec<u8>, executable: &[u8], spec: &[u8])
     }
     output.extend_from_slice(b"plan\0");
     shell_word(output, executable);
-    output.extend_from_slice(b" hook-exec command --target claude --spec ");
+    output.extend_from_slice(if guidance {
+        b" hook-exec inject-guidance --target claude --event SessionStart --file "
+    } else {
+        b" hook-exec command --target claude --spec "
+    });
     shell_word(output, spec);
     true
 }
