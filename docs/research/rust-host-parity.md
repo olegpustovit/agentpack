@@ -185,6 +185,21 @@ The confined staging and Cursor overlay unit tests and the PM warm allocation ga
 | OMP launch | Done | Hosted Go parity and Rust replay use an isolated home-relative OMP config root. |
 | OpenCode launch | Done | Hosted Go parity and Rust replay cover native executable discovery and launcher dispatch. |
 
+The Windows AMD64 build at `d8f02521` passed the process-control comparisons natively on
+`kyiv-win-1` on December 18, 2026. Go and Rust ran the synthetic OpenCode shim in isolated temporary
+homes. All eleven Go observations matched their recordings. Rust replayed the process cases with Go
+removed from PATH and met the two-second budget.
+
+| Windows process behavior | Status | Native evidence |
+| --- | --- | --- |
+| Direct Ctrl+C | Done | Both wrappers return the agent's exit code 40 after Ctrl+C in a private console. Rust replay 0.20 s. |
+| Targeted Ctrl+Break | Done | Both wrappers return exit code 41 after `CTRL_BREAK_EVENT` targets the launcher process group. Rust replay 0.20 s. |
+| ACP worker job teardown | Done | Releasing a terminal kills both processes in its tree and preserves the other terminal. Stopping the worker kills both remaining processes. Rust replay 0.90 s. |
+
+The same native run passed the live seven-launch and frozen-sync comparisons and the frozen-sync
+replay. The older aggregate launcher replay still missed Codex warm generation reuse on this native
+GNU build. The hosted Windows result for the earlier launcher port is recorded above.
+
 All seven Unix launchers use harness-library writers for direct local command MCP. They apply
 matching npm pins and stage locked npx tree specs without contacting the registry. Full-mode sync and
 environment restore use the same writers and publish a single code-mode configuration with one
