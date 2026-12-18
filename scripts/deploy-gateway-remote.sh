@@ -5,7 +5,7 @@ umask 077
 upload="$1"
 expected="$2"
 archive="$3"
-legacy_ready_seconds=180
+legacy_ready_seconds=600
 [[ "$upload" =~ ^/tmp/agentpack-deploy\.[A-Za-z0-9]{8}$ && "$expected" =~ ^[a-f0-9]{64}$ && "$archive" =~ ^agentpack_[0-9][0-9A-Za-z.+-]*_linux_arm64[.]tar[.]gz$ ]]
 [[ "$(uname -s)" == Linux && "$(uname -m)" == aarch64 ]]
 for tool in systemctl loginctl curl sha256sum flock install; do command -v "$tool" >/dev/null; done

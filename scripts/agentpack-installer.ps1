@@ -146,7 +146,7 @@ try {
     }
 
     if ($env:AGENTPACK_RESTART_SERVICE -eq '1') {
-        & $Destination gateway start
+        & $Destination gateway restart
         if ($LASTEXITCODE -ne 0) { throw 'Could not restart the Agentpack gateway service' }
     }
 

@@ -26,7 +26,7 @@ if (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '\s+ses
 }
 EOF
 )
-            ssh "$target" "powershell -NoProfile -NonInteractive -EncodedCommand $(printf '%s' "$script" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)" || { echo "$target: cutover worker check failed" >&2; return 1; }
+            ssh "$target" "powershell -NoProfile -NonInteractive -EncodedCommand $(printf '%s' "$script" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\r\n')" || { echo "$target: cutover worker check failed" >&2; return 1; }
             ;;
         *)
             ssh "$target" /bin/sh -s <<'EOF' || { echo "$target: cutover worker check failed" >&2; return 1; }
