@@ -102,6 +102,7 @@ fn event_name(name: &str, dialect: Dialect) -> Option<&str> {
 pub(in crate::pm::frozen::unix) struct Hooks {
     events: BTreeMap<(String, bool, String, String), Vec<Value>>,
     library: Option<Handle>,
+    has_selected_hooks: bool,
 }
 
 impl Hooks {
@@ -117,6 +118,21 @@ impl Hooks {
         let module = &package.module;
         let bare_skill = package.kind == "skill";
         let sources = package_sources(snapshot, module)?;
+        let selected = [Dialect::Claude, Dialect::Cursor, Dialect::Codex]
+            .into_iter()
+            .find(|candidate| {
+                sources.iter().any(|(_, root, dialect)| {
+                    dialect == candidate
+                        && root["hooks"].as_object().is_some_and(|events| {
+                            events.iter().any(|(name, groups)| {
+                                event_name(name, *dialect).is_some_and(|event| {
+                                    (*dialect == Dialect::Cursor || EVENTS.contains(&event))
+                                        && has_handler(groups, *dialect)
+                                })
+                            })
+                        })
+                })
+            });
         if sources.is_empty() {
             return Ok(false);
         }
@@ -134,15 +150,11 @@ impl Hooks {
                 let Some(event) = event_name(name, dialect) else {
                     continue;
                 };
-                if dialect != Dialect::Claude {
-                    if (dialect == Dialect::Cursor || EVENTS.contains(&event))
-                        && has_handler(groups, dialect)
-                    {
+                let supported = EVENTS.contains(&event);
+                if Some(dialect) != selected || !supported {
+                    if (dialect == Dialect::Cursor || supported) && has_handler(groups, dialect) {
                         next_offset = event_index + 1;
                     }
-                    continue;
-                }
-                if !EVENTS.contains(&event) {
                     continue;
                 }
                 let groups = groups
@@ -153,20 +165,30 @@ impl Hooks {
                         .as_object()
                         .cloned()
                         .ok_or_else(|| rejected(format!("invalid matcher group in {module}")))?;
-                    let handlers = group
-                        .remove("hooks")
-                        .and_then(|value| value.as_array().cloned())
-                        .ok_or_else(|| {
-                            rejected(format!("missing matcher group hooks in {module}"))
-                        })?;
                     let matcher = group
                         .get("matcher")
                         .and_then(Value::as_str)
                         .filter(|text| !text.is_empty())
                         .map(str::to_owned);
-                    if matcher.is_none() {
+                    let handlers = if dialect == Dialect::Cursor {
                         group.remove("matcher");
-                    }
+                        group.entry("type").or_insert_with(|| "command".into());
+                        let handler = std::mem::take(&mut group);
+                        if let Some(matcher) = &matcher {
+                            group.insert("matcher".into(), matcher.as_str().into());
+                        }
+                        vec![Value::Object(handler)]
+                    } else {
+                        if matcher.is_none() {
+                            group.remove("matcher");
+                        }
+                        group
+                            .remove("hooks")
+                            .and_then(|value| value.as_array().cloned())
+                            .ok_or_else(|| {
+                                rejected(format!("missing matcher group hooks in {module}"))
+                            })?
+                    };
                     for (hook_index, handler) in handlers.into_iter().enumerate() {
                         let mut handler = handler
                             .as_object()
@@ -240,6 +262,11 @@ impl Hooks {
                                     .ok_or_else(|| {
                                         rejected("pinned Claude library cannot stage command hooks")
                                     })?;
+                                if dialect != Dialect::Claude {
+                                    handler.retain(|key, _| {
+                                        matches!(key.as_str(), "type" | "timeout")
+                                    });
+                                }
                                 handler.insert("command".into(), command.into());
                             }
                             "http" if handler.get("url").is_some_and(Value::is_string) => (),
@@ -275,7 +302,8 @@ impl Hooks {
             }
             offset = next_offset;
         }
-        if self.events.keys().any(|(_, _, name, _)| name == module) {
+        if selected.is_some() {
+            self.has_selected_hooks = true;
             let package = stage_assets.join("package");
             fs::create_dir_all(&package).map_err(|error| io_error(&package, error))?;
             let entries = fs::read_dir(snapshot)
@@ -298,7 +326,7 @@ impl Hooks {
     }
 
     pub(in crate::pm::frozen::unix) fn write(self, stage: &Path) -> Result<(), Error> {
-        if self.events.is_empty() {
+        if !self.has_selected_hooks {
             return Ok(());
         }
         let mut events = BTreeMap::<_, Vec<Value>>::new();

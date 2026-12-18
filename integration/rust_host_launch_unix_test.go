@@ -191,7 +191,7 @@ disabled = false
 			t.Fatal(err)
 		}
 		write(filepath.Join(bare, "SKILL.md"), "---\nname: Bare\ndescription: Tests hook layering\n---\nBody\n", 0644)
-		write(filepath.Join(bare, "hooks", "hooks.json"), `{"hooks":{"SessionStart":[{"matcher":"bare","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
+		write(filepath.Join(bare, "hooks", "hooks.json"), `{"version":1,"hooks":{"sessionStart":[{"matcher":"bare","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"failClosed":true}]}}`, 0644)
 		write(filepath.Join(bare, "hooks", "check.sh"), "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/SKILL.md\"\n", 0755)
 		key, commit, _, content, err := cache.CopyPackageDirToCache(bare, "fixture:bare-hook")
 		if err != nil {
