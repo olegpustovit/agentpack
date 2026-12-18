@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,12 +44,15 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 		files[".claude-plugin/marketplace.json"] = "{\"name\":\"fixture\",\"plugins\":" + plugins + "}"
 		archives["/acme/market/tar.gz/"+commit] = makeMarketplaceArchive(t, files)
 	}
-	var refQueries atomic.Int32
+	var refQueries, tagQueries atomic.Int32
 	backend, transport := marketplaceUpstream(t, root, archives, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/market/commits/from-go", "/repos/acme/market/commits/from-rust":
 			refQueries.Add(1)
 			fmt.Fprintf(w, `{"sha":%q}`, good)
+		case "/repos/acme/market/tags":
+			tagQueries.Add(1)
+			fmt.Fprintf(w, `[{"name":"v2.0.0","commit":{"sha":%q}},{"name":"v1.2.0","commit":{"sha":%q}}]`, bad, good)
 		default:
 			http.Error(w, "unexpected fixture request", http.StatusBadGateway)
 		}
@@ -188,8 +192,60 @@ func testRustMarketplaceAddAll(t *testing.T, root string, run func(*testing.T, [
 				}
 			}
 		}
+		if runtime.GOOS != "windows" {
+			index := filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", "index.db")
+			if err := os.Chmod(index, 0400); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(root, "market-from-go")
+			service := packSync.Service{Client: client}
+			_, err := service.AddPlugin(t.Context(), dir, "acme/market@from-go", "absent")
+			code, _, stderr := run(t, []string{"--definition-root", dir, "--quiet", "add", "--plugin", "absent", "acme/market@from-go"})
+			if err == nil || !strings.Contains(err.Error(), "no plugin named") || code != 1 || !strings.Contains(stderr, "no plugin named") {
+				t.Fatalf("read-only cache lookup: Go %v, Rust exit %d: %s", err, code, stderr)
+			}
+		}
 		if got := refQueries.Load(); got != 2 {
 			t.Fatalf("expected one ref request from each host, got %d", got)
+		}
+	})
+	t.Run("shared_tags", func(t *testing.T) {
+		if os.Getenv("AGENTPACK_RUST_DB") == "" {
+			t.Skip("requires pinned DB for shared index")
+		}
+		client := &http.Client{Transport: transport}
+		for _, first := range []string{"go", "rust"} {
+			setParityAgentpackHome(t, root, "shared-tag-home-"+first)
+			tagList := func() {
+				t.Helper()
+				tags, err := github.ListTags(t.Context(), client, "acme", "market", false)
+				if err != nil || len(tags) != 2 || tags[0].Name != "v1.2.0" || tags[0].SHA != good {
+					t.Fatalf("Go read tags: %+v, %v", tags, err)
+				}
+			}
+			if first == "go" {
+				tagList()
+			}
+			dir := filepath.Join(root, "market-tags-"+first)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			const definition = "name = \"fixture\"\n[dependencies]\n\"github.com/acme/market/one\" = {version = \"^1.0.0\"}\n"
+			if err := os.WriteFile(filepath.Join(dir, "agentpack.toml"), []byte(definition), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, stderr := run(t, []string{"--definition-root", dir, "--quiet", "lock"})
+			if code != 0 || out != "" || stderr != "" {
+				t.Fatalf("Rust lock: exit=%d, stdout=%q, stderr=%q", code, out, stderr)
+			}
+			locked, err := lockfile.Load(dir)
+			if err != nil || len(locked.Packages) != 1 || locked.Packages[0].Commit != good {
+				t.Fatalf("Rust semver selection: %+v, %v", locked, err)
+			}
+			tagList()
+		}
+		if got := tagQueries.Load(); got != 2 {
+			t.Fatalf("expected one tag request from each host, got %d", got)
 		}
 	})
 }

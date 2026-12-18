@@ -162,7 +162,7 @@ pub(crate) struct Client<'a> {
     home: &'a Path,
     network: Option<ureq::Agent>,
     token: Option<String>,
-    index: Option<Handle>,
+    index: Option<(Handle, bool)>,
     archives: BTreeMap<String, fs::File>,
 }
 
@@ -226,7 +226,7 @@ pub(crate) fn record_restored(home: &Path, pin: &Package) -> Result<(), String> 
         "path": pin.path, "commit": pin.commit, "fetched_at_unix": now_ms()? / 1000,
     })).map_err(|error| error.to_string())?;
     bound_rows(
-        Client::new(home).index()?, DB_PREPARE,
+        Client::new(home).index(true)?, DB_PREPARE,
         b"INSERT INTO cache_entries(cache_key,body) VALUES(?,?) ON CONFLICT(cache_key) DO UPDATE SET body=excluded.body",
         &[&crate::state::text_param(&pin.cache_key), &blob(&encoded)], 0,
         |_| Err("unexpected cache index row".into()),
@@ -266,28 +266,34 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn index(&mut self) -> Result<&mut Handle, String> {
-        if self.index.is_some() {
-            return Ok(self.index.as_mut().unwrap());
+    fn index(&mut self, write: bool) -> Result<&mut Handle, String> {
+        if self.index.as_ref().is_some_and(|(_, writable)| !write || *writable) {
+            return Ok(&mut self.index.as_mut().unwrap().0);
         }
         let path = self.home.join("cache/index.db");
         if path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
             return Err("cache database must be a regular file".into());
         }
-        let mut options = fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        if write {
+            let mut options = fs::OpenOptions::new();
+            options.create(true).truncate(false).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(&path)
+                .map_err(|error| format!("open cache index: {}", io_detail(&error)))?;
         }
-        options
-            .open(&path)
-            .map_err(|error| format!("open cache index: {}", io_detail(&error)))?;
         let mut db = libraries::load_pinned("db")?.allocate()?;
-        execute(&mut db, 1, &[path.as_os_str().as_encoded_bytes(), &[2]])?;
-        execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000); PRAGMA journal_mode(WAL); PRAGMA synchronous(NORMAL); CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL); CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));"])?;
-        Ok(self.index.insert(db))
+        let mode = if write { 2 } else { 1 };
+        execute(&mut db, 1, &[path.as_os_str().as_encoded_bytes(), &[mode]])?;
+        execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000);"])?;
+        if write {
+            execute(&mut db, DB_EXEC, &[b"PRAGMA journal_mode(WAL); PRAGMA synchronous(NORMAL); CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL); CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));"])?;
+        }
+        Ok(&mut self.index.insert((db, write)).0)
     }
 
     fn cached(&mut self, bucket: &str, key: &str) -> Result<Option<Value>, String> {
@@ -296,7 +302,7 @@ impl<'a> Client<'a> {
         }
         let mut value = None;
         scan_bound_rows(
-            self.index()?,
+            self.index(false)?,
             DB_PREPARE,
             b"SELECT body FROM github_metadata WHERE bucket=? AND key=?",
             &[&blob(bucket.as_bytes()), &blob(key.as_bytes())],
@@ -318,7 +324,7 @@ impl<'a> Client<'a> {
             return Ok(0);
         }
         let mut count = 0;
-        scan_bound_rows(self.index()?, DB_PREPARE, b"SELECT count(*) FROM cache_entries", &[], 1, 64, |row| {
+        scan_bound_rows(self.index(false)?, DB_PREPARE, b"SELECT count(*) FROM cache_entries", &[], 1, 64, |row| {
             count = usize::try_from(crate::state::take_integer(row)?).map_err(|_| "invalid cache entry count")?;
             Ok(false)
         })?;
@@ -327,7 +333,7 @@ impl<'a> Client<'a> {
 
     fn record(&mut self, bucket: &str, key: &str, value: &Value) -> Result<(), String> {
         let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-        bound_rows(self.index()?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
+        bound_rows(self.index(true)?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
     }
 
     pub(crate) fn with_timeout(home: &'a Path, timeout: Duration) -> Self {
