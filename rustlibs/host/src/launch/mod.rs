@@ -396,6 +396,23 @@ pub(crate) fn copy_seed_using(
     Ok(())
 }
 
+pub(crate) fn copy_staged_packages(
+    pm: &mut crate::libraries::Handle,
+    source: &Path,
+    destination: &Path,
+    entries: &[OsString],
+) -> Result<(), String> {
+    copy_seed_using(pm, source, destination, entries)?;
+    // PM's seed operation treats Windows execute streams as package metadata.
+    #[cfg(windows)]
+    for entry in entries {
+        let source = source.join(entry);
+        crate::platform::staging::retain_package_execute(&source, &destination.join(entry))
+            .map_err(|error| format!("preserve staged package mode {}: {error}", source.display()))?;
+    }
+    Ok(())
+}
+
 fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
     #[allow(deprecated)]
     let tls = ureq::tls::TlsConfig::builder()

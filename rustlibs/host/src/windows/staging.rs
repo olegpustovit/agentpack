@@ -359,6 +359,22 @@ pub(crate) fn set_executable(path: &Path, executable: bool) -> io::Result<()> {
     }
 }
 
+pub(crate) fn retain_package_execute(source: &Path, target: &Path) -> io::Result<()> {
+    match fs::metadata(source) {
+        Ok(info) if info.is_dir() => {
+            for entry in fs::read_dir(source)? {
+                let entry = entry?;
+                retain_package_execute(&entry.path(), &target.join(entry.file_name()))?;
+            }
+            Ok(())
+        }
+        Ok(info) if info.is_file() => set_executable(target, executable(source)?),
+        Ok(_) => Err(io::Error::other("nonregular staging input")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn stream_absent(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || matches!(error.raw_os_error(), Some(50 | 123))
 }
@@ -409,11 +425,17 @@ mod tests {
         assert!(open_relative(&directory, OsStr::new("NUL")).is_err());
         rename(&original, &renamed, false).unwrap();
         assert!(executable(&renamed).unwrap());
+        let staged = root.join("staged.cmd");
+        fs::write(&staged, b"@echo fixture\n").unwrap();
+        retain_package_execute(&renamed, &staged).unwrap();
+        assert!(executable(&staged).unwrap());
         assert!(!original.exists());
         fs::write(&original, b"second").unwrap();
         assert!(rename(&original, &renamed, false).is_err());
         assert!(same_file(&renamed, &renamed));
         assert!(!same_file(&original, &renamed));
+        retain_package_execute(&original, &staged).unwrap();
+        assert!(!executable(&staged).unwrap());
         let source = root.join("source");
         let link = root.join("linked");
         fs::create_dir(&source).unwrap();

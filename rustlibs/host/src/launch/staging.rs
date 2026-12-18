@@ -102,11 +102,11 @@ impl ModeStage<'_> {
                 .filter(|entry| *entry != "hooks" || matches!(target, "claude" | "cursor" | "omp" | "grok"))
                 .cloned().collect::<Vec<_>>();
             if !raw.is_empty() {
-                super::copy_seed_using(pm, overlay, &root, &raw)?;
+                super::copy_staged_packages(pm, overlay, &root, &raw)?;
             }
             let hooks = overlay.join(MODE_HOOKS).join(target);
             if hooks.is_dir() {
-                super::copy_seed_using(pm, &hooks, &root, &overlay_entries(&hooks)?)?;
+                super::copy_staged_packages(pm, &hooks, &root, &overlay_entries(&hooks)?)?;
             }
             let rules = overlay.join(MODE_ARTIFACTS).join(target);
             if rules.is_dir() {
@@ -121,7 +121,7 @@ impl ModeStage<'_> {
                         }
                     }
                 }
-                super::copy_seed_using(pm, &rules, &root, &overlay_entries(&rules)?)?;
+                super::copy_staged_packages(pm, &rules, &root, &overlay_entries(&rules)?)?;
             }
             let mut library = libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
             crate::pm::frozen::stage_named(overlay, &root, named, target,

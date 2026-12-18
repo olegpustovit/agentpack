@@ -316,7 +316,7 @@ fn prepare_home(
         })
         .map_err(|error| error.to_string())?;
     if !entries.is_empty() {
-        super::copy_seed_using(pm, bundle, root, &entries)?;
+        super::copy_staged_packages(pm, bundle, root, &entries)?;
     }
     if let Some(seed) = seeded_hooks {
         merge_seeded_hooks(library, &hooks, &seed, has_package_hooks)?;
