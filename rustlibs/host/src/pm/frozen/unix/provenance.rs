@@ -217,6 +217,9 @@ fn launch_collision_digest(staged: String, workspace: &Path, target: &str) -> Re
     }
     let native = Collisions::read(workspace, target, &BTreeSet::new())
         .map_err(|_| "cannot fingerprint native artifacts")?;
+    if native == Collisions::default() {
+        return Ok(staged);
+    }
     let mut hash = Sha256::new();
     hash.update(staged);
     hash.update([0]);
