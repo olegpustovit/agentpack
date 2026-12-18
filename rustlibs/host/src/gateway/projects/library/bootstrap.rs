@@ -193,7 +193,7 @@ fn cache_import(db: &mut Handle, home: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn intact(root: &Path) -> bool {
+pub(super) fn intact(root: &Path) -> bool {
     [
         "SKILL.md",
         "agentpack.toml",

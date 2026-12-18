@@ -1753,6 +1753,11 @@ func TestRustLibraryGoParity(t *testing.T) {
 		if os.Getenv("AGENTPACK_RUST_PM") == "" {
 			t.Skip("requires pinned PM")
 		}
+		for _, home := range []string{goHome, rustHome} {
+			if err := os.MkdirAll(filepath.Join(home, "cache", "fixture-a"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.WriteFile(filepath.Join(workspace, "pack.lock"), []byte("lockfile_version = 2\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
