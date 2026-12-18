@@ -1,8 +1,11 @@
 [
   {
-    "digest": "566e1951a153894dafb4a3197c699abe7b2fe8d4b210842f20f2ef1d749e6fb4",
+    "digest": "16ccc8cac4537cfbe12a8e8ef7a3e60250ed4915c0227b986a6a640962940a79",
     "harness": "cursor",
     "items": [
+      "MCP available",
+      "MCP available connected",
+      "MCP unavailable",
       "skill fixture"
     ]
   }

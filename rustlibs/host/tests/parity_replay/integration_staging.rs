@@ -240,12 +240,24 @@ fn recorded_integration_frozen_plugin_rich_command() {
 
 fn replay_frozen_projection(case: &str) {
     let mut replay = Replay::new();
-    let Some(root) = frozen_inputs(&mut replay, FROZEN_PLUGIN) else { return };
-    unpack(&root, &recording(FROZEN_PLUGIN, &format!("{case}/files.json")));
+    let Some(root) = frozen_inputs(&mut replay, FROZEN_PLUGIN) else {
+        return;
+    };
+    unpack(
+        &root,
+        &recording(FROZEN_PLUGIN, &format!("{case}/files.json")),
+    );
     fs::create_dir(root.join("output")).unwrap();
     let output = frozen_command(&replay, &root).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let digests = recording::<std::collections::BTreeMap<String, String>>(FROZEN_PLUGIN, &format!("{case}/digests.json"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let digests = recording::<std::collections::BTreeMap<String, String>>(
+        FROZEN_PLUGIN,
+        &format!("{case}/digests.json"),
+    );
     let published = root.join("output/published");
     for (directory, want) in &digests[0] {
         assert_eq!(&tree_digest(&replay, &published.join(directory)), want);
@@ -460,6 +472,8 @@ struct SelectedLaunch {
     selection: Selection,
     adapter: String,
     empty_lock: String,
+    mcp_index: Value,
+    mcp_logins: Value,
 }
 
 fn selected_environment(target: &str, change_pack: bool) {
@@ -520,6 +534,23 @@ fn selected_environment(target: &str, change_pack: bool) {
         command
     };
     let project = root.join("project");
+    use sha2::{Digest, Sha256};
+    let project_key: String = Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let state = replay.home.join("projects").join(project_key);
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        replay.home.join("mcp-credentials.json"),
+        fixture.mcp_index.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        state.join("mcp-plugin-logins.json"),
+        fixture.mcp_logins.to_string(),
+    )
+    .unwrap();
     let launch = json!({
         "program": if change_pack { program.clone() } else { project.join("fixture") },
         "directory": project, "transport": "acp", "stage_in_worker": change_pack,

@@ -6,6 +6,7 @@ use super::{
 use crate::launch::SelectedEnvironment;
 use rustix::fs::{openat, Mode, CWD};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -93,7 +94,7 @@ fn selected(
     target: &str,
 ) -> Result<SelectedEnvironment, Error> {
     let mut pm = staging_pm()?;
-    let (home, _, _) = generation::locations(definition)?;
+    let (home, state, _) = generation::locations(definition)?;
     let raw_lock = document(&definition.join("pack.lock"))?;
     let raw_manifest = document(&definition.join("agentpack.toml"))?;
     let mut lock = read_lock(&mut pm, raw_lock.as_deref())?;
@@ -219,6 +220,13 @@ fn selected(
         manifest.as_ref(),
         &effective,
     );
+    let mut pinned = servers.clone();
+    for (name, entry) in &mut pinned {
+        if let Some(server) = super::mcp::pin(name, &entry.server, &lock.mcp_servers, None)? {
+            entry.server = server;
+        }
+    }
+    let bridged = crate::launch::mcp::bindings::apply(&home, &state, pinned.clone(), None)?;
     #[derive(Serialize)]
     #[serde(rename_all = "PascalCase")]
     struct Record<'a> {
@@ -228,11 +236,23 @@ fn selected(
         oauth: Option<crate::launch::mcp::OAuth>,
     }
     for (name, entry) in servers {
-        let pinned = super::mcp::pin(&name, &entry.server, &lock.mcp_servers, None)?;
-        let value = pinned.unwrap_or_else(|| entry.server.clone());
-        let mut server: SelectedServer = serde_json::from_value(value)
+        let definition = pinned.remove(&name).unwrap().server;
+        let mut server: SelectedServer = serde_json::from_value(definition)
             .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
         let oauth = server.oauth.take();
+        let bridge = bridged
+            .as_ref()
+            .and_then(|value| value["servers"].get(&name));
+        let changed_disabled =
+            bridge.is_some_and(|bridge| bridge["disabled"].as_bool() != server.disabled);
+        let bridge_args = bridge
+            .and_then(|bridge| bridge["args"].as_array())
+            .filter(|args| {
+                !args
+                    .iter()
+                    .map(Value::as_str)
+                    .eq(server.args.iter().map(|arg| Some(arg.as_str())))
+            });
         hash_record(
             &mut hash,
             &Record {
@@ -242,6 +262,25 @@ fn selected(
             },
         )?;
         items.insert(format!("MCP {name}"));
+        if changed_disabled {
+            hash_record(&mut hash, &serde_json::json!({"Disabled": name}))?;
+        }
+        if let Some(args) = bridge_args {
+            #[derive(Serialize)]
+            #[serde(rename_all = "PascalCase")]
+            struct Bridge<'a> {
+                name: &'a str,
+                bridge: &'a [Value],
+            }
+            hash_record(
+                &mut hash,
+                &Bridge {
+                    name: &name,
+                    bridge: args,
+                },
+            )?;
+            items.insert(format!("MCP {name} connected"));
+        }
         for record in lock
             .mcp_servers
             .iter()

@@ -205,6 +205,7 @@ fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
     Ok(format!("{{ {} }}", fields.join(", ")))
 }
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) source: &'static str,
     pub(crate) module: Option<String>,

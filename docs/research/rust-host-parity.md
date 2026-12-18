@@ -180,6 +180,8 @@ and their execution order. Malformed authored hooks still fail staging.
 ACP workers use the same source parser for staged hooks and the portable environment
 digest. The worker fixture compares mixed-dialect package hooks, authored hooks and
 guidance across all seven harnesses, then removes the package and checks Claude’s reload notice.
+The same fixture checks that a scoped MCP credential changes the selected digest and item
+list, and that an unavailable scoped credential disables only its server.
 The full-mode fixture also executes Claude’s always-on guidance hook and compares command
 and agent files, including Codex custom-agent TOML and command-to-skill conversion.
 Command frontmatter preserves each target’s supported tool restrictions and argument metadata.

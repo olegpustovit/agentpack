@@ -1137,6 +1137,17 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	writeACPFile(t, filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"cursor-hooks.json"}`)
 	writeACPFile(t, filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Read","parallel":false,"hooks":[{"type":"command","command":"printf fixture","timeout":8,"async":true}]}]}}`)
 	writeACPFile(t, filepath.Join(source, "cursor-hooks.json"), `{"version":1,"hooks":{"beforeReadFile":[{"command":"printf cursor","timeout":3,"matcher":"*.md"}]}}`)
+	const service = "http://127.0.0.1:17901/mcp"
+	writeACPFile(t, filepath.Join(source, ".mcp.json"), `{"mcpServers":{"available":{"url":"`+service+`","type":"sse"},"unavailable":{"url":"`+service+`"}}}`)
+	const index = `{"credentials":[{"id":"fixture-login","match":"` + service + `","label":"Fixture MCP login","kind":"header"}]}`
+	const logins = `{"available":{"module":"local/fixture","url":"` + service + `","credential":"fixture-login"},"unavailable":{"module":"local/fixture","url":"` + service + `","credential":"missing-fixture-login"}}`
+	loginPath, err := paths.ProjectMCPPluginLoginsPath(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeACPFile(t, loginPath, logins)
+	indexPath := filepath.Join(home, "mcp-credentials.json")
+	writeACPFile(t, indexPath, index)
 	key, rev, _, content, err := cache.CopyPackageDirToCache(source, "fixture:wp06")
 	if err != nil {
 		t.Fatal(err)
@@ -1151,8 +1162,9 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, items, err := packSync.SelectedEnvironment(project, project, "default", harness.Claude)
-	if err != nil || len(items) == 0 {
-		t.Fatalf("select Go environment: %v", err)
+	wantItems := []string{"MCP available", "MCP available connected", "MCP unavailable", "skill fixture"}
+	if err != nil || !reflect.DeepEqual(items, wantItems) {
+		t.Fatalf("select Go environment: items %v, want %v, error %v", items, wantItems, err)
 	}
 	fake := filepath.Join(root, "node")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1194,9 +1206,10 @@ done
 		recordFrozenInputs(t, project, home, map[string]string{key: source}, nil)
 		adapters := captureStagingReplayTree(t, filepath.Join(home, "adapters"), "home/adapters", strings.NewReplacer())
 		recordGoParity(t, "adapters.json", adapters)
-		recordGoParity(t, "launch.json", []any{map[string]any{"adapter": adapter, "empty_lock": string(empty), "digest": want, "items": items}})
+		recordGoParity(t, "launch.json", []any{map[string]any{"adapter": adapter, "empty_lock": string(empty), "digest": want, "items": items, "mcp_index": json.RawMessage(index), "mcp_logins": json.RawMessage(logins)}})
 	}
 	startManagedRust(t, binary, home)
+	writeACPFile(t, indexPath, index)
 	for _, tc := range []struct{ name, host string }{{"Go", ""}, {"Rust", binary}} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {

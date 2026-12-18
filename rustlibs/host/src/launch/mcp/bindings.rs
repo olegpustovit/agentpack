@@ -67,7 +67,7 @@ pub(crate) fn apply(
             servers.insert(name, std::mem::take(server));
             continue;
         }
-        let url = server["url"].as_str();
+        let url = server["url"].as_str().filter(|_| server["command"].as_str().is_none());
         let credential = server["credential"].as_str().filter(|id| !id.is_empty());
         let has_auth = server["headers"].as_object().is_some_and(|headers| {
             headers
