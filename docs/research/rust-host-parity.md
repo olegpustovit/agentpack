@@ -129,7 +129,7 @@ Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fix
 `TestRustPMGoParity`, byte-identical `pack.lock` and `agentpack.toml` after each mutating command.
 
 The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
-with and without descriptions. The preflight fixture checks contract parsing, generated-write
+with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
 outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
 substitutions. Probe refuses unmaterialized or stale inputs before executing the native CLI. Eject
 applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Each host

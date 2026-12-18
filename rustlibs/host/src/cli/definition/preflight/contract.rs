@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Contract {
     schema_version: i64,
@@ -12,19 +12,20 @@ pub(super) struct Contract {
     unknown_required: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Requirement {
     id: String,
     target: String,
     selector: Option<Map<String, Value>>,
     predicate: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
     expected: Value,
     minimum_evidence: String,
     severity: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Allowance {
     requirement_id: String,

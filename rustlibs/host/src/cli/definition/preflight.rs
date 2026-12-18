@@ -11,6 +11,7 @@ use std::{
 };
 
 mod contract;
+mod source;
 
 #[derive(Serialize)]
 struct Target<'a> {
@@ -216,26 +217,39 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
             root.join(MANIFEST).display()
         )));
     }
-    let contract = inv.flag("contract");
-    let path = if contract.is_empty() {
+    let contract_flag = inv.flag("contract");
+    let path = if contract_flag.is_empty() {
         root.join("contract.json")
     } else {
-        Path::new(contract).to_owned()
+        Path::new(contract_flag).to_owned()
     };
     let contract_text = read(&path).map_err(operational)?;
-    if !contract.is_empty() && contract_text.is_none() {
+    if !contract_flag.is_empty() && contract_text.is_none() {
         return Err(operational(format!(
-            "load contract: open {contract}: no such file or directory"
+            "load contract: open {contract_flag}: no such file or directory"
         )));
     }
     let contract = contract_text.as_deref().map(contract::Contract::parse).transpose().map_err(|error| {
-        let context = if contract.is_empty() {
+        let context = if contract_flag.is_empty() {
             "identify source: load contract for source identity"
         } else {
             "load contract"
         };
         invalid(format!("{context}: {error}"))
     })?;
+    let embedded_contract = if contract_flag.is_empty() {
+        None
+    } else {
+        read(&root.join("contract.json"))
+            .map_err(operational)?
+            .as_deref()
+            .map(contract::Contract::parse)
+            .transpose()
+            .map_err(|error| invalid(format!("identify source: load contract for source identity: {error}")))?
+    };
+    let source_contract = if contract_flag.is_empty() { contract.as_ref() } else { embedded_contract.as_ref() };
+    let source_id = source::digest(project.as_ref().unwrap(), &lock, source_contract)
+        .map_err(operational)?;
     let mut findings = Vec::new();
     let workspace = &roots.workspace;
     let (materialize, action) = if root == workspace {
@@ -495,7 +509,7 @@ fn inspect(inv: &Invocation, roots: &Roots, options: Options<'_>) -> Result<Valu
     let mut report = json!({
         "schema_version": 1, "phase": "preflight", "definition_root": root, "workspace_root": workspace,
         "mode": mode, "policy": options.policy, "strict_external": options.strict,
-        "expected_target": expected_target,
+        "expected_target": expected_target, "source_identity": source_id,
         "lock_digest": digest(&lock_text),
         "policy_digest": digest(&format!("policy={}
 strict={}

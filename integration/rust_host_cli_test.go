@@ -431,6 +431,63 @@ func TestRustCLIGoParity(t *testing.T) {
 			})
 		}
 	})
+	t.Run("preflight_source_identity", func(t *testing.T) {
+		setParityAgentpackHome(t, root, "source-identity-home")
+		workspace := t.TempDir()
+		const project = "description = 'Source identity fixture'\n" +
+			"[modes.review]\nbase = 'all'\ndisable = ['mcp:local']\n" +
+			"[mcp.servers.local]\ncommand = '/usr/bin/tool'\nargs = ['--password', 'example-secret', '--token=example-secret', 'first']\n" +
+			"env = { FIXTURE = 'example-secret' }\ncwd = './bin/../server'\n" +
+			"[mcp.servers.remote]\nurl = 'https://fixture:example-secret@example.invalid/api?token=example-secret&format=json'\n"
+		writeDefinition := func(manifest string) {
+			t.Helper()
+			if err := os.WriteFile(paths.ManifestPath(workspace), []byte(manifest), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeDefinition(project)
+		contractPath := filepath.Join(workspace, "contract.json")
+		contract := []byte("{\"schema_version\":1,\"requirements\":[],\"unknown_required\":\"allow\"}")
+		if err := os.WriteFile(contractPath, contract, 0600); err != nil {
+			t.Fatal(err)
+		}
+		lock := lockfile.EmptyForProject(workspace)
+		tree := []mcp.NPMTreeEntry{{Path: "node_modules/fixture", Version: "1.0.0", Integrity: "sha512-fixture", OS: []string{"linux", "darwin"}}}
+		lock.MCPServers = []mcp.LockedServer{{Name: "locked", Source: "manifest", Launcher: mcp.LauncherNPM, Status: mcp.Pinned,
+			Package: "fixture", Version: "1.0.0", Bin: "cli.js", TreeDigest: mcp.TreeDigest(tree), Tree: tree}}
+		if err := lock.Save(workspace); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--workspace", workspace, "--mode", "review", "preflight", "--json"}
+		identity := func() string {
+			t.Helper()
+			var ids []string
+			for _, host := range []string{goHost, rust} {
+				result := run(t, host, args)
+				var report struct {
+					SourceID string `json:"source_identity"`
+				}
+				if err := json.Unmarshal([]byte(result.stdout), &report); err != nil || !strings.HasPrefix(report.SourceID, "sha256-source-v1:") {
+					t.Fatalf("%s did not report a source identity: exit %d, stderr %q (%v)", filepath.Base(host), result.code, result.stderr, err)
+				}
+				ids = append(ids, report.SourceID)
+			}
+			if ids[0] != ids[1] {
+				t.Fatalf("Go source identity %s; Rust %s", ids[0], ids[1])
+			}
+			return ids[0]
+		}
+		before := identity()
+		rotated := strings.ReplaceAll(project, "example-secret", "rotated-fixture-secret")
+		writeDefinition(rotated)
+		if changed := identity(); changed != before {
+			t.Fatalf("rotating MCP credentials changed source identity: %s to %s", before, changed)
+		}
+		writeDefinition(strings.Replace(rotated, "'first'", "'second'", 1))
+		if changed := identity(); changed == before {
+			t.Fatal("changing public arguments kept the same identity")
+		}
+	})
 	t.Run("preflight_inputs", func(t *testing.T) {
 		setParityAgentpackHome(t, root, "preflight-home")
 		definition := filepath.Join(root, "preflight")
