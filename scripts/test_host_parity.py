@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import tempfile
 import unittest
@@ -65,6 +66,23 @@ class HostParityTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
             self.assertEqual(parity.replay_coverage(root), (2, 4, ["TestRustThreeGoParity", "TestRustTwoGoParity"], ["TestRustRemovedGoParity"]))
+
+    def test_frozen_inventory_keeps_the_go_reference_after_source_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fixtures = root / 'testdata/parity'
+            fixtures.mkdir(parents=True)
+            name = 'TestRustFrozenGoParity'
+            (fixtures / 'inventory.json').write_text(json.dumps({'tests': [name]}))
+            self.assertEqual(parity.replay_coverage(root), (0, 1, [name], []))
+            recording = fixtures / name
+            recording.mkdir()
+            (recording / 'case.json').write_text('{}')
+            replay = root / 'rustlibs/host/tests/parity_replay.rs'
+            replay.parent.mkdir(parents=True)
+            replay.write_text(f'replay("{name}");')
+            self.assertEqual(parity.replay_coverage(root), (1, 1, [], []))
+
 
 
 if __name__ == "__main__":
