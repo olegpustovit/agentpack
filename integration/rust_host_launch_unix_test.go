@@ -24,6 +24,7 @@ import (
 func TestRustLaunchGoParity(t *testing.T) {
 	testRustLaunchModeGoParity(t, "default")
 	t.Run("named_mode", func(t *testing.T) { testRustLaunchModeGoParity(t, "keep-fixture") })
+	t.Run("selected_package_path", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "selected-content", false, false, false, false) })
 	t.Run("claude_direct_mcp", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", true, false, false, false) })
 	t.Run("claude_hooks", func(t *testing.T) { testRustClaudeLaunchGoParity(t, "default", false, false, false, true) })
 	t.Run("full_mode_hooks", testRustFullModeHooksGoParity)
@@ -176,6 +177,9 @@ disabled = false
 	}
 	source := t.TempDir()
 	skill := filepath.Join(source, "SKILL.md")
+	if mode == "selected-content" {
+		write(filepath.Join(source, "notes.txt"), "not selected\n", 0644)
+	}
 	kind := lockfile.PackageSkill
 	if hooks {
 		kind = lockfile.PackagePlugin
@@ -465,6 +469,17 @@ disabled = false
 	if mode != "default" && !external {
 		assertRustPreflightMaterialization(t, binary, project, mode, "claude")
 	}
+	if mode == "selected-content" {
+		for _, bundle := range []string{goBundle, rustBundle} {
+			if _, err := os.Stat(filepath.Join(bundle, "skills", "fixture", "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(bundle, "skills", "fixture", "notes.txt")); !os.IsNotExist(err) {
+				t.Fatalf("unselected package file was staged: %v", err)
+			}
+		}
+		return
+	}
 	manifestPath := paths.ManifestPath(project)
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -502,6 +517,12 @@ func writeLaunchMode(t *testing.T, project, mode string) {
 base = "all"
 
 [dependencies]`, mode)
+	if mode == "selected-content" {
+		definition = strings.Replace(definition, "[dependencies]", `enable = ["package-path:local/fixture:SKILL.md"]
+disable = ["package:local/fixture"]
+
+[dependencies]`, 1)
+	}
 	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "[dependencies]", definition, 1)), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -550,8 +571,10 @@ hidden = false
 	write(filepath.Join(project, ".agents", "mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/authored"}}`, 0600)
 	plugin := filepath.Join(root, "plugin")
 	write(filepath.Join(plugin, ".claude-plugin", "plugin.json"), `{"name":"fixture","mcpServers":["servers.json",{"inline":{"url":"http://127.0.0.1:8080/inline"}}]}`, 0600)
+	write(filepath.Join(plugin, ".omp-plugin", "plugin.json"), `{"name":"fixture","mcpServers":[{"local":{"command":"fixture-program"}},"omp-servers.json"]}`, 0600)
+	write(filepath.Join(plugin, "omp-servers.json"), "{\n// Vendor file before inline settings\n\"local\":{\"command\":\"file-only\"},\n\"inline\":{\"url\":\"http://127.0.0.1:8080/omp\"},\n}\n", 0600)
 	write(filepath.Join(plugin, "servers.json"), `{"plugin":{"url":"http://127.0.0.1:8080/plugin"},"hidden":{"url":"http://127.0.0.1:8080/hidden"}}`, 0600)
-	write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"},"local":{"command":"fixture-program"}}`, 0600)
+	write(filepath.Join(plugin, ".mcp.json"), `{"override":{"url":"http://127.0.0.1:8080/replaced"}}`, 0600)
 	key, commit, _, content, err := cache.CopyPackageDirToCache(plugin, "fixture:connected-launch")
 	if err != nil {
 		t.Fatal(err)
@@ -591,7 +614,7 @@ hidden = false
 			t.Fatal(err)
 		}
 		catalogue := all["claude"]
-		if len(catalogue) != 5 || catalogue["override"].URL != "http://127.0.0.1:8080/authored" || !catalogue["direct"].SSE || catalogue["local"].Command != "fixture-program" {
+		if len(catalogue) != 5 || catalogue["override"].URL != "http://127.0.0.1:8080/authored" || !catalogue["direct"].SSE || catalogue["local"].Command != "fixture-program" || catalogue["inline"].URL != "http://127.0.0.1:8080/inline" {
 			t.Fatalf("%s staging yielded %+v", lane, catalogue)
 		}
 		if lane == "go" {

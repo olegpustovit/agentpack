@@ -69,11 +69,12 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 			t.Fatal(err)
 		}
 	}
-	write(source, ".claude-plugin/plugin.json", `{"name":"fixture","lspServers":["lsp-extra.json",{"fixture":{"command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"],"env":{"CACHE":"${PLUGIN_DATA}"},"extensionToLanguage":{".go":"go"},"initializationOptions":{"fixture":true}}}]}`, 0644)
+	write(source, ".claude-plugin/plugin.json", `{"name":"fixture","lspServers":["lsp-extra.json",{"fixture":{"command":"sh","args":["${PLUGIN_ROOT}/scripts/lsp.sh"],"env":{"CACHE":"${PLUGIN_DATA}"},"extensionToLanguage":{".go":"go"},"initializationOptions":{"fixture":true}}}]}`, 0644)
 	write(source, ".lsp.json", `{"fixture":{"command":"ignored","extensionToLanguage":{".go":"go"}},"incomplete":{"command":"ignored"}}`, 0644)
 	write(source, "lsp-extra.json", "{\n// Declared JSONC source\n\"extra\":{\"command\":\"extra\",\"extensionToLanguage\":{\".rs\":\"rust\"}},\n}\n", 0644)
 	write(source, "hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh","args":["${PLUGIN_ROOT}/hooks/check.sh"]}]}]}}`, 0644)
 	write(source, "hooks/check.sh", "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\"\n", 0755)
+	write(source, "scripts/lsp.sh", "#!/bin/sh\nexit 0\n", 0755)
 	write(source, "commands/inspect.md", "---\nname: Inspect\ndescription: Inspect changes\n---\nInspect the changes.\n", 0644)
 	write(source, "agents/team/review.md", "---\nname: Review\ndescription: Review changes\n---\nReview the changes.\n", 0644)
 	write(source, "rules/fixture.mdc", "---\ndescription: Project guidance\nalwaysApply: true\n---\nUse the fixture guidance.\n", 0644)
@@ -163,7 +164,7 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				serverScript := filepath.Join(canonicalGeneration, "plugin-roots", key[:16], "hooks", "check.sh")
+				serverScript := filepath.Join(canonicalGeneration, "plugin-roots", key[:16], "scripts", "lsp.sh")
 				if info, err := os.Stat(serverScript); err != nil || info.Mode()&0111 == 0 {
 					t.Fatalf("%s language server package lost its executable: %v", engine, err)
 				}
@@ -189,6 +190,15 @@ func testRustFullModeHooksProfile(t *testing.T, nativeOpenCode bool) {
 				} else {
 					projected[target+":lsp"] = string(data)
 				}
+			}
+			script := filepath.Join(root, "scripts", "lsp.sh")
+			info, err := os.Stat(script)
+			if target == "omp" || target == "cursor" {
+				if err != nil || info.Mode()&0111 == 0 {
+					t.Fatalf("%s %s lost its native script: %v", engine, target, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("%s %s staged a script outside its native layout: %v", engine, target, err)
 			}
 			config := map[string]string{"agy": "hooks.json", "codex": "hooks.json", "opencode": "agentpack-hooks/config.json", "omp": "hooks/pre/agentpack.json"}[target]
 			if config == "" {

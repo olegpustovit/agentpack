@@ -78,7 +78,7 @@ impl LanguageServers {
         package: &super::Package,
         mode: ModeSelection<'_>,
     ) -> Result<(), Error> {
-        if !mode.allows("package:", &package.module) {
+        if !mode.allows_package_path(&package.module, Path::new(".lsp.json")) {
             return Ok(());
         }
         let root = snapshot

@@ -114,6 +114,37 @@ impl ModeSelection<'_> {
         self.allows_matching(|selector| selection_name(selector, prefix) == Some(name))
     }
 
+    fn package_paths<'a>(&'a self, module: &'a str) -> impl Iterator<Item = &'a str> {
+        self.0.into_iter().flat_map(|mode| mode.enable.iter().chain(&mode.disable))
+            .filter_map(|selector| package_path_selector(selector))
+            .filter(move |(selected_module, _)| *selected_module == module)
+            .map(|(_, path)| path)
+    }
+
+    fn allows_package_path(&self, module: &str, relative: &Path) -> bool {
+        let Some(mode) = self.0 else { return true };
+        let specificity = |selectors: &[String]| {
+            selectors.iter().filter_map(|selector| {
+                if selection_name(selector, "package:") == Some(module) {
+                    return Some(0);
+                }
+                let (selected_module, path) = package_path_selector(selector)?;
+                if selected_module != module {
+                    return None;
+                }
+                let path = crate::cli::definition::mode::normalize_relative_selector(path).ok()?;
+                let path = Path::new(&path);
+                relative.starts_with(path).then(|| path.components().count())
+            }).max()
+        };
+        match (specificity(&mode.enable), specificity(&mode.disable)) {
+            (Some(enabled), Some(disabled)) => enabled > disabled,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => self.all(),
+        }
+    }
+
     fn allows_authored_skill(&self, relative: &Path) -> bool {
         self.allows_matching(|selector| {
             selection_name(selector, ".agents:")
@@ -141,6 +172,11 @@ impl ModeSelection<'_> {
 
 fn selection_name<'a>(selector: &'a str, prefix: &str) -> Option<&'a str> {
     selector.trim().strip_prefix(prefix).map(str::trim).filter(|name| !name.is_empty())
+}
+
+fn package_path_selector(selector: &str) -> Option<(&str, &str)> {
+    let (module, path) = selection_name(selector, "package-path:")?.split_once(':')?;
+    Some((module.trim(), path.trim()))
 }
 
 fn direct_mcp(
@@ -356,7 +392,11 @@ fn render_packages(
             if entry.stage {
                 let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
                 if !hooks.is_empty() {
-                    let sources = hooks::package_sources(snapshot.path(), &entry.package.module)?;
+                    let mut sources = hooks::package_sources(snapshot.path(), &entry.package.module)?;
+                    sources.retain(|(relative, _, _)| {
+                        let relative = relative.split_once("#hooks[").map_or(relative.as_str(), |(path, _)| path);
+                        effective.allows_package_path(&entry.package.module, Path::new(relative))
+                    });
                     let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 } };
                     for (hooks, path, published) in &mut hooks {
                         default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
@@ -368,8 +408,10 @@ fn render_packages(
                     }
                     let layout = match output {
                         Output::ModeOverlay(..) => {
-                            if let Some(servers) = plugin_mcp.as_deref_mut() {
-                                crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
+                            if effective.allows_package_path(&entry.package.module, Path::new("mcp.json")) {
+                                if let Some(servers) = plugin_mcp.as_deref_mut() {
+                                    crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
+                                }
                             }
                             plugin::Layout::Mode
                         }
@@ -377,14 +419,15 @@ fn render_packages(
                         Output::CodexLaunch(_, _) => plugin::Layout::Target("codex"),
                         _ => plugin::Layout::Claude,
                     };
-                    if target.is_some() {
+                    if target.is_some() && effective.allows_package_path(&entry.package.module, Path::new("mcp.json")) {
                         crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
+                    select_package_files(pm, snapshot.path(), entry.package, effective)?;
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
-                    stage_skill(snapshot.path(), &stage, entry.package)?;
-                    staged += 1;
+                    select_package_files(pm, snapshot.path(), entry.package, effective)?;
+                    staged += usize::from(stage_skill(snapshot.path(), &stage, entry.package)?);
                 }
             }
         }
@@ -732,7 +775,14 @@ fn staging_profile<'a>(
         return Err(rejected("invalid mode base"));
     }
     for selector in definition.enable.iter().chain(&definition.disable) {
-        if let Some(module) = selection_name(selector, "package:") {
+        if let Some((module, path)) = package_path_selector(selector) {
+            crate::cli::definition::mode::normalize_relative_selector(path).map_err(rejected)?;
+            if !lock.packages.iter().any(|entry| entry.module == module)
+                && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
+            {
+                return Err(rejected(format!("mode: unknown package selector target: {module}")));
+            }
+        } else if let Some(module) = selection_name(selector, "package:") {
             if !lock.packages.iter().any(|entry| entry.module == module)
                 && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module))
             {
@@ -835,7 +885,8 @@ fn plan_inputs<'a>(
     let mut entries = Vec::new();
     for (entry, flags) in packages.iter().zip(selections) {
         validate_cache_key(entry)?;
-        let stage = mode.allows("package:", &entry.module) && *flags == 0;
+        let paths = mode.package_paths(&entry.module).collect::<Vec<_>>();
+        let stage = (mode.allows("package:", &entry.module) || !paths.is_empty()) && *flags == 0;
         let cached = cache.join(&entry.cache_key);
         let (source, restore) = match fs::symlink_metadata(&cached) {
             Ok(info) if info.is_dir() => {
@@ -859,7 +910,7 @@ fn plan_inputs<'a>(
             Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
             Err(error) => return Err(io_error(&cached, error)),
         };
-        let files = if restore || stage {
+        let files = if restore || stage || !paths.is_empty() {
             let files = list_files(pm, &source)?;
             if restore {
                 check_local_files(entry, &files)?;
@@ -868,6 +919,13 @@ fn plan_inputs<'a>(
         } else {
             Vec::new()
         };
+        for path in &paths {
+            let path = crate::cli::definition::mode::normalize_relative_selector(path).map_err(rejected)?;
+            if !files.iter().any(|file| file == Path::new(&path)) {
+                return Err(rejected(format!("mode: unknown package path selector target: {}:{path}", entry.module)));
+            }
+        }
+        let stage = stage && (paths.is_empty() || files.iter().any(|path| mode.allows_package_path(&entry.module, path)));
         let markers: &[&str] = if entry.kind == "plugin" {
             &plugin::MANIFESTS
         } else {
@@ -1112,13 +1170,32 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
     Ok(())
 }
 
-fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<(), Error> {
+fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, mode: ModeSelection<'_>) -> Result<(), Error> {
+    if mode.package_paths(&package.module).next().is_none() {
+        return Ok(());
+    }
+    for path in list_files(pm, snapshot)? {
+        if !plugin::MANIFESTS.iter().any(|marker| path == Path::new(marker))
+            && !mode.allows_package_path(&package.module, &path)
+        {
+            let path = snapshot.join(path);
+            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+        }
+    }
+    Ok(())
+}
+
+fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<bool, Error> {
     let skill = snapshot.join("SKILL.md");
-    render_markdown_file(&skill, &skill, &entry.module, MarkdownKind::Skill)?;
+    let has_skill = exists(&skill)?;
+    if has_skill {
+        render_markdown_file(&skill, &skill, &entry.module, MarkdownKind::Skill)?;
+    }
     fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
         .map_err(|error| io_error(snapshot, error))?;
     let target = stage.join("skills").join(skill_folder(entry)?);
-    stage_member(snapshot, &target)
+    stage_member(snapshot, &target)?;
+    Ok(has_skill)
 }
 
 #[derive(Clone, Copy)]

@@ -65,7 +65,7 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 	}
 	write(filepath.Join(native, "config.toml"), config, 0644)
 	write(filepath.Join(native, "auth.json"), `{"OPENAI_API_KEY":"fixture"}`, 0600)
-	write(filepath.Join(native, "hooks.json"), `{"SessionStart":[{"matcher":"startup","type":"command","command":"true","timeout":2,"async":true}]}`, 0600)
+	write(filepath.Join(native, "hooks.json"), `{"SessionStart":[{"matcher":"startup","type":"command","command":"true","timeout":2,"async":true}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"},{"type":"prompt","prompt":"Synthetic fixture"}]}]}`, 0600)
 	history := filepath.Join(native, "history.jsonl")
 	write(history, "fixture", 0600)
 	if err := os.Truncate(history, 32<<20); err != nil {

@@ -1273,6 +1273,25 @@ func TestRustCLIGoParity(t *testing.T) {
 						t.Fatalf("contract outcome %+v", outcome)
 					}
 				}
+				if target == "claude" {
+					const base = "name = 'artifact-fixture'\n"
+					write(project, "agentpack.toml", base+`
+[modes.audit]
+base = "all"
+enable = ["package-path:local/fixture:commands/inspect.md"]
+disable = ["package:local/fixture"]
+`)
+					t.Cleanup(func() { write(project, "agentpack.toml", base) })
+					args = append(args, "--mode", "audit")
+					want, goReport = inspect(goHost)
+					got, rustReport = inspect(rust)
+					if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(rustReport.ContractResults, goReport.ContractResults) {
+						t.Fatalf("selected path plan Rust %+v, Go %+v", got, want)
+					}
+					if got["local/fixture:commands/inspect.md"].Omitted || !got["local/fixture:agents/team/review.md"].Omitted {
+						t.Fatalf("package path selector did not override the broader exclusion: %+v", got)
+					}
+				}
 			})
 		}
 	})

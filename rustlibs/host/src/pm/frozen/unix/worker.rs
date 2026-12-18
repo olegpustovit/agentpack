@@ -116,7 +116,8 @@ fn selected(
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
-        if !effective.allows("package:", &package.module)
+        if (!effective.allows("package:", &package.module)
+            && effective.package_paths(&package.module).next().is_none())
             || is_plugin
                 && disabled
                     .iter()
@@ -124,7 +125,7 @@ fn selected(
         {
             continue;
         }
-        if is_plugin {
+        if is_plugin && effective.allows_package_path(&package.module, Path::new("mcp.json")) {
             let entries = servers.entry(&package.cache_key).or_default();
             crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
         }
@@ -135,6 +136,9 @@ fn selected(
                 .cmp(b.as_os_str().as_encoded_bytes())
         });
         for path in files {
+            if !effective.allows_package_path(&package.module, &path) {
+                continue;
+            }
             let virtual_path = path.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
                 plugin::check_manifest_fields(&root.join(&path), virtual_path, &package.module, true, false)?;

@@ -7,7 +7,7 @@ use super::{
 };
 use serde_json::json;
 use sha2::Digest;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
 
 pub(super) fn run(
     inv: &Invocation,
@@ -255,42 +255,50 @@ pub(crate) fn merge_project(output: &mut BTreeMap<String, Entry>, root: &Path, p
 }
 
 pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, module: &str) {
-    let read_json = |relative: &Path| -> Option<Value> {
-        let relative = root.join(relative).canonicalize().ok()?;
-        let canonical_root = root.canonicalize().ok()?;
-        if !relative.starts_with(canonical_root) || !relative.is_file() {
+    let Ok(root) = root.canonicalize() else { return };
+    let read_json = |relative: &str| {
+        let relative = relative.replace('\\', "/");
+        if relative.starts_with('/') || relative.contains(':') {
             return None;
         }
-        serde_json::from_slice(&crate::gateway::worker::conversation::cache::small_file(&relative, 1 << 20).ok()?).ok()
+        let path = root.join(relative).canonicalize().ok()?;
+        if !path.starts_with(&root) || !path.is_file() {
+            return None;
+        }
+        let data = crate::gateway::worker::conversation::cache::small_file(&path, 1 << 20).ok()?;
+        let text = std::str::from_utf8(&data).ok()?;
+        let parsed = jsonc_parser::cst::CstRootNode::parse(text, &Default::default()).ok()?.to_serde_value()?;
+        Some((path, parsed))
+    };
+    let mut seen = BTreeSet::new();
+    let merge_file_source = |output: &mut BTreeMap<String, Entry>, seen: &mut BTreeSet<_>, path: &str| {
+        if let Some((path, value)) = read_json(path) {
+            if seen.insert(path) {
+                merge_file(output, &value, "plugin", Some(module));
+            }
+        }
     };
     for leaf in ["mcp.json", ".mcp.json"] {
-        if let Some(value) = read_json(Path::new(leaf)) {
-            merge_file(output, &value, "plugin", Some(module));
-        }
+        merge_file_source(output, &mut seen, leaf);
     }
     for leaf in [
+        ".omp-plugin/plugin.json",
         ".codex-plugin/plugin.json",
         ".cursor-plugin/plugin.json",
         ".claude-plugin/plugin.json",
     ] {
-        let Some(manifest) = read_json(Path::new(leaf)) else {
+        let Some((_, manifest)) = read_json(leaf) else {
             continue;
         };
         let declared = &manifest["mcpServers"];
-        for item in declared
+        let items = declared
             .as_array()
-            .map_or_else(|| std::slice::from_ref(declared), |items| items.as_slice())
-        {
-            if let Some(p) = item
-                .as_str()
-                .filter(|p| !p.contains("://") && p.to_ascii_lowercase().ends_with(".json"))
-            {
-                if let Some(value) = read_json(Path::new(p)) {
-                    merge_file(output, &value, "plugin", Some(module));
-                }
-            } else {
-                merge_file(output, item, "plugin", Some(module));
-            }
+            .map_or_else(|| std::slice::from_ref(declared), Vec::as_slice);
+        for path in items.iter().filter_map(Value::as_str).filter(|path| path.to_ascii_lowercase().ends_with(".json")) {
+            merge_file_source(output, &mut seen, path);
+        }
+        for item in items.iter().filter(|item| item.is_object()) {
+            merge_file(output, item, "plugin", Some(module));
         }
     }
 }

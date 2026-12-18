@@ -2,12 +2,15 @@ pub(super) mod named;
 pub(super) mod rules;
 
 use super::{
-    list_files, render_markdown_file, required_document, stage_member, unsupported,
+    io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
     Error, Handle, MarkdownKind,
 };
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
+    fs,
+    io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -41,6 +44,7 @@ pub(super) fn stage(
     let mut names = Vec::new();
     let mut skills = BTreeSet::new();
     let mut rule_files = Vec::new();
+    let mut support = Vec::new();
     for path in &files {
         let relative = path.to_str().unwrap();
         if MANIFESTS.contains(&relative) {
@@ -62,15 +66,14 @@ pub(super) fn stage(
                 if parts.next().is_some() => rule_files.push(path.as_path()),
             ("commands" | "agents", Some(_)) => names.push(path.as_path()),
             (
-                "core" | "examples" | "utils" | "matchers"
-                | "assets" | "scripts" | "tools" | "prompts" | "extensions",
+                category @ ("core" | "examples" | "utils" | "matchers"
+                | "assets" | "scripts" | "tools"),
                 Some(_),
-            ) if matches!(layout, Layout::Mode) || matches!(layout, Layout::Target(target) if target != "cursor") => {
-                return Err(unsupported(format!("target-specific plugin component {relative} in {module}")));
+            ) => {
+                support.push((category, path.as_path()));
             }
             (
-                "skills" | "core" | "examples" | "utils"
-                | "matchers",
+                "skills",
                 Some(member),
             ) => {
                 members.insert(PathBuf::from(first).join(member));
@@ -100,6 +103,23 @@ pub(super) fn stage(
         render_markdown_file(&path, &path, module, kind)?;
     }
     let mut render_target = |target: &str, output: &Path| -> Result<usize, Error> {
+        for &(category, relative) in &support {
+            if raw_support(target, category) {
+                let source = snapshot.join(relative);
+                let info = source.symlink_metadata().map_err(|error| io_error(&source, error))?;
+                if !info.is_file() {
+                    continue;
+                }
+                let path = output.join(relative);
+                let parent = path.parent().unwrap();
+                fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+                let mut input = fs::File::open(&source).map_err(|error| io_error(&source, error))?;
+                let mut file = fs::OpenOptions::new().write(true).create_new(true)
+                    .mode(0o644 | info.permissions().mode() & 0o111)
+                    .open(&path).map_err(|error| io_error(&path, error))?;
+                io::copy(&mut input, &mut file).map_err(|error| io_error(&path, error))?;
+            }
+        }
         let mut skills = skills.clone();
         named::project(snapshot, output, module, target, &names, &mut skills)?;
         let guide = (target == "claude").then_some(&mut *guidance);
@@ -124,6 +144,17 @@ pub(super) fn stage(
         stage_member(&snapshot.join(&member), &output.join(&member))?;
     }
     Ok(staged)
+}
+
+fn raw_support(target: &str, category: &str) -> bool {
+    let claude = matches!(category, "core" | "examples" | "utils" | "matchers");
+    let cursor = matches!(category, "assets" | "scripts");
+    match target {
+        "claude" | "grok" => claude,
+        "cursor" => cursor,
+        "omp" => claude || cursor || category == "tools",
+        _ => false,
+    }
 }
 
 pub(super) fn check_manifest_fields(

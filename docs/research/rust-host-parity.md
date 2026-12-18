@@ -188,6 +188,10 @@ and inline settings from verified package snapshots. The mode fixture compares t
 Claude, OMP and Grok files byte for byte after normalizing generation paths, and checks
 OpenCode’s projected settings and the executable package asset. The OpenCode 2 fixture
 also checks that a project-native server takes precedence over a package declaration.
+Full-mode staging keeps executable package scripts in the layouts that support them.
+Package path selectors apply to the staged files, hook and server sources, and preflight
+contracts. A selected file can override a broader package exclusion. The MCP catalogue
+fixture checks OMP declarations, JSONC files, and inline precedence.
 The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.

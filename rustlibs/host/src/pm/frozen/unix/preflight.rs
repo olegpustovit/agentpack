@@ -73,18 +73,19 @@ fn plan(
     for (package, flags) in packages {
         validate_cache_key(package)?;
         let source = cache.join(&package.cache_key);
-        let selected_package = selected.allows("package:", &package.module);
         let flags = if package.kind == "skill" {
             flags & 3
         } else {
             flags & 1
         };
-        let omission = if !selected_package {
-            Some("disabled by mode")
-        } else if flags != 0 {
-            Some("disabled by mode or lock")
-        } else {
-            None
+        let omitted = |path: &Path| {
+            if !selected.allows_package_path(&package.module, path) {
+                Some("disabled by mode")
+            } else if flags != 0 {
+                Some("disabled by mode or lock")
+            } else {
+                None
+            }
         };
         let root = rustix::fs::openat(
             rustix::fs::CWD,
@@ -106,7 +107,7 @@ fn plan(
                 &folder,
                 "SKILL.md",
                 &contents,
-                omission,
+                omitted(path),
                 false,
             )?;
         } else {
@@ -147,7 +148,8 @@ fn plan(
                 .iter()
                 .filter_map(|path| {
                     let path = path.strip_prefix("skills").ok()?;
-                    (path.components().count() == 2 && path.ends_with("SKILL.md"))
+                    (path.components().count() == 2 && path.ends_with("SKILL.md")
+                        && selected.allows_package_path(&package.module, &Path::new("skills").join(path)))
                         .then(|| path.parent().unwrap().to_str().unwrap().to_owned())
                 })
                 .collect();
@@ -163,7 +165,15 @@ fn plan(
                 let mut input = super::open_package_file(&root, path)
                     .map_err(|error| io_error(&source.join(path), error))?;
                 let contents = super::read_artifact_file(&mut input, &source.join(path))?;
-                let Some(projection) = named::plan(path, &contents, &package.module, target, &mut skill_names, &mut flattened)? else {
+                let omission = omitted(path);
+                let mut unused_names = BTreeSet::new();
+                let mut unused_flattened = BTreeSet::new();
+                let (names, flattened) = if omission.is_none() {
+                    (&mut skill_names, &mut flattened)
+                } else {
+                    (&mut unused_names, &mut unused_flattened)
+                };
+                let Some(projection) = named::plan(path, &contents, &package.module, target, names, flattened)? else {
                     continue;
                 };
                 let category = if path.starts_with("commands") { "command" } else { "agent" };
@@ -174,7 +184,7 @@ fn plan(
                     "properties":{"source_digest":digest(&contents),"source_kind":category},
                 });
                 if let Some(native) = &projection.codex_agent {
-                    if selected_package {
+                    if selected.allows_package_path(&package.module, path) {
                         record["properties"]["additional_outputs"] = json!([native]);
                     }
                 }
@@ -196,7 +206,10 @@ fn plan(
                 let contents = super::read_artifact_file(&mut input, &source.join(path))?;
                 let text = std::str::from_utf8(&contents)
                     .map_err(|_| super::unsupported("invalid rule encoding"))?;
-                let rule = project_rule(path, text, target, &mut skill_names, None).unwrap();
+                let omission = omitted(path);
+                let mut unused_names = BTreeSet::new();
+                let names = if omission.is_none() { &mut skill_names } else { &mut unused_names };
+                let rule = project_rule(path, text, target, names, None).unwrap();
                 let converted = rule.path.starts_with("skills") && omission.is_none();
                 let name = if converted {
                     rule.path
@@ -222,7 +235,7 @@ fn plan(
                     record,
                     rule.path.to_str().unwrap(),
                     rule.rendered.as_bytes(),
-                    omission,
+                    omitted(path),
                 );
             }
             for path in files.iter().filter(|path| {
@@ -246,7 +259,7 @@ fn plan(
                     folder,
                     path.to_str().unwrap(),
                     &contents,
-                    omission,
+                    omitted(path),
                     false,
                 )?;
             }
