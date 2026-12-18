@@ -1305,7 +1305,7 @@ func TestRustLibraryGoParity(t *testing.T) {
 	for _, home := range []string{goHome, rustHome} {
 		seedProjectPackageSession(t, home, workspace, time.Now())
 	}
-	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{Library: projectartifacts.LibraryOptions{
+	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{Install: projectParityInstall(goHome), Library: projectartifacts.LibraryOptions{
 		Store: library,
 		Save: func(ctx context.Context, input projectartifacts.SaveAgentpackInput) (projectartifacts.SavedAgentpack, error) {
 			hostname, err := os.Hostname()
@@ -1666,6 +1666,13 @@ func TestRustLibraryGoParity(t *testing.T) {
 				t.Fatalf("Go could not reopen authored pin: %v", err)
 			}
 			commits = append(commits, offers[0].Commit)
+			installHere, err := json.Marshal(map[string]any{"spec": offers[0].Spec, "directory": checkout, "restart": false})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if collision := projectParityRequest(t, client, base, "POST", "/api/packages", string(installHere), "owner", ""); collision.code != 409 || collision.body.(map[string]any)["code"] != "source_conflict" {
+				t.Fatalf("installing a package over an authored item: %+v", collision)
+			}
 			if base == goURL {
 				goOffer = offers[0]
 			}

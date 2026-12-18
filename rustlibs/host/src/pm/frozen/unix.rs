@@ -368,6 +368,7 @@ pub(crate) fn check_artifact_providers<'a>(
     home: &Path,
     bytes: &[u8],
     selection: impl IntoIterator<Item = &'a str>,
+    replacement: Option<&str>,
 ) -> Result<(), String> {
     let lock = read_lock(pm, Some(bytes)).map_err(super::launch_error)?;
     if lock.packages.is_empty() {
@@ -378,8 +379,10 @@ pub(crate) fn check_artifact_providers<'a>(
     check_pins(pm, &lock.packages).map_err(super::launch_error)?;
     let cache = home.join("cache");
     for entry in &lock.packages {
+        if replacement == Some(entry.module.as_str()) { continue; }
         validate_cache_key(entry).map_err(super::launch_error)?;
         let root = cache.join(&entry.cache_key);
+        if entry.content_hash.is_empty() { return Err("verify the existing packages with agentpack lock".into()); }
         verify(pm, &root, &entry.content_hash)?;
         let found = if entry.kind == "skill" {
             names.contains(&format!("skill:{}", skill_folder(entry).map_err(super::launch_error)?).to_uppercase())

@@ -196,6 +196,7 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
             home,
             lock,
             chosen.iter().map(|item| item.id.as_str()),
+            None,
         )
         .map_err(|_| CONFLICT)?;
     }

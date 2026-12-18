@@ -7,6 +7,7 @@ use std::{
 };
 
 const FAILED: Failure = (500, "gateway operation failed");
+const SOURCE_CONFLICT: Failure = (409, "A selected item has a packaging conflict.");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,17 +29,17 @@ pub(in crate::gateway) fn install(
     if input.spec.is_empty() || !known_project_directory(g, call, Path::new(&input.directory))? {
         return Err((400, "choose a recent folder and package"));
     }
-    if input.spec.trim().starts_with("library/") && !account(g.db, call)?.owner {
+    let library = input.spec.trim().starts_with("library/");
+    if library && !account(g.db, call)?.owner {
         return Err((404, "404 page not found"));
     }
-    let change = edit(
-        g,
-        &input.directory,
-        "add",
-        &[input.spec],
-        &input.preview_digest,
-        None,
-    )?;
+    let change = match edit(g, &input.directory, "add", &[input.spec], &input.preview_digest, None) {
+        Err(SOURCE_CONFLICT) if library => return artifacts::artifact_result(g, 409, "source_conflict", SOURCE_CONFLICT.1),
+        Err(pack::journal::CHANGED) if library => return artifacts::artifact_result(g, 409, "source_changed", "List the folder again and review the current selection."),
+        Err((503, message)) if library => return artifacts::artifact_result(g, 503, "revision_unavailable", message),
+        Err((409, "The Library package was removed.")) if library => return artifacts::artifact_result(g, 409, "library_removed", "The Library package was removed."),
+        change => change?,
+    };
     if input.restart.unwrap_or(true) {
         reload(g, change, true)?;
     }
@@ -208,9 +209,13 @@ fn edit(
         .transpose()?
         .unwrap_or_default();
     for spec in specs {
-        if let Err(failure) =
+        let mut edit_one = || -> Result<(), Failure> {
+            if action == "add" && spec.trim().starts_with("library/") {
+                check_saved_install(g.db, home, &workspace, &definition, spec.trim())?;
+            }
             crate::cli::definition::edit_dependency(home, &workspace, &definition, action, spec)
-        {
+        };
+        if let Err(failure) = edit_one() {
             original.restore()?;
             return Err(failure);
         }
@@ -291,6 +296,24 @@ fn edit(
     Ok(Some(definition))
 }
 
+fn check_saved_install(db: &mut Handle, home: &Path, workspace: &Path, definition: &Path, spec: &str) -> Result<(), Failure> {
+    let (offer, revision) = library::saved::cache::resolve(db, spec, true)?;
+    let selection: BTreeSet<_> = revision.saved_package.items.iter().map(|item| item.id.to_uppercase()).collect();
+    if artifacts::inventory::discover(workspace)?.iter().any(|item| selection.contains(&item.id.to_uppercase())) {
+        return Err(SOURCE_CONFLICT);
+    }
+    let Some(lock) = packages::read_optional(&definition.join("pack.lock"))? else { return Ok(()); };
+    let mut pm = libraries::load_pinned("pm").and_then(|lib| lib.allocate()).map_err(|_| UNAVAILABLE)?;
+    #[cfg(unix)]
+    crate::pm::frozen::check_artifact_providers(&mut pm, home, &lock, selection.iter().map(String::as_str), Some(&offer.module))
+        .map_err(|_| SOURCE_CONFLICT)?;
+    #[cfg(not(unix))]
+    if library::packages::decode_lock(&mut pm, &lock)?.iter().any(|pin| pin["module"] != offer.module) {
+        return Err(SOURCE_CONFLICT);
+    }
+    Ok(())
+}
+
 pub(in crate::gateway) fn reload(
     g: &mut Gateway,
     definition: Option<PathBuf>,
@@ -363,7 +386,7 @@ pub(in crate::gateway) fn reload(
     let restart = move || {
         let mut pending = Vec::new();
         let mut staged = BTreeSet::new();
-        let report = |id: &str, message: &'static str| {
+        let report = |id: &str, message: &str| {
             let mut event = obs::Event::new(
                 &logs.node,
                 "gateway",
@@ -410,8 +433,8 @@ pub(in crate::gateway) fn reload(
             match preparation {
                 Ok(true) => pending.push((id, worker)),
                 Ok(false) => (),
-                Err(_) => {
-                    report(&id, "Could not stage a worker's project before reloading");
+                Err(error) => {
+                    report(&id, &format!("Could not stage a worker's project before reloading: {error}"));
                     return Err(FAILED);
                 }
             }
