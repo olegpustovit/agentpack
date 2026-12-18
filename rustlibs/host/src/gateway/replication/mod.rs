@@ -171,7 +171,7 @@ pub(super) struct Replication {
     moves: moves::Moves,
     contacts: Contacts,
     started_at: Option<chrono::DateTime<chrono::Utc>>,
-    wake: Option<mpsc::SyncSender<String>>,
+    wake: Option<Arc<mpsc::SyncSender<Wake>>>,
     streams: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -187,6 +187,11 @@ use std::{
     time::{Duration, Instant},
 };
 type Contacts = Arc<Mutex<HashMap<String, Value>>>;
+
+enum Wake {
+    Peer(String),
+    Effects,
+}
 pub(super) fn failure(logs: &Runtime, name: &str, message: &str) {
     let mut event = obs::Event::new(&logs.node, "gateway", "background", name, "");
     event.fail(message);
@@ -225,6 +230,8 @@ pub(super) fn start(
     )?;
     let (wake, rx) = mpsc::sync_channel(64);
     replication.started_at = Some(chrono::DateTime::from(std::time::SystemTime::now()));
+    let wake = Arc::new(wake);
+    let signal = Arc::downgrade(&wake);
     replication.wake = Some(wake);
     let contacts = replication.contacts.clone();
     let moves = replication.moves.clone();
@@ -232,13 +239,14 @@ pub(super) fn start(
     let logs = logs.hook.logs.clone();
     std::thread::Builder::new()
         .name("gateway.state_sync".into())
-        .spawn(move || background(&home, rx, contacts, moves, logs, sender))
+        .spawn(move || background(&home, rx, signal, contacts, moves, logs, sender))
         .map_err(|e| e.to_string())?;
     Ok(replication)
 }
 fn background(
     home: &Path,
-    rx: mpsc::Receiver<String>,
+    rx: mpsc::Receiver<Wake>,
+    signal: std::sync::Weak<mpsc::SyncSender<Wake>>,
     contacts: Contacts,
     moves: moves::Moves,
     logs: Arc<Runtime>,
@@ -287,9 +295,10 @@ fn background(
                 let effects = effects.clone();
                 let diagnostics = logs.clone();
                 let sender = sender.clone();
+                let signal = signal.clone();
                 match std::thread::Builder::new()
                     .name("gateway.state_peer".into())
-                    .spawn(move || state_peer(&node, pulls, contacts, effects, diagnostics, sender))
+                    .spawn(move || state_peer(&node, pulls, contacts, effects, signal, diagnostics, sender))
                 {
                     Ok(thread) => {
                         workers.insert(id, (wake, thread));
@@ -317,9 +326,9 @@ fn background(
             }
         }
         match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(id) => requested = Some(id),
+            Ok(Wake::Peer(id)) => requested = Some(id),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => requested = None,
+            Ok(Wake::Effects) | Err(mpsc::RecvTimeoutError::Timeout) => requested = None,
         }
     }
 }
@@ -346,6 +355,7 @@ fn state_peer(
     rx: mpsc::Receiver<()>,
     contacts: Contacts,
     effects: Arc<std::sync::atomic::AtomicBool>,
+    signal: std::sync::Weak<mpsc::SyncSender<Wake>>,
     logs: Arc<Runtime>,
     sender: mesh::Sender,
 ) {
@@ -367,11 +377,12 @@ fn state_peer(
         if mesh::enrolled(&mut db, peer) != Ok(true) {
             return;
         }
+        let mut changed = HashSet::new();
         let result = mesh::resolve(&mut db)(peer)
             .ok_or_else(|| "peer is offline".to_string())
             .and_then(|addr| {
                 let deadline = Instant::now() + Duration::from_secs(60);
-                log::pull(&mut db, peer, |path| {
+                log::pull(&mut db, peer, &mut changed, |path| {
                     if Instant::now() > deadline {
                         return Err("peer pull timed out".into());
                     }
@@ -392,22 +403,33 @@ fn state_peer(
                     }
                 })
             });
-        if result.as_ref().is_ok_and(|(_, tables, _)| {
-            ["registry_objects", "registry_heads", "registry_tombstones", "project_packs"]
-                .iter()
-                .any(|table| tables.contains(*table))
-        }) {
+        if !changed.is_empty() {
             if let Some(home) = crate::libraries::agentpack_home() {
-                reconcile_projects(&mut db, &home, &sender, &logs);
-            }
-        }
-        if result.as_ref().is_ok_and(|(_, tables, _)| {
-            ["local_node", "users", "mcp_credentials", "mcp_credential_approvals"].iter().any(|table| tables.contains(*table))
-        }) {
-            if let Some(home) = crate::libraries::agentpack_home() {
+                if changed.iter().any(|table| table.starts_with("registry_") || table == "project_packs") {
+                    reconcile_projects(&mut db, &home, &sender, &logs);
+                }
                 if let Err((_, message)) = super::credentials::mcp::write_index(&mut db, &home) {
                     failure(&logs, "gateway.mcp_index", message);
                 }
+            }
+            let credentials = changed.contains("agent_credentials");
+            let tell = changed.contains("crew_wake_runs");
+            if credentials || tell {
+                sender.post(Box::new(move |g, _| {
+                    if credentials {
+                        g.credentials.agents.forget();
+                        if let Some(wake) = &g.credentials.agents.wake {
+                            let _ = wake.try_send(());
+                        }
+                    }
+                    if tell {
+                        g.crew_relay.notify();
+                    }
+                }));
+            }
+            effects.store(true, Ordering::Release);
+            if let Some(wake) = signal.upgrade() {
+                let _ = wake.try_send(Wake::Effects);
             }
         }
         let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
@@ -422,12 +444,9 @@ fn state_peer(
             Duration::from_secs(5)
         };
         let contact = match result {
-            Ok((version, tables, rejected)) => {
+            Ok((version, rejected)) => {
                 if rejected > 0 {
                     failure(&logs, "state.sync", "replicated change quarantined")
-                }
-                if !tables.is_empty() {
-                    effects.store(true, Ordering::Release);
                 }
                 json!({"reachable":true,"at":now,"last_sync":now,"schema_version":SCHEMA,"version":version})
             }
@@ -442,8 +461,20 @@ fn state_peer(
                 contact
             }
         };
+        let nodes = prior.is_some_and(|p| p["reachable"] == true) != (contact["reachable"] == true);
+        let replication = prior.is_none_or(|p| ["reachable", "error", "needs_update", "needs_trust", "schema_version", "lag"].iter().any(|key| p[*key] != contact[*key]));
         view.insert(peer.to_owned(), contact);
         drop(view);
+        if nodes || replication {
+            sender.post(Box::new(move |g, _| {
+                if nodes {
+                    g.events.emit(super::events::Message::topic("nodes"));
+                }
+                if replication {
+                    g.events.emit(super::events::Message::topic("replication"));
+                }
+            }));
+        }
 
         if matches!(
             rx.recv_timeout(wait),
@@ -456,7 +487,7 @@ fn state_peer(
 impl Replication {
     pub(super) fn wake_peer(&self, node: String) {
         if let Some(wake) = &self.wake {
-            let _ = wake.try_send(node);
+            let _ = wake.try_send(Wake::Peer(node));
         }
     }
 
@@ -480,7 +511,7 @@ impl Replication {
                 if now - times.1 > WAKE_GAP {
                     times.0 = now;
                     if let Some(wake) = &wake {
-                        let _ = wake.try_send(String::new());
+                        let _ = wake.try_send(Wake::Peer(String::new()));
                     }
                 }
                 times.1 = now;
@@ -614,7 +645,7 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
             .wake
             .as_ref()
             .ok_or(UNAVAILABLE)?
-            .try_send(id)
+            .try_send(Wake::Peer(id))
             .map_err(|_| (503, "state sync busy"))?;
         return Ok(json_response(json!({"synced":true}).to_string()));
     }
@@ -644,7 +675,7 @@ pub(super) fn peers(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<R
         )
     })?;
     if let Some(wake) = &g.replication.wake {
-        let _ = wake.try_send(id.clone());
+        let _ = wake.try_send(Wake::Peer(id.clone()));
     }
     if remove {
         g.replication.contacts.lock().unwrap().remove(&id);
