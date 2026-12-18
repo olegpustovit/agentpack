@@ -8,6 +8,72 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(in crate::pm::frozen::unix) struct Listing {
+    pub paths: Vec<PathBuf>,
+    pub links: BTreeSet<PathBuf>,
+}
+
+pub(in crate::pm::frozen::unix) fn list(pm: &mut Handle, root: &Path) -> Result<Listing, Error> {
+    match list_files(pm, root) {
+        Ok(paths) => {
+            return Ok(Listing {
+                paths,
+                links: BTreeSet::new(),
+            });
+        }
+        Err(Error::Unsupported(_)) => (),
+        Err(error) => return Err(error),
+    }
+    let mut paths = Vec::new();
+    let mut links = BTreeSet::new();
+    for entry in ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .follow_links(false)
+        .build()
+    {
+        let entry =
+            entry.map_err(|error| rejected(format!("list package {}: {error}", root.display())))?;
+        let kind = entry
+            .file_type()
+            .ok_or_else(|| rejected("unknown package file type"))?;
+        if kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() && !kind.is_symlink() {
+            return Err(super::super::unsupported("nonregular package file"));
+        }
+        let path = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(|_| rejected("invalid package listing"))?;
+        if path
+            .to_str()
+            .is_none_or(|path| path.as_bytes().contains(&b'\\'))
+        {
+            return Err(super::super::unsupported("invalid package filename"));
+        }
+        if kind.is_symlink() {
+            links.insert(path.to_owned());
+        }
+        paths.push(path.to_owned());
+    }
+    paths.sort_by(|left, right| {
+        left.as_os_str()
+            .as_encoded_bytes()
+            .cmp(right.as_os_str().as_encoded_bytes())
+    });
+    Ok(Listing { paths, links })
+}
+
+pub(in crate::pm::frozen::unix) fn local_files(
+    pm: &mut Handle,
+    root: &Path,
+) -> Result<Vec<PathBuf>, Error> {
+    let Listing { mut paths, links } = list(pm, root)?;
+    paths.retain(|path| !links.contains(path));
+    Ok(paths)
+}
+
 pub(super) const COMPONENTS: [&str; 4] = ["skills", "commands", "agents", "rules"];
 
 pub(in crate::pm::frozen::unix) struct File {
@@ -15,12 +81,7 @@ pub(in crate::pm::frozen::unix) struct File {
     pub output: PathBuf,
 }
 
-pub(in crate::pm::frozen::unix) fn plan(
-    pm: &mut Handle,
-    root: &Path,
-    files: &[PathBuf],
-    module: &str,
-) -> Result<Vec<File>, Error> {
+fn plan(pm: &mut Handle, root: &Path, files: &[PathBuf], module: &str) -> Result<Vec<File>, Error> {
     let root = root.canonicalize().map_err(|error| io_error(root, error))?;
     let mut output = Vec::new();
     let mut seen = BTreeSet::new();
@@ -77,7 +138,7 @@ pub(in crate::pm::frozen::unix) fn plan(
                         continue;
                     }
                     if component != "skills" {
-                        append_tree(pm, &candidate, prefix, &mut add)?;
+                        append_tree(pm, &root, &candidate, prefix, &mut add)?;
                     } else if candidate.join("SKILL.md").is_file() {
                         let name = if candidate == root {
                             parsed["name"].as_str().filter(|name| valid_name(name))
@@ -85,7 +146,7 @@ pub(in crate::pm::frozen::unix) fn plan(
                             candidate.file_name().and_then(|name| name.to_str())
                         };
                         if let Some(name) = name {
-                            append_tree(pm, &candidate, &prefix.join(name), &mut add)?;
+                            append_tree(pm, &root, &candidate, &prefix.join(name), &mut add)?;
                         }
                     } else {
                         let mut children = fs::read_dir(&candidate)
@@ -98,7 +159,13 @@ pub(in crate::pm::frozen::unix) fn plan(
                                 continue;
                             };
                             if path.starts_with(&root) && path.join("SKILL.md").is_file() {
-                                append_tree(pm, &path, &prefix.join(child.file_name()), &mut add)?;
+                                append_tree(
+                                    pm,
+                                    &root,
+                                    &path,
+                                    &prefix.join(child.file_name()),
+                                    &mut add,
+                                )?;
                             }
                         }
                     }
@@ -121,44 +188,161 @@ pub(in crate::pm::frozen::unix) fn package_files(
     module: &str,
     plugin: bool,
 ) -> Result<Vec<File>, Error> {
-    let files = list_files(pm, root)?;
-    let references = if plugin {
-        plan(pm, root, &files, module)?
-    } else {
-        Vec::new()
-    };
-    let mut files: Vec<_> = files
+    project(pm, root, module, plugin, false).map(|(files, _)| files)
+}
+
+pub(in crate::pm::frozen::unix) fn stage_overlay(
+    pm: &mut Handle,
+    root: &Path,
+    module: &str,
+    plugin: bool,
+) -> Result<(Vec<PathBuf>, BTreeSet<PathBuf>), Error> {
+    let (files, raw_rules) = project(pm, root, module, plugin, true)?;
+    let outputs = files
         .into_iter()
-        .map(|path| File {
+        .map(|file| file.output)
+        .collect::<BTreeSet<_>>();
+    let mut outputs: Vec<_> = outputs.into_iter().collect();
+    outputs.sort_by(|left, right| {
+        left.as_os_str()
+            .as_encoded_bytes()
+            .cmp(right.as_os_str().as_encoded_bytes())
+    });
+    Ok((outputs, raw_rules))
+}
+
+fn project(
+    pm: &mut Handle,
+    root: &Path,
+    module: &str,
+    plugin: bool,
+    staging: bool,
+) -> Result<(Vec<File>, BTreeSet<PathBuf>), Error> {
+    let Listing { paths, links } = list(pm, root)?;
+    let mut regular = Vec::new();
+    let mut raw_rules = BTreeSet::new();
+    let mut projected = Vec::new();
+    if !links.is_empty() {
+        let canonical = root.canonicalize().map_err(|error| io_error(root, error))?;
+        for path in &links {
+            if !plugin || in_component(path) {
+                follow(
+                    &canonical,
+                    &canonical.join(path),
+                    path,
+                    &mut Vec::new(),
+                    &mut |source, output| {
+                        projected.push(File {
+                            source: source.strip_prefix(&canonical).unwrap().to_owned(),
+                            output,
+                        });
+                    },
+                )?;
+            }
+        }
+    }
+    if plugin {
+        projected.extend(plan(pm, root, &paths, module)?);
+    }
+    if staging {
+        materialize(root, &projected, &links)?;
+    }
+    for path in paths.into_iter().filter(|path| !links.contains(path)) {
+        if staging && path.starts_with("rules") {
+            raw_rules.insert(path.clone());
+        }
+        regular.push(File {
             output: path.clone(),
             source: path,
-        })
-        .chain(references)
-        .collect();
-    files.sort_by(|left, right| {
+        });
+    }
+    let mut known = BTreeSet::new();
+    regular.extend(
+        projected
+            .into_iter()
+            .filter(|file| known.insert((file.source.clone(), file.output.clone()))),
+    );
+    regular.sort_by(|left, right| {
         left.output
             .as_os_str()
             .as_encoded_bytes()
             .cmp(right.output.as_os_str().as_encoded_bytes())
     });
-    Ok(files)
+    Ok((regular, raw_rules))
+}
+
+fn in_component(path: &Path) -> bool {
+    let first = path.iter().next().unwrap();
+    let path = if matches!(
+        first.to_str(),
+        Some(".agents" | ".claude" | ".cursor" | ".opencode" | ".grok" | ".omp")
+    ) {
+        path.strip_prefix(first).unwrap()
+    } else {
+        path
+    };
+    path.components().count() > 1
+        && path
+            .iter()
+            .next()
+            .and_then(|part| part.to_str())
+            .is_some_and(|part| COMPONENTS.contains(&part))
 }
 
 fn append_tree(
     pm: &mut Handle,
+    package: &Path,
     root: &Path,
     output: &Path,
     add: &mut impl FnMut(&Path, PathBuf),
 ) -> Result<(), Error> {
-    for path in list_files(pm, root)? {
+    let Listing { paths, links } = list(pm, root)?;
+    for path in paths {
         let source = root.join(&path);
-        if source
-            .symlink_metadata()
-            .map_err(|error| io_error(&source, error))?
-            .is_file()
-        {
-            add(&source, output.join(path));
+        let relative = output.join(&path);
+        if links.contains(&path) {
+            follow(package, &source, &relative, &mut Vec::new(), add)?;
+        } else {
+            add(&source, relative);
         }
+    }
+    Ok(())
+}
+
+fn follow(
+    root: &Path,
+    source: &Path,
+    output: &Path,
+    parents: &mut Vec<PathBuf>,
+    add: &mut impl FnMut(&Path, PathBuf),
+) -> Result<(), Error> {
+    let Ok(source) = source.canonicalize() else {
+        return Ok(());
+    };
+    if !source.starts_with(root) || parents.len() >= 32 || parents.contains(&source) {
+        return Ok(());
+    }
+    let metadata = source
+        .symlink_metadata()
+        .map_err(|error| io_error(&source, error))?;
+    if metadata.is_file() {
+        add(&source, output.to_owned());
+    } else if metadata.is_dir() {
+        parents.push(source.clone());
+        let children = fs::read_dir(&source).map_err(|error| io_error(&source, error))?;
+        for child in children {
+            let child = child.map_err(|error| io_error(&source, error))?;
+            if child.file_name() != ".git" {
+                follow(
+                    root,
+                    &child.path(),
+                    &output.join(child.file_name()),
+                    parents,
+                    add,
+                )?;
+            }
+        }
+        parents.pop();
     }
     Ok(())
 }
@@ -212,8 +396,8 @@ fn resolve(root: &Path, files: &[PathBuf], reference: &str) -> Result<Vec<PathBu
     Ok(resolved)
 }
 
-pub(super) fn materialize(root: &Path, files: &[File]) -> Result<(), Error> {
-    if files.is_empty() {
+fn materialize(root: &Path, files: &[File], links: &BTreeSet<PathBuf>) -> Result<(), Error> {
+    if files.is_empty() && links.is_empty() {
         return Ok(());
     }
     let projected =
@@ -222,6 +406,10 @@ pub(super) fn materialize(root: &Path, files: &[File]) -> Result<(), Error> {
         let source = root.join(&file.source);
         let output = projected.path().join(index.to_string());
         fs::copy(&source, &output).map_err(|error| io_error(&source, error))?;
+    }
+    for link in links {
+        let path = root.join(link);
+        fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
     }
     for (index, file) in files.iter().enumerate() {
         let output = root.join(&file.output);

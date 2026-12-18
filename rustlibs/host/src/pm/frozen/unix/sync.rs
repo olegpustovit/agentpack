@@ -274,7 +274,7 @@ fn restore_package(
     };
     if package.url.starts_with("file://") || package.owner == "path" {
         let source = super::local_source(package)?;
-        let files = super::list_files(pm, &source)?;
+        let files = super::plugin::files::local_files(pm, &source)?;
         super::check_local_files(package, &files)?;
         let input = super::Input {
             package,

@@ -276,6 +276,40 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatalf("declared rules contributed unexpected verbatim files: %v", err)
 		}
 	})
+	t.Run("linked package artifacts", func(t *testing.T) {
+		source := t.TempDir()
+		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"linked"}`, 0600)
+		write(filepath.Join(source, "definitions", "guide.md"), frontmatter, 0600)
+		write(filepath.Join(source, "assets", "tool.sh"), "#!/bin/sh\nexit 0\n", 0755)
+		entry := seed(t, source, "linked", lockfile.PackagePlugin, false)
+		goCache := filepath.Join(goHome, "cache", entry.CacheKey)
+		rustCache := filepath.Join(rustHome, "cache", entry.CacheKey)
+		// Archive packages preserve links that path dependencies leave out.
+		for _, tree := range []string{goCache, rustCache} {
+			root := filepath.Join(tree, "skills", "linked")
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, target := range map[string]string{"SKILL.md": "../../definitions/guide.md", "tools": "../../assets"} {
+				if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		entry.ContentHash = treeDigest(goCache)
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		linked := lock
+		linked.Packages = []lockfile.Package{entry}
+		if err := linked.Save(project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
+		published := assertProjection(t, "skills")
+		file := filepath.Join(published, "skills", "linked", "tools", "tool.sh")
+		if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			t.Fatalf("linked support file permissions = %v, %v", info, err)
+		}
+	})
 	t.Run("rich command", func(t *testing.T) {
 		source := t.TempDir()
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich"}`, 0600)

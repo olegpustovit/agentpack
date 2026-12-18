@@ -72,6 +72,8 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		write(filepath.Join(source, "bin", "run"), "#!/bin/sh\nexit 0\n", 0751)
 		if name == "disabled" {
 			write(filepath.Join(source, "bin.before"), "sibling of bin", 0600)
+		}
+		if name == "disabled" || name == "restore" {
 			if err := os.Symlink("SKILL.md", filepath.Join(source, "linked")); err != nil {
 				t.Fatal(err)
 			}

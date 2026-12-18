@@ -136,7 +136,7 @@ fn selected(
             let entries = servers.entry(&package.cache_key).or_default();
             crate::cli::definition::mcp::plugin_entries(entries, &root, &package.module);
         }
-        let files = plugin::declared::package_files(&mut pm, &root, &package.module, is_plugin)?;
+        let files = plugin::files::package_files(&mut pm, &root, &package.module, is_plugin)?;
         for file in files {
             let path = &file.source;
             let virtual_path = file.output.to_str().unwrap();

@@ -1,4 +1,4 @@
-pub(super) mod declared;
+pub(super) mod files;
 mod extras;
 pub(crate) mod named;
 pub(super) mod rules;
@@ -39,11 +39,7 @@ pub(super) fn stage(
     default_hooks: bool,
     guidance: &mut rules::Guidance,
 ) -> Result<usize, Error> {
-    let files = list_files(pm, snapshot)?;
-    let raw_rules: BTreeSet<_> = files.iter().filter(|path| path.starts_with("rules")).cloned().collect();
-    let declared = declared::plan(pm, snapshot, &files, module)?;
-    declared::materialize(snapshot, &declared)?;
-    let files: BTreeSet<_> = files.into_iter().chain(declared.into_iter().map(|file| file.output)).collect();
+    let (files, raw_rules) = files::stage_overlay(pm, snapshot, module, true)?;
     let mut members = BTreeSet::new();
     let mut artifacts = Vec::new();
     let mut named_files = Vec::new();
@@ -275,7 +271,7 @@ pub(super) fn check_manifest_fields(path: &Path, relative: &str, module: &str, m
     let fields = serde_json::from_slice::<Map<String, Value>>(&required_document(path)?)
         .map_err(|_| unsupported(format!("plugin manifest {relative} in {module}")))?;
     for field in fields.keys() {
-        if declared::COMPONENTS.contains(&field.as_str())
+        if files::COMPONENTS.contains(&field.as_str())
             || mode_mcp && matches!(field.as_str(), "mcpServers" | "lspServers")
             || native_hooks && field == "hooks"
         {

@@ -204,8 +204,10 @@ also checks that a project-native server takes precedence over a package declara
 Full-mode staging keeps executable package scripts in the layouts that support them.
 Manifest-declared skill, command, agent, and rule paths and globs resolve within the
 package. The frozen plugin fixture compares the rendered trees and executable skill
-assets. Preflight and worker selection apply mode selectors to each declared file’s
-actual package path. Package path selectors apply to the staged files, hook and server sources, and preflight
+assets. Verified cached packages can contribute in-package file and directory links
+under artifact roots. The fixture checks the resulting files and execute bits against
+Go. Preflight and worker selection apply mode selectors to each reference’s actual
+package path. Package path selectors apply to the staged files, hook and server sources, and preflight
 contracts. A selected file can override a broader package exclusion. The MCP catalogue
 fixture checks OMP declarations, JSONC files, and inline precedence. Package MCP commands
 resolve relative working directories and plugin root and data variables from verified

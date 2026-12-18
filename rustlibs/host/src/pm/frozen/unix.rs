@@ -338,6 +338,7 @@ fn render_packages(
                     staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance)?;
                     staged_plugins += 1;
                 } else {
+                    plugin::files::stage_overlay(pm, snapshot.path(), module, false)?;
                     if exists(&snapshot.path().join("SKILL.md"))? {
                         let target = match output {
                             Output::ModeOverlay(..) => None,
@@ -828,12 +829,12 @@ fn plan_inputs<'a>(
             Err(error) if error.kind() == io::ErrorKind::NotFound => (local_source(entry)?, true),
             Err(error) => return Err(io_error(&cached, error)),
         };
-        let files = if restore || stage {
-            let files = list_files(pm, &source)?;
-            if restore {
-                check_local_files(entry, &files)?;
-            }
+        let files = if restore {
+            let files = plugin::files::local_files(pm, &source)?;
+            check_local_files(entry, &files)?;
             files
+        } else if stage {
+            plugin::files::list(pm, &source)?.paths
         } else {
             Vec::new()
         };
@@ -983,53 +984,64 @@ fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
+    use std::{ffi::OsStr, os::unix::{ffi::OsStrExt, fs::symlink}};
     let root = openat(CWD, &entry.source, directory_flags(), Mode::empty())
         .map_err(|error| io_error(&entry.source, error.into()))?;
     for relative in &entry.files {
-        let mut input = open_package_file(&root, relative)
-            .map_err(|error| io_error(&entry.source.join(relative), error))?;
-        let meta = input
-            .metadata()
-            .map_err(|error| io_error(&entry.source.join(relative), error))?;
+        let source = entry.source.join(relative);
+        let target = output.join(relative);
+        let parent = target.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let (directory, name) = package_parent(&root, relative).map_err(|error| io_error(&source, error))?;
+        let directory = directory.as_ref().unwrap_or(&root);
+        let mut input = match openat(directory, name, input_flags(), Mode::empty()) {
+            Ok(file) => File::from(file),
+            Err(rustix::io::Errno::LOOP) => {
+                let link = rustix::fs::readlinkat(directory, name, Vec::new()).map_err(|error| io_error(&source, error.into()))?;
+                let link = Path::new(OsStr::from_bytes(link.as_bytes()));
+                let mut depth = relative.components().count() - 1;
+                let inside = link.components().all(|component| match component {
+                    Component::Normal(_) => { depth += 1; true }
+                    Component::CurDir => true,
+                    Component::ParentDir if depth > 0 => { depth -= 1; true }
+                    _ => false,
+                });
+                let canonical = entry.source.canonicalize().map_err(|error| io_error(&entry.source, error))?;
+                if !inside || source.canonicalize().is_ok_and(|path| !path.starts_with(&canonical)) {
+                    return Err(rejected(format!("package link {} points outside its package", relative.display())));
+                }
+                symlink(link, &target).map_err(|error| io_error(&target, error))?;
+                continue;
+            }
+            Err(error) => return Err(io_error(&source, error.into())),
+        };
+        let meta = input.metadata().map_err(|error| io_error(&source, error))?;
         if !meta.is_file() {
             return Err(unsupported("nonregular package file"));
         }
         let mode = 0o644 | meta.permissions().mode() & 0o111;
-        let target = output.join(relative);
-        let parent = target.parent().unwrap();
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(mode)
-            .open(&target)
+        let mut file = OpenOptions::new().create_new(true).write(true).mode(mode).open(&target)
             .map_err(|error| io_error(&target, error))?;
         io::copy(&mut input, &mut file).map_err(|error| io_error(&target, error))?;
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|error| io_error(&target, error))?;
+        file.set_permissions(fs::Permissions::from_mode(mode)).map_err(|error| io_error(&target, error))?;
     }
     Ok(())
 }
 
-fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {
-    let mut components = path.components().peekable();
+fn package_parent<'a>(root: &OwnedFd, path: &'a Path) -> io::Result<(Option<OwnedFd>, &'a std::ffi::OsStr)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid package relative path");
+    let name = path.file_name().ok_or_else(invalid)?;
     let mut directory = None;
-    while let Some(Component::Normal(name)) = components.next() {
-        let parent = directory.as_ref().unwrap_or(root);
-        if components.peek().is_none() {
-            return Ok(File::from(openat(
-                parent,
-                name,
-                input_flags(),
-                Mode::empty(),
-            )?));
-        }
-        directory = Some(openat(parent, name, directory_flags(), Mode::empty())?);
+    for part in path.parent().ok_or_else(invalid)?.components() {
+        let Component::Normal(part) = part else { return Err(invalid()) };
+        directory = Some(openat(directory.as_ref().unwrap_or(root), part, directory_flags(), Mode::empty())?);
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "invalid package relative path",
-    ))
+    Ok((directory, name))
+}
+
+fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {
+    let (parent, name) = package_parent(root, path)?;
+    Ok(File::from(openat(parent.as_ref().unwrap_or(root), name, input_flags(), Mode::empty())?))
 }
 
 fn input_flags() -> OFlags {
@@ -1082,11 +1094,20 @@ fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), 
 }
 
 fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, selection: &Selection, preserve_manifest: bool) -> Result<(), Error> {
-    for path in list_files(pm, snapshot)? {
+    let plugin::files::Listing { paths, links } = plugin::files::list(pm, snapshot)?;
+    let publish_links = (!preserve_manifest && !links.is_empty())
+        .then(|| snapshot.canonicalize().map_err(|error| io_error(snapshot, error)))
+        .transpose()?;
+    for path in paths {
         let relative = path.to_str().unwrap();
-        if !(selection.package(&package.module, relative) || preserve_manifest && plugin::MANIFESTS.contains(&relative)) {
-            let path = snapshot.join(path);
-            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+        let link = links.contains(&path);
+        let output = snapshot.join(&path);
+        let keep_for_projection = preserve_manifest && (plugin::MANIFESTS.contains(&relative) || link);
+        let safe_link = !link || publish_links.as_ref().is_some_and(|root| {
+            output.canonicalize().is_ok_and(|target| target.starts_with(root))
+        });
+        if !(keep_for_projection || safe_link && selection.package(&package.module, relative)) {
+            fs::remove_file(&output).map_err(|error| io_error(&output, error))?;
         }
     }
     Ok(())

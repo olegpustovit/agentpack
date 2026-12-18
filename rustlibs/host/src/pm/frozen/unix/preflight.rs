@@ -73,7 +73,9 @@ fn plan(
         verify(pm, &source, &package.content_hash)?;
         if package.kind == "skill" {
             let folder = skill_folder(package)?;
-            let path = Path::new("SKILL.md");
+            let files = super::plugin::files::package_files(pm, &source, &package.module, false)?;
+            let path = files.iter().find(|file| file.output == Path::new("SKILL.md"))
+                .map(|file| file.source.as_path()).ok_or_else(|| super::unsupported("bare skill has no readable SKILL.md"))?;
             let mut input = super::open_package_file(&root, path)
                 .map_err(|error| io_error(&source.join(path), error))?;
             let contents = super::read_artifact_file(&mut input, &source.join(path))?;
@@ -81,7 +83,7 @@ fn plan(
                 &mut plan,
                 &package.module,
                 &folder,
-                "SKILL.md",
+                path.to_str().unwrap(),
                 &contents,
                 omitted(path),
                 false,
@@ -107,7 +109,7 @@ fn plan(
                 plugin["reason"] = "disabled by lock".into();
             }
             plan.push(plugin);
-            let files = super::plugin::declared::package_files(pm, &source, &package.module, true)?;
+            let files = super::plugin::files::package_files(pm, &source, &package.module, true)?;
             if files.iter().any(|file| {
                 let path = &file.output;
                 !rule_source(path)

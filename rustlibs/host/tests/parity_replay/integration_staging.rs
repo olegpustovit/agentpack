@@ -224,6 +224,11 @@ fn recorded_integration_frozen_plugin_rule_glob_array() {
 }
 
 #[test]
+fn recorded_integration_frozen_plugin_linked_package_artifacts() {
+    replay_frozen_projection("linked_package_artifacts");
+}
+
+#[test]
 fn recorded_integration_frozen_plugin_rich_agent() {
     replay_frozen_projection("rich_agent");
 }
