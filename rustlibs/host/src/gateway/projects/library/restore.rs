@@ -109,7 +109,7 @@ pub(in crate::gateway) fn restore(
     super::super::json(json!({"restored": true}))
 }
 
-fn restored_bytes(
+pub(super) fn restored_bytes(
     db: &mut Handle,
     revision: &capture::Revision,
 ) -> Result<(String, String), Failure> {
