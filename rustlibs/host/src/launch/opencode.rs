@@ -80,6 +80,13 @@ impl Profile {
         Self::read(version)
     }
 
+    pub(crate) fn for_preflight(workspace: &Path) -> Result<Self, String> {
+        let version = super::resolve_binary("OPENCODE_PATH", "opencode").ok()
+            .and_then(|binary| major(binary.as_os_str(), workspace).ok())
+            .unwrap_or_default();
+        Self::read(version)
+    }
+
     pub(crate) fn seed_path(&self) -> PathBuf {
         self.native.join(CLASSIC_CONFIG)
     }
@@ -450,7 +457,7 @@ pub(crate) fn project_hook_settings(root: &Path, workspace: &Path) -> Result<(Pa
     Ok((path, pretty(&Value::Object(config), true)?))
 }
 
-pub(super) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
+pub(crate) fn major(executable: &std::ffi::OsStr, workspace: &Path) -> Result<u32, String> {
     let Ok(mut child) = Command::new(executable)
         .arg("--version")
         .current_dir(workspace)

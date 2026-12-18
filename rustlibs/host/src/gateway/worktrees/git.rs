@@ -201,6 +201,7 @@ pub(in crate::gateway) fn status(dir: &Path) -> Result<Status, String> {
         dir,
         TIMEOUT,
         &[
+            "--no-optional-locks",
             "-c",
             "core.fsmonitor=false",
             "status",

@@ -6,6 +6,12 @@ use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, p
 
 use super::super::{Lock, Selection, mcp, mcp_stage, open_package_file};
 
+#[derive(Default)]
+pub(super) struct Seeds {
+    pub(super) grok: Option<Vec<u8>>,
+    pub(super) opencode: Option<Vec<u8>>,
+}
+
 pub(super) fn artifacts(
     pm: &mut Handle,
     plan: &mut Vec<Value>,
@@ -17,7 +23,7 @@ pub(super) fn artifacts(
     cache: &Path,
     stage: &Path,
     target: &str,
-) -> Result<Option<Vec<u8>>, Error> {
+) -> Result<Seeds, Error> {
     let mut trees = mcp::Trees::new(stage);
     for (name, entry) in &mut entries {
         if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
@@ -51,13 +57,16 @@ pub(super) fn artifacts(
     } else {
         vec![target]
     };
-    let mut opencode_seed = None;
+    let mut seeds = Seeds::default();
     for target in targets {
-        if let Some(seed) = target_artifacts(plan, &entries, &config, workspace, target)? {
-            opencode_seed = Some(seed);
+        let output = target_artifacts(plan, &entries, &config, workspace, target)?;
+        match target {
+            "opencode" => seeds.opencode = output,
+            "grok" => seeds.grok = output,
+            _ => (),
         }
     }
-    Ok(opencode_seed)
+    Ok(seeds)
 }
 
 fn target_artifacts(
@@ -67,7 +76,7 @@ fn target_artifacts(
     workspace: &Path,
     target: &str,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let opencode = (target == "opencode").then(|| opencode::Profile::detect(workspace)).transpose()?;
+    let opencode = (target == "opencode").then(|| opencode::Profile::for_preflight(workspace)).transpose()?;
     let relative = match target {
         "cursor" => Some(".cursor/cli-config.json"),
         "codex" => Some(".codex/config.toml"),
@@ -197,7 +206,7 @@ fn target_artifacts(
         plan.push(record);
     }
     record_file(plan, target, name, scope, &rendered, &merge_order)?;
-    Ok((target == "opencode").then_some(rendered))
+    Ok(matches!(target, "opencode" | "grok").then_some(rendered))
 }
 
 fn record_file(plan: &mut Vec<Value>, target: &str, name: &str, scope: &str, data: &[u8], merge_order: &[&str]) -> Result<(), Error> {

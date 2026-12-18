@@ -1,8 +1,9 @@
 // gateway.reaper: settle workers that died while this gateway runs, finish chats closed on another
 // machine, and end starts the previous gateway left behind.
 use super::*;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 type CatchUp = dyn Fn(&mut Handle) -> bool + Send + Sync;
 type InstallSignIns = dyn Fn(&mut Handle, &Path, &obs::runtime::Runtime) + Send + Sync;
@@ -50,7 +51,15 @@ pub(in crate::gateway) fn spawn(
     let Ok(mut db) = connection() else {
         return fail(&logs, "gateway.reaper", "open state");
     };
-    reap(&mut db, &home, &sessions, &logs, &auto_resume);
+    let mut verified = HashMap::new();
+    reap(
+        &mut db,
+        &home,
+        &sessions,
+        &logs,
+        &auto_resume,
+        &mut verified,
+    );
     if let Err(e) = end_leftover_starts(&mut db, &home, &sessions, &logs) {
         fail(&logs, "end_leftover_starts", &e);
     }
@@ -68,7 +77,14 @@ pub(in crate::gateway) fn spawn(
             };
             while !auto_resume.stop.load(Ordering::Acquire) {
                 std::thread::sleep(interval);
-                reap(&mut db, &home, &sessions, &logs, &auto_resume);
+                reap(
+                    &mut db,
+                    &home,
+                    &sessions,
+                    &logs,
+                    &auto_resume,
+                    &mut verified,
+                );
             }
         });
     if spawned.is_err() {
@@ -131,11 +147,12 @@ fn reap(
     sessions: &Sessions,
     logs: &Arc<obs::runtime::Runtime>,
     auto_resume: &AutoResume,
+    verified: &mut HashMap<String, SystemTime>,
 ) {
     let caught_up = (auto_resume.caught_up)(db);
     projects::reap_apps(db, home, logs);
     let mut failures = Vec::new();
-    reap_endpoints(db, home, &mut failures);
+    reap_endpoints(db, home, &mut failures, verified);
     let now = now_nanos();
     if let Err(e) = retire_dead_agents(db, home, sessions, now) {
         failures.push(e);
@@ -396,11 +413,31 @@ fn resume_when_caught_up(
 }
 
 // reapWorkerEndpoints: a worker endpoint whose worker refuses or answers wrongly is settled.
-fn reap_endpoints(db: &mut Handle, home: &Path, failures: &mut Vec<String>) {
+fn reap_endpoints(
+    db: &mut Handle,
+    home: &Path,
+    failures: &mut Vec<String>,
+    verified: &mut HashMap<String, SystemTime>,
+) {
+    use std::io::ErrorKind;
     let root = home.join("network").join("sessions");
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return;
+    let entries = root.symlink_metadata().and_then(|meta| {
+        if !meta.is_dir() {
+            return Err(std::io::Error::other(
+                "worker endpoint source must be a directory",
+            ));
+        }
+        std::fs::read_dir(&root)
+    });
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => {
+            failures.push(error.to_string());
+            return;
+        }
     };
+    verified.retain(|id, _| worker_path(home, id).is_file());
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
         if !entry.file_type().is_ok_and(|t| t.is_dir()) || !id.starts_with("session-") {
@@ -411,21 +448,61 @@ fn reap_endpoints(db: &mut Handle, home: &Path, failures: &mut Vec<String>) {
             continue;
         };
         let Ok(record) = WorkerRecord::load(home, &id) else {
+            failures.push(format!(
+                "worker endpoint recovery left {id} in place: unreadable worker record"
+            ));
             continue;
         };
-        let fresh = before
-            .modified()
-            .ok()
-            .and_then(|m| m.elapsed().ok())
-            .is_some_and(|age| age.as_nanos() < INTERRUPTED_START_GRACE as u128);
-        match record.probe() {
-            Probe::Alive | Probe::Slow => continue,
-            Probe::Dead if fresh => continue,
-            Probe::Dead => {}
+        let modified = before.modified().ok();
+        let alive = if record.pid == 0 {
+            Ok(true)
+        } else {
+            worker_process_alive(record.pid)
+        };
+        match alive {
+            Err(error) => {
+                failures.push(format!(
+                    "worker endpoint recovery left {id} in place: {error}"
+                ));
+                continue;
+            }
+            Ok(true) => {
+                if modified.is_some() && verified.get(&id).copied() == modified {
+                    continue;
+                }
+                match record.probe() {
+                    Probe::Alive => {
+                        if let Some(time) = modified {
+                            verified.insert(id, time);
+                        }
+                        continue;
+                    }
+                    Probe::Slow => continue,
+                    Probe::Dead
+                        if record.pid != 0
+                            && modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| {
+                                age.as_nanos() < INTERRUPTED_START_GRACE as u128
+                            }) =>
+                    {
+                        continue;
+                    }
+                    Probe::Dead => {}
+                }
+            }
+            Ok(false) => (),
         }
         // Only an endpoint unchanged since it was read is settled.
         let same = path.symlink_metadata().is_ok_and(|now| {
-            now.len() == before.len() && now.modified().ok() == before.modified().ok()
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if now.ino() != before.ino() || now.dev() != before.dev() {
+                    return false;
+                }
+            }
+            now.is_file()
+                && now.len() == before.len()
+                && now.modified().ok() == before.modified().ok()
         });
         if !same {
             continue;
@@ -440,10 +517,59 @@ fn reap_endpoints(db: &mut Handle, home: &Path, failures: &mut Vec<String>) {
                 }
             })
         }) {
-            Ok(()) => {}
+            Ok(()) => {
+                verified.remove(&id);
+            }
             Err(e) => failures.push(format!("worker endpoint recovery left {id} in place: {e}")),
         }
     }
+}
+
+#[cfg(unix)]
+fn worker_process_alive(pid: u32) -> std::io::Result<bool> {
+    let pid = i32::try_from(pid).map_err(std::io::Error::other)?;
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn worker_process_alive(pid: u32) -> std::io::Result<bool> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_INVALID_PARAMETER) => Ok(false),
+            Some(ERROR_ACCESS_DENIED) => Ok(true),
+            _ => Err(error),
+        };
+    }
+    let status = unsafe { WaitForSingleObject(handle, 0) };
+    let result = match status {
+        WAIT_OBJECT_0 => Ok(false),
+        WAIT_TIMEOUT => Ok(true),
+        _ => Err(std::io::Error::last_os_error()),
+    };
+    unsafe { CloseHandle(handle) };
+    result
 }
 
 fn reap_unpublished(
@@ -509,13 +635,26 @@ pub(in crate::gateway) fn fail_start(
     let mut event = obs::Event::new(&logs.node, "gateway", "background", event_name, "");
     event.session_id.clone_from(&row.id);
     event.fail(cause);
-    let notice = serde_json::json!({
+    let trace = event.trace_id.clone();
+    logs.record(event);
+    record_start_failure(db, row, cause, Some(code), &trace)
+}
+
+pub(super) fn record_start_failure(
+    db: &mut Handle,
+    row: &SessionRow,
+    cause: &str,
+    code: Option<&str>,
+    trace: &str,
+) -> Result<(), String> {
+    let mut notice = serde_json::json!({
         "title": format!("Could not start {}", row.harness),
         "description": obs::redact_text(cause),
-        "code": code,
-        "trace_id": event.trace_id,
+        "trace_id": trace,
     });
-    logs.record(event);
+    if let Some(code) = code {
+        notice["code"] = code.into();
+    }
     record_stop(db, &row.id, Some(notice))?;
     execute(db, DB_EXEC, &[b"UPDATE sessions SET hidden=0 WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &text_param(&row.id)])?;
     let mut state = saved_sessions::Terminal::default();
