@@ -413,6 +413,7 @@ console.log(` + strconv.Quote(capacityRetryLine) + `);
 	if got := plan(opLogin, "status"); got != nil && !slices.Equal(got, []string{"login", "status"}) {
 		t.Fatalf("account probe argv = %q", got)
 	}
+	hasAuthExit := len(plan(opAuthExit, "logout")) == 1
 	for _, test := range []struct {
 		args   []string
 		logout bool
@@ -423,11 +424,11 @@ console.log(` + strconv.Quote(capacityRetryLine) + `);
 		{[]string{"--", "mcp", "logout"}, true},
 		{nil, true},
 	} {
-		if got := missingAuthMeansLogout(test.args, plan); got != test.logout {
-			t.Fatalf("missing staged auth after %q: logout=%t, want %t", test.args, got, test.logout)
+		if got, want := missingAuthMeansLogout(test.args, plan), test.logout && hasAuthExit; got != want {
+			t.Fatalf("missing staged auth after %q: logout=%t, want %t", test.args, got, want)
 		}
-		if missingAuthMeansLogout(test.args, goOnly) != test.logout {
-			t.Fatalf("forced Go chose a different action for %q", test.args)
+		if missingAuthMeansLogout(test.args, goOnly) {
+			t.Fatalf("logout without a native decision for %q", test.args)
 		}
 	}
 	for _, command := range []string{"exec", "logout"} {
@@ -451,12 +452,12 @@ console.log(` + strconv.Quote(capacityRetryLine) + `);
 				t.Fatal(err)
 			}
 			_, err := os.Stat(nativeAuth)
-			if command == "logout" {
+			if command == "logout" && hasAuthExit {
 				if !os.IsNotExist(err) {
 					t.Fatalf("logout left native credentials: %v", err)
 				}
 			} else if err != nil {
-				t.Fatalf("exec removed native credentials: %v", err)
+				t.Fatalf("%s removed native credentials: %v", command, err)
 			} else if err := verifyAuth(staged); err != nil {
 				t.Fatal(err)
 			}

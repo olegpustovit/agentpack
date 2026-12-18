@@ -176,7 +176,8 @@ func TestLogoutRemovesNativeAndSharedAuth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staged, "config.toml"), []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAuthLaunch(staged, []string{"-c", "model=example", "logout"}, nativePlan); err != nil {
+	logoutPlan := func(uint32, ...string) []string { return []string{"logout"} }
+	if err := finishAuthLaunch(staged, []string{"-c", "model=example", "logout"}, logoutPlan); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{native, shared} {
@@ -372,22 +373,18 @@ func TestOnlyTopLevelAccountLoginUsesIsolatedHome(t *testing.T) {
 	cases := []struct {
 		arguments []string
 		login     bool
-		logout    bool
 	}{
-		{[]string{"login", "--with-api-key"}, true, false},
-		{[]string{"-c", "model=example", "login", "--device-auth"}, true, false},
-		{[]string{"login", "-c", "model=example", "status"}, false, false},
-		{[]string{"mcp", "login", "manual", "--no-browser"}, false, false},
-		{[]string{"mcp", "logout", "manual"}, false, false},
-		{[]string{"-c", "model=example", "logout"}, false, true},
-		{[]string{"--", "login"}, false, true},
+		{[]string{"login", "--with-api-key"}, true},
+		{[]string{"-c", "model=example", "login", "--device-auth"}, true},
+		{[]string{"login", "-c", "model=example", "status"}, false},
+		{[]string{"mcp", "login", "manual", "--no-browser"}, false},
+		{[]string{"mcp", "logout", "manual"}, false},
+		{[]string{"-c", "model=example", "logout"}, false},
+		{[]string{"--", "login"}, false},
 	}
 	for _, test := range cases {
 		if actual := isCodexLogin(test.arguments); actual != test.login {
 			t.Errorf("isCodexLogin(%q) = %t, want %t", test.arguments, actual, test.login)
-		}
-		if actual := missingAuthMeansLogout(test.arguments, nativePlan); actual != test.logout {
-			t.Errorf("missingAuthMeansLogout(%q) = %t, want %t", test.arguments, actual, test.logout)
 		}
 	}
 }
