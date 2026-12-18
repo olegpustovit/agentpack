@@ -139,8 +139,10 @@ func TestPMCargoLibrary(t *testing.T) {
 			string(cursor) != "{\n  \"description\": \"\",\n  \"displayName\": \"\\u003cdemo\\u003e\",\n  \"name\": \"\\u003cdemo\\u003e\",\n  \"version\": \"0.0.1\"\n}" {
 			t.Fatalf("project manifest stubs = %s, %s; native %t", plain, cursor, ok)
 		}
-		if _, _, ok := ProjectManifestStubs("invalid\xff", "0.0.1", ""); ok {
-			t.Fatal("native projection should decline a non-UTF-8 name")
+		plain, cursor, ok = ProjectManifestStubs("invalid\xff", "0.0.1", "")
+		if !ok || !strings.Contains(string(plain), `"name": "invalid\ufffd"`) ||
+			!strings.Contains(string(cursor), `"displayName": "invalid\ufffd"`) {
+			t.Fatalf("opaque project manifest stubs = %s, %s; native %t", plain, cursor, ok)
 		}
 	})
 
