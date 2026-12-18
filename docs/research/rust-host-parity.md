@@ -209,8 +209,9 @@ It also compares each harness’s generated hook configuration.
 Preflight exposes hook origin, event, handler type, support file digests and rendered spec and
 config digests from the same package and workspace inputs. The fixture compares targeted and
 full-mode output plans, covers a mode that excludes authored hooks, and checks the Claude settings
-overlay when no MCP servers are present. Native seed hooks and detailed hook diagnostics still
-need preflight coverage.
+overlay when no MCP servers are present. The seeded Codex case compares hook records and every
+rendered digest against a Go-published home. Detailed hook diagnostics still need preflight
+coverage.
 Claude terminal workers append four state hooks from the pinned library plan to their own inline
 settings. The launch fixture checks shell quoting and confirms that a subsequent launch has no
 session hooks in its staged settings.
