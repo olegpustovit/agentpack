@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/environment"
@@ -31,7 +33,8 @@ var parityHomeDirs = []string{
 	"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "AGENTPACK_HOME", "AGENTPACK_STAGING_ROOT",
 	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CURSOR_HOME", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR",
-	"GROK_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "AGY_HOME", "ANTIGRAVITY_HOME", "GH_CONFIG_DIR",
+	"GROK_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_DATA_DIR", "OPENCODE_HOME", "OPENCODE_STATE_DIR",
+	"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_HOME", "OMP_CONFIG_DIR", "AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_CLI_HOME", "GEMINI_HOME", "GH_CONFIG_DIR",
 }
 
 func isolateParityHomes(t *testing.T, root string) func(*testing.T) {
@@ -551,8 +554,40 @@ func TestRustCLIGoParity(t *testing.T) {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return
 		}
+		t.Setenv("AGENTPACK_SESSION_WORKER", "")
+		t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "")
+		socketDir, err := os.MkdirTemp("", "ap-cli-ts-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+		socket := filepath.Join(socketDir, "spy.sock")
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TS_SOCKET", socket)
+		networkDir := filepath.Join(os.Getenv("AGENTPACK_HOME"), "network")
+		t.Cleanup(func() {
+			defer listener.Close()
+			if err := listener.SetDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
+				t.Error(err)
+			} else if conn, err := listener.Accept(); err == nil {
+				_ = conn.Close()
+				t.Error("CLI fixture connected to Tailscale LocalAPI")
+			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("check LocalAPI listener: %v", err)
+			}
+			for _, name := range []string{"gateway.log", "node.json", "workers.log", "sessions"} {
+				if _, err := os.Lstat(filepath.Join(networkDir, name)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("CLI fixture started a gateway or worker (%s): %v", name, err)
+				}
+			}
+		})
 		args = append(slices.Clone(roots), "claude")
-		run(t, goHost, args)
+		if actual := run(t, goHost, args); actual.code != 1 {
+			t.Fatalf("Go launch did not return the fake Claude exit: %+v", actual)
+		}
 		if err := os.Remove(marker); err != nil {
 			t.Fatalf("Go launch did not publish the targeted fixture: %v", err)
 		}

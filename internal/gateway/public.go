@@ -339,7 +339,7 @@ func (g *Gateway) publicStatus(ctx context.Context) publicStatus {
 		candidate = forwarded[0]
 	} else {
 		if serve == nil {
-			serve = mesh.Tailscale.GetServeConfig
+			serve = mesh.LocalAPI().GetServeConfig
 		}
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()

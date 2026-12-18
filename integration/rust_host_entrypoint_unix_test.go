@@ -30,6 +30,7 @@ func TestRustGatewayEntrypointGoParity(t *testing.T) {
 		t.Skip("set AGENTPACK_RUST_DB to the real DB dylib")
 	}
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
+	t.Setenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY", "1")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")
 	t.Setenv("AGENTPACK_VAULT_PROVISION_FILE", "")
 	t.Setenv("AGENTPACK_STAGE_VAULT_READINESS", "")

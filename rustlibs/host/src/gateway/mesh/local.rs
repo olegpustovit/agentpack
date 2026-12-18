@@ -70,6 +70,9 @@ fn app() -> Option<(u16, String)> {
 pub(super) fn get(path: &str) -> io::Result<Value> {
     let timeout = Duration::from_secs(if path == "serve-config" { 1 } else { 3 });
     let socket = std::env::var_os("TS_SOCKET");
+    if socket.is_none() && std::env::var_os("AGENTPACK_TEST_HOME").is_some() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     #[cfg(target_os = "macos")]
     if socket.is_none() {
         use base64::{engine::general_purpose::STANDARD, Engine};
@@ -101,6 +104,9 @@ pub(super) fn get(path: &str) -> io::Result<Value> {
 
 #[cfg(windows)]
 pub(super) fn get(path: &str) -> io::Result<Value> {
+    if std::env::var_os("AGENTPACK_TEST_HOME").is_some() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     let pipe = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

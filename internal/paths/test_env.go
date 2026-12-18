@@ -32,12 +32,13 @@ var agentHomeVariables = [...]string{
 
 // RunIsolated runs a test binary with HOME, USERPROFILE, APPDATA, LOCALAPPDATA and AGENTPACK_HOME in
 // a fresh temporary directory and every agent home variable cleared, so a gateway, worker or harness
-// a test starts can never read, renew or delete the developer's real agent sign-ins. Go's and Cargo's
-// caches keep their resolved locations. Child processes inherit the isolation; a test binary re-run
-// as a child keeps its parent's directory.
+// a test starts can never read, renew or delete the developer's real agent sign-ins or reach their
+// Tailscale daemon. Go's and Cargo's caches keep their resolved locations. A test binary re-run as a
+// child keeps its parent's directory.
 func RunIsolated(m interface{ Run() int }) int {
 	ClearGitLocalEnv()
-	if os.Getenv("AGENTPACK_TEST_HOME") != "" {
+	if home := os.Getenv("AGENTPACK_TEST_HOME"); home != "" {
+		isolateTestNetwork(home)
 		return m.Run()
 	}
 	RestoreUserEnvironment()
@@ -66,10 +67,17 @@ func RunIsolated(m interface{ Run() int }) int {
 	for _, key := range agentHomeVariables {
 		_ = os.Unsetenv(key)
 	}
+	isolateTestNetwork(set["AGENTPACK_TEST_HOME"])
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		panic(err)
 	}
 	code := m.Run()
 	_ = os.RemoveAll(root)
 	return code
+}
+
+func isolateTestNetwork(home string) {
+	_ = os.Setenv("TS_SOCKET", filepath.Join(home, "no-tailscale.sock"))
+	_ = os.Setenv("AGENTPACK_ACTIVE_PROBES", "0")
+	_ = os.Unsetenv("AGENTPACK_TEST_ALLOW_DETACHED_GATEWAY")
 }
