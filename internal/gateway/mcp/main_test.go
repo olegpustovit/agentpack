@@ -13,6 +13,12 @@ var setup = func() (cleanup func()) { return func() {} }
 // TestMain keeps the developer's real agent sign-ins out of reach of every test here.
 func TestMain(m *testing.M) {
 	flag.Parse()
+	paths.RunIsolated(isolatedTests{m})
+}
+
+type isolatedTests struct{ *testing.M }
+
+func (tests isolatedTests) Run() int {
 	defer setup()()
-	paths.RunIsolated(m)
+	return tests.M.Run()
 }

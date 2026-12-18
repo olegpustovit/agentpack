@@ -50,7 +50,7 @@ if [[ $library == codemode ]]; then
 fi
 if [[ ${AGENTPACK_TEST_RELEASE_LIB:-0} == 1 ]]; then
     # Allocation tests measure the whole process, including other test threads.
-    cargo test "${args[@]}" --target "$target" -- --test-threads=1
+    cargo test "${args[@]}" --target "$target" --no-fail-fast -- --test-threads=1
     if [[ $library == codemode ]]; then
         cargo test "${args[@]}" --target "$target" -- --ignored --exact tests::allocations::warm_allocations --test-threads=1
     fi
