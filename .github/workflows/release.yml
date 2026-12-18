@@ -575,13 +575,21 @@ jobs:
           fi
       - name: Generate and verify the signed Sparkle appcast
         id: appcast
-        if: github.event_name == 'push' && steps.signed.outputs.stable == 'true'
+        if: >-
+          (github.event_name == 'push' && steps.signed.outputs.stable == 'true') ||
+          (github.event_name == 'workflow_dispatch' && inputs.mode == 'host-snapshot' &&
+           steps.snapshot-signing.outputs.enabled == 'true')
         env:
           MACOS_SPARKLE_PRIVATE_KEY: ${{ secrets.MACOS_SPARKLE_PRIVATE_KEY }}
         run: |
           : "${MACOS_SPARKLE_PRIVATE_KEY:?Missing MACOS_SPARKLE_PRIVATE_KEY secret}"
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            args=(--snapshot "$VERSION" ".release-assets/macos/agentpack_${VERSION}_darwin_universal_signed_snapshot.dmg")
+          else
+            args=("$GITHUB_REF_NAME" ".release-assets/macos/agentpack_${VERSION}_darwin_universal.dmg")
+          fi
           printf '%s\n' "$MACOS_SPARKLE_PRIVATE_KEY" | env -u MACOS_SPARKLE_PRIVATE_KEY \
-            ./scripts/build-sparkle-appcast.sh "$GITHUB_REF_NAME" ".release-assets/macos/agentpack_${VERSION}_darwin_universal.dmg"
+            ./scripts/build-sparkle-appcast.sh "${args[@]}"
           hash=$(shasum -a 256 .release-assets/macos/appcast.xml)
           printf 'sha256=%s\n' "${hash%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -597,7 +605,9 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && steps.snapshot-signing.outputs.enabled == 'true'
         with:
           name: signed-macos-snapshot
-          path: .release-assets/macos/*_signed_snapshot.dmg
+          path: |
+            .release-assets/macos/*_signed_snapshot.dmg
+            .release-assets/macos/appcast.xml
           if-no-files-found: error
   publish:
     needs: [rust-host-inputs, rust-release-assemble, macos-dmg]

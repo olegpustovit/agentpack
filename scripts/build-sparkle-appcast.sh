@@ -2,13 +2,32 @@
 set +x
 set -euo pipefail
 
-if [[ $# != 2 || ! $1 =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-    echo "Usage: $0 STABLE_TAG DMG (read the Sparkle private key from stdin)" >&2
+usage() {
+    echo "Usage: $0 [--snapshot] VERSION DMG (read the Sparkle private key from stdin)" >&2
     exit 2
-fi
+}
 
-tag=$1
-name=agentpack_${tag#v}_darwin_universal.dmg
+snapshot=false
+if [[ ${1:-} == --snapshot ]]; then
+    snapshot=true
+    shift
+fi
+[[ $# == 2 ]] || usage
+
+if $snapshot; then
+    [[ $1 =~ ^0[.]0[.]0-dev[.][0-9a-f]{40}$ ]] || usage
+    version=0.0.0
+    name=agentpack_${1}_darwin_universal_signed_snapshot.dmg
+    link=https://snapshot.invalid/agentpack
+    download=$link/$1
+else
+    [[ $1 =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || usage
+    version=${1#v}
+    name=agentpack_${version}_darwin_universal.dmg
+    release=https://github.com/olegpustovit/agentpack/releases
+    link=$release/tag/$1
+    download=$release/download/$1
+fi
 dmg_dir=$(cd "$(dirname "$2")" && pwd)
 dmg=$dmg_dir/$name
 [[ $(basename "$2") == "$name" && -s $dmg ]] || { echo "Expected $dmg" >&2; exit 1; }
@@ -25,14 +44,12 @@ cd "$work"
 unset private_key
 IFS= read -r private_key || true
 [[ -n $private_key ]] || { echo 'Missing Sparkle private key on stdin' >&2; exit 1; }
-release=https://github.com/olegpustovit/agentpack/releases
-download=$release/download/$tag
 feed=$work/updates/appcast.xml
 printf '%s\n' "$private_key" | "$work/sparkle/bin/generate_appcast" --ed-key-file - \
-    --download-url-prefix "$download/" --link "$release/tag/$tag" --maximum-deltas 0 "$work/updates"
+    --download-url-prefix "$download/" --link "$link" --maximum-deltas 0 "$work/updates"
 
 # Sparkle signs an enclosure only when the DMG's embedded public key matches the supplied key.
-signature=$(python3 - "$feed" "$dmg" "$download/$name" "${tag#v}" <<'PY'
+signature=$(python3 - "$feed" "$dmg" "$download/$name" "$version" <<'PY'
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
