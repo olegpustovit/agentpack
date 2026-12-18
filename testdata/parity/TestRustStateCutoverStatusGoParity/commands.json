@@ -1,0 +1,84 @@
+[
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 0,
+    "stdout": "current\n",
+    "state": "empty"
+  },
+  {
+    "args": [
+      "state-cutover-status",
+      "--"
+    ],
+    "exit_code": 0,
+    "stdout": "current\n",
+    "state": "empty"
+  },
+  {
+    "args": [
+      "state-cutover-status",
+      "unexpected"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "state": "empty"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 0,
+    "stdout": "current\n",
+    "state": "current"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 0,
+    "stdout": "current\n",
+    "state": "view"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 0,
+    "stdout": "current\n",
+    "state": "current"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 0,
+    "stdout": "legacy\n",
+    "state": "legacy"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 0,
+    "stdout": "legacy\n",
+    "state": "legacy"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "state": "malformed"
+  },
+  {
+    "args": [
+      "state-cutover-status"
+    ],
+    "exit_code": 2,
+    "stdout": "",
+    "state": "directory"
+  }
+]

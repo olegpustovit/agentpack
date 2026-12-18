@@ -183,6 +183,36 @@ func TestRustPMGoParity(t *testing.T) {
 		output, err := exec.CommandContext(t.Context(), binary, append([]string{"pm"}, args...)...).CombinedOutput()
 		return strings.TrimSpace(string(output)), err
 	}
+	// This package is identical on every replay target, including Windows.
+	portable := t.TempDir()
+	portableFile := filepath.Join(portable, "a.txt")
+	if err := os.WriteFile(portableFile, []byte("alpha"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantDigest, err := cache.TreeDigest(portable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"digest", portable}, {"verify", portable, wantDigest}} {
+		if got, err := run(args...); err != nil || got != wantDigest {
+			t.Fatalf("portable package %s: %q, %v", args[0], got, err)
+		}
+	}
+	if err := os.WriteFile(portableFile, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := cache.TreeDigest(portable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run("verify", portable, wantDigest); err == nil || !strings.Contains(got, changed) || !strings.Contains(got, wantDigest) {
+		t.Fatalf("portable package mismatch: %q, %v", got, err)
+	}
+	recordGoParity(t, "commands.json", []goParityCommand{
+		{Args: []string{"pm", "digest", "$PACKAGE"}, Stdout: wantDigest + "\n"},
+		{Args: []string{"pm", "verify", "$PACKAGE", wantDigest}, Stdout: wantDigest + "\n"},
+		{Args: []string{"pm", "verify", "$PACKAGE", wantDigest}, ExitCode: 1, State: "changed", StderrContains: []string{wantDigest, changed}},
+	})
 	packageDir, err := cache.EntryDir("pm-parity")
 	if err != nil {
 		t.Fatal(err)

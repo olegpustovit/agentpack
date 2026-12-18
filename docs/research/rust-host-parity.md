@@ -56,7 +56,7 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 151 | 55 | 3 | 0 |
+| commands | 209 | 151 | 55 | 0 | 3 |
 | routes | 238 | 187 | 46 | 4 | 1 |
 | side-routes | 47 | 43 | 3 | 1 | 0 |
 | tasks | 63 | 48 | 12 | 3 | 0 |
@@ -300,6 +300,68 @@ manifest and `libs.lock` unchanged; `verify-installed` already reads them. Conve
 Accept: the release workflow green on all five targets with no Go toolchain, installed
 `ap --version` and a state exchange on each, `scripts/host-parity.py` shows no `missing` rows.
 
+#### Candidate builds and fixture replay
+
+The owner-only `rust-release` dispatch builds and qualifies one archive on each target runner.
+Supply the eleven published `lib/…/v…` tags in `rust_library_tags`. It consumes their SHA-256
+manifests and the pinned standalone UI, then uploads a single candidate set with both installers
+and `checksums.txt`. On macOS, `sign_snapshot` signs `ap` with the same Developer ID team as the
+independently signed dylibs. Qualification verifies the signature, hardened runtime and timestamp
+of each installed native binary. The lane produces workflow artifacts for review.
+
+To build locally, supply the verified `ui.current` and `ui/<sha256>/` in the UI root. The library
+input root has one directory per library with its independent release manifest and artifacts.
+Code Mode also carries the published notices for each target.
+
+```sh
+make rust-release VERSION=0.0.0-dev.candidate RUST_RELEASE_ARGS='--target darwin/arm64 --ui /tmp/ui --libraries /tmp/libs --output /tmp/rust-candidate'
+python3 scripts/qualify-rust-host.py --candidate /tmp/rust-candidate --version 0.0.0-dev.candidate
+```
+
+Repeat on the native runners and use `scripts/rust-release.py assemble --version VERSION OUTPUT`
+with all five archives in one directory. For a signed macOS candidate, pass `--sign-macos` to the
+builder and `--signed` to the qualifier, using the release signing identity and team configuration.
+
+`AGENTPACK_RECORD_PARITY` writes explicit fixture observations from synthetic Go tests. Record
+selected scenarios on the current Go host, then verify the fixtures with Cargo, using the same
+pinned native PM and DB libraries. The Go recorder never copies a live home. The DB fixture files
+contain minimal committed schemas for the state cutover test.
+
+```sh
+# Use isolated homes and absolute paths to a matching ap-host, PM and DB.
+AGENTPACK_RECORD_PARITY="$PWD/testdata/parity" go test -count=1 -timeout=60s ./integration -run '^TestRust(PM|StateSelfcheck|StateCutoverStatus)GoParity$'
+(cd rustlibs && AGENTPACK_REQUIRE_PARITY_REPLAY=1 cargo t -p ap-host recorded_)
+```
+
+The replay covers the portable PM digest and mismatch, the WAL state exchange, and status of
+empty, current, legacy and invalid databases. The live differential tests also cover platform
+links and permissions, pin precedence, and inspection while the Go writer has an uncommitted
+schema change. Preserve those cases in Rust before removing the Go parity harnesses.
+
+#### Cutover checklist
+
+1. Close every `missing` and `partial` command, route, side-listener, task, tool, harness and
+   package row. Keep proof for all `done` rows. Review every `drop` row and confirm its replacement
+   or intentional retirement. Replace the three `ap deploy` forms with the local release and
+   gateway deployment scripts and exercise them against a scratch target.
+2. Record and replay every live `TestRust…GoParity` scenario. Port the remaining installer and
+   release checks to run without Go. While the inventory can still run against Go, regenerate
+   both route goldens and save the reviewed final inventory with its proof links. Switch the
+   checker to the frozen inventory and recorded coverage before deleting their Go sources.
+3. Qualify the Go-free candidate on all five target runners. Verify the signed macOS app and DMG,
+   Sparkle feed and local deployment path with the same library and UI pins. Switch shipping to
+   the Rust archives and a Cargo-based macOS bundle. Verify install, upgrade, WAL, state exchange,
+   and a rolling release against supported running peers while the Go reference is available.
+4. Remove the Go `integration/` parity harnesses first, after their replay and remaining installer
+   and release checks pass with Go absent from `PATH`. Remove `cmd/agentpack` next after the command
+   table and Rust release prove all entrypoints. Remove `internal/` last, after all package and
+   side-listener rows have proofs or approved drops. Move shared assets first (SQL migrations,
+   Code Mode prelude, conversation renderer, OMP settings and test goldens) and verify that no
+   Cargo source or release script refers to a removed Go directory.
+5. Remove the Go setup, GoReleaser, Go release smokes and associated build assets after the
+   five-target Rust workflow passes end to end with the Go toolchain absent. Verify the macOS and
+   Linux shell installer and Windows PowerShell installer with the final version-pinned archives.
+
 ## Commands
 
 <!-- inventory:commands -->
@@ -329,9 +391,9 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `ap config compare` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap config compare --json` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap cursor-agent` | partial | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `ap deploy` | missing | — | — | WP15 |
-| `ap deploy --binary` | missing | — | — | WP15 |
-| `ap deploy --dry-run` | missing | — | — | WP15 |
+| `ap deploy` | drop | — | — | WP15 |
+| `ap deploy --binary` | drop | — | — | WP15 |
+| `ap deploy --dry-run` | drop | — | — | WP15 |
 | `ap eject` | partial | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap eject --remove` | done | `rustlibs/host/src/cli/definition/eject.rs#fn run` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `ap env` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
@@ -1040,7 +1102,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 <!-- inventory:packages -->
 | Go item | Rust | Rust ref | Proof | WP |
 | --- | --- | --- | --- | --- |
-| `cmd/agentpack` | drop | — | — | WP15 |
+| `cmd/agentpack` | drop | `scripts/rust-release.py` | `scripts/qualify-rust-host.py#qualify_candidate` | WP15 |
 | `internal/acp` | done | `rustlibs/host/src/worker/conversation/reduce.rs`; `rustlibs/host/src/worker/conversation/agent.rs` | `rustlibs/host/src/worker/conversation/reduce.rs#fn go_reducer_fixtures`; `integration/rust_host_conversation_test.go#TestRustWorkerConversationGoParity`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `internal/acp/acptest` | drop | — | — | WP06 |
 | `internal/artifacts` | missing | — | — | WP04 |
@@ -1079,10 +1141,10 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `internal/registry` | partial | `rustlibs/host/src/gateway/projects/library.rs` | `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `internal/resolve` | partial | `rustlibs/host/src/cli/definition/package.rs#fn resolve` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `internal/session` | partial | `rustlibs/host/src/gateway/saved_sessions.rs` | `integration/rust_host_agent_defaults_test.go#TestRustAgentDefaultsGoParity` | WP07 |
-| `internal/sqlite` | drop | — | — | WP15 |
+| `internal/sqlite` | drop | `rustlibs/host/src/state.rs` | `integration/rust_host_state_test.go#TestRustStateSelfcheckGoParity` | WP15 |
 | `internal/staging` | partial | `rustlibs/pm/src/staging.rs`; `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity`; `integration/rust_stage_inventory_unix_test.go#TestRustStageInventoryGoParity` | WP04 |
 | `internal/state` | partial | `rustlibs/host/src/gateway/replication/migrations.rs#fn upgrade`; `rustlibs/host/src/gateway/replication/apply.rs`; `rustlibs/host/src/state.rs`; `rustlibs/host/src/state/bootstrap.rs` | `integration/rust_host_replication_test.go#TestRustStateUpgradeGoParity`; `integration/rust_host_bootstrap_test.go#TestRustFreshBootstrapGoParity`; `integration/rust_host_state_test.go#TestRustStateInspectionGoParity` | WP10 |
-| `internal/state/statetest` | drop | — | — | WP15 |
+| `internal/state/statetest` | drop | `rustlibs/host/tests/parity_replay.rs` | `integration/rust_host_state_test.go#TestRustStateCutoverStatusGoParity` | WP15 |
 | `internal/sync` | partial | `rustlibs/host/src/pm/frozen/unix.rs` | `integration/rust_host_frozen_sync_unix_test.go#TestRustFrozenSyncGoParity` | WP04 |
 | `internal/vaultfence` | done | `rustlibs/host/src/gateway/credentials/vault_fence.rs#Authority` | `rustlibs/host/src/gateway/credentials/tests.rs`; `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity` | WP11 |
 <!-- /inventory:packages -->
