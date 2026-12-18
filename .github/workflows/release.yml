@@ -9,6 +9,10 @@ on:
         required: true
         type: choice
         options: [ui-only, host-snapshot, native-qualification, rust-host-qualification, rust-release, windows-gateway-parity, codemode-windows, codemode-macos]
+      record_windows_parity:
+        description: Record Go reference responses in the Windows gateway parity job
+        type: boolean
+        default: false
       codemode_sha:
         description: Full owner-approved source commit SHA for codemode-macos
         type: string
@@ -279,15 +283,23 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-go@v5
+        if: inputs.record_windows_parity
         with:
           go-version-file: go.mod
-      - name: Record the two Windows Go parity scenarios
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Record or replay the two Windows gateway parity scenarios
+        env:
+          RECORD_GO: ${{ inputs.record_windows_parity }}
         shell: pwsh
         run: |
           $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
           $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup'
-          $env:GOCACHE = go env GOCACHE
-          $env:GOMODCACHE = go env GOMODCACHE
+          if ($env:RECORD_GO -eq 'true') {
+            $env:GOCACHE = go env GOCACHE
+            $env:GOMODCACHE = go env GOMODCACHE
+          }
           $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'gateway-parity-home'
           foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME',
               'XDG_CACHE_HOME','XDG_STATE_HOME','XDG_RUNTIME_DIR','CODEX_HOME','CLAUDE_CONFIG_DIR',
@@ -301,20 +313,43 @@ jobs:
           $env:GIT_CONFIG_GLOBAL = 'NUL'
           $env:GIT_CONFIG_NOSYSTEM = '1'
           Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
-          $env:AGENTPACK_REQUIRE_DB_BOOTSTRAP = '1'
-          $env:AGENTPACK_RECORD_PARITY = Join-Path $env:GITHUB_WORKSPACE '.release-assets/windows-gateway-parity'
-          $env:AGENTPACK_RUST_HOST = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug/ap-host.exe'
           $env:AGENTPACK_RUST_DB = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug/ap_db.dll'
           Push-Location rustlibs
-          try { cargo build --locked -p ap-host -p ap_db } finally { Pop-Location }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 -timeout=90s -v -run '^TestRustGateway(EntrypointWindows|TaskScheduler)GoParity$' ./integration
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($file in 'TestRustGatewayEntrypointWindowsGoParity/entrypoint.json','TestRustGatewayTaskSchedulerGoParity/scheduler.json') {
-            if (!(Test-Path (Join-Path $env:AGENTPACK_RECORD_PARITY $file) -PathType Leaf)) { throw "missing recording $file" }
+          try {
+            if ($env:RECORD_GO -eq 'true') {
+              cargo build --locked -p ap-host -p ap_db
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              cargo build --locked -p ap_db
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $replay = ($build | ConvertFrom-Json | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
+              if (!$replay) { throw 'missing parity replay executable' }
+              $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'powershell.exe'
+              rustc --edition 2021 host/tests/parity_replay/windows-scheduler-shim.rs -o $env:AGENTPACK_RUST_WINDOWS_SCHEDULER_SHIM
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally { Pop-Location }
+          if ($env:RECORD_GO -eq 'true') {
+            $env:AGENTPACK_REQUIRE_DB_BOOTSTRAP = '1'
+            $env:AGENTPACK_RUST_HOST = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug/ap-host.exe'
+            $env:AGENTPACK_RECORD_PARITY = Join-Path $env:GITHUB_WORKSPACE '.release-assets/windows-gateway-parity'
+            go test -count=1 -timeout=90s -v -run '^TestRustGateway(EntrypointWindows|TaskScheduler)GoParity$' ./integration
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($file in 'TestRustGatewayEntrypointWindowsGoParity/entrypoint.json','TestRustGatewayTaskSchedulerGoParity/scheduler.json') {
+              if (!(Test-Path (Join-Path $env:AGENTPACK_RECORD_PARITY $file) -PathType Leaf)) { throw "missing recording $file" }
+            }
+          } else {
+            $env:AGENTPACK_PARITY_PYTHON = (Get-Command python.exe).Source
+            $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
+            $env:PATH = $env:AGENTPACK_TEST_HOME
+            if (Get-Command go.exe -ErrorAction SilentlyContinue) { throw 'Go is on the replay PATH' }
+            & $replay 'recorded_windows_gateway_' --test-threads=1 --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && inputs.record_windows_parity
         with:
           name: windows-gateway-parity-recordings
           path: .release-assets/windows-gateway-parity/

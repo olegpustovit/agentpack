@@ -28,6 +28,9 @@ mod oauth;
 #[path = "gateway_pin.rs"]
 mod pin;
 use pin::pin_home;
+#[cfg(windows)]
+#[path = "windows_gateway.rs"]
+mod windows_gateway;
 #[cfg(unix)]
 #[path = "gateway_mesh_cases.rs"]
 mod mesh_cases;

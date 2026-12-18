@@ -90,6 +90,7 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 			t.Fatalf("build Go entrypoint: %v %s", err, out)
 		}
 	}
+	rustChecks := rust
 	reference := os.Getenv("AGENTPACK_RECORD_PARITY") != ""
 	if reference {
 		rust = goBinary
@@ -129,7 +130,7 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 			log, _ := os.ReadFile(filepath.Join(home, "network", "gateway-service.log"))
 			t.Fatalf("gateway %s (%s): %v %s (gateway log %s)", action, filepath.Base(binary), err, out, log)
 		}
-		if reference {
+		if reference && binary == goBinary {
 			code := 0
 			if err != nil {
 				code = err.(*exec.ExitError).ExitCode()
@@ -176,7 +177,7 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	before := read(definition)
 	foreign := filepath.Join(root, "other home")
 	t.Setenv("AGENTPACK_HOME", foreign)
-	run(rust, "uninstall", "different or unverifiable home")
+	run(rustChecks, "uninstall", "different or unverifiable home")
 	missing(foreign)
 	if !bytes.Equal(before, read(definition)) {
 		t.Fatal("foreign uninstall modified the registered task")
@@ -189,7 +190,7 @@ func TestRustGatewayTaskSchedulerGoParity(t *testing.T) {
 	if err := os.WriteFile(definition, unknown, 0600); err != nil {
 		t.Fatal(err)
 	}
-	run(rust, "uninstall", "different or unverifiable home")
+	run(rustChecks, "uninstall", "different or unverifiable home")
 	if !bytes.Equal(unknown, read(definition)) {
 		t.Fatal("uninstall modified the unrecognized task")
 	}
