@@ -308,7 +308,8 @@ jobs:
           Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:OPENAI_API_KEY,Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
           $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'launcher.exe'
           $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          & $compiler /nologo /optimize+ ('/out:' + $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM) rustlibs/host/tests/parity_replay/windows_launch_shim.cs
+          $source = Join-Path $env:GITHUB_WORKSPACE 'rustlibs\host\tests\parity_replay\windows_launch_shim.cs'
+          & $compiler /nologo /optimize+ ('/out:' + $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM) $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $target = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug'
           $env:AGENTPACK_RUST_HOST = Join-Path $target 'ap-host.exe'
