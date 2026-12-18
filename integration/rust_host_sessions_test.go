@@ -290,9 +290,13 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 	compare("POST", chat+"/stop", "", "member", "", 403)
 	compare("POST", chat+"/stop", "", "owner", "", 200)
 	const live = "session-lifecycle-live"
-	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, live)
-		startReplayWorker(t, home, live)
+	lanes := []struct {
+		home string
+		db   *sql.DB
+	}{{goHome, goStore.DB}, {rustHome, rustStore.DB}}
+	for _, lane := range lanes {
+		seedLiveChat(t, lane.db, live)
+		startReplayWorker(t, lane.home, live)
 	}
 	const stopKey = "fixture-stop-request-001"
 	endpoints := make(map[string][]byte, 2)
@@ -328,9 +332,9 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 
 	// Closing a chat with a live worker stops it in the background.
 	const closing = "session-lifecycle-close"
-	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, closing)
-		startReplayWorker(t, home, closing)
+	for _, lane := range lanes {
+		seedLiveChat(t, lane.db, closing)
+		startReplayWorker(t, lane.home, closing)
 	}
 	compare("PATCH", "/api/sessions/"+closing, "{\"closed\":true}", "owner", "", 200)
 	for _, home := range []string{goHome, rustHome} {
@@ -339,9 +343,9 @@ func TestRustSessionLifecycleGoParity(t *testing.T) {
 
 	// Stop all agents skips the chats the caller cannot write.
 	const agent = "session-lifecycle-agents"
-	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, agent)
-		startReplayWorker(t, home, agent)
+	for _, lane := range lanes {
+		seedLiveChat(t, lane.db, agent)
+		startReplayWorker(t, lane.home, agent)
 	}
 	if body := compare("POST", "/api/node/stop-agents", "", "member", "", 200); body != "{\"skipped\":1,\"stopped\":true}\n" {
 		t.Fatalf("member stop-agents: %q", body)
@@ -407,14 +411,10 @@ func seedRecentFolders(t *testing.T, root, home string) recentFixture {
 	return recentFixture{available: available}
 }
 
-func seedLiveChat(t *testing.T, home, id string) {
+func seedLiveChat(t *testing.T, db *sql.DB, id string) {
 	t.Helper()
-	store := openCrewThreadStore(t, home)
 	owner := session.Actor{Kind: "browser", User: "owner@example.com", Incarnation: "owner-fixture"}
-	if err := session.UpsertSession(t.Context(), store.DB, session.SessionInfo{ID: id, Transport: "acp", Harness: "codex", Mode: "default", StartedBy: &owner}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
+	if err := session.UpsertSession(t.Context(), db, session.SessionInfo{ID: id, Transport: "acp", Harness: "codex", Mode: "default", StartedBy: &owner}); err != nil {
 		t.Fatal(err)
 	}
 }

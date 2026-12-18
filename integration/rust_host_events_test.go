@@ -172,9 +172,9 @@ func TestRustEventsGoParity(t *testing.T) {
 	const stored = "session-follow-stored"
 	const live = "session-follow-live"
 	for _, home := range []string{goHome, rustHome} {
-		seedLiveChat(t, home, stored)
-		seedLiveChat(t, home, live)
 		store := openCrewThreadStore(t, home)
+		seedLiveChat(t, store.DB, stored)
+		seedLiveChat(t, store.DB, live)
 		for seq, body := range []string{
 			`{"seq":1,"ts":5,"kind":"prompt","payload":{"text":{"text":"stored <one>"}}}`,
 			`{ "kind": "agent_message_chunk", "seq": 2, "ts": 6, "payload": { "text": {"text":"two"} } }`,
