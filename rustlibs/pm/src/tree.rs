@@ -1,7 +1,10 @@
 use crate::sha256::Sha256;
+#[cfg(windows)]
+use crate::windows_fs::{self, Metadata};
+#[cfg(not(windows))]
+use std::fs::{self, Metadata};
 use std::{
     cell::RefCell,
-    fs,
     io::{self, Read},
     ops::Range,
     path::{Path, PathBuf},
@@ -78,6 +81,8 @@ pub(crate) struct TreeScratch {
     read: Vec<u8>,
     #[cfg(target_os = "linux")]
     snapshot_fields: String,
+    #[cfg(windows)]
+    walk_path: PathBuf,
     #[cfg(any(
         target_os = "macos",
         all(
@@ -130,7 +135,7 @@ impl TreeScratch {
         path: &Path,
         name: Option<&std::ffi::OsStr>,
         kind: u8,
-        meta: &fs::Metadata,
+        meta: &Metadata,
     ) {
         if self.active == self.records.len() {
             self.records.push(Record::default());
@@ -169,12 +174,9 @@ impl TreeScratch {
         });
     }
 
+    #[cfg(not(windows))]
     fn list(&mut self, root: &Path, staging: bool) -> io::Result<()> {
         let metadata = fs::symlink_metadata(root)?;
-        #[cfg(windows)]
-        if staging {
-            reject_staging_reparse_point(&metadata)?;
-        }
         if !metadata.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -182,6 +184,27 @@ impl TreeScratch {
             self.record(root, dir, Some(&entry.file_name()), kind, &meta);
             Ok(())
         })?;
+        self.sort_records();
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn list(&mut self, root: &Path, staging: bool) -> io::Result<()> {
+        let metadata = windows_fs::symlink_metadata(root)?;
+        if staging && metadata.is_reparse() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if !metadata.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut path = std::mem::take(&mut self.walk_path);
+        path.clear();
+        path.push(root);
+        let result = walk_windows(&mut path, staging, &mut |path, meta, kind| {
+            self.record(root, path, None, kind, &meta);
+        });
+        self.walk_path = path;
+        result?;
         self.sort_records();
         Ok(())
     }
@@ -282,34 +305,48 @@ impl TreeScratch {
             } else {
                 &record.path
             };
+            #[cfg(windows)]
+            let path = &record.path;
             if record.kind == b'l' {
-                #[cfg(any(
-                    target_os = "macos",
-                    all(
-                        target_os = "linux",
-                        any(target_arch = "x86_64", target_arch = "aarch64")
-                    )
-                ))]
-                let target = unix::link_target(path, &mut self.read)?;
-                #[cfg(not(any(
-                    target_os = "macos",
-                    all(
-                        target_os = "linux",
-                        any(target_arch = "x86_64", target_arch = "aarch64")
-                    )
-                )))]
-                let target = fs::read_link(&record.path)?;
-                #[cfg(not(any(
-                    target_os = "macos",
-                    all(
-                        target_os = "linux",
-                        any(target_arch = "x86_64", target_arch = "aarch64")
-                    )
-                )))]
-                let target = target.as_os_str().as_encoded_bytes();
-                header(&mut hash, b'l', relative, target.len() as u64);
-                hash.update(target);
-                continue;
+                #[cfg(windows)]
+                {
+                    windows_fs::with_link_target(path, |target| {
+                        let target = target.as_os_str().as_encoded_bytes();
+                        header(&mut hash, b'l', relative, target.len() as u64);
+                        hash.update(target);
+                    })?;
+                    continue;
+                }
+                #[cfg(not(windows))]
+                {
+                    #[cfg(any(
+                        target_os = "macos",
+                        all(
+                            target_os = "linux",
+                            any(target_arch = "x86_64", target_arch = "aarch64")
+                        )
+                    ))]
+                    let target = unix::link_target(path, &mut self.read)?;
+                    #[cfg(not(any(
+                        target_os = "macos",
+                        all(
+                            target_os = "linux",
+                            any(target_arch = "x86_64", target_arch = "aarch64")
+                        )
+                    )))]
+                    let target = fs::read_link(&record.path)?;
+                    #[cfg(not(any(
+                        target_os = "macos",
+                        all(
+                            target_os = "linux",
+                            any(target_arch = "x86_64", target_arch = "aarch64")
+                        )
+                    )))]
+                    let target = target.as_os_str().as_encoded_bytes();
+                    header(&mut hash, b'l', relative, target.len() as u64);
+                    hash.update(target);
+                    continue;
+                }
             }
             #[cfg(any(
                 target_os = "macos",
@@ -319,7 +356,10 @@ impl TreeScratch {
                 )
             ))]
             let mut file = unix::open_regular(path)?;
+            #[cfg(windows)]
+            let mut file = windows_fs::open_read(path)?;
             #[cfg(not(any(
+                windows,
                 target_os = "macos",
                 all(
                     target_os = "linux",
@@ -343,6 +383,7 @@ impl TreeScratch {
     }
 }
 
+#[cfg(not(windows))]
 fn walk(
     dir: &Path,
     staging: bool,
@@ -351,13 +392,6 @@ fn walk(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
-        #[cfg(windows)]
-        if staging {
-            reject_staging_reparse_point(&meta)?;
-            if entry.file_name().to_str().is_none() {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
-        }
         if meta.is_dir() {
             walk(&entry.path(), staging, visit)?;
             continue;
@@ -370,28 +404,39 @@ fn walk(
             continue;
         }
         let kind = metadata_kind(&meta)?;
-        #[cfg(windows)]
-        let kind = if kind == b'f' && windows_executable(&entry.path())? {
-            b'x'
-        } else {
-            kind
-        };
         visit(dir, entry, meta, kind)?;
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn reject_staging_reparse_point(meta: &fs::Metadata) -> io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::ErrorKind::Unsupported.into());
+fn walk_windows(
+    path: &mut PathBuf,
+    staging: bool,
+    visit: &mut impl FnMut(&Path, Metadata, u8),
+) -> io::Result<()> {
+    let mut directory = windows_fs::Directory::open(path)?;
+    while let Some((name, meta)) = directory.next_entry()? {
+        if staging && (meta.is_reparse() || name.to_str().is_none()) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        windows_fs::push_component(path, name);
+        if meta.is_dir() {
+            walk_windows(path, staging, visit)?;
+        } else {
+            let kind = if meta.is_symlink() {
+                b'l'
+            } else {
+                file_kind(!staging && windows_fs::executable(path)?)
+            };
+            visit(path, meta, kind);
+        }
+        path.pop();
     }
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
     if meta.file_type().is_symlink() {
         return Ok(b'l');
@@ -407,32 +452,6 @@ fn metadata_kind(meta: &fs::Metadata) -> io::Result<u8> {
     #[cfg(not(unix))]
     let executable = false;
     Ok(file_kind(executable))
-}
-
-#[cfg(windows)]
-pub(crate) fn windows_executable_stream(path: &Path) -> std::ffi::OsString {
-    let mut stream = path.as_os_str().to_os_string();
-    stream.push(":agentpack-executable:$DATA");
-    stream
-}
-
-#[cfg(windows)]
-pub(crate) fn windows_executable(path: &Path) -> io::Result<bool> {
-    let mut file = match fs::File::open(windows_executable_stream(path)) {
-        Ok(file) => file,
-        Err(err)
-            if err.kind() == io::ErrorKind::NotFound
-                || matches!(err.raw_os_error(), Some(50 | 123)) =>
-        {
-            return Ok(false)
-        }
-        Err(err) => return Err(err),
-    };
-    let mut value = [0; 2];
-    if file.read(&mut value)? != 1 || value[0] != b'x' || file.read(&mut value[..1])? != 0 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(true)
 }
 
 fn append_relative(output: &mut Vec<u8>, root: &Path, path: &Path) {
