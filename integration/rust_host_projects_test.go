@@ -97,17 +97,7 @@ esac
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
 		Library:       projectartifacts.LibraryOptions{Store: library},
 		AgentSettings: &omp.NetworkSettings{},
-		Install: func(ctx context.Context, directory, spec string, _ bool, preview string) error {
-			service := packSync.Service{WorkspaceRoot: directory}
-			_, err := projectartifacts.EditLocalProjectPack(ctx, goHome, directory, directory, true, func(ctx context.Context, definition string) error {
-				if err := registry.CheckInstallPreview(definition, spec, preview); err != nil {
-					return err
-				}
-				_, err := service.AddAll(ctx, definition, spec)
-				return err
-			})
-			return err
-		},
+		Install:       projectParityInstall(goHome),
 		SaveProject: func(ctx context.Context, input gateway.ProjectSettingsInput) error {
 			service := packSync.Service{WorkspaceRoot: input.Directory}
 			_, err := projectartifacts.EditLocalProjectPack(ctx, goHome, input.Directory, input.Directory, len(input.Add)+len(input.Servers) > 0, func(ctx context.Context, definition string) error {
@@ -2206,6 +2196,20 @@ func projectParityHarnesses() map[string]string {
 		}
 	}
 	return artifacts
+}
+
+func projectParityInstall(goHome string) func(context.Context, string, string, bool, string) error {
+	return func(ctx context.Context, directory, spec string, _ bool, preview string) error {
+		service := packSync.Service{WorkspaceRoot: directory}
+		_, err := projectartifacts.EditLocalProjectPack(ctx, goHome, directory, directory, true, func(ctx context.Context, definition string) error {
+			if err := registry.CheckInstallPreview(definition, spec, preview); err != nil {
+				return err
+			}
+			_, err := service.AddAll(ctx, definition, spec)
+			return err
+		})
+		return err
+	}
 }
 
 func startProjectParity(t *testing.T, root, goHome, rustHome, host, db string, options gateway.GatewayOptions) (string, string) {

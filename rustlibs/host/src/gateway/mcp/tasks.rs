@@ -184,6 +184,11 @@ impl Ctx<'_> {
                 .and_then(|_| {
                     integer_query(g.db, b"SELECT changes()", &[]).map(Option::unwrap_or_default)
                 })
+                .inspect(|changed| {
+                    if *changed != 0 {
+                        g.events.emit(events::Message::topic("agent-tasks"));
+                    }
+                })
                 .inspect_err(|e| g.logs.hook.fail_msg(e))
         })?
     }
@@ -696,6 +701,7 @@ fn wait_until(
     timeout: Duration,
 ) -> Result<Value, String> {
     let deadline = std::time::Instant::now() + timeout;
+    let changes = ctx.gateway(|g| g.events.listen())?;
     let mut first: Option<(HashMap<String, Value>, HashMap<String, Value>)> = None;
     loop {
         let views = if sessions.is_empty() {
@@ -736,8 +742,9 @@ fn wait_until(
             }
             return Ok(out);
         }
-        // shortcut: polls each second instead of waking on gateway events (Go's Changes), within the same 25 s bound.
-        std::thread::sleep(Duration::from_secs(1).min(deadline - std::time::Instant::now()));
+        // Worker changes written through another process may arrive without a hub event.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let _ = changes.recv_event(Duration::from_secs(1).min(remaining));
     }
 }
 
@@ -1154,12 +1161,14 @@ pub(super) fn helper_reply(entries: &[Value]) -> (bool, String) {
 pub(in crate::gateway) fn spawn(g: &mut Gateway) {
     let logs = g.logs.hook.logs();
     let sender = g.mesh.sender.clone();
+    let code = g.mcp.code.clone();
     let spawned = std::thread::Builder::new()
         .name("gateway.agent_tasks".into())
         .spawn(move || {
             let mut pass = Pass::default();
             let actor = Actor::default();
             while sender.alive() {
+                code.connected.reap();
                 let mut event = crate::state::obs::Event::new(
                     &logs.node,
                     "gateway",

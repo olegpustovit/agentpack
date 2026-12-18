@@ -28,8 +28,8 @@ func compiledCLI(t *testing.T) string {
 
 func TestMain(m *testing.M) {
 	paths.ClearGitLocalEnv()
-	// A fixture gateway reruns this binary for one test and never uses the CLI build.
-	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" {
+	// Fixture subprocesses rerun this binary for one test and do not use the CLI build.
+	if os.Getenv("AGENTPACK_TEST_RUST_LIFECYCLE_GO_HOME") != "" || os.Getenv("AGENTPACK_TEST_MCP_STDIO") != "" {
 		os.Exit(paths.RunIsolated(m))
 	}
 	buildRoot, err := os.MkdirTemp("", "agentpack-integration-")
