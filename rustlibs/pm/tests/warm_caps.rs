@@ -163,7 +163,7 @@ fn warm_advertised_operations_do_not_allocate() {
         ),
         (
             OP_PM_PREPARE_PROJECT_TREE,
-            &[project_path, b"", b"demo\xff", b"1.0.0", b"An example"],
+            &[project_path, b"", b"materialize-marketplace", b"demo\xff", b"1.0.0", b"An example"],
             1,
         ),
         (

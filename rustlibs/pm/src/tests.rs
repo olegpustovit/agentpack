@@ -77,6 +77,31 @@ fn buf(bytes: &[u8]) -> ApBuf {
     }
 }
 
+#[test]
+fn marketplace_preparation_requires_opt_in() {
+    let root = Temp::new();
+    fs::create_dir(root.0.join(".claude-plugin")).unwrap();
+    fs::write(root.0.join(".claude-plugin/marketplace.json"), b"{}").unwrap();
+    let handle = Handle::new();
+    let path = buf(root.0.as_os_str().as_encoded_bytes());
+    let mode = buf(b"materialize-marketplace");
+    let old = [path, buf(b""), mode];
+    for (op, inputs) in [
+        (OP_PM_PREPARE_PROJECT_TREE, old.as_slice()),
+        (OP_PM_NORMALIZE_TREE, &[path, mode][..]),
+    ] {
+        for (count, expected) in [
+            (inputs.len() - 1, ERR_UNSUPPORTED),
+            (inputs.len(), ERR_NEEDS_MARKETPLACE),
+        ] {
+            let mut out = buf(b"");
+            let status = unsafe { ap_pm_call(handle.0, op, inputs.as_ptr(), count, &mut out, 1) };
+            assert_eq!(status, expected, "op {op}, {count} inputs");
+            assert!(out.ptr.is_null());
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn digest_of_normalized_plugin_is_pinned() {

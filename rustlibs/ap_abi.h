@@ -158,10 +158,11 @@ typedef struct {
    unchanged. The five record fields and disabled keys use uint32 byte lengths.
    In op 17, mode bit 1 enables the same sizing. The ASCII hash presence byte
    is inside the first field, just before the module bytes.
-   Ops 18, 19 and 25 can return status 6 when a catalog must be materialized
-   before package preparation. The host resolves the catalog and retries on
-   the prepared provider tree. The metadata retry of ops 19 and 25 accepts raw
-   name, version and description bytes. Op 15 accepts the same byte fields.
+   With materialize-marketplace after their original inputs, ops 19 and 25
+   can return status 6 when a catalog must be materialized. The host resolves
+   the catalog and retries on the prepared provider tree. Metadata fields
+   after this option accept raw name, version and description bytes, as does
+   op 15.
    In op 23, project-diagnostics and library-snapshot-diagnostics select the
    existing legacy-hash policies and return JSON errors for malformed TOML.
    In op 24, project-config-diagnostics includes app and environment records

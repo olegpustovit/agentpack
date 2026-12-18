@@ -226,9 +226,8 @@ pub unsafe extern "C" fn ap_pm_call(
         }
         OP_PM_MATERIALIZE_LINKED_MARKETPLACE if cfg!(unix) => (3, 1),
         OP_PM_MATERIALIZE_WINDOWS_LINKS if cfg!(windows) => (3, 1),
-        OP_PM_PREPARE_PROJECT_TREE if nin == 5 => (5, 1),
-        OP_PM_NORMALIZE_TREE if nin == 1 => (1, 1),
-        OP_PM_NORMALIZE_TREE if nin == 4 => (4, 1),
+        OP_PM_PREPARE_PROJECT_TREE if matches!(nin, 3 | 5 | 6) => (nin, 1),
+        OP_PM_NORMALIZE_TREE if matches!(nin, 1 | 2 | 4 | 5) => (nin, 1),
         OP_PM_STAGE_OVERLAY if nin == 3 => (3, 1),
         OP_PM_GITHUB_CACHE_KEY => (4, 1),
         OP_PM_RESOLVE_EDGE
@@ -610,7 +609,15 @@ pub unsafe extern "C" fn ap_pm_call(
         OP_PM_NORMALIZE_TREE | OP_PM_PREPARE_TREE | OP_PM_PREPARE_PROJECT_TREE
     ) {
         let normalize_only = op == OP_PM_NORMALIZE_TREE;
-        let offset = if normalize_only { 1 } else { 2 };
+        let mut offset = if normalize_only { 1 } else { 2 };
+        let marketplace = matches!(nin - offset, 1 | 4);
+        if marketplace {
+            if unsafe { bytes(&input[offset]) } != Some(b"materialize-marketplace") {
+                return ERR_FAILED;
+            }
+            offset += 1;
+        }
+        let needs_marketplace = if marketplace { ERR_NEEDS_MARKETPLACE } else { ERR_UNSUPPORTED };
         let project = if nin == offset + 3 {
             let mut fields = [&b""[..]; 3];
             for (field, buffer) in fields.iter_mut().zip(&input[offset..]) {
@@ -627,7 +634,7 @@ pub unsafe extern "C" fn ap_pm_call(
             return match prepare::normalize_tree(path, project) {
                 Ok(_) | Err(PrepareTreeError::InvalidLayout) => ERR_OK,
                 Err(PrepareTreeError::NeedsProjectManifest) => ERR_NEEDS_PROJECT_MANIFEST,
-                Err(PrepareTreeError::NeedsMarketplace) => ERR_NEEDS_MARKETPLACE,
+                Err(PrepareTreeError::NeedsMarketplace) => needs_marketplace,
                 Err(PrepareTreeError::Unsupported) => ERR_UNSUPPORTED,
                 Err(PrepareTreeError::Io(error)) => {
                     unsafe { write_output(out, error.to_string().into_bytes()) };
@@ -650,7 +657,7 @@ pub unsafe extern "C" fn ap_pm_call(
             Err(PrepareTreeError::InvalidLayout) => return ERR_PACKAGE_LAYOUT,
             Err(PrepareTreeError::Unsupported) => return ERR_UNSUPPORTED,
             Err(PrepareTreeError::NeedsProjectManifest) => return ERR_NEEDS_PROJECT_MANIFEST,
-            Err(PrepareTreeError::NeedsMarketplace) => return ERR_NEEDS_MARKETPLACE,
+            Err(PrepareTreeError::NeedsMarketplace) => return needs_marketplace,
             Err(PrepareTreeError::Io(error)) => {
                 unsafe { write_output(out, error.to_string().into_bytes()) };
                 return ERR_FAILED;

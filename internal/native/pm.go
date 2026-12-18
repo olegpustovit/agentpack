@@ -179,6 +179,9 @@ func PrepareCacheTree(root, expected string, loadProject func() (name, version, 
 }
 
 func (pm *pmLibrary) invokePreparation(op uint32, output *apBuf, loadProject func() (string, string, string, error), materialize func() error, inputs ...[]byte) (int32, error) {
+	if materialize != nil && pm.info.minor >= pmPackagePreparationABI {
+		inputs = append(inputs, []byte("materialize-marketplace"))
+	}
 	status, err := pm.invoke(op, output, inputs...)
 	if status == pmNeedsMarketplace && err == nil && output.ptr == nil && output.len == 0 {
 		if materialize == nil {
