@@ -10,6 +10,10 @@ mod claim;
 #[path = "browser_startup.rs"]
 mod startup;
 
+#[cfg(unix)]
+#[path = "events.rs"]
+mod events;
+
 #[derive(Default, Deserialize)]
 pub(super) struct HttpObservation {
     pub(super) method: String,
