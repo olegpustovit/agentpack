@@ -69,8 +69,7 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
         [command, action] if command == "gateway" && action == "uninstall" => gateway::service::uninstall(),
         [command, action] if command == "gateway" && action == "desktop-enable" => gateway::lifecycle::desktop_enable(),
         [command, action] if command == "gateway" && action == "desktop-url" => match gateway::lifecycle::desktop_url() {
-            Ok(true) => Ok(()),
-            Ok(false) => return ExitCode::from(3),
+            Ok(code) => return code,
             Err(error) => Err(error),
         },
         [command, action] if command == "service" && action == "run" => gateway::serve_service(),
