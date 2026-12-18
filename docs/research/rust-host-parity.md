@@ -694,7 +694,7 @@ Accept: the release workflow green on all five targets with no Go toolchain, ins
 | `POST /api/projects/pack` | partial | `rustlibs/host/src/gateway/projects/pack/moves.rs#fn serve` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity` | WP12 |
 | `POST /api/push/subscription` | missing | — | — | WP14 |
 | `POST /api/push/test` | missing | — | — | WP14 |
-| `POST /api/sessions` | partial | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity` | WP07 |
+| `POST /api/sessions` | partial | `rustlibs/host/src/gateway/sessions/start.rs#fn start` | `integration/rust_host_start_test.go#TestRustSessionStartGoParity`; `integration/rust_host_shell_start_test.go#TestRustShellStartGoParity` | WP07 |
 | `POST /api/sessions/{id}/conversation/blobs` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/blobs` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/cancel` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/cancel` | `integration/rust_host_worker_cancel_test.go#TestRustWorkerCancellationGoParity` | — |
 | `POST /api/sessions/{id}/conversation/config` | done | `rustlibs/host/src/gateway/routes.rs#POST /api/sessions/{id}/conversation/config` | `integration/rust_host_conversation_test.go#TestRustGatewayConversationGoParity` | — |

@@ -204,7 +204,7 @@ fn actor_text(actor: &Value) -> String {
 }
 
 pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Call) {
-    let result = (|| -> Result<Option<(String, Launch)>, Failure> {
+    let input = (|| {
         let mut input = read_input_limit::<Option<Input>>(&mut request, BODY)?.unwrap_or_default();
         input.name = normalize_name(&input.name)?;
         if !input.model.is_empty() || !input.effort.is_empty() || input.config.is_some() {
@@ -213,13 +213,23 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
             }
         }
         check_images(&input)?;
-        if call.arg("retry_start").is_some() {
+        if call.arg("retry_start").is_some_and(|trace| !trace.is_empty()) {
             // shortcut: retrying a failed workspace preparation needs Rust worktree and clone preparation.
             return Err(START_CLAIMED);
         }
+        Ok(input)
+    })();
+    let mut input = match input {
+        Ok(input) => input,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    if input.transport == "shell" {
+        return shell::start(g, request, call, input);
+    }
+    let result = (|| {
         if input.transport != "acp" {
-            // shortcut: shell and terminal starts arrive with the Rust terminal launcher.
-            return Err((400, "only chats can start on the Rust gateway yet"));
+            // shortcut: terminal starts still need the gateway's synchronous terminal claim.
+            return Err((400, "terminal starts are unavailable on the Rust gateway"));
         }
         if input.id.is_empty() {
             input.id = format!("session-{}", random_hex(16)?);
@@ -230,11 +240,14 @@ pub(in crate::gateway) fn start(g: &mut Gateway, mut request: Request, call: &Ca
         Ok(None) => {}
         Ok(Some((reply, launch))) => {
             launch.spawn(g);
-            return call.finish(request, Ok(json_response(reply)));
+            call.finish(request, Ok(json_response(reply)));
         }
-        Err(failure) => return call.finish(request, Err(failure)),
+        Err(failure) => call.finish(request, Err(failure)),
     }
 }
+
+#[path = "shell.rs"]
+mod shell;
 
 pub(in crate::gateway) fn random_hex(bytes: usize) -> Result<String, Failure> {
     let mut buf = vec![0; bytes];
@@ -714,24 +727,35 @@ fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(),
         "columns": 80,
         "session": row,
     });
+    let id = spawn_worker(home, &exe, launch)?;
+    if id != row.id {
+        return Err("worker did not use its claimed session ID".into());
+    }
+    Ok(())
+}
+
+fn spawn_worker(home: &Path, exe: &Path, launch: Value) -> Result<String, String> {
     let root = lifecycle::private_network(home).map_err(|e| e.to_string())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join("workers.log"))
         .map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(&exe);
+    let mut cmd = Command::new(exe);
     cmd.arg("session-worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log);
     crate::platform::detach(&mut cmd);
+    let body = serde_json::to_vec(&launch).map_err(|e| e.to_string())?;
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut input = child.stdin.take().ok_or("worker stdin")?;
     let output = child.stdout.take().ok_or("worker stdout")?;
-    input
-        .write_all(&serde_json::to_vec(&launch).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = input.write_all(&body) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e.to_string());
+    }
     drop(input);
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -741,6 +765,7 @@ fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(),
     });
     let announced = receive.recv_timeout(STARTUP).map_err(|_| {
         let _ = child.kill();
+        let _ = child.wait();
         "worker startup timed out".to_owned()
     })?;
     std::thread::spawn(move || {
@@ -750,6 +775,6 @@ fn start_worker(home: &Path, row: &SessionRow, fork: Option<&str>) -> Result<(),
         return Err(serde_json::from_str::<String>(message).unwrap_or_else(|_| message.to_owned()));
     }
     WorkerRecord::load(home, &announced)
-        .map(drop)
+        .map(|_| announced)
         .map_err(|_| "worker did not start".to_owned())
 }
