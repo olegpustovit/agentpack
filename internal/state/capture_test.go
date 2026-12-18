@@ -69,13 +69,12 @@ func TestCaptureConversationKeyChanges(t *testing.T) {
 
 func TestNativeCaptureInstallationMatchesGo(t *testing.T) {
 	lib := stateDBLibrary()
-	if lib == nil || !lib.captureInstall {
-		if os.Getenv("AGENTPACK_IMPL_DB") != "go" && os.Getenv("AGENTPACK_IMPL_DB_CAPTURE") == "rust" && os.Getenv("AGENTPACK_LIB_DB") != "" {
+	if lib == nil || !lib.nativeReplication("") {
+		if os.Getenv("AGENTPACK_IMPL_DB") != "go" && os.Getenv("AGENTPACK_REQUIRE_DB_TYPED_APPLY_PATH") == "1" && os.Getenv("AGENTPACK_LIB_DB") != "" {
 			t.Fatal("requested native library lacks capture installation")
 		}
 		t.Skip("native capture installation unavailable")
 	}
-	t.Setenv("AGENTPACK_IMPL_DB_CAPTURE", "rust")
 	ctx := t.Context()
 	capture := func() (schema string, log []byte) {
 		t.Helper()

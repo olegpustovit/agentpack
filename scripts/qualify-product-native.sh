@@ -135,7 +135,7 @@ if [[ $library == db ]]; then
         if [[ $target == linux/* ]]; then
             trace=files
         fi
-        AGENTPACK_IMPL_DB="$backend" AGENTPACK_IMPL_DB_APPLY=rust AGENTPACK_IMPL_DB_CAPTURE=rust LD_DEBUG="$trace" \
+        AGENTPACK_IMPL_DB="$backend" AGENTPACK_IMPL_DB_APPLY=rust LD_DEBUG="$trace" \
             "$product" state-selfcheck > "$reports/product-db-$impl.txt" 2> "$reports/product-db-$impl.stderr"
         grep -Fxq ok "$reports/product-db-$impl.txt"
     done

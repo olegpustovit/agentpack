@@ -342,6 +342,22 @@ the project mutation file. `v0.1.2` hit a transient Apple certificate DNS failur
 parity run then found that the network steering fixture needed to supply the
 now-native Antigravity steering capability. DB `v0.1.4` includes that fixture
 fix in [run 50268818506](https://github.com/olegpustovit/agentpack/actions/runs/50268818506).
+It published on attempt 2 after the first macOS arm64 job expired before a
+runner started it. All five build lanes and the Linux native and Go parity
+suites passed.
+
+The arm64 product from `63ba5bcb383d7657d4f9abfd6d06fbfb2e5286be` had SHA-256
+`6ec7e95ab02bcf2524363e13d921084408f9f98409cddbff00d17515473abbf1`. The verified
+DB asset had SHA-256
+`0181ebce5c8b9e53e353c2dee74eb248b9d60c9f8d4ae555fe4e001a774f395d`, ABI 1.19
+and caps `0x3fffffff`. Pin discovery, both product WAL and replication
+self-checks, and both ten-package parity suites passed. The first local suite
+found an ACP retry ordering race. The worker now writes the triggering frame
+before it schedules deferred retry rows.
+
+DB capture now follows the capability check without a separate implementation
+override. The Go backend shares its SQL executor with migrations and migration
+policy.
 
 On the shared Mac mini, the Rust release tests passed for PM, Secrets and all
 seven harnesses. The build budget script passed for all eleven crates. The

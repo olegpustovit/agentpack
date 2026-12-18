@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 )
 
@@ -158,12 +157,7 @@ func runMigrationScripts(ctx context.Context, conn *sql.Conn, current int, files
 	if native, err := runNativeSchemaScripts(ctx, conn, dbMigrate, header, scripts); err != nil || native {
 		return err
 	}
-	for _, script := range scripts {
-		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {
-			return fmt.Errorf("state migration %s: %w", script.name, err)
-		}
-	}
-	return nil
+	return execSchemaScripts(ctx, conn, scripts, "state migration %s: %w")
 }
 
 func runNativeSchemaScripts(ctx context.Context, conn *sql.Conn, op uint32, header []byte, scripts []schemaScript) (bool, error) {
@@ -173,7 +167,7 @@ func runNativeSchemaScripts(ctx context.Context, conn *sql.Conn, op uint32, head
 		if !ok || (op == dbMigrate && !db.lib.migrationRange) || (op == dbMigrationPolicy && !db.lib.migrationPolicy) {
 			return nil
 		}
-		if op == dbInstallCapture && (!db.lib.captureInstall || !db.lib.nativeReplication(os.Getenv("AGENTPACK_IMPL_DB_CAPTURE"))) {
+		if op == dbInstallCapture && !db.lib.nativeReplication("") {
 			return nil
 		}
 		native = true
@@ -194,10 +188,14 @@ func runMigrationPolicy(ctx context.Context, conn *sql.Conn, scripts []schemaScr
 	if native, err := runNativeSchemaScripts(ctx, conn, dbMigrationPolicy, nil, scripts); err != nil || native {
 		return err
 	}
+	return execSchemaScripts(ctx, conn, scripts, "%s: %w")
+}
+
+func execSchemaScripts(ctx context.Context, conn *sql.Conn, scripts []schemaScript, errorFormat string) error {
 	for _, script := range scripts {
 		if _, err := conn.ExecContext(ctx, string(script.sql)); err != nil {
 			if script.name != "" {
-				return fmt.Errorf("%s: %w", script.name, err)
+				return fmt.Errorf(errorFormat, script.name, err)
 			}
 			return err
 		}
