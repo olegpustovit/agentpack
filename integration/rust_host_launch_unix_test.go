@@ -36,11 +36,18 @@ func TestRustLaunchGoParity(t *testing.T) {
 	t.Run("opencode_direct_mcp", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, "mcp-fixture", "opencode", "AGENTPACK_RUST_OPENCODE", "OPENCODE_PATH", true)
 	})
+	t.Run("grok_direct_mcp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "grok", "AGENTPACK_RUST_GROK", "GROK_PATH", true)
+	})
+	t.Run("cursor_direct_mcp", func(t *testing.T) {
+		testRustStagedLaunchGoParity(t, "mcp-fixture", "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", true)
+	})
 }
 
 func testRustLaunchModeGoParity(t *testing.T, mode string) {
 	t.Run("claude", func(t *testing.T) { testRustClaudeLaunchGoParity(t, mode, false, false, false) })
-	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode) })
+	t.Run("codex", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, false) })
+	t.Run("codex_direct_mcp", func(t *testing.T) { testRustCodexLaunchGoParity(t, mode, true) })
 	t.Run("cursor", func(t *testing.T) {
 		testRustStagedLaunchGoParity(t, mode, "cursor", "AGENTPACK_RUST_CURSOR", "CURSOR_AGENT_PATH", false)
 	})

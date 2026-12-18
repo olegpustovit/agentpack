@@ -891,6 +891,8 @@ func TestRustCLIGoParity(t *testing.T) {
 		}
 		args := []string{"--workspace", fixture, "--mode", "review", "--no-progress"}
 		stageSnapshots := map[string]map[string]map[string]map[string]any{}
+		mcpSnapshots := map[string]map[string]map[string]map[string]any{}
+		mcpCode := map[string][]byte{}
 		wantOutput := map[string]string{}
 		for _, candidate := range []struct{ name, executable string }{{"go", goHost}, {"rust", rust}} {
 			setParityAgentpackHome(t, root, candidate.name+"-stage-home")
@@ -1014,9 +1016,60 @@ func TestRustCLIGoParity(t *testing.T) {
 					}
 				}
 			}
+			manifest, err := os.ReadFile(paths.ManifestPath(fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const commandMCP = "\n[modes.mcp-review]\nbase = 'all'\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n"
+			if err := os.WriteFile(paths.ManifestPath(fixture), append(bytes.Clone(manifest), commandMCP...), 0700); err != nil {
+				t.Fatal(err)
+			}
+			mcpArgs := []string{"--workspace", fixture, "--mode", "mcp-review", "--no-progress"}
+			for _, command := range [][]string{{"sync"}, {"sync", "--verify-only"}, {"env", "restore"}} {
+				if result := run(t, candidate.executable, append(slices.Clone(mcpArgs), command...)); result.code != 0 {
+					t.Fatalf("%s command MCP %v: %+v", candidate.name, command, result)
+				}
+			}
+			mcpStage, err := paths.StagingRootForMode(fixture, "mcp-review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err = os.ReadFile(filepath.Join(mcpStage, ".staged.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mcpInventory map[string]map[string]map[string]any
+			if err := json.Unmarshal(data, &mcpInventory); err != nil {
+				t.Fatal(err)
+			}
+			for _, files := range mcpInventory {
+				for _, metadata := range files {
+					delete(metadata, "mtime")
+				}
+			}
+			mcpSnapshots[candidate.name] = mcpInventory
+			mcpCode[candidate.name], err = os.ReadFile(filepath.Join(mcpStage, "plugins", "agentpack-bundle", "mcp-code-servers.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var codeTargets map[string]map[string]json.RawMessage
+			if err := json.Unmarshal(mcpCode[candidate.name], &codeTargets); err != nil {
+				t.Fatal(err)
+			}
+			for target := range targets {
+				if codeTargets[target]["fixture"] == nil {
+					t.Fatalf("%s omitted code-mode MCP for %s", candidate.name, target)
+				}
+			}
+			if err := os.WriteFile(paths.ManifestPath(fixture), manifest, 0700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if !reflect.DeepEqual(stageSnapshots["rust"], stageSnapshots["go"]) {
 			t.Errorf("Rust staged inventory %v; Go staged inventory %v", stageSnapshots["rust"], stageSnapshots["go"])
+		}
+		if !reflect.DeepEqual(mcpSnapshots["rust"], mcpSnapshots["go"]) || !bytes.Equal(mcpCode["rust"], mcpCode["go"]) {
+			t.Errorf("Rust MCP inventory %v, code-mode %s; Go MCP inventory %v, code-mode %s", mcpSnapshots["rust"], mcpCode["rust"], mcpSnapshots["go"], mcpCode["go"])
 		}
 		pathSource := filepath.Join(fixture, "path-skill")
 		if err := os.Mkdir(pathSource, 0700); err != nil {

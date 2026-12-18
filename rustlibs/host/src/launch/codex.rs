@@ -5,6 +5,7 @@ mod startup;
 
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     ffi::OsString,
     fs::{self, OpenOptions},
     os::unix::fs::{symlink, MetadataExt, OpenOptionsExt},
@@ -12,7 +13,7 @@ use std::{
     process::ExitCode,
 };
 
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item, Key, Table};
 
 use super::files::{read_regular, write_private};
 use crate::libraries::{self, Handle};
@@ -21,6 +22,7 @@ use generation::Home;
 
 const OP_TERMINAL_PLAN: u32 = 4;
 const OP_STAGE_CONFIG: u32 = 14;
+const OP_STAGE_MCP: u32 = 15;
 const DURABLE_DIRECTORIES: [&str; 3] = ["sessions", "archived_sessions", "thread-writer-locks"];
 const HISTORY: &str = "history.jsonl";
 const CONFIG: &str = "config.toml";
@@ -146,9 +148,10 @@ pub(super) fn setup(
             *selected.borrow_mut() = Some(LaunchHome { home, credentials });
             Ok(true)
         },
-        |bundle, state, pm| {
-            let staged =
-                LaunchHome::stage(project, mode, state, native, ap_home, bundle, library, pm)?;
+        |bundle, state, pm, mcp| {
+            let staged = LaunchHome::stage(
+                project, mode, state, native, ap_home, bundle, library, pm, mcp,
+            )?;
             Ok((
                 staged.root().to_owned(),
                 (bundle.parent().unwrap().to_owned(), staged),
@@ -186,10 +189,12 @@ impl LaunchHome {
         bundle: &Path,
         library: &mut Handle,
         pm: &mut Handle,
+        mcp: Option<&serde_json::Value>,
     ) -> Result<Self, String> {
         let home = Home::reserve(project, state, mode)?;
         let credentials = Credentials::new(native, ap_home, state);
-        prepare_home(&home.root, native, bundle, library, pm, &credentials)?;
+        prepare_home(&home.root, native, bundle, pm, &credentials)?;
+        stage_config(&home.root, native, bundle.parent().unwrap(), library, mcp)?;
         Ok(Self { home, credentials })
     }
 
@@ -218,7 +223,6 @@ fn prepare_home(
     root: &Path,
     native: &Path,
     bundle: &Path,
-    library: &mut Handle,
     pm: &mut Handle,
     credentials: &Credentials,
 ) -> Result<(), String> {
@@ -261,20 +265,26 @@ fn prepare_home(
         }
         Err(error) => return Err(format!("link Codex history: {error}")),
     }
-    credentials.stage(root)?;
-    stage_config(root, native, library)
+    credentials.stage(root)
 }
 
-fn stage_config(root: &Path, native: &Path, library: &mut Handle) -> Result<(), String> {
+fn parse_config(data: &[u8]) -> Result<DocumentMut, String> {
+    std::str::from_utf8(data)
+        .ok()
+        .and_then(|data| data.parse().ok())
+        .ok_or("invalid Codex TOML configuration".into())
+}
+
+fn stage_config(
+    root: &Path,
+    native: &Path,
+    stage: &Path,
+    library: &mut Handle,
+    mcp: Option<&serde_json::Value>,
+) -> Result<(), String> {
     let file = root.join(CONFIG);
     let bytes = read_regular(&file)?.unwrap_or_default();
-    let parse = |data: &[u8]| -> Result<DocumentMut, String> {
-        std::str::from_utf8(data)
-            .ok()
-            .and_then(|data| data.parse().ok())
-            .ok_or("invalid Codex TOML configuration".into())
-    };
-    let mut config = parse(&bytes)?;
+    let mut config = parse_config(&bytes)?;
     let (status, [defaults]) = library.invoke(
         OP_STAGE_CONFIG,
         &[native.as_os_str().as_encoded_bytes()],
@@ -284,13 +294,16 @@ fn stage_config(root: &Path, native: &Path, library: &mut Handle) -> Result<(), 
         .strip_prefix(b"config\0")
         .filter(|_| status == ap_abi::ERR_OK)
         .ok_or("invalid Codex staging configuration")?;
-    for (key, value) in parse(defaults)?.into_table() {
+    for (key, value) in parse_config(defaults)?.into_table() {
         if key != "sqlite_home" || !config.contains_key(&key) {
             config.insert(&key, value);
         }
     }
     if !super::keep_attribution() {
         config.remove("commit_attribution");
+    }
+    if let Some(mcp) = mcp {
+        merge_mcp(&mut config, stage, library, mcp)?;
     }
     config.as_table_mut().sort_values();
     let text = config.to_string();
@@ -304,6 +317,94 @@ fn stage_config(root: &Path, native: &Path, library: &mut Handle) -> Result<(), 
         .map_err(|error| format!("open staged Codex config: {error}"))?;
     std::io::Write::write_all(&mut file, text.as_bytes())
         .map_err(|error| format!("write staged Codex config: {error}"))
+}
+
+fn merge_mcp(
+    config: &mut DocumentMut,
+    stage: &Path,
+    library: &mut Handle,
+    mcp: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(entries) = mcp.get("servers").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut servers = match config.remove("mcp_servers") {
+        Some(item) => item
+            .into_table()
+            .map_err(|_| "MCP seed: mcp_servers must be a TOML table")?,
+        None => Table::new(),
+    };
+    let mut code = BTreeMap::new();
+    for (name, server) in entries {
+        if servers.contains_key(name) {
+            continue;
+        }
+        let projection = super::mcp::local_server(name, server)?;
+        let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
+        let key = Key::new(name);
+        let key = key.display_repr();
+        let argc = projection.args.len().to_string();
+        let environment = projection
+            .env
+            .keys()
+            .map(|key| Key::new(key).display_repr().into_owned())
+            .collect::<Vec<_>>();
+        let mut input = vec![
+            key.as_bytes(),
+            projection.command.as_bytes(),
+            projection.cwd.as_deref().unwrap_or_default().as_bytes(),
+            if projection.cwd.is_some() {
+                b"true"
+            } else {
+                b"false"
+            },
+            if disabled { b"true" } else { b"false" },
+            argc.as_bytes(),
+        ];
+        input.extend(projection.args.iter().map(|arg| arg.as_bytes()));
+        input.extend(
+            environment
+                .iter()
+                .zip(projection.env.values())
+                .flat_map(|(key, value)| [key.as_bytes(), value.as_bytes()]),
+        );
+        let (status, [data]) = library.invoke(OP_STAGE_MCP, &input, 1 << 20)?;
+        let data = data
+            .strip_prefix(b"config\0")
+            .filter(|_| status == ap_abi::ERR_OK)
+            .ok_or("invalid Codex MCP staging response")?;
+        let parsed = parse_config(data)?;
+        let value = parsed
+            .get("mcp_servers")
+            .and_then(|servers| servers.get(name))
+            .ok_or("missing Codex MCP server projection")?;
+        servers.insert(name, value.clone());
+        if !disabled {
+            code.insert(name, projection);
+        }
+    }
+    order_mcp_tables(&mut servers, true);
+    config.insert("mcp_servers", Item::Table(servers));
+    super::mcp::write_code_servers(&stage.join("plugins/agentpack-bundle"), "codex", code)
+}
+
+fn order_mcp_tables(table: &mut Table, leading_blank: bool) {
+    table.set_position(None);
+    table.set_implicit(false);
+    table
+        .decor_mut()
+        .set_prefix(if leading_blank { "\n" } else { "" });
+    table.sort_values();
+    let mut leading_blank = table.iter().any(|(_, item)| item.is_value());
+    for (_, item) in table.iter_mut() {
+        if let Some(child) = item.as_table_mut() {
+            order_mcp_tables(child, leading_blank);
+            leading_blank = true;
+        }
+    }
 }
 
 fn verify_history(root: &Path, native: &Path) -> bool {

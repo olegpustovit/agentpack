@@ -208,7 +208,7 @@ fn render_packages(
         .map(|bytes| decode_manifest(pm, bytes, project))
         .transpose()?;
     let supports_mcp = match output {
-        Output::ClaudeLaunch(_, _) => true,
+        Output::ClaudeLaunch(_, _) | Output::ModeOverlay(_) => true,
         Output::LaunchOverlay(_, target) => supports_direct_mcp(target),
         _ => false,
     };
@@ -499,7 +499,7 @@ fn check_pins(pm: &mut Handle, packages: &[Package]) -> Result<(), Error> {
 }
 
 fn supports_direct_mcp(target: &str) -> bool {
-    matches!(target, "claude" | "agy" | "omp" | "opencode")
+    matches!(target, "claude" | "agy" | "omp" | "opencode" | "grok" | "codex" | "cursor")
 }
 
 fn staging_profile<'a>(
