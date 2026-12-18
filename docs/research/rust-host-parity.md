@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 58 | 5 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 45 | 37 | 1 | 0 |
+| harness | 83 | 46 | 36 | 1 | 0 |
 | packages | 45 | 12 | 27 | 2 | 4 |
 <!-- /inventory:summary -->
 
@@ -167,8 +167,9 @@ candidates against proposed authored skill files and verify their identity after
 All seven Unix launchers also stage direct HTTP and SSE servers, with the OAuth client settings each harness supports.
 Claude terminal staging renders default plugin and bare skill hooks and manifest declarations.
 It prefers a package’s Claude hooks, with Cursor and Codex fallbacks that preserve spec indices.
-The pinned Claude library wraps command hooks. The parity fixture executes
-both hosts’ staged specs and checks the support assets. Antigravity and Cursor dispatch translated
+The pinned Claude library wraps command hooks, preserving their timeouts and options.
+The parity fixture executes both hosts’ staged specs and checks support assets and
+the native HTTP, prompt, and agent handlers. Antigravity and Cursor dispatch translated
 package hooks, and OpenCode and OMP stage their native JavaScript extensions. Grok preserves its
 raw plugin hook files. Full-mode sync stages those same hooks together and writes Codex wrappers
 against the leased durable home. The Codex fixtures check flat and grouped native hook
@@ -1169,7 +1170,7 @@ recorded and has a replay.
 | `claude/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn`; `rustlibs/host/src/claude_acp.rs`; `rustlibs/host/src/gateway/claude_launch.rs` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_claude_launch_linux_test.go#TestRustGatewayClaudeLaunch`; `rustlibs/host/tests/host.rs#claude_acp_dispatches_pinned_library_and_verified_adapter`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `claude/guidance.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin/rules.rs#struct Guidance`; `rustlibs/harness_claude/src/staging.rs#fn hook_command` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | — |
 | `claude/harness.go` | partial | `rustlibs/host/src/launch/claude.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `claude/hooks.go` | partial | `rustlibs/host/src/pm/frozen/unix/hooks.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `claude/hooks.go` | done | `rustlibs/host/src/pm/frozen/unix/hooks.rs` | `integration/rust_host_launch_unix_test.go#claude_hooks` | WP04 |
 | `claude/limits.go` | done | `rustlibs/harness_claude/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_claude/src/limits.rs#limit_window_matches_fixture` | — |
 | `claude/login.go` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#claude_shell_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `claude/lsp.go` | done | `rustlibs/host/src/pm/frozen/unix/lsp.rs#struct LanguageServers` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |

@@ -1,7 +1,7 @@
 mod dispatch;
 mod spec;
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use spec::Spec;
 use std::{
     collections::BTreeMap,
@@ -171,7 +171,12 @@ pub(crate) fn payload_timeout(handler: &Map<String, Value>) -> Option<u64> {
         .get("type")
         .and_then(Value::as_str)
         .filter(|kind| *kind == "command")?;
-    handler.get("timeout").and_then(Value::as_u64)
+    let timeout = handler.get("timeout")?;
+    timeout.as_u64().or_else(|| {
+        let seconds = timeout.as_f64()?;
+        (seconds >= 0.0 && seconds < u64::MAX as f64 && seconds.fract() == 0.0)
+            .then_some(seconds as u64)
+    })
 }
 
 pub(crate) fn execution_handler(handler: &Map<String, Value>) -> Option<Value> {

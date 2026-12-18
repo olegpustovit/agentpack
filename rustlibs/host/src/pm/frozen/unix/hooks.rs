@@ -264,6 +264,17 @@ fn dialect_for(target: &str, inputs: &[Input<'_>]) -> Option<Dialect> {
         })
 }
 
+fn handler_extra(mut handler: Map<String, Value>) -> Map<String, Value> {
+    let ignored: &[&str] = match handler["type"].as_str().unwrap() {
+        "command" => &["type", "command", "args", "timeout"],
+        "http" => &["type", "url", "method", "headers", "body"],
+        "prompt" => &["type", "prompt", "model"],
+        _ => &["type", "prompt", "instruction", "agent", "model"],
+    };
+    handler.retain(|key, _| !ignored.contains(&key.as_str()));
+    handler
+}
+
 #[derive(Serialize)]
 struct PortableHook {
     event: String,
@@ -306,7 +317,7 @@ impl PortableHooks {
             indices,
             matcher,
             mut group,
-            mut handler,
+            handler,
             payload,
         } in inputs
         {
@@ -317,13 +328,6 @@ impl PortableHooks {
                 Dialect::Cursor => Some("cursor"),
                 Dialect::Codex => Some("codex"),
             };
-            let ignored: &[&str] = match handler["type"].as_str().unwrap() {
-                "command" => &["type", "command", "args", "timeout"],
-                "http" => &["type", "url", "method", "headers", "body"],
-                "prompt" => &["type", "prompt", "model"],
-                _ => &["type", "prompt", "instruction", "agent", "model"],
-            };
-            handler.retain(|key, _| !ignored.contains(&key.as_str()));
             group.remove("matcher");
             let [event_index, matcher_group_index, hook_index] = indices;
             let origin = PortableOrigin {
@@ -352,7 +356,7 @@ impl PortableHooks {
                     handler: payload,
                     origin,
                     matcher_group_extra: group,
-                    raw_extra: handler,
+                    raw_extra: handler_extra(handler),
                 },
             );
         }
@@ -415,7 +419,7 @@ impl Hooks {
             indices,
             matcher,
             mut group,
-            mut handler,
+            handler,
             payload,
         } in inputs
         {
@@ -501,45 +505,36 @@ impl Hooks {
                 self.events.insert(event_key, (event.into(), group));
                 continue;
             }
-            let kind = handler
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            match kind {
-                "command" => {
-                    handler.remove("command");
-                    handler.remove("args");
-                    if payload_timeout(&handler).is_none() {
-                        handler.remove("timeout");
-                    }
-                    let filename =
-                        format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
-                    let spec = published_assets.join("specs").join(&filename);
-                    let contents = self.spec(event, payload, matcher.as_deref(), &published_assets);
-                    planned.push((filename, contents));
-                    let command = self.hook_plan(&spec, &[spec.as_os_str().as_encoded_bytes()])?;
-                    if dialect != Dialect::Claude {
-                        handler.retain(|key, _| matches!(key.as_str(), "type" | "timeout"));
-                    }
-                    handler.insert("command".into(), command.into());
+            let kind = handler["type"].as_str().unwrap().to_owned();
+            let mut output = if kind == "command" {
+                let mut fields = if dialect == Dialect::Claude {
+                    handler_extra(handler)
+                } else {
+                    Map::new()
+                };
+                if let Some(timeout) = payload["Command"]["timeout_secs"].as_u64() {
+                    fields.insert("timeout".into(), timeout.into());
                 }
-                "http" if handler.get("url").is_some_and(Value::is_string) => (),
-                "prompt" if handler.get("prompt").is_some_and(Value::is_string) => (),
-                "agent" => {
-                    let instruction = handler.remove("instruction");
-                    if !handler.get("prompt").is_some_and(Value::is_string) {
-                        let prompt = instruction.filter(Value::is_string).ok_or_else(|| {
-                            rejected(format!("agent hook has no prompt in {module}"))
-                        })?;
-                        handler.insert("prompt".into(), prompt);
-                    }
-                }
-                "http" | "prompt" => {
-                    return Err(rejected(format!("invalid native hook payload in {module}")));
-                }
-                _ => continue,
-            }
-            group.insert("hooks".into(), json!([handler]));
+                let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
+                let spec = published_assets.join("specs").join(&filename);
+                let contents = self.spec(event, payload, matcher.as_deref(), &published_assets);
+                planned.push((filename, contents));
+                let command = self.hook_plan(&spec, &[spec.as_os_str().as_encoded_bytes()])?;
+                fields.insert("command".into(), command.into());
+                fields
+            } else {
+                let mut fields = handler_extra(handler);
+                let Value::Object(variants) = payload else {
+                    unreachable!("execution handler object")
+                };
+                let (_, Value::Object(canonical)) = variants.into_iter().next().unwrap() else {
+                    unreachable!("execution handler fields")
+                };
+                fields.extend(canonical);
+                fields
+            };
+            output.insert("type".into(), kind.into());
+            group.insert("hooks".into(), json!([output]));
             self.events.insert(event_key, (event.into(), group.into()));
         }
         if selected.is_some() {
