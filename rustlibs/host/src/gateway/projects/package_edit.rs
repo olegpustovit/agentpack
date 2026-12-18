@@ -71,7 +71,7 @@ pub(in crate::gateway) fn remove(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Settings {
+pub(in crate::gateway) struct Settings {
     directory: String,
     add: Vec<String>,
     servers: Vec<mcp_settings::Server>,
@@ -122,7 +122,7 @@ pub(in crate::gateway) fn settings(
     Ok(Response::from_data(Vec::new()).with_status_code(204))
 }
 
-fn edit(
+pub(in crate::gateway) fn edit(
     g: &mut Gateway,
     directory: &str,
     action: &str,
