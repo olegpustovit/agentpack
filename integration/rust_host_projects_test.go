@@ -29,6 +29,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olegpustovit/agentpack/internal/cache"
 	"github.com/olegpustovit/agentpack/internal/cache/indexdb"
+	"github.com/olegpustovit/agentpack/internal/environment"
 	"github.com/olegpustovit/agentpack/internal/gateway"
 	"github.com/olegpustovit/agentpack/internal/gateway/mesh"
 	"github.com/olegpustovit/agentpack/internal/gateway/projectartifacts"
@@ -46,6 +47,44 @@ import (
 	packSync "github.com/olegpustovit/agentpack/internal/sync"
 	"github.com/pelletier/go-toml/v2"
 )
+
+func TestRustEnvironmentBindingGoParity(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS protected directory classification")
+	}
+	root, goHome, rustHome, host, db := projectParityHomes(t)
+	workspace := filepath.Join(root, "bound-checkout")
+	definition := filepath.Join(os.Getenv("HOME"), "Library", "Mobile Documents", "definition")
+	for _, dir := range []string{workspace, definition} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, home := range []string{goHome, rustHome} {
+		t.Setenv("AGENTPACK_HOME", home)
+		if err := environment.SaveBinding(environment.Binding{
+			Environment: "protected", DefinitionRoot: definition, WorkspaceRoot: workspace,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedProjectPackageSession(t, home, workspace, time.Now())
+	}
+	t.Setenv("AGENTPACK_HOME", goHome)
+	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{})
+	client := &http.Client{Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, base := range []string{goURL, rustURL} {
+		response := projectParityRequest(t, client, base, "GET", "/api/projects", "", "owner", "")
+		rows, ok := response.body.([]any)
+		if response.code != 200 || !ok || len(rows) != 1 {
+			t.Fatalf("%s bound project: %+v", base, response)
+		}
+		row, ok := rows[0].(map[string]any)
+		if !ok || row["directory"] != workspace || row["available"] != true || row["details_deferred"] != true {
+			t.Fatalf("%s inspected a protected definition during background discovery: %+v", base, response)
+		}
+	}
+}
 
 func TestRustProjectsGoParity(t *testing.T) {
 	root, goHome, rustHome, host, db := projectParityHomes(t)

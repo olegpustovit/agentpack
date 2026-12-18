@@ -1,6 +1,6 @@
 pub(crate) mod document;
 mod eject;
-mod environment;
+pub(crate) mod environment;
 mod extra;
 pub(crate) mod github;
 pub(crate) mod lock;
