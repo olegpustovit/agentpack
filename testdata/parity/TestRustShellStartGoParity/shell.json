@@ -1,0 +1,181 @@
+{
+  "denials": [
+    {
+      "method": "POST",
+      "path": "/api/sessions",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"transport\":\"shell\",\"github\":{\"owner\":\"fixture\",\"name\":\"repo\"}}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "shell sessions cannot start from a GitHub repository\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"transport\":\"shell\",\"directory\":\"relative\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "folder must be absolute\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"transport\":\"shell\",\"place\":\"home\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "only the owner can change this\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions",
+      "request": {
+        "Cookie": "agentpack_session=owner",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"transport\":\"shell\",\"parent_id\":\"session-shell-parent\",\"place\":\"other\"}",
+      "status": 400,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "choose the chat, main or home folder\n"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions",
+      "request": {
+        "Cookie": "agentpack_session=member",
+        "Origin": "$ORIGIN"
+      },
+      "input": "{\"transport\":\"shell\",\"parent_id\":\"session-shell-parent\"}",
+      "status": 403,
+      "headers": [
+        "text/plain; charset=utf-8"
+      ],
+      "body": [
+        "read-only actor cannot modify this session\n"
+      ]
+    }
+  ],
+  "node": "fixture-shell-node",
+  "runs": [
+    {
+      "start": {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"transport\":\"shell\",\"parent_id\":\"session-shell-parent\",\"name\":\"Shell\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": null
+      },
+      "related": {
+        "method": "GET",
+        "path": "/api/sessions/session-shell-parent/shells",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": null
+      },
+      "input": {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/input",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "exit\n",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": null
+      },
+      "fields": {
+        "directory": "$WORKSPACE",
+        "harness": "shell",
+        "parent_id": "session-shell-parent",
+        "transport": "shell",
+        "user": "owner@example.com"
+      },
+      "attached": "attached"
+    },
+    {
+      "start": {
+        "method": "POST",
+        "path": "/api/sessions",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "{\"transport\":\"shell\",\"place\":\"home\"}",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": null
+      },
+      "input": {
+        "method": "POST",
+        "path": "/api/sessions/$SESSION/input",
+        "request": {
+          "Cookie": "agentpack_session=owner",
+          "Origin": "$ORIGIN"
+        },
+        "input": "exit\n",
+        "status": 200,
+        "headers": [
+          "application/json"
+        ],
+        "body": null
+      },
+      "fields": {
+        "directory": "$HOME",
+        "harness": "shell",
+        "parent_id": "",
+        "transport": "shell",
+        "user": "owner@example.com"
+      },
+      "attached": "attached"
+    }
+  ],
+  "script": "#!/bin/sh\n[ \"$1\" = -l ] || exit 1\nexec /bin/sh -i\n",
+  "sql": [
+    "INSERT INTO sessions(id,node_id,directory,folder_id,harness,mode,transport,started_by) VALUES ('session-shell-parent','fixture-shell-node','$WORKSPACE','$FOLDER','codex','default','acp','{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"Macmini.fritz.box\"}')",
+    "INSERT INTO node_settings(node_id,key,value) VALUES ('fixture-shell-node','sharing','{\"enabled\":false}')"
+  ]
+}
