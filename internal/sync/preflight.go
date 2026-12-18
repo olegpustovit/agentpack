@@ -95,7 +95,10 @@ func (service Service) Preflight(ctx context.Context, definitionRoot string, opt
 	report.Mode = effective.Name()
 	report.Skills = lock.SkillCount()
 	report.Plugins = lock.PluginCount()
-	overlay := staging.PlanPackOverlay(lock)
+	overlay, err := staging.PlanPackOverlay(lock)
+	if err != nil {
+		return report, err
+	}
 	report.Shadowed = overlay.ShadowedCount()
 	in := Inputs{Lock: file.digest}
 	if in.Content.Source, err = sourceIdentity(definitionRoot, lock); err != nil {

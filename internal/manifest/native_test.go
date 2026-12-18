@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"github.com/pelletier/go-toml/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -96,11 +97,7 @@ func TestNativeProjectManifestParity(t *testing.T) {
 			if !reflect.DeepEqual(actual, want) || !genericSyntax && fmt.Sprint(actualErr) != fmt.Sprint(wantErr) {
 				t.Fatalf("manifest differs from Go (errors %v, %v)", actualErr, wantErr)
 			}
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			forced, forcedErr := parse(tc.data, root)
-			if !reflect.DeepEqual(forced, actual) || !genericSyntax && fmt.Sprint(forcedErr) != fmt.Sprint(actualErr) {
-				t.Fatalf("forced manifest differs (errors %v, %v)", forcedErr, actualErr)
-			}
+
 		})
 	}
 }
@@ -144,4 +141,111 @@ func BenchmarkParseProjectManifest(b *testing.B) {
 			}
 		})
 	}
+}
+
+type fileSchema struct {
+	Apps         map[string]AppSpec         `toml:"apps"`
+	Env          map[string]any             `toml:"env"`
+	Name         string                     `toml:"name"`
+	Version      string                     `toml:"version"`
+	Description  string                     `toml:"description"`
+	Dependencies map[string]any             `toml:"dependencies"`
+	MCP          MCPSection                 `toml:"mcp"`
+	Modes        map[string]mode.Definition `toml:"modes"`
+}
+
+func decodeNative(data []byte, projectRoot string) (*Manifest, bool) {
+	manifest, err := parse(data, projectRoot)
+	return manifest, err == nil
+}
+
+func parseGo(data []byte, projectRoot string) (*Manifest, error) {
+	var schema fileSchema
+	if err := toml.Unmarshal(data, &schema); err != nil {
+		return nil, fmt.Errorf("parse agentpack.toml: %w", err)
+	}
+	// go-toml assigns string kinds directly and does not call UnmarshalText, so validate here.
+	for _, definition := range schema.Modes {
+		if definition.Base != "" {
+			if err := new(mode.Base).UnmarshalText([]byte(definition.Base)); err != nil {
+				return nil, fmt.Errorf("parse agentpack.toml: %w", err)
+			}
+		}
+	}
+	applyDefaults(projectRoot, &schema)
+	dependencies, err := decodeDependencies(schema.Dependencies)
+	if err != nil {
+		return nil, err
+	}
+	config, err := decodeAppConfig(schema.Apps, schema.Env)
+	if err != nil {
+		return nil, fmt.Errorf("parse agentpack.toml apps: %w", err)
+	}
+	return &Manifest{
+		AppConfig: config,
+		Name:      schema.Name, Version: schema.Version, Description: schema.Description,
+		Dependencies: dependencies, MCP: schema.MCP,
+		Modes: nonnilModes(schema.Modes),
+	}, nil
+}
+
+func applyDefaults(projectRoot string, schema *fileSchema) {
+	if schema.Name == "" {
+		schema.Name = filepath.Base(projectRoot)
+	}
+	if schema.Name == "" || schema.Name == "." {
+		schema.Name = "project"
+	}
+	if schema.Version == "" {
+		schema.Version = "0.0.1"
+	}
+	for name, definition := range schema.Modes {
+		definition.ApplyDefaults()
+		schema.Modes[name] = definition
+	}
+}
+
+func nonnilModes(value map[string]mode.Definition) map[string]mode.Definition {
+	if value == nil {
+		return make(map[string]mode.Definition)
+	}
+	return value
+}
+
+func decodeDependencies(raw map[string]any) (map[string]Dependency, error) {
+	dependencies := make(map[string]Dependency, len(raw))
+	for module, value := range raw {
+		switch value := value.(type) {
+		case string:
+			dependencies[module] = Dependency{Short: &value}
+		case map[string]any:
+			table := DependencyTable{}
+			for key, rawField := range value {
+				field, ok := rawField.(string)
+				if !ok {
+					return nil, fmt.Errorf("parse agentpack.toml: dependency %q field %q must be a string", module, key)
+				}
+				switch key {
+				case "path":
+					table.Path = &field
+				case "commit":
+					table.Commit = &field
+				case "tag":
+					table.Tag = &field
+				case "branch":
+					table.Branch = &field
+				case "version":
+					table.Version = &field
+				default:
+					if strings.HasPrefix(module, "library/") {
+						return nil, fmt.Errorf("unknown Library dependency field %q", key)
+					}
+				}
+			}
+			dependencies[module] = Dependency{Table: &table}
+		default:
+			return nil, fmt.Errorf("parse agentpack.toml: dependency %q must be a string or table", module)
+		}
+	}
+	return dependencies, nil
 }

@@ -35,7 +35,6 @@ func TestRustProjectAppWorkersGoParity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(checkout, "agentpack.toml"), []byte("[dependencies]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_IMPL_SECRETS", "go")
 	localRun, remoteRun := network.NewSessionID(), network.NewSessionID()
 	started := time.Now().Add(-2 * time.Minute).UnixMilli()

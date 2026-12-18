@@ -29,7 +29,6 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 	}
 	binary := installFrozenHost(t, host, library)
 	goHome, rustHome, project := t.TempDir(), t.TempDir(), t.TempDir()
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_HOME", goHome)
 	t.Setenv("AGENTPACK_STAGING_ROOT", t.TempDir())
 	t.Setenv("HOME", t.TempDir())

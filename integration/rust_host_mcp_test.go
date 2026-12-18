@@ -1083,7 +1083,6 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = library.Close() })
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	goURL, rustURL := startProjectParity(t, root, goHome, rustHome, host, db, gateway.GatewayOptions{
 		Library: projectartifacts.LibraryOptions{Store: library},
 		Install: projectParityInstall(goHome),
@@ -1380,7 +1379,6 @@ func TestRustMCPWorkerExecGoParity(t *testing.T) {
 	}
 	root := isolatedConversationHome(t)
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_LIB_HARNESS_CLAUDE", filepath.Join(t.TempDir(), "unavailable-library"))
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	t.Setenv("AGENTPACK_PUBLIC_URL", "")

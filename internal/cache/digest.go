@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	githubsource "github.com/olegpustovit/agentpack/internal/github"
 	"github.com/olegpustovit/agentpack/internal/lockfile"
 	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
@@ -112,7 +111,7 @@ func CheckLockEntries(lock lockfile.PackLock) error {
 		}
 		return &LockEntryError{Package: pkg, Expected: decision.Expected}
 	}
-	return CheckLockEntriesGo(lock)
+	return fmt.Errorf("check package lock pins: libap_pm ABI 1.33 or newer is required")
 }
 
 func checkNativeLockPins(lock lockfile.PackLock) (native.LockPinDecision, bool) {
@@ -126,29 +125,6 @@ func checkNativeLockPins(lock lockfile.PackLock) (native.LockPinDecision, bool) 
 			}
 		}
 	})
-}
-
-// CheckLockEntriesGo validates pins without loading the native PM library.
-func CheckLockEntriesGo(lock lockfile.PackLock) error {
-	for _, pkg := range lock.Packages {
-		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
-			if err := checkLibraryEntry(pkg); err != nil {
-				return err
-			}
-			continue
-		}
-		if pkg.Kind == lockfile.PackagePlugin && strings.HasPrefix(pkg.URL, "https://github.com/") && (pkg.CacheKey == "" || pkg.Commit == "" || pkg.Owner == "" || pkg.Repo == "") {
-			return missingGitHubPins(pkg)
-		}
-		if pkg.ContentHash == "" || isLocalPackage(pkg) || strings.HasPrefix(pkg.URL, "agentpack-local:") {
-			continue
-		}
-		source := githubsource.Source{Owner: pkg.Owner, Repo: pkg.Repo, Path: pkg.Path}
-		if expected := ComputeKey(githubsource.NormalizedIdentity(source, pkg.Commit)); pkg.CacheKey != expected {
-			return &LockEntryError{Package: pkg, Expected: expected}
-		}
-	}
-	return nil
 }
 
 func missingGitHubPins(pkg lockfile.Package) error {

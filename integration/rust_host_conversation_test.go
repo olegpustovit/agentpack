@@ -1186,7 +1186,6 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	}
 	home := os.Getenv("AGENTPACK_HOME")
 	t.Setenv("AGENTPACK_IMPL_DB", "go")
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_TEST_ACP", "")
 	seedWorkerCancellation(t, home)
 	seedTestAdapters(t, home)

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/olegpustovit/agentpack/internal/lockfile"
-	"github.com/olegpustovit/agentpack/internal/native"
 	"github.com/olegpustovit/agentpack/internal/paths"
 )
 
@@ -33,11 +32,9 @@ func fillPrepareFixture(t testing.TB, root string, files map[string]string) {
 }
 
 func TestPrepareCacheTreeParity(t *testing.T) {
-	backend := os.Getenv("AGENTPACK_TEST_PM_PREPARE_TREE")
 	for _, fixture := range []struct {
-		name      string
-		files     map[string]string
-		deferToGo bool
+		name  string
+		files map[string]string
 	}{
 		{name: "vendor", files: map[string]string{
 			".claude-plugin/plugin.json": `{"name":"demo","displayName":"Demo","description":"<test>"}`,
@@ -53,11 +50,11 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 		{name: "TOML", files: map[string]string{
 			"agentpack.toml": "name = 'demo'\ndescription = '<demo>'", ".mcp.json": "{}",
 			".omp-plugin/plugin.json": "{}", ".claude-plugin/marketplace.json": "unparsed catalog",
-		}, deferToGo: true},
+		}},
 		{name: "marketplace", files: map[string]string{
 			".claude-plugin/marketplace.json":         `{"plugins":[{"name":"demo","source":"./plugins/demo"}]}`,
 			"plugins/demo/.claude-plugin/plugin.json": `{"name":"demo"}`,
-		}, deferToGo: true},
+		}},
 		{name: "JSON replacement", files: map[string]string{".claude-plugin/plugin.json": "{\"name\":\"demo\xff\"}"}},
 		{name: "invalid layout", files: map[string]string{"README.md": "# Not a package"}},
 	} {
@@ -74,40 +71,25 @@ func TestPrepareCacheTreeParity(t *testing.T) {
 				}
 				return value
 			}
-			before := digest(root)
-			probe, checked, err := native.PrepareCacheTree(root, "", nil, nil)
+			probe, err := prepareFetchedTree(root, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (fixture.deferToGo || backend != "") && checked != (backend == "native" && !fixture.deferToGo) {
-				t.Fatalf("backend %q: checked=%v result=%+v err=%v", backend, checked, probe, err)
-			}
-			if !checked && digest(root) != before {
-				t.Fatal("fallback modified the temporary tree")
-			}
 			got, _, installErr := Install(pkg, fill)
-			var want string
-			var goErr error
-			t.Run("forced Go", func(t *testing.T) {
-				t.Setenv("AGENTPACK_IMPL_PM", "go")
-				t.Setenv("AGENTPACK_HOME", t.TempDir())
-				want, _, goErr = Install(pkg, fill)
-			})
 			if fixture.name == "invalid layout" {
-				if checked && !probe.InvalidLayout || installErr == nil || goErr == nil || installErr.Error() != goErr.Error() {
-					t.Fatalf("layout refusal: native=%+v install=%v Go=%v", probe, installErr, goErr)
+				if !probe.InvalidLayout || installErr == nil {
+					t.Fatalf("layout refusal: native=%+v install=%v", probe, installErr)
 				}
 				return
 			}
-			if installErr != nil || goErr != nil || got != want || checked && (probe.Digest != want || digest(root) != want) {
-				t.Fatalf("prepared=%+v install=%s %v Go=%s %v", probe, got, installErr, want, goErr)
+			want := digest(root)
+			if installErr != nil || got != want || probe.Digest != want {
+				t.Fatalf("prepared=%+v install=%s %v want=%s", probe, got, installErr, want)
 			}
 			pkg.ContentHash = lockfile.ContentHashPrefix + strings.Repeat("0", 64)
-			if checked {
-				mismatch, called, err := native.PrepareCacheTree(root, pkg.ContentHash, nil, nil)
-				if err != nil || !called || !mismatch.Mismatch || mismatch.Digest != want {
-					t.Fatalf("mismatch: called=%v result=%+v err=%v", called, mismatch, err)
-				}
+			pinMismatch, err := prepareFetchedTree(root, pkg.ContentHash)
+			if err != nil || !pinMismatch.Mismatch || pinMismatch.Digest != want {
+				t.Fatalf("mismatch: result=%+v err=%v", pinMismatch, err)
 			}
 			_, _, err = Install(pkg, fill)
 			var mismatch *IntegrityError
@@ -316,40 +298,5 @@ func TestPathDependencyRestoreUsesSourceFiles(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(out, filepath.FromSlash(leaked))); !os.IsNotExist(err) {
 			t.Fatalf("restore copied %s", leaked)
 		}
-	}
-}
-
-func TestCopyInsideStopsAtCyclesAndRefusesEscapes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX links")
-	}
-	source, destination := t.TempDir(), filepath.Join(t.TempDir(), "copy")
-	writeTestFile(t, filepath.Join(source, "skills", "demo", "SKILL.md"), "# Demo")
-	for link, target := range map[string]string{"loop": "..", "alias": "demo"} {
-		if err := os.Symlink(target, filepath.Join(source, "skills", link)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	root, err := os.OpenRoot(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	if err := copyInside(root, ".", destination, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, relative := range []string{"skills/demo/SKILL.md", "skills/alias/SKILL.md"} {
-		if _, err := os.Stat(filepath.Join(destination, filepath.FromSlash(relative))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(destination, "skills", "loop", "skills")); err == nil {
-		t.Fatal("the link back to the copied directory was followed")
-	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(source, "outside")); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyInside(root, ".", filepath.Join(t.TempDir(), "again"), nil); err == nil {
-		t.Fatal("followed a link out of the root")
 	}
 }

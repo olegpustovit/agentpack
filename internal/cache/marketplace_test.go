@@ -62,33 +62,12 @@ func TestMarketplaceMergesProvidersInDeterministicPriority(t *testing.T) {
 	}
 	relatives := []string{"providers/codex/plugin", "providers/cursor/plugin", "providers/claude/plugin"}
 	probe := t.TempDir()
-	checked, err := native.MaterializeMarketplace(root, probe, relatives)
-	if mode := os.Getenv("AGENTPACK_TEST_PM_MARKETPLACE"); err != nil || mode != "" && checked != (mode == "native") {
-		t.Fatalf("native overlay handled=%v error=%v (mode %q)", checked, err, mode)
+	if err := native.MaterializeMarketplace(root, probe, relatives); err != nil {
+		t.Fatal(err)
 	}
-	var expected string
-	t.Run("forced Go overlay", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_PM", "go")
-		baseline := t.TempDir()
-		opened, err := os.OpenRoot(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer opened.Close()
-		for _, source := range relatives {
-			if err := copyInside(opened, source, baseline, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		expected, err = TreeDigest(baseline)
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
-	if checked {
-		if got, err := TreeDigest(probe); err != nil || got != expected {
-			t.Fatalf("native overlay digest = %s (%v), want %s", got, err, expected)
-		}
+	expected, err := TreeDigest(probe)
+	if err != nil {
+		t.Fatal(err)
 	}
 	materialized, err := materializeSinglePluginMarketplace(root)
 	if err != nil || !materialized {
@@ -138,42 +117,21 @@ func TestMarketplaceLinkedAssetsParity(t *testing.T) {
 	}
 	root := seed(t)
 	destination := t.TempDir()
-	handled, err := native.MaterializeMarketplace(root, destination, []string{"demo"})
-	if mode := os.Getenv("AGENTPACK_TEST_PM_LINKED_MARKETPLACE"); err != nil || mode != "" && handled != (mode == "native") {
-		t.Fatalf("linked assets: handled=%v, error=%v", handled, err)
+	if err := native.MaterializeMarketplace(root, destination, []string{"demo"}); err != nil {
+		t.Fatal(err)
 	}
-	digest := func(t *testing.T, path string) string {
-		value, err := TreeDigest(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return value
+	if err := NormalizePluginLayout(destination); err != nil {
+		t.Fatal(err)
 	}
-	var expected, expectedOverlay string
-	t.Run("forced Go", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_PM", "go")
-		baseline := seed(t)
-		if ok, err := materializeSinglePluginMarketplace(baseline); err != nil || !ok {
-			t.Fatalf("Go overlay = %v, %v", ok, err)
-		}
-		expectedOverlay = digest(t, baseline)
-		if err := NormalizePluginLayout(baseline); err != nil {
-			t.Fatal(err)
-		}
-		expected = digest(t, baseline)
-	})
-	if handled {
-		if got := digest(t, destination); got != expectedOverlay {
-			t.Fatalf("native overlay digest = %s, want %s", got, expectedOverlay)
-		}
-	} else if entries, err := os.ReadDir(destination); err != nil || len(entries) != 0 {
-		t.Fatalf("fallback scratch contains %v (error %v)", entries, err)
+	expected, err := TreeDigest(destination)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := NormalizePluginLayout(root); err != nil {
 		t.Fatal(err)
 	}
-	if got := digest(t, root); got != expected {
-		t.Fatalf("normalized marketplace digest = %s, want %s", got, expected)
+	if got, err := TreeDigest(root); err != nil || got != expected {
+		t.Fatalf("normalized marketplace digest = %s (%v), want %s", got, err, expected)
 	}
 	for _, relative := range []string{"assets/script.sh", "alias/script.sh", "script.sh"} {
 		path := filepath.Join(root, relative)
@@ -205,8 +163,8 @@ func TestMarketplaceRefusesLinksLeavingCatalog(t *testing.T) {
 	marketplaceTestLink(t, "catalog/demo/kept.txt", filepath.Join(parent, "return-to-catalog"))
 	marketplaceTestLink(t, "../../return-to-catalog", filepath.Join(provider, "link"))
 	destination := t.TempDir()
-	if handled, err := native.MaterializeMarketplace(root, destination, []string{"demo"}); handled || err != nil {
-		t.Fatalf("escape: handled=%v, error=%v", handled, err)
+	if err := native.MaterializeMarketplace(root, destination, []string{"demo"}); err == nil {
+		t.Fatal("marketplace accepted a link leaving the catalog")
 	}
 	if entries, err := os.ReadDir(destination); err != nil || len(entries) != 0 {
 		t.Fatalf("escape modified scratch: %v (error %v)", entries, err)
@@ -376,5 +334,8 @@ func writeJSON(path string, value any) error {
 	if err != nil {
 		return fmt.Errorf("encode JSON %s: %w", path, err)
 	}
-	return writeJSONBytes(path, data)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }

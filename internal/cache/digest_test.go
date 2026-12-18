@@ -121,8 +121,8 @@ func TestTreeDigestOfNormalizedPluginIsPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if os.Getenv("AGENTPACK_TEST_PM_NORMALIZE_TREE") == "native" {
-		if handled, err := native.NormalizeCacheTree(root, loadProjectMetadata(root), nil); !handled || err != nil {
-			t.Fatalf("native normalization = %t, %v", handled, err)
+		if err := native.NormalizeCacheTree(root, loadProjectMetadata(root), nil); err != nil {
+			t.Fatalf("native normalization: %v", err)
 		}
 	}
 	if err := NormalizePluginLayout(root); err != nil {
@@ -264,55 +264,38 @@ func TestNativeLockPinsParity(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		packages []lockfile.Package
-		fallback bool
 	}{
-		{"accepted", []lockfile.Package{git, library, unverified, localMirror, legacy}, false},
-		{"git cache key", []lockfile.Package{library, wrongGit, partial}, false},
-		{"missing coordinates", []lockfile.Package{git, partial, wrongGit}, false},
-		{"library pin", []lockfile.Package{git, wrongLibrary}, false},
-		{"library module", []lockfile.Package{git, unknownLibrary}, false},
-		{"unicode identity", []lockfile.Package{valid("İΣ", "demo")}, false},
-		{"opaque identity", []lockfile.Package{valid("owner\x00", "repo\xff")}, false},
+		{"accepted", []lockfile.Package{git, library, unverified, localMirror, legacy}},
+		{"git cache key", []lockfile.Package{library, wrongGit, partial}},
+		{"missing coordinates", []lockfile.Package{git, partial, wrongGit}},
+		{"library pin", []lockfile.Package{git, wrongLibrary}},
+		{"library module", []lockfile.Package{git, unknownLibrary}},
+		{"unicode identity", []lockfile.Package{valid("İΣ", "demo")}},
+		{"opaque identity", []lockfile.Package{valid("owner\x00", "repo\xff")}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lock := lockfile.PackLock{LockfileVersion: lockfile.Version, Packages: test.packages}
-			want := CheckLockEntriesGo(lock)
+			want := checkLockEntriesGo(lock)
 			got := CheckLockEntries(lock)
 			if fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Fatalf("pin check = %v, want %v", got, want)
 			}
 			decision, checked := checkNativeLockPins(lock)
-			switch os.Getenv("AGENTPACK_TEST_PM_LOCK_PINS") {
-			case "native":
-				if checked == test.fallback {
-					t.Fatalf("op 17 dispatched = %t, fallback expected = %t", checked, test.fallback)
-				}
-			case "fallback":
-				if checked {
-					t.Fatal("op 17 dispatched with fallback expected")
-				}
+			if !checked {
+				t.Fatal("op 17 did not return a decision")
 			}
-			if checked {
-				var pinError *LockEntryError
-				switch {
-				case want == nil:
-					if decision.Package != -1 {
-						t.Fatalf("valid lock returned %+v", decision)
-					}
-				case errors.As(want, &pinError):
-					if decision.Missing || decision.Package != 1 || decision.Expected != pinError.Expected {
-						t.Fatalf("pin rejection = %+v, want %v", decision, pinError)
-					}
-				case !decision.Missing || decision.Package != 1:
-					t.Fatalf("missing pins returned %+v", decision)
+			var pinError *LockEntryError
+			switch {
+			case want == nil:
+				if decision.Package != -1 {
+					t.Fatalf("valid lock returned %+v", decision)
 				}
-			}
-			t.Setenv("AGENTPACK_IMPL_PM", "go")
-			if _, ok := checkNativeLockPins(lock); ok {
-				t.Fatal("op 17 dispatched with Go forced")
-			}
-			if fallback := CheckLockEntries(lock); fmt.Sprint(fallback) != fmt.Sprint(got) {
-				t.Fatalf("forced Go = %v, want %v", fallback, got)
+			case errors.As(want, &pinError):
+				if decision.Missing || decision.Package != 1 || decision.Expected != pinError.Expected {
+					t.Fatalf("pin rejection = %+v, want %v", decision, pinError)
+				}
+			case !decision.Missing || decision.Package != 1:
+				t.Fatalf("missing pins returned %+v", decision)
 			}
 		})
 	}
@@ -625,4 +608,27 @@ func TestVerifyPackageIncrementalReusesProofOnlyWhileMetadataHolds(t *testing.T)
 	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
 		t.Fatalf("a just-modified entry must not be stamped: %v", err)
 	}
+}
+
+// checkLockEntriesGo validates pins without loading the native PM library.
+func checkLockEntriesGo(lock lockfile.PackLock) error {
+	for _, pkg := range lock.Packages {
+		if strings.HasPrefix(pkg.Module, LibraryModulePrefix) || strings.HasPrefix(pkg.URL, LibraryURLPrefix) {
+			if err := checkLibraryEntry(pkg); err != nil {
+				return err
+			}
+			continue
+		}
+		if pkg.Kind == lockfile.PackagePlugin && strings.HasPrefix(pkg.URL, "https://github.com/") && (pkg.CacheKey == "" || pkg.Commit == "" || pkg.Owner == "" || pkg.Repo == "") {
+			return missingGitHubPins(pkg)
+		}
+		if pkg.ContentHash == "" || isLocalPackage(pkg) || strings.HasPrefix(pkg.URL, "agentpack-local:") {
+			continue
+		}
+		source := githubsource.Source{Owner: pkg.Owner, Repo: pkg.Repo, Path: pkg.Path}
+		if expected := ComputeKey(githubsource.NormalizedIdentity(source, pkg.Commit)); pkg.CacheKey != expected {
+			return &LockEntryError{Package: pkg, Expected: expected}
+		}
+	}
+	return nil
 }

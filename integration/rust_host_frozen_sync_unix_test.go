@@ -35,7 +35,6 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		t.Skip("set AGENTPACK_RUST_PM to the candidate PM dylib")
 	}
 	binary := installFrozenHost(t, host, library)
-	t.Setenv("AGENTPACK_IMPL_PM", "go")
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
 	t.Setenv("AGENTPACK_STAGING_ROOT", filepath.Join(t.TempDir(), "stage <&>"))
 	t.Setenv("HOME", t.TempDir())

@@ -122,7 +122,6 @@ func TestPMCargoLibrary(t *testing.T) {
 	savedPM := processPM
 	t.Cleanup(func() { processPM = savedPM })
 	processPM = func() *pmLibrary { return pm }
-	t.Setenv("AGENTPACK_IMPL_PM", "")
 	t.Run("manifest stubs", func(t *testing.T) {
 		plain, cursor, ok := ManifestStubs([]byte(`{"name":"test","displayName":"<demo>"}`))
 		if !ok || string(plain) != "{\n  \"description\": \"\\u003cdemo\\u003e\",\n  \"name\": \"test\",\n  \"version\": \"1.0.0\"\n}" ||
@@ -224,7 +223,7 @@ content_hash = "` + emptyTree + `"
 			t.Fatalf("StageFiles = %q, %t; want %q", files, ok, want)
 		}
 		if runtime.GOOS == "windows" {
-			t.Run("junction fallback", func(t *testing.T) {
+			t.Run("junction rejected", func(t *testing.T) {
 				link := filepath.Join(tree, "junction")
 				out, err := exec.Command("cmd", "/c", "mklink", "/J", link, t.TempDir()).CombinedOutput()
 				if err != nil {
@@ -334,7 +333,7 @@ content_hash = "` + emptyTree + `"
 	t.Run("unsupported", func(t *testing.T) {
 		pm.call = func(uintptr, uint32, *apBuf, uintptr, *apBuf, uintptr) int32 { return pmUnsupported }
 		defer func() { pm.call = call }()
-		checkPMFallback(t, root, emptyTree)
+		checkPMUnavailable(t, root, emptyTree)
 	})
 	t.Run("legacy capability mask", func(t *testing.T) {
 		info := pm.info
@@ -357,7 +356,7 @@ content_hash = "` + emptyTree + `"
 		if checked, matched := VerifyPackage(emptyRoot, emptyTree); checked != (wantDigest != "") || matched != checked {
 			t.Fatalf("legacy cache verification = %t, %t", checked, matched)
 		}
-		checkOptionalPMFallback(t, root)
+		checkOptionalPMUnavailable(t, root)
 		if _, checked := ArchivePackageRoot([]string{""}, []string{"SKILL.md"}); checked {
 			t.Fatal("archive package root was accepted without a capability bit")
 		}
@@ -367,15 +366,11 @@ content_hash = "` + emptyTree + `"
 			t.Fatal("candidate selection was accepted without a capability bit")
 		}
 	})
-	t.Run("forced Go", func(t *testing.T) {
-		t.Setenv("AGENTPACK_IMPL_PM", "go")
-		checkOptionalPMFallback(t, root)
-	})
 	t.Run("missing library", func(t *testing.T) {
 		t.Setenv("AGENTPACK_LIB_PM", filepath.Join(target, "missing"))
 		processPM = findPM
 		defer func() { processPM = func() *pmLibrary { return pm } }()
-		checkPMFallback(t, root, emptyTree)
+		checkPMUnavailable(t, root, emptyTree)
 	})
 }
 
@@ -452,18 +447,18 @@ func checkArchiveEntry(t *testing.T) {
 	}
 }
 
-func checkPMFallback(t *testing.T, root, expected string) {
+func checkPMUnavailable(t *testing.T, root, expected string) {
 	t.Helper()
 	if got, err := TreeDigest(root); err == nil || got != "" {
 		t.Fatalf("TreeDigest = %q, %v; want a native digest error", got, err)
 	}
-	checkOptionalPMFallback(t, root)
+	checkOptionalPMUnavailable(t, root)
 	if checked, matched := VerifyPackage(root, expected); checked || matched {
-		t.Fatalf("VerifyPackage = %v, %v; want fallback", checked, matched)
+		t.Fatalf("VerifyPackage = %v, %v; want unavailable", checked, matched)
 	}
 }
 
-func checkOptionalPMFallback(t *testing.T, root string) {
+func checkOptionalPMUnavailable(t *testing.T, root string) {
 	t.Helper()
 	if _, _, ok := ProjectManifestStubs("demo", "0.0.1", ""); ok {
 		t.Fatal("ProjectManifestStubs succeeded without falling back")

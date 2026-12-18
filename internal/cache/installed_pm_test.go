@@ -73,7 +73,6 @@ func checkPackagedPMArchive(t *testing.T) {
 	source := githubsource.Source{Owner: "acme", Repo: "parity", Path: "pkg/doc/readme.md", GitRef: commit}
 	archive := installedPMTarball(t)
 	t.Setenv("AGENTPACK_HOME", t.TempDir())
-	t.Setenv("AGENTPACK_IMPL_PM", "")
 	index, checked := native.ArchivePackageRoot([]string{"pkg/doc", "pkg", ""}, []string{"SKILL.md", "pkg/SKILL.md"})
 	if !checked || index != 1 {
 		t.Fatalf("package root: index %d, native %t", index, checked)
@@ -118,7 +117,6 @@ func checkPackagedPMArchive(t *testing.T) {
 
 func checkInstalledPMWindowsMetadata(t *testing.T, entry string, pkg lockfile.Package) {
 	t.Helper()
-	t.Setenv("AGENTPACK_IMPL_PM", "")
 	want := []string{"SKILL.md", "doc/fallback.sh", "doc/readme.md", "doc/run.sh"}
 	if files, ok := native.StageFiles(entry); !ok || !slices.Equal(files, want) {
 		t.Fatalf("Windows native listing = %q, %t; want %q", files, ok, want)
