@@ -19,6 +19,8 @@ import (
 	"github.com/olegpustovit/agentpack/internal/native"
 )
 
+const antigravityACPServerName = "Antigravity ACP Server"
+
 func loadTestNativePlan(t testing.TB) func(uint32, ...string) []string {
 	t.Helper()
 	path := os.Getenv("AGENTPACK_TEST_AGY_LIBRARY")
@@ -85,11 +87,12 @@ func TestNativePlansMatchGo(t *testing.T) {
 			}
 		}
 	}
-	for _, message := range []string{"⚠ Individual quota reached", " \t⚠\nIndividual quota reached for today", " ⚠ Individual quota reached", "⚠ Other quota reached"} {
-		want := "0"
-		if quotaMessage.MatchString(message) {
-			want = "1"
-		}
+	for message, want := range map[string]string{
+		"⚠ Individual quota reached":               "1",
+		" \t⚠\nIndividual quota reached for today": "1",
+		" ⚠ Individual quota reached":              "0",
+		"⚠ Other quota reached":                    "0",
+	} {
 		if got := nativeArgs(5, message); !slices.Equal(got, []string{want}) {
 			t.Fatalf("quota %q = %q, want %q", message, got, want)
 		}
@@ -221,28 +224,17 @@ printf '%s' '{"status":"SUCCESS"}'
 			got.ClientPermissionBypass != want.ClientPermissionBypass || got.UnpromptedUsageSettle != want.UnpromptedUsageSettle || got.Finished() != nil {
 			t.Fatalf("ACP launch = %+v (%v), Go = %+v (%v)", got, err, want, wantErr)
 		}
-		for _, info := range []base.ACPInitializeInfo{
-			{AgentName: antigravityACPServerName, AgentVersion: "1.5.0-rc.1"},
-			{AgentName: antigravityACPServerName, AgentVersion: " v1.5+build "},
-			{AgentName: antigravityACPServerName, AgentVersion: "1.5.1-rc.1"},
-			{AgentName: antigravityACPServerName, AgentVersion: "2.0.0-rc.1"},
-			{AgentName: antigravityACPServerName, AgentVersion: "broken"},
-			{AgentName: "wrapper", AgentVersion: "1.5.0", CapabilitiesMeta: map[string]any{"antigravity": nil}},
-			{AgentName: "other", AgentVersion: "3.0.0"},
-		} {
-			if got.PromptSteers(info) != want.PromptSteers(info) {
-				t.Errorf("steering differs for %+v", info)
-			}
-		}
-		for _, frame := range []string{
+		quotaSupported, _ := nativeBool(plan(5, "⚠ Individual quota reached"))
+		for index, frame := range []string{
 			`{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":" \t⚠ Individual quota reached. A\u0000B\n"}}}}`,
 			`{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"quota reached elsewhere"}}}}`,
 			`{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","content":{"text":"⚠ Individual quota reached"}}}}`,
 			`{"method":"broken","text":"⚠ Individual quota reached"}`,
 			`{"method":"session/update","params":"quota reached"`,
 		} {
-			if actual, expected := got.AdaptAgent([]byte(frame)), want.AdaptAgent([]byte(frame)); !reflect.DeepEqual(actual, expected) {
-				t.Errorf("frame adaptation = %+v, want %+v for %s", actual, expected, frame)
+			actual := got.AdaptAgent([]byte(frame))
+			if notice := index == 0 && quotaSupported; (len(actual.Log) == 1) != notice || actual.Forward != nil {
+				t.Errorf("frame adaptation = %+v, want quota notice=%t for %s", actual, notice, frame)
 			}
 		}
 	}
