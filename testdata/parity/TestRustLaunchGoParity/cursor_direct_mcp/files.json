@@ -1,0 +1,67 @@
+[
+  {
+    "path": "stub",
+    "mode": 448,
+    "body": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$HOME\" \"$@\"\n"
+  },
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[modes.mcp-fixture]\nbase = \"all\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['\u003cvalue\u003e']\nenv = { EXAMPLE = '\u003cfixture\u003e' }\ncwd = '/fixture'\n[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\ntype = 'stdio'\n[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '\u003cfixture\u003e' }\nargs = ['\u003cremote-arg\u003e']\nenv = { EXAMPLE = '\u003cremote-env\u003e' }\n[mcp.servers.combined]\ncommand = 'fixture-combined'\nurl = 'http://127.0.0.1:1/metadata'\ntype = 'stdio'\n[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n[mcp.enabled]\ndisabled = false\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '9e0aae9bdd2c45c301416aa13b9476f74f341563'\ncache_key = 'd028c92db6ccfc35f460aa8473e1276fa671557c2121961477d68dd1b2744619'\ncontent_hash = 'sha256-tree-v2:0ac7f7ebe1e52f38f918eccb04de1f764ffd3b8332313b6f5cb6e93274ecb2d7'\n"
+  },
+  {
+    "path": "source/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}\n"
+  },
+  {
+    "path": "source/agents/fixture.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the overlay\n---\nAgent body\n"
+  },
+  {
+    "path": "source/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "user/.cursor/mcp.json",
+    "mode": 420,
+    "body": "{\n // native name wins in the fake home\n \"mcpServers\": {\"shadowed\": {\"command\": \"native-tool\"},},\n}\n"
+  },
+  {
+    "path": "home/cache/d028c92db6ccfc35f460aa8473e1276fa671557c2121961477d68dd1b2744619/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/d028c92db6ccfc35f460aa8473e1276fa671557c2121961477d68dd1b2744619/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/d028c92db6ccfc35f460aa8473e1276fa671557c2121961477d68dd1b2744619/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}\n"
+  },
+  {
+    "path": "home/cache/d028c92db6ccfc35f460aa8473e1276fa671557c2121961477d68dd1b2744619/agents/fixture.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the overlay\n---\nAgent body\n"
+  },
+  {
+    "path": "home/cache/d028c92db6ccfc35f460aa8473e1276fa671557c2121961477d68dd1b2744619/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/omp/settings.yml",
+    "mode": 384,
+    "body": "theme: fixture\n"
+  }
+]

@@ -1,0 +1,43 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "--plugin-dir",
+      "$NATIVE",
+      "--config",
+      "$ROOT/home/omp/settings.yml",
+      "--yolo",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "hooks": false,
+    "inventory": {
+      "omp": {
+        ".claude-plugin/plugin.json": {
+          "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
+          "kind": "f",
+          "size": 27
+        },
+        ".omp-plugin/plugin.json": {
+          "digest": "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
+          "kind": "f",
+          "size": 27
+        },
+        "rules/agentpack-guidance.md": {
+          "digest": "eb969a17d78cf8b78cb36d419f0cc7418410bc5a5b1a40546f864596aa0bcc78",
+          "kind": "f",
+          "size": 515
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "keep-fixture",
+    "target": "omp"
+  }
+]

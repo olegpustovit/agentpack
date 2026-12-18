@@ -1,0 +1,35 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE",
+      "{\"permission\":\"allow\"}",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "hooks": false,
+    "inventory": {
+      "opencode": {
+        "agentpack-no-attribution.md": {
+          "digest": "96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a",
+          "kind": "f",
+          "size": 422
+        },
+        "opencode.json": {
+          "digest": "3ac5ce5beeecc4d1a0c300be6e0d389ada9ea0877a5b82546d9e537a7c95b158",
+          "kind": "f",
+          "size": 110
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "opencode"
+  }
+]

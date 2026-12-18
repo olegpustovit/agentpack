@@ -1,0 +1,27 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE",
+      "--always-approve",
+      "--cwd",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "hooks": false,
+    "inventory": {
+      "grok": {
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "grok"
+  }
+]

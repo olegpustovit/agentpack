@@ -77,6 +77,9 @@ mod integration_launchd;
 #[path = "integration_staging.rs"]
 mod integration_staging;
 #[cfg(unix)]
+#[path = "integration_staged_launch.rs"]
+mod integration_staged_launch;
+#[cfg(unix)]
 #[path = "gateway_replication.rs"]
 mod replication;
 

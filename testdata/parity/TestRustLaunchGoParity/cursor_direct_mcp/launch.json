@@ -1,0 +1,39 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE",
+      "--force",
+      "--workspace",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "catalogue": "{\"cursor\":{\"combined\":{\"command\":\"fixture-combined\"},\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
+    "config": "{\n  \"mcpServers\": {\n    \"combined\": {\n      \"command\": \"fixture-combined\",\n      \"type\": \"stdio\",\n      \"url\": \"http://127.0.0.1:1/metadata\"\n    },\n    \"disabled\": {\n      \"command\": \"disabled-tool\",\n      \"disabled\": true\n    },\n    \"fixture\": {\n      \"args\": [\n        \"\\u003cvalue\\u003e\"\n      ],\n      \"command\": \"tool\",\n      \"env\": {\n        \"EXAMPLE\": \"\\u003cfixture\\u003e\"\n      }\n    },\n    \"oauth\": {\n      \"auth\": {\n        \"CLIENT_ID\": \"fixture-client\",\n        \"CLIENT_SECRET\": \"fixture-private\",\n        \"scopes\": [\n          \"read\",\n          \"write\"\n        ]\n      },\n      \"url\": \"http://127.0.0.1:1/mcp\"\n    },\n    \"offline\": {\n      \"disabled\": true,\n      \"url\": \"http://127.0.0.1:1/disabled\"\n    },\n    \"remote\": {\n      \"args\": [\n        \"\\u003cremote-arg\\u003e\"\n      ],\n      \"env\": {\n        \"EXAMPLE\": \"\\u003cremote-env\\u003e\"\n      },\n      \"headers\": {\n        \"X-Fixture\": \"\\u003cfixture\\u003e\"\n      },\n      \"type\": \"sse\",\n      \"url\": \"http://127.0.0.1:1/sse\"\n    },\n    \"shadowed\": {\n      \"command\": \"native-tool\"\n    }\n  }\n}\n",
+    "hooks": false,
+    "inventory": {
+      "cursor": {
+        "agents/fixture.md": {
+          "digest": "093860744f3ef90c2dbf67ea9a7c7a46886e53a726055d9f567cd4b915e4f675",
+          "kind": "f",
+          "size": 65
+        },
+        "mcp.json": {
+          "digest": "bf8c36ac624ac986d4314a167f2ee7cfc8accb77ebed6c75cb5f44dff3b37139",
+          "kind": "f",
+          "size": 1079
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "mcp-fixture",
+    "target": "cursor"
+  }
+]

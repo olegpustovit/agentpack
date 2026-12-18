@@ -56,13 +56,13 @@ row; WP15 decides which of them ship.
 <!-- inventory:summary -->
 | Kind | Items | done | partial | missing | drop |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| commands | 209 | 154 | 52 | 0 | 3 |
+| commands | 209 | 156 | 50 | 0 | 3 |
 | routes | 238 | 224 | 13 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 48 | 34 | 1 | 0 |
-| packages | 45 | 13 | 26 | 2 | 4 |
+| harness | 83 | 56 | 26 | 1 | 0 |
+| packages | 45 | 15 | 24 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -556,7 +556,7 @@ recorded and has a replay.
 | `ap config` | done | `rustlibs/host/src/cli/catalog.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap config compare` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
 | `ap config compare --json` | done | `rustlibs/host/src/cli/definition/receipts.rs#fn compare` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | — |
-| `ap cursor-agent` | partial | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `ap cursor-agent` | done | `rustlibs/host/src/launch/cursor.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor` | — |
 | `ap deploy` | drop | — | — | WP15 |
 | `ap deploy --binary` | drop | — | — | WP15 |
 | `ap deploy --dry-run` | drop | — | — | WP15 |
@@ -632,7 +632,7 @@ recorded and has a replay.
 | `ap git identity list` | done | `rustlibs/host/src/gateway/credentials/git_cli.rs#run` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `ap git unbind` | done | `rustlibs/host/src/gateway/credentials/git_cli.rs#run` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `ap git which` | done | `rustlibs/host/src/gateway/credentials/git_cli.rs#run` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `ap grok` | partial | `rustlibs/host/src/launch/grok.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `ap grok` | done | `rustlibs/host/src/launch/grok.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_grok` | — |
 | `ap hook-exec` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
 | `ap hook-exec --event` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
 | `ap hook-exec --file` | done | `rustlibs/host/src/launch/hook.rs` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity` | — |
@@ -1218,24 +1218,24 @@ recorded and has a replay.
 | `codex/rollout.go` | done | `rustlibs/host/src/worker/conversation/rollout.rs#fn indexed` | `rustlibs/host/src/worker/conversation/rollout.rs#fn enforce_native_root_and_writer_lock`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `codex/rollout_repair.go` | done | `rustlibs/host/src/worker/conversation/rollout.rs#fn repair_line` | `rustlibs/host/src/worker/conversation/rollout.rs#fn enforce_native_root_and_writer_lock`; `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
 | `cursor/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_worker_selected_environment_claude` | — |
-| `cursor/artifacts.go` | partial | `rustlibs/host/src/pm/frozen/unix/plugin.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `cursor/fake_home.go` | partial | `rustlibs/host/src/launch/cursor.rs#fn stage` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `cursor/harness.go` | partial | `rustlibs/host/src/launch/cursor.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
-| `cursor/hooks.go` | partial | `rustlibs/host/src/launch/cursor.rs#preToolUse` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `cursor/artifacts.go` | done | `rustlibs/host/src/pm/frozen/unix/plugin.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor_hooks` | — |
+| `cursor/fake_home.go` | done | `rustlibs/host/src/launch/cursor.rs#fn stage` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor_hooks` | — |
+| `cursor/harness.go` | done | `rustlibs/host/src/launch/cursor.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor` | — |
+| `cursor/hooks.go` | done | `rustlibs/host/src/launch/cursor.rs#preToolUse` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor_hooks` | — |
 | `cursor/limits.go` | done | `rustlibs/harness_cursor/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/host/tests/parity_replay/integration_update.rs#fn recorded_integration_limits`; `rustlibs/harness_cursor/src/limits.rs#limit_window_matches_fixture` | — |
 | `cursor/login.go` | done | `rustlibs/harness_cursor/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `cursor/manifests.go` | done | `rustlibs/harness_cursor/src/lib.rs#OP_STAGE_BUNDLE` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
 | `cursor/mcp.go` | done | `rustlibs/host/src/launch/cursor.rs#fn stage_mcp` | `integration/rust_host_launch_unix_test.go#cursor_direct_mcp` | WP04 |
-| `cursor/overlay.go` | partial | `rustlibs/host/src/launch/cursor.rs#fn install` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `cursor/overlay.go` | done | `rustlibs/host/src/launch/cursor.rs#fn install` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor` | — |
 | `grok/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_worker_selected_environment_claude` | — |
 | `grok/auth.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#sync_local_grok_sign_in` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
-| `grok/harness.go` | partial | `rustlibs/host/src/launch/grok.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `grok/harness.go` | done | `rustlibs/host/src/launch/grok.rs#fn run` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_grok` | — |
 | `grok/history.go` | done | `rustlibs/host/src/launch/grok.rs#fn setup` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity` | — |
-| `grok/home.go` | partial | `rustlibs/host/src/launch/grok.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `grok/home.go` | done | `rustlibs/host/src/launch/grok.rs#fn retire_home` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_grok`; `internal/harness/grok/home_test.go#TestGrokHomeRetirementSharesStagingLeaseAndPreservesUnmirroredCredentials`; `rustlibs/host/src/pm/frozen/unix/generation.rs#reclaimer_keeps_current_recorded_and_leased_generations` | — |
 | `grok/limits.go` | done | `rustlibs/harness_grok/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/host/tests/parity_replay/integration_update.rs#fn recorded_integration_limits`; `rustlibs/harness_grok/src/limits.rs#limit_window_matches_fixture` | — |
 | `grok/login.go` | done | `rustlibs/harness_grok/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#HarnessKind` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `grok/lsp.go` | done | `rustlibs/host/src/launch/grok.rs#lsp_tools` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
-| `grok/mcp.go` | partial | `rustlibs/harness_grok/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `grok/mcp.go` | done | `rustlibs/harness_grok/src/staging.rs#fn mcp` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_grok_mcp` | — |
 | `grok/refresh.go` | done | `rustlibs/host/src/gateway/credentials/harnesses.rs#refresh_grok` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `omp/acp.go` | done | `rustlibs/host/src/worker/conversation/agent.rs#fn spawn` | `integration/rust_host_conversation_test.go#TestRustGatewayClaudeLaunchHarnessesGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | — |
 | `omp/artifacts.go` | partial | `rustlibs/host/src/pm/frozen/unix/plugin/named.rs#fn render` | `integration/rust_host_cli_test.go#projected_artifact_contract` | WP04 |
@@ -1289,8 +1289,8 @@ recorded and has a replay.
 | `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
 | `internal/harness/claude` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]` | WP04 |
 | `internal/harness/codex` | partial | `rustlibs/harness_codex/src/lib.rs` | `rustlibs/harness_codex/src/lib.rs#[test]` | WP04 |
-| `internal/harness/cursor` | partial | `rustlibs/harness_cursor/src/lib.rs` | `rustlibs/harness_cursor/src/lib.rs#[test]` | WP04 |
-| `internal/harness/grok` | partial | `rustlibs/harness_grok/src/lib.rs` | `rustlibs/harness_grok/src/lib.rs#[test]` | WP04 |
+| `internal/harness/cursor` | done | `rustlibs/harness_cursor/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_cursor`; `rustlibs/harness_cursor/src/lib.rs#[test]` | — |
+| `internal/harness/grok` | done | `rustlibs/harness_grok/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_staged_launch.rs#fn recorded_launch_grok`; `rustlibs/harness_grok/src/lib.rs#[test]` | — |
 | `internal/harness/omp` | partial | `rustlibs/harness_omp/src/lib.rs` | `rustlibs/harness_omp/src/lib.rs#[test]` | WP04 |
 | `internal/harness/opencode` | partial | `rustlibs/harness_opencode/src/lib.rs` | `rustlibs/harness_opencode/src/lib.rs#[test]` | WP04 |
 | `internal/harness/registry` | missing | — | — | WP04 |

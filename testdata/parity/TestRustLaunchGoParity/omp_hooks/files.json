@@ -1,0 +1,102 @@
+[
+  {
+    "path": "stub",
+    "mode": 448,
+    "body": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\"\n"
+  },
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '4e28c4a0aa4399603abc7e3145c0e89b806e8647'\ncache_key = '8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5'\ncontent_hash = 'sha256-tree-v2:861baf977490d520db20820d7f57388ddb90a266e8f1c5944db475c54849f367'\n"
+  },
+  {
+    "path": "source/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "source/.lsp.json",
+    "mode": 420,
+    "body": "{\"fixture\":{\"command\":\"fixture-lsp\",\"extensionToLanguage\":{\".go\":\"go\"}}}"
+  },
+  {
+    "path": "source/agents/fixture-review.md",
+    "mode": 420,
+    "body": "---\nname: Fixture review\ndescription: Tests native agent projection\ntools: [Read, Grep]\nmodel: inherit\n---\nReview the fixture.\n"
+  },
+  {
+    "path": "source/commands/fixture-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Tests native command projection\nallowed-tools: [Read]\nargument-hint: file\n---\nInspect $ARGUMENTS.\n"
+  },
+  {
+    "path": "source/hooks/check.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
+  },
+  {
+    "path": "source/hooks/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}]}}"
+  },
+  {
+    "path": "source/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"fixture\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/.lsp.json",
+    "mode": 420,
+    "body": "{\"fixture\":{\"command\":\"fixture-lsp\",\"extensionToLanguage\":{\".go\":\"go\"}}}"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/agents/fixture-review.md",
+    "mode": 420,
+    "body": "---\nname: Fixture review\ndescription: Tests native agent projection\ntools: [Read, Grep]\nmodel: inherit\n---\nReview the fixture.\n"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/commands/fixture-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Tests native command projection\nallowed-tools: [Read]\nargument-hint: file\n---\nInspect $ARGUMENTS.\n"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/hooks/check.sh",
+    "mode": 493,
+    "body": "#!/bin/sh\ntest -f \"$PLUGIN_ROOT/.claude-plugin/plugin.json\" || exit 1\necho '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fixture rule\"}'\n"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/hooks/hooks.json",
+    "mode": 420,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh\",\"args\":[\"${PLUGIN_ROOT}/hooks/check.sh\"],\"timeout\":3}]}],\"PermissionRequest\":[{\"matcher\":\"Edit\",\"hooks\":[{\"type\":\"command\",\"command\":\"true\",\"timeout\":5}]}]}}"
+  },
+  {
+    "path": "home/cache/8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5/skills/fixture/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/omp/settings.yml",
+    "mode": 384,
+    "body": "theme: fixture\n"
+  }
+]

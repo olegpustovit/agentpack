@@ -1,0 +1,42 @@
+[
+  {
+    "path": "stub",
+    "mode": 448,
+    "body": "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$GROK_HOME\" \"$@\"\n"
+  },
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '003'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/source'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = '6140c672b5b7e7c4b2fee5db4d0ca12e09587f9292f7a7f5ba59043626b27471'\ncontent_hash = 'sha256-tree-v2:2677a4c3b5089ed47b7670f6a8e21762f62effec15778a6194a4b922a4d11b4d'\n"
+  },
+  {
+    "path": "source/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "user/.grok/auth.json",
+    "mode": 384,
+    "body": "{\"fixture\":\"isolated\"}"
+  },
+  {
+    "path": "user/.grok/config.toml",
+    "mode": 384,
+    "body": "[plugins]\nenabled = [\"fixture-plugin\"]\n"
+  },
+  {
+    "path": "home/cache/6140c672b5b7e7c4b2fee5db4d0ca12e09587f9292f7a7f5ba59043626b27471/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
+  },
+  {
+    "path": "home/omp/settings.yml",
+    "mode": 384,
+    "body": "theme: fixture\n"
+  }
+]

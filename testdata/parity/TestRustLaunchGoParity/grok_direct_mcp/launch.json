@@ -1,0 +1,67 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE",
+      "--always-approve",
+      "--cwd",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "catalogue": "{\"grok\":{\"combined\":{\"command\":\"fixture-combined\"},\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
+    "grok_config": {
+      "mcp_servers": {
+        "combined": {
+          "command": "fixture-combined"
+        },
+        "disabled": {
+          "command": "disabled-tool",
+          "enabled": false
+        },
+        "fixture": {
+          "args": [
+            "\u003cvalue\u003e"
+          ],
+          "command": "tool",
+          "env": {
+            "EXAMPLE": "\u003cfixture\u003e"
+          }
+        },
+        "oauth": {
+          "url": "http://127.0.0.1:1/mcp"
+        },
+        "offline": {
+          "enabled": false,
+          "url": "http://127.0.0.1:1/disabled"
+        },
+        "remote": {
+          "headers": {
+            "X-Fixture": "\u003cfixture\u003e"
+          },
+          "url": "http://127.0.0.1:1/sse"
+        }
+      },
+      "plugins": {
+        "enabled": [
+          "fixture-plugin",
+          "agentpack-bundle"
+        ]
+      }
+    },
+    "hooks": false,
+    "inventory": {
+      "grok": {
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "mcp-fixture",
+    "target": "grok"
+  }
+]

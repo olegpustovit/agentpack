@@ -1,0 +1,37 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE",
+      "{\"permission\":\"allow\"}",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "catalogue": "{\"opencode\":{\"combined\":{\"command\":\"fixture-combined\"},\"fixture\":{\"command\":\"tool\",\"args\":[\"\\u003cvalue\\u003e\"],\"env\":{\"EXAMPLE\":\"\\u003cfixture\\u003e\"},\"cwd\":\"/fixture\"},\"remote\":{\"url\":\"http://127.0.0.1:1/sse\",\"sse\":true,\"headers\":{\"X-Fixture\":\"\\u003cfixture\\u003e\"}}}}",
+    "config": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"mcp\": {\n    \"combined\": {\n      \"command\": [\n        \"fixture-combined\"\n      ],\n      \"enabled\": true,\n      \"type\": \"local\"\n    },\n    \"disabled\": {\n      \"command\": [\n        \"disabled-tool\"\n      ],\n      \"enabled\": false,\n      \"type\": \"local\"\n    },\n    \"fixture\": {\n      \"command\": [\n        \"tool\",\n        \"\\u003cvalue\\u003e\"\n      ],\n      \"cwd\": \"/fixture\",\n      \"enabled\": true,\n      \"environment\": {\n        \"EXAMPLE\": \"\\u003cfixture\\u003e\"\n      },\n      \"type\": \"local\"\n    },\n    \"oauth\": {\n      \"enabled\": true,\n      \"oauth\": {\n        \"clientId\": \"fixture-client\",\n        \"clientSecret\": \"fixture-private\",\n        \"scope\": \"read write\"\n      },\n      \"type\": \"remote\",\n      \"url\": \"http://127.0.0.1:1/mcp\"\n    },\n    \"offline\": {\n      \"enabled\": false,\n      \"type\": \"remote\",\n      \"url\": \"http://127.0.0.1:1/disabled\"\n    },\n    \"remote\": {\n      \"enabled\": true,\n      \"headers\": {\n        \"X-Fixture\": \"\\u003cfixture\\u003e\"\n      },\n      \"type\": \"remote\",\n      \"url\": \"http://127.0.0.1:1/sse\"\n    },\n    \"shadowed\": {\n      \"command\": [\n        \"native-tool\"\n      ],\n      \"type\": \"local\"\n    }\n  }\n}",
+    "hooks": false,
+    "inventory": {
+      "opencode": {
+        "agentpack-no-attribution.md": {
+          "digest": "96b029dd56fd5032347123ca3aaf5b95905a3ebd1c55b9de3aff658d99cc403a",
+          "kind": "f",
+          "size": 422
+        },
+        "opencode.json": {
+          "digest": "02bd4fc17fd324b5385b015d3b2558451448b8794215f0a6522fe4534104d349",
+          "kind": "f",
+          "size": 1187
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "mcp-fixture",
+    "target": "opencode"
+  }
+]

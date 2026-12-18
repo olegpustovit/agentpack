@@ -1,0 +1,32 @@
+[
+  {
+    "argv": [
+      "$ROOT/project",
+      "$NATIVE",
+      "--force",
+      "--workspace",
+      "$ROOT/project",
+      "fixture",
+      "--",
+      "--mode=child",
+      ""
+    ],
+    "hooks": false,
+    "inventory": {
+      "cursor": {
+        "agents/fixture.md": {
+          "digest": "093860744f3ef90c2dbf67ea9a7c7a46886e53a726055d9f567cd4b915e4f675",
+          "kind": "f",
+          "size": 65
+        },
+        "skills/fixture/SKILL.md": {
+          "digest": "242275f04b88b0ebdca8d0f213ca9cbd270d2f189f5d6a5c4eb26d9efb05e43a",
+          "kind": "f",
+          "size": 58
+        }
+      }
+    },
+    "mode": "default",
+    "target": "cursor"
+  }
+]
