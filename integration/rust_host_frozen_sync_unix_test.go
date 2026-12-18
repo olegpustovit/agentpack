@@ -695,18 +695,23 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 		assertNoOutput(path)
 	})
 
-	t.Run("unsupported lock syntax", func(t *testing.T) {
-		write(lockPath, strings.Replace(string(original), "lockfile_version", "'lockfile_version'", 1), 0644)
+	t.Run("quoted lock key", func(t *testing.T) {
+		quoted := strings.Replace(string(original), "lockfile_version", "'lockfile_version'", 1)
+		write(lockPath, quoted, 0644)
 		t.Cleanup(func() { write(lockPath, string(original), 0644) })
 		if _, err := lockfile.Load(project); err != nil {
-			t.Fatalf("Go rejected fallback fixture: %v", err)
+			t.Fatalf("Go could not read the quoted lock key: %v", err)
 		}
 		path := newOutput()
-		out, code := run(binary, path)
-		if code != 2 || !bytes.Contains(out, []byte("full TOML decoder")) {
-			t.Fatalf("deferred TOML exited %d: %s", code, out)
+		if out, code := run(binary, path); code != 0 {
+			t.Fatalf("quoted lock key exited %d: %s", code, out)
 		}
-		assertNoOutput(path)
+		if digest, err := cache.TreeDigest(path); err != nil || digest != receipt.StageDigest {
+			t.Fatalf("quoted lock staged digest %q, want %q (%v)", digest, receipt.StageDigest, err)
+		}
+		if saved, err := os.ReadFile(lockPath); err != nil || string(saved) != quoted {
+			t.Fatalf("quoted lock changed during staging (%v)", err)
+		}
 	})
 
 	t.Run("malformed content hash", func(t *testing.T) {
@@ -757,6 +762,13 @@ func TestRustFrozenSyncGoParity(t *testing.T) {
 			t.Fatalf("PM v0.1.3 staged digest %q, want %q (%v)", digest, receipt.StageDigest, err)
 		}
 		assertOriginalLock()
+		write(lockPath, strings.Replace(string(original), "lockfile_version", "'lockfile_version'", 1), 0644)
+		t.Cleanup(func() { write(lockPath, string(original), 0644) })
+		path = newOutput()
+		if out, code := run(older, path); code != 2 || !bytes.Contains(out, []byte("full TOML decoder")) {
+			t.Fatalf("PM v0.1.3 quoted lock key exited %d: %s", code, out)
+		}
+		assertNoOutput(path)
 	})
 }
 
