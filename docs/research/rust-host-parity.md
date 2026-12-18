@@ -59,7 +59,7 @@ row; WP15 decides which of them ship.
 | commands | 209 | 154 | 52 | 0 | 3 |
 | routes | 238 | 222 | 15 | 0 | 1 |
 | side-routes | 47 | 47 | 0 | 0 | 0 |
-| tasks | 63 | 58 | 5 | 0 | 0 |
+| tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 38 | 40 | 5 | 0 |
 | packages | 45 | 12 | 27 | 2 | 4 |
