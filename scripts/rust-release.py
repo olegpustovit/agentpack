@@ -98,7 +98,7 @@ def smoke_macos_bundle(contents, version):
     with tempfile.TemporaryDirectory() as directory:
         env = qualifier['isolated_env'](Path(directory) / 'env')
         binary = install / 'ap'
-        home = env['AGENTPACK_HOME']
+        home = Path(env['AGENTPACK_HOME'])
 
         def run(*args):
             return subprocess.check_output([binary, *args], env=env, cwd=home, text=True, timeout=30).strip()

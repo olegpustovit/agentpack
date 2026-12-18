@@ -1,102 +1,76 @@
-GO ?= go
-GOFMT ?= gofmt
-GORELEASER ?= goreleaser
-INSTALL_DIR ?= $(HOME)/.local/bin
-BINARY := ap
-BUILD_DIR := bin
-RELEASE_BIN := $(BUILD_DIR)/$(BINARY)
+CARGO ?= cargo
+AGENTPACK_INSTALL_DIR ?= $(HOME)/.local/bin
+RUST_RELEASE_OUTPUT ?= dist/local
 RELEASE_BRANCH ?= dev
-export CGO_ENABLED := 0
 VERSION := $(shell sh scripts/build-version.sh)
+NATIVE_TARGET := $(shell python3 -c 'import platform; print(platform.system().lower() + "/" + ({"x86_64":"amd64","AMD64":"amd64","aarch64":"arm64","arm64":"arm64"}[platform.machine()]))')
+ifeq ($(OS),Windows_NT)
+EXE := .exe
+endif
 
-.PHONY: help all build libs release install uninstall minor patch ship-minor ship-patch ship-dev _ship check-clean fmt fmt-check lint test race ci hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e artifact dev-deploy local-release public-smoke
-
-.PHONY: deadcode host-smoke ci-full db-qualification rust-release
-
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full hooks release-check ui-install ui-lint ui-typecheck ui-test ui-build ui-bundle ui-stage ui-e2e artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .DEFAULT_GOAL := help
 
 help:
-	@echo "Local build / install:"
-	@echo "  all, release    build an optimized agentpack binary"
-	@echo "  build           build agentpack"
-	@echo "  rust-release    build a Go-free candidate with RUST_RELEASE_ARGS"
-	@echo "  install         release, then copy binary to INSTALL_DIR ($(INSTALL_DIR))"
-	@echo "  uninstall       remove binary from INSTALL_DIR"
-	@echo "  dev-deploy      install here, deploy to oracle-vm, then schedule the local gateway restart"
-	@echo "  local-release   build every platform locally here and install on HOSTS=\"host ...\""
-	@echo ""
-	@echo "Quality gates (local; CI only builds releases):"
-	@echo "  fmt             format all Go files"
-	@echo "  lint            run go vet"
-	@echo "  test            run the full Go test suite"
-	@echo "  race            run tests with the race detector"
-	@echo "  host-smoke      check state exchange, gateway auth and lifecycle"
-	@echo "  ci              fmt-check + vet + host-smoke + build"
-	@echo "  ci-full         fmt-check + vet + test + race + build + deadcode"
-	@echo "  release-check   build and verify a snapshot (requires five pinned PM assets)"
-	@echo "  db-qualification  compare native and Go state backends"
-	@echo "  hooks           install tracked git hooks"
-	@echo ""
-	@echo "Gateway UI (Bun; not part of build, test or ci):"
-	@echo "  ui-bundle       build versioned UI assets in UI_BUNDLE_DIR, without building the host"
-	@echo "  ui-stage        build ui/ and publish it to internal/gateway/webdist"
-	@echo "  artifact        ui-stage, build, then smoke-test the gateway"
-	@echo ""
-	@echo "Release — GoReleaser publishes archives, checksums, GitHub release, and Homebrew cask:"
-	@echo "  minor / patch   bump the embedded semantic version"
-	@echo "  ship-minor      bump minor, commit, tag, push $(RELEASE_BRANCH) + tag"
-	@echo "  ship-patch      bump patch, commit, tag, push $(RELEASE_BRANCH) + tag"
-	@echo "  ship-dev        tag and push the current clean development build"
-	@echo "Env: RELEASE_BRANCH=$(RELEASE_BRANCH) INSTALL_DIR=$(INSTALL_DIR) GO=$(GO) GORELEASER=$(GORELEASER)"
+	@echo "build            build the Rust host"
+	@echo "release          build the native Rust release archive"
+	@echo "rust-release     build a release matrix with RUST_RELEASE_ARGS"
+	@echo "install          install the native archive in AGENTPACK_INSTALL_DIR"
+	@echo "release-check    verify the native archive, installers, WAL and served UI"
+	@echo "local-release    build archives and install on HOSTS"
+	@echo "dev-deploy       install a qualified archive set using RUST_RELEASE_OUTPUT"
+	@echo "ci, ci-full      run the Rust host and release checks"
+	@echo "ui-bundle        build the standalone UI in UI_BUNDLE_DIR"
 
 all: release
 
 build:
-	@if [ ! -f internal/gateway/webdist/index.html ]; then echo "warning: gateway UI is the placeholder; run make ui-stage first" >&2; fi
-	$(GO) build -o "$(RELEASE_BIN)" ./cmd/agentpack
+	cd rustlibs && AGENTPACK_VERSION="$(VERSION)" $(CARGO) build --locked -p ap-host
+	mkdir -p bin
+	cp rustlibs/target/debug/ap-host$(EXE) bin/ap$(EXE)
 
 release:
-	$(GO) build -trimpath -ldflags "-s -w -X github.com/olegpustovit/agentpack/internal/cli.Version=$(VERSION)" -o "$(RELEASE_BIN)" ./cmd/agentpack
+	$(MAKE) rust-release RUST_RELEASE_ARGS='--target $(NATIVE_TARGET) --ui "$(RUST_RELEASE_UI)" --libraries "$(RUST_RELEASE_LIBRARIES)" --output "$(RUST_RELEASE_OUTPUT)"'
+
+rust-release:
+	python3 scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)
+
+install: release
+	AGENTPACK_INSTALL_ARCHIVES="$(abspath $(RUST_RELEASE_OUTPUT))" \
+	    AGENTPACK_INSTALL_DIR="$(AGENTPACK_INSTALL_DIR)" sh "$(RUST_RELEASE_OUTPUT)/agentpack-installer.sh"
+
+uninstall:
+	rm -f "$(AGENTPACK_INSTALL_DIR)/ap$(EXE)"
+
+release-check: release
+	python3 -B scripts/test_rust_release.py
+	python3 -B scripts/qualify-rust-host.py --candidate "$(RUST_RELEASE_OUTPUT)" --version "$(VERSION)"
 
 fmt:
-	$(GOFMT) -w $$(find . -name '*.go' -not -path './vendor/*')
+	cd rustlibs && $(CARGO) fmt --all
 
 fmt-check:
-	@test -z "$$($(GOFMT) -l $$(find . -name '*.go' -not -path './vendor/*'))" || { $(GOFMT) -l $$(find . -name '*.go' -not -path './vendor/*'); exit 1; }
+	cd rustlibs && $(CARGO) fmt --all -- --check
 
 lint:
-	$(GO) vet ./...
+	cd rustlibs && $(CARGO) check --locked -p ap-host --tests
 
 test:
-	GO="$(GO)" ./scripts/run-with-pm.sh $(GO) test ./...
-
-# internal/gateway runs serially and needs ~35 min under -race, past the default 10 min timeout; it is the long
-# pole, so two packages at a time costs little and keeps race-slowed packages from starving each other's
-# wall-clock bounds. shortcut: drop both flags once internal/gateway runs its tests in parallel.
-race:
-	CGO_ENABLED=1 GO="$(GO)" ./scripts/run-with-pm.sh $(GO) test -race -p 2 -timeout 60m ./...
-
-deadcode:
-	@findings=$$($(GO) run golang.org/x/tools/cmd/deadcode@v0.53.0 -filter '/internal/(harness(/.*)?|network|gateway(/.*)?|session|cache)$$' ./cmd/...) || exit $$?; \
-	printf '%s\n' "$$findings"; \
-	case "$$findings" in *internal/harness/*|*internal/gateway/*|*internal/network/*|*internal/cache/*|*internal/session/*) exit 1;; esac
+	cd rustlibs && $(CARGO) test --locked -p ap-host
 
 host-smoke:
-	GO="$(GO)" ./scripts/check-host-smoke.sh
+	cd rustlibs && $(CARGO) test --locked -p ap-host route_table_covers_mux
 
-ci: fmt-check lint host-smoke build
+ci: lint host-smoke
+	python3 -B scripts/test_rust_release.py
+	python3 -B scripts/test_host_parity.py
+	python3 -B scripts/host-parity.py
 
-ci-full: fmt-check lint test race build deadcode
-
-release-check:
-	@test -f "$${AGENTPACK_RELEASE_PM_ASSETS:-.release-assets/pm-input}/release-manifest.json" || { echo 'Missing pinned PM assets. See the Local release snapshot section of docs/src/getting-started/installation.md.' >&2; exit 1; }
-	$(GORELEASER) check
-	$(GORELEASER) release --snapshot --clean --skip=publish
-	AGENTPACK_RELEASE_DIST="$(CURDIR)/dist" $(GO) test ./integration -run '^TestRelease(BinaryDependencies|UISourceMaps)$$'
+ci-full: ci test
+	python3 -B scripts/host-parity.py --cutover
 
 hooks:
 	git config core.hooksPath .githooks
-	@echo "git hooks installed (core.hooksPath -> .githooks)"
 
 ui-install:
 	cd ui && bun install --frozen-lockfile
@@ -118,106 +92,42 @@ UI_BUNDLE_DIR ?= .build/ui-payload
 ui-bundle: ui-build
 	bun ui/scripts/bundle.ts ui/dist "$(UI_BUNDLE_DIR)" --activate
 
-ifdef AGENTPACK_RELEASE_UI_ROOT
-ui-stage:
-	python3 scripts/release-native.py ui-stage "$$AGENTPACK_RELEASE_UI_ROOT" "$$AGENTPACK_RELEASE_UI_MAPS" "$$AGENTPACK_RELEASE_UI_SHA256" "$$AGENTPACK_RELEASE_UI_MAPS_SHA256" $(if $(filter 1,$(AGENTPACK_EXTERNAL_UI)),--external-only)
-else
-ui-stage: ui-build
-	cd ui && bun scripts/stage.ts
-endif
+ui-stage: ui-bundle
 
 ui-e2e: ui-build
-	$(GO) test -c -o .build/telemetry-e2e ./internal/gateway
-	cd ui && AGENTPACK_TELEMETRY_TEST_BINARY="$(CURDIR)/.build/telemetry-e2e" bun run e2e
+	cd ui && bun run e2e
 
-artifact: ui-stage build
-	./scripts/ui-smoke.sh
-
-# Keep an existing `agentpack` entry point on the same build, as the release installer does.
-install: release
-	mkdir -p "$(INSTALL_DIR)"
-	@set -e; \
-	 for target in "$(BINARY)" agentpack; do \
-	   dest="$(INSTALL_DIR)/$$target"; \
-	   if [ "$$target" = agentpack ] && { [ ! -f "$$dest" ] || [ -L "$$dest" ]; }; then continue; fi; \
-	   tmp=$$(mktemp "$(INSTALL_DIR)/.$$target.XXXXXX"); \
-	   cp "$(RELEASE_BIN)" "$$tmp"; chmod 755 "$$tmp"; mv -f "$$tmp" "$$dest"; \
-	   echo "Installed $$dest"; \
-	 done
-
-dev-deploy:
-	$(MAKE) ui-stage
-	./scripts/local-release.sh --check-cutover-only oracle-vm $(HOSTS)
-	$(MAKE) install
-	"$(INSTALL_DIR)/$(BINARY)" deploy
-	ssh -o BatchMode=yes oracle-vm "sh -c 'set -e; cd ~/.local/bin; for t in ap agentpack; do [ \$$t = agentpack ] && [ ! -f agentpack ] && continue; cp ~/.local/lib/agentpack/agentpack .\$$t.new; mv -f .\$$t.new \$$t; done; ./ap --version'"
-	"$(INSTALL_DIR)/$(BINARY)" gateway restart
-	$(MAKE) public-smoke
+artifact: release-check
 
 local-release:
-	./scripts/local-release.sh $(HOSTS)
+	RUST_RELEASE_UI="$(RUST_RELEASE_UI)" RUST_RELEASE_LIBRARIES="$(RUST_RELEASE_LIBRARIES)" \
+	    RUST_RELEASE_OUTPUT="$(RUST_RELEASE_OUTPUT)" ./scripts/local-release.sh $(HOSTS)
 	$(MAKE) public-smoke
 
-# ap gateway status only sees the local gateway; this catches a public gateway taken off :7420.
+dev-deploy:
+	./scripts/local-release.sh --check-cutover-only oracle-vm $(HOSTS)
+	./scripts/deploy-gateway.sh "$(RUST_RELEASE_OUTPUT)"
+	AGENTPACK_INSTALL_ARCHIVES="$(abspath $(RUST_RELEASE_OUTPUT))" AGENTPACK_RESTART_SERVICE=1 \
+	    AGENTPACK_INSTALL_DIR="$(AGENTPACK_INSTALL_DIR)" sh "$(RUST_RELEASE_OUTPUT)/agentpack-installer.sh"
+	./scripts/local-release.sh --install-only "$(RUST_RELEASE_OUTPUT)" $(HOSTS)
+	$(MAKE) public-smoke
+
 public-smoke:
 	curl --fail --silent --show-error --max-time 20 https://agentpack.microapps.space/api/status | grep -q claimed
-
-uninstall:
-	rm -f "$(INSTALL_DIR)/$(BINARY)"
-
-minor:
-	@$(MAKE) _bump PART=minor
-
-patch:
-	@$(MAKE) _bump PART=patch
-
-_bump:
-	@old=$$(sed -n 's/^var Version = "\([^"]*\)"/\1/p' internal/cli/run.go); \
-	new=$$(printf '%s\n' "$$old" | awk -v part="$(PART)" 'BEGIN { FS=OFS="." } { if (part=="minor") { $$2++; $$3=0 } else { $$3++ } print }'); \
-	for file in internal/cli/run.go integration/cli_test.go integration/installer_test.go README.md scripts/agentpack-installer.sh scripts/agentpack-installer.ps1; do \
-		sed "s/$$(printf '%s' "$$old" | sed 's/\./\\./g')/$$new/g" "$$file" > "$$file.tmp"; \
-		mv "$$file.tmp" "$$file"; \
-	done
-	@chmod +x scripts/agentpack-installer.sh
-	@$(GOFMT) -w internal/cli/run.go
-	@echo "version -> $$(sed -n 's/^var Version = "\([^"]*\)"/\1/p' internal/cli/run.go)"
 
 check-clean:
 	@git diff-index --quiet HEAD -- || (echo "error: dirty working tree (commit or stash first)"; exit 1)
 
-ship-minor: check-clean
-	@$(MAKE) _bump PART=minor
-	@$(MAKE) _ship
+ship-minor ship-patch: check-clean ci-full
+	@set -e; \
+	base=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*'); \
+	tag=$$(printf '%s\n' "$$base" | awk -F. -v target='$@' '{ if (target=="ship-minor") { $$2++; $$3=0 } else { $$3++ } print $$1 "." $$2 "." $$3 }'); \
+	git tag -a "$$tag" -m "$$tag"; \
+	git push --atomic origin "$(RELEASE_BRANCH)" "refs/tags/$$tag"
 
-ship-patch: check-clean
-	@$(MAKE) _bump PART=patch
-	@$(MAKE) _ship
-
-ship-dev: check-clean
+ship-dev: check-clean ci-full
 	@set -e; \
 	version='$(VERSION)'; tag=v$${version%%+*}; \
-	case "$$tag" in *-dev.*) ;; *) echo "HEAD is already a stable release"; exit 1;; esac; \
-	$(GO) test ./...; \
+	case "$$tag" in *-dev.*) ;; *) echo 'HEAD is already a stable release'; exit 1;; esac; \
 	git tag -a "$$tag" -m "$$tag"; \
 	git push origin "refs/tags/$$tag"
-
-_ship:
-	@set -e; \
-	v=$$(sed -n 's/^var Version = "\([^"]*\)"/\1/p' internal/cli/run.go); \
-	$(GO) test ./...; \
-	git add internal/cli/run.go integration/cli_test.go integration/installer_test.go README.md scripts/agentpack-installer.sh scripts/agentpack-installer.ps1; \
-	git commit -m "chore(release): v$$v"; \
-	git tag -a "v$$v" -m "v$$v"; \
-	git push --atomic origin "$(RELEASE_BRANCH)" "v$$v"; \
-	echo "Pushed v$$v — GoReleaser CI will publish binaries, checksums, the Homebrew cask, and the GitHub release."
-
-db-qualification:
-	GO="$(GO)" ./scripts/check-db-backends.sh
-
-# Build all shared libraries. The test targets provision PM on demand.
-libs:
-	PATH="$(HOME)/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin:$(PATH)" cargo build --manifest-path rustlibs/Cargo.toml --release
-
-# The candidate lane consumes independent library releases and a pinned standalone UI.
-rust-release:
-	python3 scripts/rust-release.py build --version "$(VERSION)" $(RUST_RELEASE_ARGS)

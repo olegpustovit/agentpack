@@ -100,19 +100,11 @@ class NativeReleaseTests(unittest.TestCase):
             }), encoding='utf-8')
             maps_sha = NATIVE['verify_source_maps'](maps, bundle)
             with chdir(root):
-                webdist = Path('internal/gateway/webdist')
-                webdist.mkdir(parents=True)
-                (webdist / 'placeholder.html').write_bytes(b'placeholder')
                 for ui_pin, maps_pin in (('0' * 64, maps_sha), (ui_sha, '0' * 64)):
                     with self.assertRaisesRegex(ValueError, 'expected hash'):
                         NATIVE['stage_pinned_ui'](payload, maps, ui_pin, maps_pin)
                     self.assertFalse(Path('ui/dist').exists())
-                    self.assertEqual(list(webdist.iterdir()), [webdist / 'placeholder.html'])
-                NATIVE['stage_pinned_ui'](payload, maps, ui_sha, maps_sha, external_only=True)
-                self.assertEqual(list(webdist.iterdir()), [webdist / 'placeholder.html'])
-                self.assertTrue(Path('ui/dist/assets/index-test.js.map').is_file())
                 NATIVE['stage_pinned_ui'](payload, maps, ui_sha, maps_sha)
-                self.assertEqual((webdist / 'index.html').read_bytes(), b'index')
                 self.assertTrue(Path('ui/dist/assets/index-test.js.map').is_file())
 
     def test_ui_install_and_rollback_preserve_host_and_active_pointer_on_failure(self):

@@ -7,6 +7,7 @@ import json
 import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -158,5 +159,13 @@ if __name__ == "__main__":
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("library", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument('--zip', action='store_true')
     args = parser.parse_args()
-    collect(args.target, args.library.resolve(strict=True), args.output)
+    library = args.library.resolve(strict=True)
+    if args.zip:
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / 'notices'
+            collect(args.target, library, output)
+            shutil.make_archive(str(args.output), 'zip', output)
+    else:
+        collect(args.target, library, args.output)

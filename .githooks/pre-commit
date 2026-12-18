@@ -1,13 +1,3 @@
 #!/bin/sh
-# agentpack pre-commit hook — catch the formatting failure that gates CI before
-# it ever reaches GitHub.
-#
-# Installed via `make hooks` (sets core.hooksPath to .githooks). Bypass a single
-# commit with `git commit --no-verify` if you really need to.
-
-if ! make fmt-check; then
-    echo
-    echo "pre-commit: gofmt found unformatted code (this is what fails CI)."
-    echo "            run 'make fmt' to fix, then re-commit."
-    exit 1
-fi
+# Validate the staged patch. Run make fmt-check for a workspace format audit.
+exec git diff --cached --check

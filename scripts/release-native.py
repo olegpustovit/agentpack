@@ -149,8 +149,14 @@ def smoke_library(path, target, name, require_product_caps=False):
     if name == "codemode":
         for symbol in ("open", "call", "memory", "cancel", "close"):
             getattr(library, f"libap_codemode_guest_{symbol}")
-        if not info.caps & 1 or library.libap_codemode_qualification_fixture(1):
-            raise ValueError(f"packaged Code Mode failed its guest smoke: {target}")
+        if not info.caps & 1:
+            raise ValueError(f"packaged Code Mode lacks the guest capability: {target}")
+        fixture = library.libap_codemode_qualification_fixture
+        fixture.argtypes = [ctypes.c_uint32]
+        for operation in range(1, 6):
+            if fixture(operation):
+                raise ValueError(f"packaged Code Mode failed fixture {operation}: {target}")
+        print(f'{target} {name} sha256={digest(path)} ABI={info.major}.{info.minor} caps={info.caps:#x}')
         return
     open_handle, call, free, close = (
         getattr(library, f"{prefix}{name}_{symbol}") for symbol in ("open", "call", "free", "close")
@@ -469,15 +475,9 @@ def read_ui_release_pin(path):
     return tuple(pin[name] for name in patterns)
 
 
-def stage_pinned_ui(root, maps, ui_pin, maps_pin, external_only=False):
+def stage_pinned_ui(root, maps, ui_pin, maps_pin):
     bundle = verify_ui(root, ui_pin)
     verify_source_maps(maps, bundle, maps_pin)
-    if not external_only:
-        webdist = Path('internal/gateway/webdist')
-        placeholder = (webdist / 'placeholder.html').read_bytes()
-        shutil.rmtree(webdist)
-        shutil.copytree(bundle, webdist)
-        (webdist / 'placeholder.html').write_bytes(placeholder)
     dist = Path('ui/dist')
     if dist.exists():
         shutil.rmtree(dist)
@@ -489,23 +489,6 @@ def copy_pinned_ui(root, pin, output):
     shutil.copytree(bundle, output / 'ui' / bundle.name)
     (output / 'ui.current').write_text(bundle.name + '\n', encoding='ascii', newline='\n')
 
-
-
-def pin_macos_bundle(root):
-    manifest_path = root / "Resources" / MANIFEST
-    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    signed_hash = digest(root / "Frameworks" / "libap_pm.dylib")
-    manifest['libraries'][0]['sha256'] = dict.fromkeys(('darwin/amd64', 'darwin/arm64'), signed_hash)
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding='utf-8')
-
-
-def smoke_macos_bundle(root, target):
-    resources = root / 'Resources'
-    library = root / 'Frameworks' / 'libap_pm.dylib'
-    if digest(library) != checksums(resources)[target]:
-        raise ValueError(f'packaged PM hash mismatch: {target}')
-    verify_ui(resources)
-    smoke_library(library, target, 'pm')
 
 
 if __name__ == "__main__":
@@ -542,10 +525,6 @@ if __name__ == "__main__":
             path = verified_independent_library(Path(root), target, tag, installed=True)
             name, _ = release_selection(tag)
             smoke_library(path, target, name, require_product_caps=True)
-        case ["smoke-macos-bundle", root, target]:
-            smoke_macos_bundle(Path(root), target)
-        case ["pin-macos-bundle", root]:
-            pin_macos_bundle(Path(root))
         case ["verify-ui-run", repository]:
             verify_ui_run(json.load(sys.stdin), repository)
         case ["ui-release-pin", pin]:
@@ -560,8 +539,6 @@ if __name__ == "__main__":
             print(f'maps_sha256={verify_source_maps(Path(maps), bundle)}')
         case ["ui-stage", root, maps, ui_pin, maps_pin]:
             stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin)
-        case ["ui-stage", root, maps, ui_pin, maps_pin, "--external-only"]:
-            stage_pinned_ui(Path(root), Path(maps), ui_pin, maps_pin, external_only=True)
         case ["ui-copy", root, pin, output]:
             copy_pinned_ui(Path(root), pin, Path(output))
         case ["ui-install", install_dir, source, pin]:
@@ -569,4 +546,4 @@ if __name__ == "__main__":
         case ["ui-rollback", install_dir, pin]:
             rollback_ui(Path(install_dir), pin)
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | pin-macos-bundle ROOT | smoke-macos-bundle ROOT TARGET | verify-ui-run REPOSITORY | ui-release-pin PIN_FILE | ui-smoke-served ROOT URL | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA [--external-only] | ui-copy ROOT UI_SHA OUTPUT | ui-install INSTALL_DIR SOURCE UI_SHA | ui-rollback INSTALL_DIR UI_SHA")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | smoke-external-ui ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG] | verify-ui-run REPOSITORY | ui-release-pin PIN_FILE | ui-smoke-served ROOT URL | ui-digests ROOT MAPS | ui-stage ROOT MAPS UI_SHA MAPS_SHA | ui-copy ROOT UI_SHA OUTPUT | ui-install INSTALL_DIR SOURCE UI_SHA | ui-rollback INSTALL_DIR UI_SHA")

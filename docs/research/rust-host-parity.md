@@ -441,6 +441,14 @@ recorded and has a replay.
 
 #### Cutover checklist
 
+The staged cutover uses `testdata/parity/inventory.json` for the Go reference and historical
+proof links. While the final Go source is available, regenerate the inventory and run
+`scripts/host-parity.py --freeze`. After source removal, `scripts/host-parity.py --cutover` gates
+the product release on closed inventory rows and complete replay coverage. For the
+notarized snapshot, dispatch `host-snapshot` with `sign_snapshot=true` and the successful
+Rust candidate run ID in `rust_candidate_run_id`. The snapshot reuses the already qualified
+archives and starts the universal bundled host in a temporary home.
+
 1. Close every `missing` and `partial` command, route, side-listener, task, tool, harness and
    package row. Keep proof for all `done` rows. Review every `drop` row and confirm its replacement
    or intentional retirement. Replace the three `ap deploy` forms with the local release and
