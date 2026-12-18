@@ -299,3 +299,102 @@ fn recorded_crew_tell() {
 fn recorded_crew_threads() {
     replay_crew("TestRustCrewThreadsGoParity");
 }
+
+#[test]
+fn recorded_crew_ci_wake() {
+    use serde_json::Value;
+    use tiny_http::{Response, Server};
+
+    #[derive(Deserialize)]
+    struct Check {
+        path: String,
+        response: Value,
+    }
+    #[derive(Deserialize)]
+    struct Ci {
+        sql: Vec<String>,
+        query: String,
+        update: String,
+        checks: [Check; 2],
+        states: [Value; 2],
+    }
+    let name = "TestRustCrewCIWakeGoParity";
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    let test: Ci =
+        serde_json::from_slice(&fs::read(fixture(name).join("ci.json")).unwrap()).unwrap();
+    let token = "fixture-github-token";
+    let mut writer = gateway_state(&replay, &library, "fixture-ci");
+    for query in &test.sql {
+        sql(&mut writer, &query.replace("$GITHUB_TOKEN", token));
+    }
+    let github = Server::http("127.0.0.1:0").unwrap();
+    let mut command = replay.command();
+    command
+        .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
+        .env(
+            "AGENTPACK_GITHUB_API_URL",
+            format!("http://{}", github.server_addr()),
+        );
+    std::thread::scope(|scope| {
+        let fake = scope.spawn(|| {
+            for check in &test.checks {
+                let request = github
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .expect("CI request");
+                let normalize = |uri: &str| {
+                    let (path, query) = uri.split_once('?').unwrap();
+                    let query: std::collections::BTreeMap<_, _> =
+                        url::form_urlencoded::parse(query.as_bytes())
+                            .into_owned()
+                            .collect();
+                    (path.to_owned(), query)
+                };
+                assert_eq!(request.method(), &tiny_http::Method::Get);
+                assert_eq!(normalize(request.url()), normalize(&check.path));
+                assert!(request
+                    .headers()
+                    .iter()
+                    .any(|header| header.field.equiv("Authorization")
+                        && header.value.as_str() == format!("Bearer {token}")));
+                request
+                    .respond(Response::from_string(check.response.to_string()))
+                    .unwrap();
+            }
+        });
+        let (gateway, address) = serve(command);
+        let wait = |db: &mut super::libraries::Handle, expected: &Value| loop {
+            let got = db_value(db, &test.query);
+            if &got == expected {
+                break;
+            }
+            assert!(
+                replay.started.elapsed() < Duration::from_millis(1700),
+                "CI state {got}, want {expected}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let node: Value =
+            serde_json::from_slice(&fs::read(replay.home.join("network/node.json")).unwrap())
+                .unwrap();
+        let node_token = node["secret"].as_str().unwrap();
+        let visit = HttpObservation {
+            method: "PATCH".into(),
+            path: "/api/crew/wakes/ci".into(),
+            request: [("Authorization".into(), format!("Bearer {node_token}"))].into(),
+            ..Default::default()
+        };
+        // An invalid edit wakes the scheduler while leaving the stored schedule intact.
+        assert_eq!(visit.request(address).status, 400);
+        wait(&mut writer, &test.states[0]);
+        sql(&mut writer, &test.update);
+        assert_eq!(visit.request(address).status, 400);
+        wait(&mut writer, &test.states[1]);
+        fake.join().unwrap();
+        drop(gateway);
+    });
+    replay.check_budget(name);
+}
