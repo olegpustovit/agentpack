@@ -32,16 +32,16 @@ if [[ ${1:-} == --upgrade ]]; then
     "${hash[@]}" "$3" > "$4/product-before-upgrade.sha256"
     AGENTPACK_HOME="$home" "$3" lib upgrade "$library" "$version"
     "${hash[@]}" -c "$4/product-before-upgrade.sha256"
-    legacy=()
+    set -- "$2" "$3" "$home" "$4"
     if [[ $library == harness_* ]]; then
         agent=${library#harness_}
         target=$(go env GOHOSTOS)_$(go env GOHOSTARCH)
         gh release download "lib/harness/$agent/v0.1.0" -R olegpustovit/agentpack \
             --pattern release-manifest.json --pattern "libap_$library-$target.*" --dir "$scratch/legacy"
-        legacy=("$scratch/legacy")
+        set -- "$@" "$scratch/legacy"
     fi
     unset GH_TOKEN
-    "$0" "$2" "$3" "$home" "$4" "${legacy[@]}"
+    "$0" "$@"
     exit
 fi
 
