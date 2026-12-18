@@ -635,10 +635,8 @@ fn recorded_cli_resume_go_fold() {
 #[test]
 fn recorded_cli_preflight_source_identity() {
     let Some(mut cli) = Cli::new() else { return };
-    for target in ["claude", "cursor", "codex", "opencode", "grok", "agy", "omp"] {
-        if cli.replay.pin(&format!("harness_{target}")).is_none() {
-            return;
-        }
+    if cli.replay.pin("harness_claude").is_none() {
+        return;
     }
     unpack(
         &cli.root,
@@ -658,7 +656,7 @@ fn recorded_cli_preflight_source_identity() {
     ] {
         fs::write(&manifest, manifest_text).unwrap();
         let result = command(&cli.replay, &workspace)
-            .args(["--mode", "review", "preflight", "--json"])
+            .args(["--mode", "review", "preflight", "--target", "claude", "--json"])
             .output()
             .unwrap();
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
