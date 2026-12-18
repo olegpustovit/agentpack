@@ -1130,13 +1130,19 @@ func TestRustWorkerSelectedEnvironmentGoParity(t *testing.T) {
 	if err := manifest.WriteStub(project, "fixture", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	writeACPFile(t, filepath.Join(source, "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
+	writeACPFile(t, filepath.Join(project, ".agents", "AGENTS.md"), "Authored worker guidance.\n")
+	writeACPFile(t, filepath.Join(project, ".agents", "hooks", "hooks.json"), `{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"printf authored"}]}]}}`)
+	writeACPFile(t, filepath.Join(source, "skills", "fixture", "SKILL.md"), "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n")
+	writeACPFile(t, filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"fixture"}`)
+	writeACPFile(t, filepath.Join(source, ".cursor-plugin", "plugin.json"), `{"name":"fixture","hooks":"cursor-hooks.json"}`)
+	writeACPFile(t, filepath.Join(source, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"Read","parallel":false,"hooks":[{"type":"command","command":"printf fixture","timeout":8,"async":true}]}]}}`)
+	writeACPFile(t, filepath.Join(source, "cursor-hooks.json"), `{"version":1,"hooks":{"beforeReadFile":[{"command":"printf cursor","timeout":3,"matcher":"*.md"}]}}`)
 	key, rev, _, content, err := cache.CopyPackageDirToCache(source, "fixture:wp06")
 	if err != nil {
 		t.Fatal(err)
 	}
 	lock := lockfile.EmptyForProject(project)
-	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackageSkill, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: rev, CacheKey: key, ContentHash: content}}
+	lock.Packages = []lockfile.Package{{Module: "local/fixture", Kind: lockfile.PackagePlugin, Owner: "path", Repo: "fixture", URL: cache.FileURL(source), Commit: rev, CacheKey: key, ContentHash: content}}
 	b, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
@@ -1173,6 +1179,13 @@ done
 	empty, err := lock.SaveBytes(project)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.LockPath(project), empty, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantAfter, afterItems, err := packSync.SelectedEnvironment(project, project, "default", harness.Claude)
+	if err != nil || len(afterItems) != 0 {
+		t.Fatalf("select authored environment after removing pack: %v, %v", afterItems, err)
 	}
 	if goParityFixtureDir(t) != "" {
 		if err := os.WriteFile(paths.LockPath(project), b, 0600); err != nil {
@@ -1234,7 +1247,7 @@ done
 				time.Sleep(time.Millisecond * 10)
 			}
 			if env.Stamp == "" || env.Digest != want || !reflect.DeepEqual(env.Items, items) {
-				t.Fatal("selected environment differs from Go")
+				t.Fatalf("selected environment digest and items = %s %v, want %s %v", env.Digest, env.Items, want, items)
 			}
 			if err := os.WriteFile(paths.LockPath(project), empty, 0600); err != nil {
 				t.Fatal(err)
@@ -1248,7 +1261,7 @@ done
 			}
 			var after network.Environment
 			data, err := os.ReadFile(path)
-			if err != nil || json.Unmarshal(data, &after) != nil || after.Stamp == "" || after.Stamp == env.Stamp || after.Digest != fmt.Sprintf("%x", sha256.Sum256(nil)) || len(after.Items) != 0 {
+			if err != nil || json.Unmarshal(data, &after) != nil || after.Stamp == "" || after.Stamp == env.Stamp || after.Digest != wantAfter || len(after.Items) != 0 {
 				t.Fatal("removed skill still in selected environment")
 			}
 			_, history := conversationCall(t, rec, "GET", "/conversation", nil)

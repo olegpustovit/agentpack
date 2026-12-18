@@ -311,7 +311,7 @@ fn render_packages(
                 let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
                 if !hooks.is_empty() {
                     let mut sources = hooks::package_sources(snapshot.path(), module)?;
-                    sources.retain(|(relative, _, _)| effective.package(module, relative.split_once("#hooks[").map_or(relative, |(path, _)| path)));
+                    sources.retain(|source| effective.package(module, source.relative.split_once("#hooks[").map_or(source.relative.as_str(), |(path, _)| path)));
                     let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 } };
                     for (hooks, path, published) in &mut hooks {
                         default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
@@ -356,9 +356,8 @@ fn render_packages(
         if !hooks.is_empty() {
             if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), &effective)? {
                 let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3 };
-                let sources = [("hooks/hooks.json".into(), source, hooks::Dialect::Claude)];
                 for (hooks, path, published) in &mut hooks {
-                    hooks.collect(pm, authored.path(), path, published, &origin, &sources)?;
+                    hooks.collect(pm, authored.path(), path, published, &origin, std::slice::from_ref(&source))?;
                 }
             }
         }

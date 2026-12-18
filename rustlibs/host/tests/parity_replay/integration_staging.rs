@@ -465,7 +465,7 @@ struct SelectedLaunch {
 fn selected_environment(target: &str, change_pack: bool) {
     use super::super::{http::announce, Duration, Instant};
     use super::integration_service::Node;
-    use super::{gateway_db, peer_http, serve, sql};
+    use super::{gateway_db, peer_http, sql};
     use serde_json::json;
     use std::{net::SocketAddr, os::unix::fs::symlink};
 
@@ -519,9 +519,6 @@ fn selected_environment(target: &str, change_pack: bool) {
         }
         command
     };
-    let mut gateway = command();
-    gateway.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
-    let _gateway = serve(gateway).0;
     let project = root.join("project");
     let launch = json!({
         "program": if change_pack { program.clone() } else { project.join("fixture") },

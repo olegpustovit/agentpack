@@ -249,7 +249,7 @@ fn plan(
     if matches!(target, "claude" | "codex") {
         let overlay_enabled =
             std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
-        for (path, file) in authored.files() {
+        for (path, file) in authored.files(workspace) {
             let relative = path.to_str().unwrap();
             let enabled = selected.authored(relative) && overlay_enabled;
             if path.starts_with("skills")

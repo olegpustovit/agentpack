@@ -1,7 +1,7 @@
 use super::{
-    check_pins, decode_manifest, document, generation, io_error, launch_state,
-    open_package_file, plugin, provenance, publication, read_lock, rejected, staging_pm,
-    staging_profile, unsupported, validate_cache_key, verify, Error,
+    check_pins, decode_manifest, document, generation, io_error, launch_state, open_package_file,
+    plugin, provenance, publication, read_lock, rejected, staging_pm, staging_profile,
+    validate_cache_key, verify, Error,
 };
 use crate::launch::SelectedEnvironment;
 use rustix::fs::{openat, Mode, CWD};
@@ -110,20 +110,44 @@ fn selected(
         super::supports_direct_mcp(target),
         false,
     )?;
-    super::validate_selectors(&effective, workspace, &home.join("cache"), manifest.as_ref(), &lock)?;
+    super::validate_selectors(
+        &effective,
+        workspace,
+        &home.join("cache"),
+        manifest.as_ref(),
+        &lock,
+    )?;
     let mut hash = Sha256::new();
     let mut items = BTreeSet::new();
     lock.packages
         .sort_by(|left, right| left.module.cmp(&right.module));
     let disabled = &lock.config.disabled_plugins;
+    let flags = super::overlay(&mut pm, &lock)?;
+    let mut hooks = super::hooks::PortableHooks::default();
     let mut servers = BTreeMap::new();
-    for package in &lock.packages {
+    for (package, flags) in lock.packages.iter().zip(flags) {
         validate_cache_key(package)?;
         let root = home.join("cache").join(&package.cache_key);
         let fd = openat(CWD, &root, super::directory_flags(), Mode::empty())
             .map_err(|error| io_error(&root, error.into()))?;
         verify(&mut pm, &root, &package.content_hash)?;
         let is_plugin = package.kind == "plugin";
+        if flags & 2 == 0 && effective.any_package(&package.module) {
+            let mut sources = super::hooks::package_sources(&root, &package.module)?;
+            sources.retain(|source| {
+                let relative = source
+                    .relative
+                    .split_once("#hooks[")
+                    .map_or(source.relative.as_str(), |(path, _)| path);
+                effective.package(&package.module, relative)
+            });
+            hooks.collect(
+                target,
+                &package.module,
+                if is_plugin { 1 } else { 2 },
+                &sources,
+            );
+        }
         if !effective.any_package(&package.module)
             || is_plugin
                 && disabled
@@ -141,7 +165,13 @@ fn selected(
             let path = &file.source;
             let virtual_path = file.output.to_str().unwrap();
             if plugin::MANIFESTS.contains(&virtual_path) {
-                plugin::check_manifest_fields(&root.join(path), virtual_path, &package.module, true, false)?;
+                plugin::check_manifest_fields(
+                    &root.join(path),
+                    virtual_path,
+                    &package.module,
+                    true,
+                    true,
+                )?;
                 continue;
             }
             if !effective.package(&package.module, path.to_str().unwrap()) {
@@ -150,16 +180,8 @@ fn selected(
             if matches!(virtual_path, "mcp.json" | ".mcp.json") {
                 continue;
             }
-            if is_plugin
-                && (virtual_path == "hooks.json"
-                    || virtual_path.starts_with("hooks/")
-                    || virtual_path == ".claude/hooks.json"
-                    || virtual_path == ".cursor/hooks.json")
-            {
-                return Err(unsupported("plugin hook identity"));
-            }
-            let input = open_package_file(&fd, path)
-                .map_err(|error| io_error(&root.join(path), error))?;
+            let input =
+                open_package_file(&fd, path).map_err(|error| io_error(&root.join(path), error))?;
             let file = SelectedFile::read(input, &package.module, &package.name, virtual_path)
                 .map_err(|error| io_error(&root.join(path), error))?;
             if let Some(item) = file.item() {
@@ -170,7 +192,7 @@ fn selected(
     }
     let authored = super::authored::Authored::read(&mut pm, workspace)?;
     {
-        for (path, input) in authored.files() {
+        for (path, input) in authored.files(workspace) {
             let relative = path.to_str().unwrap();
             if !effective.authored(relative) {
                 continue;
@@ -182,10 +204,21 @@ fn selected(
             }
             hash_record(&mut hash, &file)?;
         }
-        authored.validate(&mut pm, workspace)?;
     }
+    if effective.authored("hooks/hooks.json") {
+        if let Some(source) = super::hooks::authored_source(&workspace.join(".agents"))? {
+            hooks.collect(target, "dot-agents", 3, &[source]);
+        }
+    }
+    authored.validate(&mut pm, workspace)?;
+    hooks.hash(&mut hash)?;
     let entries = servers.into_values().flatten().collect();
-    let servers = super::mcp_stage::finish(entries, authored.mcp().as_ref(), manifest.as_ref(), &effective);
+    let servers = super::mcp_stage::finish(
+        entries,
+        authored.mcp().as_ref(),
+        manifest.as_ref(),
+        &effective,
+    );
     #[derive(Serialize)]
     #[serde(rename_all = "PascalCase")]
     struct Record<'a> {
@@ -200,9 +233,20 @@ fn selected(
         let mut server: SelectedServer = serde_json::from_value(value)
             .map_err(|_| rejected(format!("invalid MCP server {name:?}")))?;
         let oauth = server.oauth.take();
-        hash_record(&mut hash, &Record { name: &name, server, oauth })?;
+        hash_record(
+            &mut hash,
+            &Record {
+                name: &name,
+                server,
+                oauth,
+            },
+        )?;
         items.insert(format!("MCP {name}"));
-        for record in lock.mcp_servers.iter().filter(|record| record["name"] == name) {
+        for record in lock
+            .mcp_servers
+            .iter()
+            .filter(|record| record["name"] == name)
+        {
             if let Some(spec) = crate::launch::mcp::Spec::from_record(record, &entry.server)? {
                 spec.check_digest()?;
                 hash_record(&mut hash, &spec)?;
@@ -252,7 +296,12 @@ struct SelectedFile<'a> {
 }
 
 impl<'a> SelectedFile<'a> {
-    fn read(mut input: std::fs::File, module: &'a str, name: &'a str, path: &'a str) -> std::io::Result<Self> {
+    fn read(
+        mut input: std::fs::File,
+        module: &'a str,
+        name: &'a str,
+        path: &'a str,
+    ) -> std::io::Result<Self> {
         let info = input.metadata()?;
         if !info.is_file() {
             return Err(std::io::Error::other("nonregular selected file"));
@@ -266,7 +315,13 @@ impl<'a> SelectedFile<'a> {
             }
             digest.update(&buffer[..size]);
         }
-        Ok(Self { module, name, path, executable: info.mode() & 0o111 != 0, digest: digest.finalize().into() })
+        Ok(Self {
+            module,
+            name,
+            path,
+            executable: info.mode() & 0o111 != 0,
+            digest: digest.finalize().into(),
+        })
     }
 
     fn item(&self) -> Option<String> {
@@ -295,8 +350,7 @@ impl<'a> SelectedFile<'a> {
                 Some(format!("skill {name}"))
             }
             ["skills", .., name, "SKILL.md"] => Some(format!("skill {name}")),
-            [kind @ ("commands" | "agents" | "rules"), .., file]
-                if super::plugin::named_artifact(file) => {
+            [kind @ ("commands" | "agents" | "rules"), file] => {
                 let name = file.rsplit_once('.').map_or(*file, |(stem, _)| stem);
                 Some(format!("{} {name}", kind.trim_end_matches('s')))
             }

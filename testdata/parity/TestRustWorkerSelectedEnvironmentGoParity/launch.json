@@ -1,7 +1,7 @@
 [
   {
     "adapter": "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.0.0; exit 0; fi\nwhile IFS= read -r line; do\n id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n case \"$line\" in\n *'\"method\":\"initialize\"'*) result='{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"fake\"}]}' ;;\n *'\"method\":\"session/new\"'*) printf '%s' \"$line\" \u003e captured-session.json; result='{\"sessionId\":\"test-claude\"}' ;;\n *'\"method\":\"session/prompt\"'*) result='{\"stopReason\":\"end_turn\"}' ;;\n *'\"id\":'*) result='{}' ;;\n *) continue ;;\n esac\n printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"$id\" \"$result\"\ndone\n",
-    "digest": "da7157f14d04da23cecad1cf7e74f00b13d1e560afbf01cdbb53e0dc3bec14d8",
+    "digest": "5dfc58429af453520804d8f5502d383ef30f7dc5dbf4ac7853355e4325c68c45",
     "empty_lock": "lockfile_version = 2\n\n[meta]\nname = 'workspace'\nversion = '0.0.1'\n",
     "items": [
       "skill fixture"

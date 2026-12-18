@@ -1,9 +1,9 @@
 use super::{
-    Error, Selection, digest, directory_flags, input_flags, io_error, list_files,
-    open_package_file, rejected,
+    digest, directory_flags, input_flags, io_error, list_files, open_package_file, rejected, Error,
+    Selection,
 };
 use crate::libraries::Handle;
-use rustix::fs::{CWD, Mode, openat};
+use rustix::fs::{openat, Mode, CWD};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -15,12 +15,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const COMPONENTS: [&str; 6] = ["skills", "commands", "agents", "rules", "claude", "codex"];
+const COMPONENTS: [&str; 7] = [
+    "agents", "claude", "codex", "commands", "hooks", "rules", "skills",
+];
 
 pub(super) fn component(name: &std::ffi::OsStr) -> bool {
-    if name == "hooks" {
-        return true;
-    }
     COMPONENTS.iter().any(|component| name == *component)
 }
 
@@ -28,8 +27,7 @@ const MCP: &str = "mcp.json";
 pub(super) const DOCUMENTS: [&str; 3] = [MCP, "CLAUDE.md", "AGENTS.md"];
 
 pub(super) fn mcp(workspace: &Path) -> Result<Option<serde_json::Value>, Error> {
-    Ok(super::document(&workspace.join(".agents").join(MCP))?
-        .and_then(|bytes| decode_mcp(&bytes)))
+    Ok(super::document(&workspace.join(".agents").join(MCP))?.and_then(|bytes| decode_mcp(&bytes)))
 }
 
 fn decode_mcp(bytes: &[u8]) -> Option<serde_json::Value> {
@@ -59,12 +57,26 @@ impl Authored {
         Ok(Self { trees, documents })
     }
 
-    pub(super) fn files(&self) -> impl Iterator<Item = (PathBuf, Result<File, Error>)> + '_ {
-        self.trees.iter().flat_map(|(component, tree)| {
+    pub(super) fn files<'a>(
+        &'a self,
+        workspace: &'a Path,
+    ) -> impl Iterator<Item = (PathBuf, Result<File, Error>)> + 'a {
+        let documents = self
+            .documents
+            .keys()
+            .filter(|name| **name != MCP)
+            .map(|name| {
+                let source = workspace.join(".agents").join(name);
+                let input = openat(CWD, &source, input_flags(), Mode::empty())
+                    .map(File::from)
+                    .map_err(|error| io_error(&source, error.into()));
+                (PathBuf::from(name), input)
+            });
+        documents.chain(self.trees.iter().flat_map(|(component, tree)| {
             tree.files
                 .iter()
                 .map(|relative| (Path::new(component).join(relative), tree.open(relative)))
-        })
+        }))
     }
 
     pub(super) fn mcp(&self) -> Option<serde_json::Value> {
@@ -96,19 +108,35 @@ impl Authored {
         self.documents.get("AGENTS.md").map(Vec::as_slice)
     }
 
-    pub(super) fn add_guidance(&self, guidance: &mut super::plugin::rules::Guidance, selection: &Selection, ejected: &BTreeSet<PathBuf>) -> Result<(), Error> {
+    pub(super) fn add_guidance(
+        &self,
+        guidance: &mut super::plugin::rules::Guidance,
+        selection: &Selection,
+        ejected: &BTreeSet<PathBuf>,
+    ) -> Result<(), Error> {
         use crate::launch::staging::rule::{markdown_stem, Rule};
-        let Some((_, tree)) = self.trees.iter().find(|(component, _)| *component == "rules") else {
+        let Some((_, tree)) = self
+            .trees
+            .iter()
+            .find(|(component, _)| *component == "rules")
+        else {
             return Ok(());
         };
         for path in &tree.files {
-            let Some(stem) = path.file_name().and_then(|name| markdown_stem(name.to_str()?)) else {
+            let Some(stem) = path
+                .file_name()
+                .and_then(|name| markdown_stem(name.to_str()?))
+            else {
                 continue;
             };
             let relative = Path::new("rules").join(path);
-            if selection.authored(relative.to_str().unwrap()) && !ejected.contains(&tree.root.join(path)) {
-                let bytes = super::read_artifact_file(&mut tree.open(path)?, &tree.root.join(path))?;
-                let text = std::str::from_utf8(&bytes).map_err(|_| rejected("authored rule is not UTF-8"))?;
+            if selection.authored(relative.to_str().unwrap())
+                && !ejected.contains(&tree.root.join(path))
+            {
+                let bytes =
+                    super::read_artifact_file(&mut tree.open(path)?, &tree.root.join(path))?;
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| rejected("authored rule is not UTF-8"))?;
                 guidance.add(&Rule::parse(text, stem));
             }
         }
@@ -141,7 +169,8 @@ impl Authored {
                 let name = relative
                     .to_str()
                     .ok_or_else(|| rejected("invalid authored rule path"))?;
-                if ejected_files.contains(&source) || !selection.authored(&format!("rules/{name}")) {
+                if ejected_files.contains(&source) || !selection.authored(&format!("rules/{name}"))
+                {
                     continue;
                 }
                 if enabled && target == "claude" && extension.eq_ignore_ascii_case("mdc") {
@@ -162,7 +191,9 @@ impl Authored {
         {
             for relative in &tree.files {
                 let selected = Path::new(target).join(relative);
-                if ejected_files.contains(&tree.root.join(relative)) || !selection.authored(selected.to_str().unwrap()) {
+                if ejected_files.contains(&tree.root.join(relative))
+                    || !selection.authored(selected.to_str().unwrap())
+                {
                     continue;
                 }
                 let resource = relative
@@ -185,7 +216,7 @@ impl Authored {
             }
         }
         for (component, tree) in &self.trees {
-            if matches!(*component, "claude" | "codex" | "rules") {
+            if matches!(*component, "claude" | "codex" | "hooks" | "rules") {
                 continue;
             }
             if target == "claude" {
@@ -201,7 +232,9 @@ impl Authored {
                         continue;
                     }
                     let path = Path::new(component).join(relative);
-                    if ejected_files.contains(&tree.root.join(relative)) || !selection.authored(path.to_str().unwrap()) {
+                    if ejected_files.contains(&tree.root.join(relative))
+                        || !selection.authored(path.to_str().unwrap())
+                    {
                         continue;
                     }
                     let source = tree.root.join(relative);
@@ -213,9 +246,10 @@ impl Authored {
                     if bytes.len() > super::MAX_WIRE {
                         return Err(rejected("authored artifact exceeds staging limit"));
                     }
-                    for output in
-                        super::plugin::named::render(target, &path, &bytes, false, false, None, None)?
-                            .files
+                    for output in super::plugin::named::render(
+                        target, &path, &bytes, false, false, None, None,
+                    )?
+                    .files
                     {
                         let destination = bundle.join(&output.path);
                         if super::exists(&destination)? {
@@ -234,7 +268,9 @@ impl Authored {
         };
         if self.documents.contains_key(name) && selection.authored(name) {
             let source = workspace.join(".agents").join(name);
-            if ejected_files.contains(&source) || target == "codex" && super::exists(&bundle.join(name))? {
+            if ejected_files.contains(&source)
+                || target == "codex" && super::exists(&bundle.join(name))?
+            {
                 return Ok(());
             }
             let input = openat(CWD, &source, input_flags(), Mode::empty())
@@ -352,7 +388,7 @@ impl Identity {
     fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
         let authored = Authored::read(pm, workspace)?;
         let mut identity = Self::default();
-        for (path, file) in authored.files() {
+        for (path, file) in authored.files(workspace) {
             let source = workspace.join(".agents").join(&path);
             identity.files.insert(path, regular_inode(&file?, &source)?);
         }

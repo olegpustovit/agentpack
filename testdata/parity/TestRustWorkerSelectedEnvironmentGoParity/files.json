@@ -1,5 +1,15 @@
 [
   {
+    "path": "project/.agents/AGENTS.md",
+    "mode": 448,
+    "body": "Authored worker guidance.\n"
+  },
+  {
+    "path": "project/.agents/hooks/hooks.json",
+    "mode": 448,
+    "body": "{\"hooks\":{\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"printf authored\"}]}]}}"
+  },
+  {
     "path": "project/agentpack.toml",
     "mode": 420,
     "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
@@ -7,15 +17,60 @@
   {
     "path": "project/pack.lock",
     "mode": 420,
-    "body": "lockfile_version = 3\n\n[meta]\nname = 'workspace'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'skill'\nurl = 'file://$ROOT/sources/d0d309dc0d767e6730aafd578a8d815256b0ed9f91633059418786eba2f1ba8a'\nowner = 'path'\nrepo = 'fixture'\ncommit = '3b70be767429b96db763d6e37c18213ca68bb78f'\ncache_key = 'd0d309dc0d767e6730aafd578a8d815256b0ed9f91633059418786eba2f1ba8a'\ncontent_hash = 'sha256-tree-v2:3113546cff5871d2bd88a625b6167e197e08abe3d270bea96bd25cf0ceb3a375'\n"
+    "body": "lockfile_version = 3\n\n[meta]\nname = 'workspace'\nversion = '0.0.1'\n\n[[packages]]\nmodule = 'local/fixture'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b'\nowner = 'path'\nrepo = 'fixture'\ncommit = 'b476b724d3d319e4c75252209b8c546d285617ab'\ncache_key = 'cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b'\ncontent_hash = 'sha256-tree-v2:9691c7134023b6c6c5039a82773ff577ea833daf4a40a7f73c6e7a902db626c7'\n"
   },
   {
-    "path": "sources/d0d309dc0d767e6730aafd578a8d815256b0ed9f91633059418786eba2f1ba8a/SKILL.md",
+    "path": "sources/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/.claude-plugin/plugin.json",
+    "mode": 448,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "sources/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/.cursor-plugin/plugin.json",
+    "mode": 448,
+    "body": "{\"name\":\"fixture\",\"hooks\":\"cursor-hooks.json\"}"
+  },
+  {
+    "path": "sources/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/cursor-hooks.json",
+    "mode": 448,
+    "body": "{\"version\":1,\"hooks\":{\"beforeReadFile\":[{\"command\":\"printf cursor\",\"timeout\":3,\"matcher\":\"*.md\"}]}}"
+  },
+  {
+    "path": "sources/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/hooks/hooks.json",
+    "mode": 448,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Read\",\"parallel\":false,\"hooks\":[{\"type\":\"command\",\"command\":\"printf fixture\",\"timeout\":8,\"async\":true}]}]}}"
+  },
+  {
+    "path": "sources/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/skills/fixture/SKILL.md",
     "mode": 448,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
   },
   {
-    "path": "home/cache/d0d309dc0d767e6730aafd578a8d815256b0ed9f91633059418786eba2f1ba8a/SKILL.md",
+    "path": "home/cache/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/.claude-plugin/plugin.json",
+    "mode": 484,
+    "body": "{\"name\":\"fixture\"}"
+  },
+  {
+    "path": "home/cache/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/.cursor-plugin/plugin.json",
+    "mode": 484,
+    "body": "{\"name\":\"fixture\",\"hooks\":\"cursor-hooks.json\"}"
+  },
+  {
+    "path": "home/cache/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/cursor-hooks.json",
+    "mode": 484,
+    "body": "{\"version\":1,\"hooks\":{\"beforeReadFile\":[{\"command\":\"printf cursor\",\"timeout\":3,\"matcher\":\"*.md\"}]}}"
+  },
+  {
+    "path": "home/cache/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/hooks/hooks.json",
+    "mode": 484,
+    "body": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Read\",\"parallel\":false,\"hooks\":[{\"type\":\"command\",\"command\":\"printf fixture\",\"timeout\":8,\"async\":true}]}]}}"
+  },
+  {
+    "path": "home/cache/cda7af5a37db6406dca6c41e43b4a9f722579e5841cc0219e2a101519a7e8e1b/skills/fixture/SKILL.md",
     "mode": 484,
     "body": "---\nname: Fixture\ndescription: Tests the launch\n---\nBody\n"
   }

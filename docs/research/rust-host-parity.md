@@ -177,6 +177,9 @@ use a verified snapshot for handlers and support files and keep their order afte
 The full-mode fixture executes both layers and compares each harness’s generated configuration.
 A malformed packaged hook declaration is skipped as a unit, preserving the valid files
 and their execution order. Malformed authored hooks still fail staging.
+ACP workers use the same source parser for staged hooks and the portable environment
+digest. The worker fixture compares mixed-dialect package hooks, authored hooks and
+guidance across all seven harnesses, then removes the package and checks Claude’s reload notice.
 The full-mode fixture also executes Claude’s always-on guidance hook and compares command
 and agent files, including Codex custom-agent TOML and command-to-skill conversion.
 Command frontmatter preserves each target’s supported tool restrictions and argument metadata.
