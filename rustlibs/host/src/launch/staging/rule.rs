@@ -11,23 +11,7 @@ pub(crate) struct Rule<'a> {
 
 impl<'a> Rule<'a> {
     pub(crate) fn parse(text: &'a str, stem: &str) -> Self {
-        let text = text.trim_start_matches('\u{feff}');
-        let mut fields = Map::new();
-        let mut body = text;
-        if let Some(after) = text
-            .strip_prefix("---\n")
-            .or_else(|| text.strip_prefix("---\r\n"))
-        {
-            let mut offset = 0;
-            for line in after.split_inclusive('\n') {
-                if line.trim_end_matches(['\r', '\n']) == "---" {
-                    fields = frontmatter(&after[..offset]);
-                    body = after[offset + line.len()..].trim_start_matches('\n');
-                    break;
-                }
-                offset += line.len();
-            }
-        }
+        let (mut fields, body) = split_frontmatter(text);
         let scalar = |key| match fields.get(key) {
             Some(Value::String(value)) => value.clone(),
             Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
@@ -142,6 +126,26 @@ impl<'a> Rule<'a> {
     }
 }
 
+pub(crate) fn split_frontmatter(text: &str) -> (Map<String, Value>, &str) {
+    let text = text.trim_start_matches('\u{feff}');
+    if let Some(after) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    {
+        let mut offset = 0;
+        for line in after.split_inclusive('\n') {
+            if line.trim_end_matches(['\r', '\n']) == "---" {
+                return (
+                    frontmatter(&after[..offset]),
+                    after[offset + line.len()..].trim_start_matches('\n'),
+                );
+            }
+            offset += line.len();
+        }
+    }
+    (Map::new(), text)
+}
+
 fn frontmatter(header: &str) -> Map<String, Value> {
     let mut normalized = String::new();
     for line in header.lines() {
@@ -199,7 +203,7 @@ fn frontmatter(header: &str) -> Map<String, Value> {
     fields
 }
 
-fn scalar(value: &str) -> String {
+pub(crate) fn scalar(value: &str) -> String {
     // The Go renderer uses double quotes when a string has YAML syntax or a scalar type.
     let plain = !value.is_empty()
         && value.trim() == value

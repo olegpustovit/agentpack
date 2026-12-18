@@ -51,7 +51,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 age = { version = "0.12.1", default-features = false }
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
 rustix = { version = "1", features = ["fs", "process"] }
 
 libc = "0.2"

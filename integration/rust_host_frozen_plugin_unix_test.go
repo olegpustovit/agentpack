@@ -213,6 +213,34 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatalf("failed plugin sync left output or scratch: %v %v", entries, err)
 		}
 	}
+	assertProjection := func(t *testing.T, directories ...string) {
+		t.Helper()
+		t.Setenv("AGENTPACK_HOME", goHome)
+		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGENTPACK_HOME", rustHome)
+		published := filepath.Join(t.TempDir(), "published")
+		if out, err := command(published).CombinedOutput(); err != nil {
+			t.Fatalf("stage projection: %v: %s", err, out)
+		}
+		digests := map[string]string{}
+		for _, dir := range directories {
+			want := treeDigest(filepath.Join(bundle, dir))
+			if got := treeDigest(filepath.Join(published, dir)); got != want {
+				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
+			}
+			digests[dir] = want
+		}
+		if goParityFixtureDir(t) != "" {
+			recordFrozenInputs(t, project, rustHome, sources, replayBase)
+			recordGoParity(t, "digests.json", []map[string]string{digests})
+		}
+	}
 	t.Run("changed local plugin", func(t *testing.T) {
 		path := filepath.Join(restoreSource, "skills", "restore", "SKILL.md")
 		write(path, frontmatter+" tampered", 0755)
@@ -240,10 +268,10 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
 		assertFailure(t, 2, "plugin manifest field skills")
 	})
-	t.Run("rich command fallback", func(t *testing.T) {
+	t.Run("rich command", func(t *testing.T) {
 		source := t.TempDir()
 		write(filepath.Join(source, ".claude-plugin", "plugin.json"), `{"name":"rich"}`, 0600)
-		frontmatter := "---\nname: Review\ndescription: Tests the command path\nallowed-tools: Read\n---\nBody"
+		frontmatter := "---\nname: Review\ndescription: Tests the command path\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nBody"
 		write(filepath.Join(source, "commands", "review.md"), frontmatter, 0600)
 		entry := seed(t, source, "rich", lockfile.PackagePlugin, false)
 		t.Setenv("AGENTPACK_HOME", rustHome)
@@ -253,7 +281,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		assertFailure(t, 2, "frontmatter in review.md")
+		assertProjection(t, "commands")
 	})
 	t.Run("rich agent fallback", func(t *testing.T) {
 		source := t.TempDir()
@@ -281,30 +309,7 @@ func TestRustFrozenPluginGoParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { write(paths.LockPath(project), string(rawLock), 0644) })
-		t.Setenv("AGENTPACK_HOME", goHome)
-		if err := packsync.NewService().RestoreFrozenOptions(t.Context(), project, packsync.SyncOptions{Target: &claude, StrictExternal: true}); err != nil {
-			t.Fatal(err)
-		}
-		bundle, err := paths.StagingBundleDir(project, mode.DefaultName, "plugins")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("AGENTPACK_HOME", rustHome)
-		published := filepath.Join(t.TempDir(), "published")
-		if out, err := command(published).CombinedOutput(); err != nil {
-			t.Fatalf("stage rule with glob array: %v: %s", err, out)
-		}
-		for _, dir := range []string{"skills", "rules"} {
-			if got, want := treeDigest(filepath.Join(published, dir)), treeDigest(filepath.Join(bundle, dir)); got != want {
-				t.Fatalf("%s digest = %s, Go = %s", dir, got, want)
-			}
-		}
-		if goParityFixtureDir(t) != "" {
-			recordFrozenInputs(t, project, rustHome, sources, replayBase)
-			recordGoParity(t, "digests.json", []map[string]string{
-				{"skills": treeDigest(filepath.Join(bundle, "skills")), "rules": treeDigest(filepath.Join(bundle, "rules"))},
-			})
-		}
+		assertProjection(t, "skills", "rules")
 	})
 	t.Run("ownership conflict", func(t *testing.T) {
 		conflict := lock

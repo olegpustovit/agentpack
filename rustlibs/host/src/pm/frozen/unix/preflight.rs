@@ -194,6 +194,9 @@ fn plan(
                         record["properties"]["additional_outputs"] = json!([native]);
                     }
                 }
+                if omission.is_none() && !projection.dropped_fields.is_empty() {
+                    record["properties"]["dropped_fields"] = json!(projection.dropped_fields);
+                }
                 add_artifact(
                     &mut plan,
                     record,

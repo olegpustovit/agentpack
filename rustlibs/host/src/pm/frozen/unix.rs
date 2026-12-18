@@ -1216,7 +1216,6 @@ fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package) -> Result<bool, E
 #[derive(Clone, Copy)]
 enum MarkdownKind {
     Skill,
-    Command,
     Agent,
 }
 
@@ -1271,7 +1270,7 @@ fn parse_markdown<'a>(bytes: &'a [u8], kind: MarkdownKind, filename: &'a str) ->
             second.strip_prefix("name: ")?,
             first.strip_prefix("description: ")?,
         ),
-        None if matches!(kind, MarkdownKind::Command | MarkdownKind::Agent) => (
+        None if matches!(kind, MarkdownKind::Agent) => (
             filename.rsplit_once('.')?.0,
             header.strip_prefix("description: ")?,
         ),
@@ -1285,12 +1284,7 @@ fn parse_markdown<'a>(bytes: &'a [u8], kind: MarkdownKind, filename: &'a str) ->
 
 fn render_markdown(bytes: &[u8], kind: MarkdownKind, filename: &str) -> Option<String> {
     let Markdown { name, description, body } = parse_markdown(bytes, kind, filename)?;
-    let fields = match kind {
-        MarkdownKind::Skill | MarkdownKind::Agent => {
-            format!("name: {name}\ndescription: {description}")
-        }
-        MarkdownKind::Command => format!("description: {description}\nname: {name}"),
-    };
+    let fields = format!("name: {name}\ndescription: {description}");
     Some(markdown_output(&fields, body))
 }
 

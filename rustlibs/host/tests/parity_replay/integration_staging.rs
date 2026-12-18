@@ -217,20 +217,28 @@ fn recorded_integration_frozen_plugin_integrity() {
 fn recorded_integration_frozen_plugin_unsupported() {
     plugin_refusals([
         "declared_component_fallback",
-        "rich_command_fallback",
         "rich_agent_fallback",
     ]);
 }
 
 #[test]
 fn recorded_integration_frozen_plugin_rule_glob_array() {
+    replay_frozen_projection("rule_glob_array");
+}
+
+#[test]
+fn recorded_integration_frozen_plugin_rich_command() {
+    replay_frozen_projection("rich_command");
+}
+
+fn replay_frozen_projection(case: &str) {
     let mut replay = Replay::new();
     let Some(root) = frozen_inputs(&mut replay, FROZEN_PLUGIN) else { return };
-    unpack(&root, &recording(FROZEN_PLUGIN, "rule_glob_array/files.json"));
+    unpack(&root, &recording(FROZEN_PLUGIN, &format!("{case}/files.json")));
     fs::create_dir(root.join("output")).unwrap();
     let output = frozen_command(&replay, &root).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let digests = recording::<std::collections::BTreeMap<String, String>>(FROZEN_PLUGIN, "rule_glob_array/digests.json");
+    let digests = recording::<std::collections::BTreeMap<String, String>>(FROZEN_PLUGIN, &format!("{case}/digests.json"));
     for (directory, want) in &digests[0] {
         assert_eq!(&tree_digest(&replay, &root.join("output/published").join(directory)), want);
     }

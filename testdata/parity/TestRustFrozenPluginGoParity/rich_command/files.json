@@ -1,0 +1,37 @@
+[
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/rich'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412'\nowner = 'path'\nrepo = 'rich'\ncommit = '1477b0b65bf4984d5d5b9af9b5bdead57197b396'\ncache_key = '782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412'\ncontent_hash = 'sha256-tree-v2:e65217e6d8e661b637186d4565f4accaa8b7be9848346648a01fa8206ab19c3a'\n"
+  },
+  {
+    "path": "sources/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"rich\"}"
+  },
+  {
+    "path": "sources/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412/commands/review.md",
+    "mode": 384,
+    "body": "---\nname: Review\ndescription: Tests the command path\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nBody"
+  },
+  {
+    "path": "home/cache/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"rich\"}"
+  },
+  {
+    "path": "home/cache/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"rich\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"rich\",\n  \"name\": \"rich\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/782191555f5cd7ce1b2259baa48c9dfafd6e2bd49ff9d6ef4d9fc4d619a90412/commands/review.md",
+    "mode": 420,
+    "body": "---\nname: Review\ndescription: Tests the command path\nallowed-tools: [Read, Grep]\nargument-hint: '[revision]'\narguments:\n  revision: HEAD\n---\nBody"
+  }
+]

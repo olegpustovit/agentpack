@@ -178,8 +178,10 @@ The full-mode fixture executes both layers and compares each harness’s generat
 A malformed packaged hook declaration is skipped as a unit, preserving the valid files
 and their execution order. Malformed authored hooks still fail staging.
 The full-mode fixture also executes Claude’s always-on guidance hook and compares command
-and agent files, including Codex custom-agent TOML and command-to-skill conversion. Preflight
-uses the staging projection for packaged commands and agents on all seven harnesses. The
+and agent files, including Codex custom-agent TOML and command-to-skill conversion.
+Command frontmatter preserves each target’s supported tool restrictions and argument metadata.
+The full-mode fixture compares the rendered bytes, and preflight compares their digests
+and dropped fields for all seven harnesses. The
 contract fixture compares those records, native Codex skill discovery, and Claude authored
 skill links with Go. Authored commands and agents retain their inodes in Claude
 staging. Codex stages them as skills, and the launch and preflight fixtures check both
