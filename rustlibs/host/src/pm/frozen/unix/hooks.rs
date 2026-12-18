@@ -1,13 +1,17 @@
-use super::{Error, Handle, Package, document, io_error, libraries, rejected, write_rendered};
-use serde_json::{Map, Value, json};
+use super::{
+    document, io_error, libraries, rejected, write_rendered, Error, Handle, ModeSelection,
+};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const STAGE_COMMAND: u32 = 14;
 const ASSETS: &str = "hooks/_packages";
+const AUTHORED_HOOKS: &str = "hooks/hooks.json";
 const EVENTS: &[&str] = &[
     "SessionStart",
     "Setup",
@@ -49,6 +53,55 @@ pub(super) enum Dialect {
     Claude,
     Cursor,
     Codex,
+}
+
+pub(super) struct Origin<'a> {
+    pub module: &'a str,
+    pub key: &'a str,
+    pub layer: u8,
+}
+
+#[derive(Serialize)]
+struct ExecutionSpec<'a> {
+    target: &'a str,
+    event: &'a str,
+    handler: Value,
+    working_dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matcher: Option<&'a str>,
+}
+
+pub(super) fn authored_snapshot(
+    pm: &mut Handle,
+    workspace: &Path,
+    scratch: &Path,
+    selected: ModeSelection<'_>,
+) -> Result<Option<(tempfile::TempDir, Value)>, Error> {
+    let relative = Path::new(AUTHORED_HOOKS);
+    if !selected.allows_authored_path(relative) {
+        return Ok(None);
+    }
+    let source = workspace.join(".agents");
+    if !super::exists(&source.join(relative))? {
+        return Ok(None);
+    }
+    let stamp = super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))?;
+    let snapshot = tempfile::tempdir_in(scratch).map_err(|error| io_error(scratch, error))?;
+    let entries = ["hooks", "skills", "mcp.json"].map(std::ffi::OsString::from);
+    crate::launch::copy_seed_using(pm, &source, snapshot.path(), &entries)?;
+    for path in super::list_files(pm, snapshot.path())? {
+        if !selected.allows_authored_path(&path) {
+            let path = snapshot.path().join(path);
+            fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+        }
+    }
+    if super::provenance::dot_agents(&source).map_err(|error| io_error(&source, error))? != stamp {
+        return Err(rejected("authored hook inputs changed during staging"));
+    }
+    let bytes = super::required_document(&snapshot.path().join(relative))?;
+    let hooks =
+        serde_json::from_slice(&bytes).map_err(|_| rejected("invalid authored hook JSON"))?;
+    Ok(Some((snapshot, hooks)))
 }
 
 fn cursor_event(name: &str) -> Option<&str> {
@@ -98,7 +151,7 @@ fn event_name(name: &str, dialect: Dialect) -> Option<&str> {
 
 pub(super) struct Hooks {
     target: &'static str,
-    events: BTreeMap<(bool, String, String, [usize; 3]), (String, Value)>,
+    events: BTreeMap<(u8, String, String, [usize; 3]), (String, Value)>,
     library: Option<Handle>,
     has_selected_hooks: bool,
 }
@@ -119,12 +172,10 @@ impl Hooks {
         snapshot: &Path,
         stage: &Path,
         published: &Path,
-        package: &Package,
+        origin: &Origin<'_>,
         sources: &[(String, Value, Dialect)],
     ) -> Result<bool, Error> {
-        let key = &package.cache_key;
-        let module = &package.module;
-        let bare_skill = package.kind == "skill";
+        let Origin { module, key, layer } = *origin;
         let own = match self.target {
             "cursor" => Dialect::Cursor,
             "codex" => Dialect::Codex,
@@ -214,8 +265,8 @@ impl Hooks {
                             .cloned()
                             .ok_or_else(|| rejected(format!("invalid hook handler in {module}")))?;
                         let event_key = (
-                            bare_skill,
-                            module.clone(),
+                            layer,
+                            module.to_owned(),
                             relative.clone(),
                             [event_index, group_index, hook_index],
                         );
@@ -365,13 +416,12 @@ impl Hooks {
                                     "{event_index:03}-{group_index:03}-{hook_index:03}.json"
                                 );
                                 let spec = published_assets.join("specs").join(&filename);
-                                let mut contents = json!({"target":"claude", "event": event, "working_dir": published_assets.join("package"), "handler":{"Command":command}});
-                                if let Some(matcher) = &matcher {
-                                    contents["matcher"] = matcher.as_str().into();
-                                }
-                                let contents = crate::pm::go_json_escapes(
-                                    &serde_json::to_string_pretty(&contents).unwrap(),
-                                ) + "\n";
+                                let contents = self.spec(
+                                    event,
+                                    json!({"Command":command}),
+                                    matcher.as_deref(),
+                                    &published_assets,
+                                );
                                 planned.push((filename, contents));
                                 let command =
                                     self.hook_plan(&spec, &[spec.as_os_str().as_encoded_bytes()])?;
@@ -554,11 +604,13 @@ impl Hooks {
     }
 
     fn spec(&self, event: &str, payload: Value, matcher: Option<&str>, assets: &Path) -> String {
-        let mut spec = json!({"target":self.target,"event":event,"working_dir":assets.join("package"),"handler":payload});
-        if let Some(matcher) = matcher {
-            spec["matcher"] = matcher.into();
-        }
-        pretty(&spec)
+        pretty(&ExecutionSpec {
+            target: self.target,
+            event,
+            handler: payload,
+            working_dir: assets.join("package"),
+            matcher,
+        })
     }
 
     fn agy(
@@ -715,7 +767,7 @@ impl Hooks {
     }
 }
 
-fn pretty(value: &Value) -> String {
+fn pretty(value: &impl Serialize) -> String {
     crate::pm::go_json_escapes(&serde_json::to_string_pretty(value).unwrap()) + "\n"
 }
 

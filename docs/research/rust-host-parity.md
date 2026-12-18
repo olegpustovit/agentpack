@@ -171,7 +171,10 @@ The pinned Claude library wraps command hooks. The parity fixture executes
 both hosts’ staged specs and checks the support assets. Antigravity and Cursor dispatch translated
 package hooks, and OpenCode and OMP stage their native JavaScript extensions. Grok preserves its
 raw plugin hook files. Full-mode sync stages those same hooks together and writes Codex wrappers
-against the leased durable home, including hooks from its native seed. The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
+against the leased durable home, including hooks from its native seed. Workspace `.agents` hooks
+use a verified snapshot for handlers and support files and keep their order after package hooks.
+The full-mode fixture executes both layers and compares each harness’s generated configuration.
+The Claude proxy handles HTTP, WebSocket, and pre-event transport fallback against a loopback fixture.
 Its per-project JSONL trace reproduces transport selection, fallback and response byte counts.
 The fixture checks the trace index and verifies that payloads and credentials stay out of it.
 Additional hook, credential and artifact projections keep their partial status.

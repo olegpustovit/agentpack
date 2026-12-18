@@ -131,17 +131,19 @@ impl Skills {
 
 #[derive(Default, PartialEq, Eq)]
 struct Identity {
-    digest: Option<String>,
+    digest: String,
     files: BTreeMap<PathBuf, (u64, u64)>,
 }
 
 impl Identity {
     fn read(pm: &mut Handle, workspace: &Path) -> Result<Self, Error> {
         super::check_dot_agents(workspace)?;
-        let Some(skills) = Skills::read(pm, workspace)? else {
-            return Ok(Self::default());
-        };
+        let authored = workspace.join(".agents");
+        let digest = super::provenance::dot_agents(&authored).map_err(|error| io_error(&authored, error))?;
         let mut files = BTreeMap::new();
+        let Some(skills) = Skills::read(pm, workspace)? else {
+            return Ok(Self { digest, files });
+        };
         for relative in &skills.files {
             let source = skills.root.join(relative);
             files.insert(
@@ -150,10 +152,7 @@ impl Identity {
             );
         }
         skills.validate(pm)?;
-        Ok(Self {
-            digest: (!files.is_empty()).then_some(skills.stamp),
-            files,
-        })
+        Ok(Self { digest, files })
     }
 }
 
@@ -178,6 +177,11 @@ impl FutureSkills {
             .prefix(".authored-")
             .tempdir_in(staging)
             .map_err(|error| io_error(staging, error))?;
+        let current = workspace.join(".agents");
+        let future = snapshot.path().join(".agents");
+        fs::create_dir(&future).map_err(|error| io_error(&future, error))?;
+        let entries = ["hooks", "mcp.json"].map(std::ffi::OsString::from);
+        crate::launch::copy_seed_using(pm, &current, &future, &entries)?;
         let from = workspace.join(SKILLS);
         let to = snapshot.path().join(SKILLS);
         let mut sources = before

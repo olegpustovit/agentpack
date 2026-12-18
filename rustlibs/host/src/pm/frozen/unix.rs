@@ -121,6 +121,14 @@ impl ModeSelection<'_> {
         })
     }
 
+    fn allows_authored_path(&self, relative: &Path) -> bool {
+        self.allows_matching(|selector| {
+            selection_name(selector, ".agents:")
+                .and_then(|path| crate::cli::definition::mode::normalize_relative_selector(path).ok())
+                .is_some_and(|path| Path::new(&path) == relative)
+        })
+    }
+
     fn allows_matching(&self, matches: impl Fn(&str) -> bool) -> bool {
         let Some(definition) = self.0 else {
             return true;
@@ -345,8 +353,9 @@ fn render_packages(
                 let mut default_hooks = target == Some("grok") || matches!(output, Output::ModeOverlay(..));
                 if !hooks.is_empty() {
                     let sources = hooks::package_sources(snapshot.path(), &entry.package.module)?;
+                    let origin = hooks::Origin { module: &entry.package.module, key: &entry.package.cache_key, layer: if entry.package.kind == "skill" { 2 } else { 1 } };
                     for (hooks, path, published) in &mut hooks {
-                        default_hooks |= hooks.collect(pm, snapshot.path(), path, published, entry.package, &sources)?;
+                        default_hooks |= hooks.collect(pm, snapshot.path(), path, published, &origin, &sources)?;
                     }
                 }
                 if entry.package.kind == "plugin" {
@@ -369,6 +378,15 @@ fn render_packages(
                 } else {
                     stage_skill(snapshot.path(), &stage, entry.package)?;
                     staged += 1;
+                }
+            }
+        }
+        if !hooks.is_empty() {
+            if let Some((authored, source)) = hooks::authored_snapshot(pm, workspace, scratch.path(), effective)? {
+                let origin = hooks::Origin { module: "dot-agents", key: "dot-agents-dot-agents", layer: 3 };
+                let sources = [("hooks/hooks.json".into(), source, hooks::Dialect::Claude)];
+                for (hooks, path, published) in &mut hooks {
+                    hooks.collect(pm, authored.path(), path, published, &origin, &sources)?;
                 }
             }
         }
@@ -672,7 +690,7 @@ fn staging_profile<'a>(
         } else if let Some(path) = selection_name(selector, ".agents:") {
             let path = crate::cli::definition::mode::normalize_relative_selector(path)
                 .map_err(rejected)?;
-            if !Path::new(&path).starts_with("skills")
+                if !(Path::new(&path).starts_with("skills") || Path::new(&path).starts_with("hooks"))
                 || !project.join(".agents").join(&path)
                     .symlink_metadata().is_ok_and(|info| info.is_file())
             {
@@ -704,7 +722,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
                 continue;
             }
             if directory == &agents
-                && (name == "skills" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
+                && (name == "skills" || name == "hooks" || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
