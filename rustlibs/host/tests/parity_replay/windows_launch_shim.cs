@@ -224,6 +224,8 @@ public static class LauncherFixture
 
     private static int TestWorker(string host)
     {
+        // Process creates its stdin writer from Console.InputEncoding. The worker expects JSON without a BOM.
+        Console.InputEncoding = new UTF8Encoding(false);
         var start = new ProcessStartInfo(host, "session-worker") {
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true
         };
@@ -246,8 +248,7 @@ public static class LauncherFixture
                     session = new { harness = "opencode", directory = directory, definition_root = directory, transport = "acp",
                         started_by = new { kind = "browser", node = "windows-job-fixture", user = "fixture@example.test", incarnation = "windows-fixture" } }
                 });
-                var launch = Encoding.UTF8.GetBytes(spec);
-                worker.StandardInput.BaseStream.Write(launch, 0, launch.Length);
+                worker.StandardInput.WriteLine(spec);
                 worker.StandardInput.Close();
                 var ready = worker.StandardOutput.ReadLineAsync();
                 if (!ready.Wait(FixtureTimeout) || ready.Result == null || !ready.Result.StartsWith("session-"))
