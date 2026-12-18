@@ -1,5 +1,5 @@
 use super::{
-    check_dot_agents, check_pins, decode_manifest, document, generation::Builder,
+    check_dot_agents, check_pins, decode_manifest, document, fsops, generation::Builder,
     io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
@@ -10,7 +10,6 @@ use crate::{
     pm::frozen::{Output, SyncOptions},
 };
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
-use rustix::fs::{renameat_with, RenameFlags, CWD};
 use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
 pub(in crate::pm::frozen) fn synchronize(
@@ -229,7 +228,7 @@ pub(super) fn restore_packages(pm: &mut Handle, home: &Path, packages: &[super::
     if packages.is_empty() { return Ok(()); }
     let cache = home.join("cache");
     fs::create_dir_all(&cache).map_err(|error| super::io_error(&cache, error))?;
-    super::generation::private_dir(&cache, rustix::process::geteuid().as_raw())?;
+    super::generation::private_dir(&cache, fsops::owner())?;
     for package in packages {
         restore_package(pm, home, &cache, package, repair)?;
     }
@@ -308,9 +307,9 @@ fn restore_package(
         if replace {
             github::replace_cache_tree(prepared.path(), &slot)?;
         } else if let Err(error) =
-            renameat_with(CWD, prepared.path(), CWD, &slot, RenameFlags::NOREPLACE)
+            fsops::rename_noreplace(prepared.path(), &slot)
         {
-            if error != rustix::io::Errno::EXIST {
+            if error.kind() != io::ErrorKind::AlreadyExists {
                 return Err(super::io_error(&slot, error.into()));
             }
             if !package.content_hash.is_empty() { super::verify(pm, &slot, &package.content_hash)?; }

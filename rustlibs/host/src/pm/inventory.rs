@@ -1,25 +1,28 @@
 use std::{path::Path, process::ExitCode};
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(target_os = "linux")]
 pub(crate) fn verify_prepared(generation: &Path, owner: u32, required: bool) -> bool {
     unix::verify_prepared(generation, owner, required, false).is_ok()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn write_and_verify(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
-    unix::inventory(std::ffi::OsStr::new("write"), generation)?;
-    unix::verify_prepared(generation, owner, true, true)
+    backend::inventory(std::ffi::OsStr::new("write"), generation)?;
+    backend::verify_prepared(generation, owner, true, true)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn verify_claude_only(generation: &Path, owner: u32) -> Result<(), (u8, String)> {
-    unix::verify_prepared(generation, owner, true, true)
+    backend::verify_prepared(generation, owner, true, true)
 }
 
 pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        match unix::inventory(action, generation) {
+        match backend::inventory(action, generation) {
             Ok(()) => ExitCode::SUCCESS,
             Err((code, message)) => {
                 eprintln!("{message}");
@@ -27,13 +30,18 @@ pub(crate) fn run(action: &std::ffi::OsStr, generation: &Path) -> ExitCode {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (action, generation);
         eprintln!("stage inventory is unsupported on this platform");
         ExitCode::from(2)
     }
 }
+
+#[cfg(unix)]
+use unix as backend;
+#[cfg(windows)]
+use windows as backend;
 
 #[cfg(unix)]
 mod unix {

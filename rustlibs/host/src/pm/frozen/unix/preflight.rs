@@ -66,12 +66,7 @@ fn plan(
                 None
             }
         };
-        let root = rustix::fs::openat(
-            rustix::fs::CWD,
-            &source,
-            super::directory_flags(),
-            rustix::fs::Mode::empty(),
-        )
+        let root = super::fsops::directory(&source)
         .map_err(|error| io_error(&source, error.into()))?;
         if !package.content_hash.is_empty() {
             verify(pm, &source, &package.content_hash)?;

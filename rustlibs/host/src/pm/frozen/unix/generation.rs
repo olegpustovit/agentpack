@@ -1,11 +1,12 @@
 use super::{io_error, libraries, publication, rejected, unsupported, Error};
 use crate::launch::files::LockedFile;
+use super::fsops;
+#[cfg(unix)]
 use rustix::fs::{openat, Mode, OFlags, CWD};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -48,15 +49,12 @@ impl Builder {
     }
 
     fn open_with(project: &Path, component: &str, create: bool) -> Result<Self, Error> {
-        let owner = rustix::process::geteuid().as_raw();
+        let owner = fsops::owner();
         let (home, state, modes) = locations(project)?;
         let projects = state.parent().unwrap();
         let directory = |path: &Path| {
             if create {
-                DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(path)
+                fsops::create_private_dir(path, true)
                     .map_err(|error| io_error(path, error))?;
             }
             private_dir(path, owner)
@@ -65,7 +63,7 @@ impl Builder {
             if !create {
                 return exclusive(path, owner);
             }
-            let file = open_lock_with(path, owner, OFlags::CREATE)?;
+            let file = open_lock_with(path, owner, true, false)?;
             file.lock().map_err(|error| io_error(path, error))?;
             Ok(file)
         };
@@ -104,7 +102,7 @@ impl Builder {
     ) -> Result<Self, Error> {
         let publisher_path = state.join(format!("staging-{component}.lock"));
         let publisher = if create {
-            let file = open_lock_with(&publisher_path, owner, OFlags::CREATE)?;
+            let file = open_lock_with(&publisher_path, owner, true, false)?;
             file.lock().map_err(|error| io_error(&publisher_path, error))?;
             file
         } else {
@@ -114,7 +112,8 @@ impl Builder {
             open_lock_with(
                 &modes.join(format!("{component}.current.lock")),
                 owner,
-                OFlags::CREATE,
+                true,
+                false,
             )?;
         }
         Ok(Self {
@@ -222,7 +221,7 @@ impl Builder {
                 self.component,
                 u64::from_ne_bytes(random)
             ));
-            match DirBuilder::new().mode(0o700).create(&root) {
+            match fsops::create_private_dir(&root, false) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(io_error(&root, error)),
@@ -320,7 +319,7 @@ fn published(
     if !super::exists(&pointer)? {
         return Ok(None);
     }
-    let owner = rustix::process::geteuid().as_raw();
+    let owner = fsops::owner();
     private_dir(modes, owner)?;
     let guard_path = pointer.with_extension("current.lock");
     let guard = open_lock(&guard_path, owner, false)?;
@@ -528,7 +527,7 @@ pub(super) fn private_dir(path: &Path, owner: u32) -> Result<(), Error> {
     let info = path
         .symlink_metadata()
         .map_err(|error| io_error(path, error))?;
-    if !info.is_dir() || info.uid() != owner || info.mode() & 0o022 != 0 {
+    if !info.is_dir() || !fsops::owned(path, &info, owner) {
         return Err(rejected(format!(
             "unsafe staging directory {}",
             path.display()
@@ -545,21 +544,21 @@ pub(super) fn exclusive(path: &Path, owner: u32) -> Result<LockedFile, Error> {
 }
 
 pub(super) fn open_lock(path: &Path, owner: u32, create: bool) -> Result<LockedFile, Error> {
-    let flags = if create {
-        OFlags::CREATE | OFlags::EXCL
-    } else {
-        OFlags::empty()
-    };
-    open_lock_with(path, owner, flags)
+    open_lock_with(path, owner, create, create)
 }
 
-fn open_lock_with(path: &Path, owner: u32, flags: OFlags) -> Result<LockedFile, Error> {
-    let flags = flags | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let fd = openat(CWD, path, flags, Mode::RUSR | Mode::WUSR)
-        .map_err(|error| io_error(path, error.into()))?;
-    let file = File::from(fd);
+fn open_lock_with(path: &Path, owner: u32, create: bool, exclusive: bool) -> Result<LockedFile, Error> {
+    #[cfg(unix)]
+    let file = {
+        let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        flags.set(OFlags::CREATE, create);
+        flags.set(OFlags::EXCL, exclusive);
+        File::from(openat(CWD, path, flags, Mode::RUSR | Mode::WUSR).map_err(|error| io_error(path, error.into()))?)
+    };
+    #[cfg(windows)]
+    let file = crate::platform::open_private(path, create, exclusive).map_err(|error| io_error(path, error))?;
     let info = file.metadata().map_err(|error| io_error(path, error))?;
-    if !info.is_file() || info.uid() != owner || info.mode() & 0o022 != 0 {
+    if !info.is_file() || !fsops::owned(path, &info, owner) {
         return Err(rejected(format!("unsafe staging lock {}", path.display())));
     }
     Ok(LockedFile(file))
@@ -573,7 +572,7 @@ mod tests {
     fn published_reader_holds_named_mode_lease() {
         let scratch = tempfile::tempdir().unwrap();
         let directory = scratch.path();
-        let owner = rustix::process::geteuid().as_raw();
+        let owner = fsops::owner();
         let root = directory.join("debug-0b8e9e99-g-1");
         fs::create_dir(&root).unwrap();
         fs::write(
@@ -598,7 +597,7 @@ mod tests {
     #[test]
     fn reclaimer_keeps_current_recorded_and_leased_generations() {
         let scratch = tempfile::tempdir().unwrap();
-        let owner = rustix::process::geteuid().as_raw();
+        let owner = fsops::owner();
         let modes = scratch.path().join("modes");
         let state = scratch.path().join("state");
         fs::create_dir(&modes).unwrap();

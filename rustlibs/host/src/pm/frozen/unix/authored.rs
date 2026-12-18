@@ -1,17 +1,12 @@
 use super::{
-    digest, directory_flags, input_flags, io_error, list_files, open_package_file, rejected, Error,
+    digest, fsops, io_error, list_files, open_package_file, rejected, Error,
     Selection,
 };
 use crate::libraries::Handle;
-use rustix::fs::{openat, Mode, CWD};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::OwnedFd,
-    },
     path::{Component, Path, PathBuf},
 };
 
@@ -67,8 +62,7 @@ impl Authored {
             .filter(|name| **name != MCP)
             .map(|name| {
                 let source = workspace.join(".agents").join(name);
-                let input = openat(CWD, &source, input_flags(), Mode::empty())
-                    .map(File::from)
+                let input = fsops::open(&source)
                     .map_err(|error| io_error(&source, error.into()));
                 (PathBuf::from(name), input)
             });
@@ -304,8 +298,7 @@ impl Authored {
             {
                 return Ok(());
             }
-            let input = openat(CWD, &source, input_flags(), Mode::empty())
-                .map(File::from)
+            let input = fsops::open(&source)
                 .map_err(|error| io_error(&source, error.into()))?;
             link(&source, input, &bundle.join(name), require_links)?;
         }
@@ -315,16 +308,16 @@ impl Authored {
 
 struct Tree {
     root: PathBuf,
-    directory: OwnedFd,
+    directory: File,
     files: Vec<PathBuf>,
     stamp: String,
 }
 
 impl Tree {
     fn read(pm: &mut Handle, root: PathBuf) -> Result<Option<Self>, Error> {
-        let directory = match openat(CWD, &root, directory_flags(), Mode::empty()) {
+        let directory = match fsops::directory(&root) {
             Ok(directory) => directory,
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(&root, error.into())),
         };
         let stamp = digest(pm, root.as_os_str().as_encoded_bytes())?;
@@ -384,10 +377,8 @@ fn link(source: &Path, mut input: File, output: &Path, require_links: bool) -> R
     let file = scratch.path().join("skill");
     match fs::hard_link(source, &file) {
         Ok(()) => {
-            let linked = file
-                .symlink_metadata()
-                .map_err(|error| io_error(&file, error))?;
-            if !linked.is_file() || (linked.dev(), linked.ino()) != (info.dev(), info.ino()) {
+            let linked = fsops::open(&file).map_err(|error| io_error(&file, error))?;
+            if regular_inode(&linked, &file)? != regular_inode(&input, source)? {
                 return Err(rejected(format!(
                     "authored artifact changed while linking {}",
                     source.display()
@@ -396,16 +387,15 @@ fn link(source: &Path, mut input: File, output: &Path, require_links: bool) -> R
         }
         Err(error) if require_links => return Err(io_error(source, error)),
         Err(_) => {
-            let mut writer = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(info.mode() & 0o777)
-                .open(&file)
+            let mut writer = fsops::create_file(&file, fsops::permissions(&info) & 0o777, true)
                 .map_err(|error| io_error(&file, error))?;
             io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
+            #[cfg(windows)]
+            crate::platform::staging::set_executable(&file, fsops::executable(source, &info)
+                .map_err(|error| io_error(source, error))?).map_err(|error| io_error(&file, error))?;
         }
     }
-    fs::rename(&file, output).map_err(|error| io_error(output, error))?;
+    fsops::rename_replace(&file, output).map_err(|error| io_error(output, error))?;
     Ok(())
 }
 
@@ -426,8 +416,7 @@ impl Identity {
         for (&name, bytes) in &authored.documents {
             use sha2::{Digest, Sha256};
             let path = workspace.join(".agents").join(name);
-            let file = openat(CWD, &path, input_flags(), Mode::empty())
-                .map(File::from)
+            let file = fsops::open(&path)
                 .map_err(|error| io_error(&path, error.into()))?;
             identity
                 .files
@@ -482,8 +471,7 @@ impl FutureAuthored {
                         "authored artifact candidate path must be absolute",
                     ));
                 }
-                let file = openat(CWD, source, input_flags(), Mode::empty())
-                    .map(File::from)
+                let file = fsops::open(source)
                     .map_err(|error| io_error(source, error.into()))?;
                 let inode = regular_inode(&file, source)?;
                 sources.insert(relative.to_owned(), (source.clone(), inode));
@@ -499,10 +487,8 @@ impl FutureAuthored {
             let parent = target.parent().unwrap();
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
             fs::hard_link(&source, &target).map_err(|error| io_error(&source, error))?;
-            let linked = target
-                .symlink_metadata()
-                .map_err(|error| io_error(&target, error))?;
-            if !linked.is_file() || (linked.dev(), linked.ino()) != inode {
+            let linked = fsops::open(&target).map_err(|error| io_error(&target, error))?;
+            if regular_inode(&linked, &target)? != inode {
                 return Err(rejected(format!(
                     "authored artifact changed while linking {}",
                     source.display()
@@ -579,5 +565,5 @@ fn regular_inode(file: &File, path: &Path) -> Result<(u64, u64), Error> {
             path.display()
         )));
     }
-    Ok((info.dev(), info.ino()))
+    fsops::identity(file).map_err(|error| io_error(path, error))
 }

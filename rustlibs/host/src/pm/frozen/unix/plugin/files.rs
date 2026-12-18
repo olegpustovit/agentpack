@@ -1,4 +1,4 @@
-use super::super::{io_error, list_files, rejected, required_document, Error, Handle};
+use super::super::{fsops, io_error, list_files, rejected, required_document, Error, Handle};
 use super::MANIFESTS;
 use globset::GlobBuilder;
 use serde_json::Value;
@@ -46,16 +46,13 @@ pub(in crate::pm::frozen::unix) fn list(pm: &mut Handle, root: &Path) -> Result<
             .path()
             .strip_prefix(root)
             .map_err(|_| rejected("invalid package listing"))?;
-        if path
-            .to_str()
-            .is_none_or(|path| path.as_bytes().contains(&b'\\'))
-        {
+        if path.to_str().is_none() || (!cfg!(windows) && fsops::slash(path).contains('\\')) {
             return Err(super::super::unsupported("invalid package filename"));
         }
         if kind.is_symlink() {
-            links.insert(path.to_owned());
+            links.insert(PathBuf::from(fsops::slash(path).as_ref()));
         }
-        paths.push(path.to_owned());
+        paths.push(PathBuf::from(fsops::slash(path).as_ref()));
     }
     paths.sort_by(|left, right| {
         left.as_os_str()

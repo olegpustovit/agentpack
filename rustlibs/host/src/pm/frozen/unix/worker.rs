@@ -1,17 +1,15 @@
 use super::{
-    check_pins, decode_manifest, document, generation, io_error, launch_state, open_package_file,
+    check_pins, decode_manifest, document, fsops, generation, io_error, launch_state, open_package_file,
     plugin, provenance, publication, read_lock, rejected, staging_pm, staging_profile,
     validate_cache_key, verify, Error,
 };
 use crate::launch::SelectedEnvironment;
-use rustix::fs::{openat, Mode, CWD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -37,7 +35,7 @@ fn current_stamp(
     let component = crate::cli::definition::mode_component(mode);
     let target_component = crate::cli::definition::mode_component(target);
     let record = state.join(format!("launch-sync-{component}.{target_component}.state"));
-    let owner = rustix::process::geteuid().as_raw();
+    let owner = fsops::owner();
     let keeps_published_path = super::by_target(target).is_some_and(|harness| harness.overlay.is_some())
         || state
             .join("cursor-overlay.manifest")
@@ -129,7 +127,7 @@ fn selected(
     for (package, flags) in lock.packages.iter().zip(flags) {
         validate_cache_key(package)?;
         let root = home.join("cache").join(&package.cache_key);
-        let fd = openat(CWD, &root, super::directory_flags(), Mode::empty())
+        let fd = fsops::directory(&root)
             .map_err(|error| io_error(&root, error.into()))?;
         if !package.content_hash.is_empty() {
             verify(&mut pm, &root, &package.content_hash)?;
@@ -195,7 +193,7 @@ fn selected(
             }
             let input =
                 open_package_file(&fd, path).map_err(|error| io_error(&root.join(path), error))?;
-            let file = SelectedFile::read(input, &package.module, &package.name, virtual_path)
+            let file = SelectedFile::read(input, &root.join(path), &package.module, &package.name, virtual_path)
                 .map_err(|error| io_error(&root.join(path), error))?;
             if let Some(item) = file.item() {
                 items.insert(item);
@@ -210,8 +208,9 @@ fn selected(
             if !effective.authored(relative) {
                 continue;
             }
-            let file = SelectedFile::read(input?, ".agents", "", relative)
-                .map_err(|error| io_error(&workspace.join(".agents").join(relative), error))?;
+            let source = workspace.join(".agents").join(&path);
+            let file = SelectedFile::read(input?, &source, ".agents", "", relative)
+                .map_err(|error| io_error(&source, error))?;
             if let Some(item) = file.item() {
                 items.insert(item);
             }
@@ -349,6 +348,7 @@ struct SelectedFile<'a> {
 impl<'a> SelectedFile<'a> {
     fn read(
         mut input: std::fs::File,
+        source: &Path,
         module: &'a str,
         name: &'a str,
         path: &'a str,
@@ -370,7 +370,7 @@ impl<'a> SelectedFile<'a> {
             module,
             name,
             path,
-            executable: info.mode() & 0o111 != 0,
+            executable: fsops::executable(source, &info)?,
             digest: digest.finalize().into(),
         })
     }

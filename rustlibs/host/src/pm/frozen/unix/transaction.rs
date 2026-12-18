@@ -1,7 +1,7 @@
 use super::authored::FutureAuthored;
 use super::generation::{Builder, Reservation};
 use super::{
-    document, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
+    document, fsops, io_error, launch, provenance, publication, rejected, staging_pm, sync, Error,
 };
 use crate::cli::definition::mode_component;
 use crate::launch::staging::{ModeStage, StagedHarnesses};
@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -50,7 +49,7 @@ fn recover(
 ) -> Result<bool, Error> {
     use super::generation::{locations, open_lock};
     let (_, state, staging) = locations(definition)?;
-    let owner = rustix::process::geteuid().as_raw();
+    let owner = fsops::owner();
     let mut components: Vec<_> = modes.iter().map(|mode| mode_component(mode)).collect();
     components.sort_unstable();
     if components.is_empty() || components.windows(2).any(|two| two[0] == two[1]) {
@@ -100,15 +99,14 @@ fn recover(
 impl PublicationFile {
     fn capture(path: PathBuf, after: Vec<u8>, default_mode: u32) -> Result<Self, Error> {
         let before = document(&path)?;
+        #[cfg(unix)]
         let mode = if before.is_some() {
-            fs::symlink_metadata(&path)
-                .map_err(|error| io_error(&path, error))?
-                .permissions()
-                .mode()
-                & 0o777
+            fsops::permissions(&fs::symlink_metadata(&path).map_err(|error| io_error(&path, error))?) & 0o777
         } else {
             default_mode
         };
+        #[cfg(windows)]
+        let mode = default_mode;
         Ok(Self {
             path,
             before,
@@ -224,8 +222,8 @@ fn prepare(
             "proposed definition exceeds the native input limit",
         ));
     }
-    let definition = fs::canonicalize(definition).map_err(|error| io_error(definition, error))?;
-    let workspace = fs::canonicalize(workspace).map_err(|error| io_error(workspace, error))?;
+    let definition = fsops::canonical(definition).map_err(|error| io_error(definition, error))?;
+    let workspace = fsops::canonical(workspace).map_err(|error| io_error(workspace, error))?;
     let first_builder = Builder::open_launch(&definition, first)?;
     let lock = super::read_lock(pm, Some(proposed.lock))?;
     super::check_pins(pm, &lock.packages)?;
@@ -315,7 +313,7 @@ pub(super) fn recover_definition(definition: &Path, state: &Path) -> Result<(), 
     let Some(bytes) = document(&path)? else { return Ok(()); };
     let journal: DefinitionJournal = serde_json::from_slice(&bytes)
         .map_err(|_| rejected("invalid definition publication journal"))?;
-    let definition = fs::canonicalize(definition).map_err(|error| io_error(definition, error))?;
+    let definition = fsops::canonical(definition).map_err(|error| io_error(definition, error))?;
     recover(&definition, &journal.modes, &journal.files, |_| Ok(()))?;
     publication::write_document(&path, None, 0o600)
 }

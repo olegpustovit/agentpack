@@ -2,6 +2,7 @@ use crate::cli::definition::{lock::Package, mode::{ModeDefinition, Selection, Se
 use crate::launch::registry::{by_target, HARNESSES};
 mod authored;
 mod claude;
+mod fsops;
 mod generation;
 mod hooks;
 pub(crate) use generation::lease_published;
@@ -28,16 +29,11 @@ use ap_abi::{
     OP_PM_DECODE_PROJECT_MANIFEST, OP_PM_DIGEST, OP_PM_LOCK_PINS, OP_PM_PREPARE_PROJECT_TREE,
     OP_PM_STAGE_FILES, OP_PM_STAGE_OVERLAY,
 };
-use rustix::fs::{CWD, Mode, OFlags, RenameFlags, openat, renameat_with};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
-        io::OwnedFd,
-    },
     path::{Component, Path, PathBuf},
 };
 
@@ -148,7 +144,7 @@ pub(crate) fn sync_with_pm(
     output: super::Output<'_>,
     pm: &mut Handle,
 ) -> Result<serde_json::Value, Error> {
-    let project = fs::canonicalize(project).map_err(|error| io_error(project, error))?;
+    let project = fsops::canonical(project).map_err(|error| io_error(project, error))?;
     let lock_path = project.join("pack.lock");
     let manifest_path = project.join("agentpack.toml");
     let launching = matches!(
@@ -443,7 +439,7 @@ fn render_packages(
             claude::write_companions(&stage, companions)?;
             Some(digest(pm, stage.as_os_str().as_encoded_bytes())?)
         };
-        renameat_with(CWD, &stage, CWD, &destination, RenameFlags::NOREPLACE)
+        fsops::rename_noreplace(&stage, &destination)
             .map_err(|error| io_error(&destination, error.into()))?;
         let lock_hex: String = Sha256::digest(raw_lock.unwrap_or_default())
             .iter()
@@ -462,7 +458,7 @@ fn render_packages(
         if let Some(reservation) = &reservation {
             crate::pm::inventory::write_and_verify(
                 &reservation.root,
-                rustix::process::geteuid().as_raw(),
+                fsops::owner(),
             )
             .map_err(|(code, error)| {
                 if code == 2 {
@@ -513,9 +509,9 @@ fn required_document(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 fn document(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    let file = match openat(CWD, path, input_flags(), Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
+    let file = match fsops::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io_error(path, error.into())),
     };
     if !file
@@ -948,7 +944,12 @@ fn local_source(entry: &Package) -> Result<PathBuf, Error> {
         .filter(|path| {
             !path.contains(['%', '\0']) && !path.split('/').any(|part| matches!(part, "." | ".."))
         })
-        .map(|path| PathBuf::from(path.as_ref()))
+        .map(|path| {
+            let path = path.as_ref();
+            #[cfg(windows)]
+            let path = if path.as_bytes().get(2) == Some(&b':') { &path[1..] } else { path };
+            PathBuf::from(path)
+        })
         .ok_or_else(|| {
             unsupported(format!(
                 "{} needs a restore outside the supported local file URL form",
@@ -999,6 +1000,7 @@ fn list_files(pm: &mut Handle, source: &Path) -> Result<Vec<PathBuf>, Error> {
         .split('\0')
         .map(|value| {
             if value.contains('\\') || value.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || (cfg!(windows) && value.contains(':'))
             {
                 Err(unsupported("unsafe package relative path"))
             } else {
@@ -1025,9 +1027,7 @@ fn prepare_snapshot(pm: &mut Handle, entry: &Input<'_>, output: &Path) -> Result
 }
 
 fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
-    use std::{ffi::OsStr, os::unix::{ffi::OsStrExt, fs::symlink}};
-    let root = openat(CWD, &entry.source, directory_flags(), Mode::empty())
-        .map_err(|error| io_error(&entry.source, error.into()))?;
+    let root = fsops::directory(&entry.source).map_err(|error| io_error(&entry.source, error))?;
     for relative in &entry.files {
         let source = entry.source.join(relative);
         let target = output.join(relative);
@@ -1035,11 +1035,9 @@ fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         let (directory, name) = package_parent(&root, relative).map_err(|error| io_error(&source, error))?;
         let directory = directory.as_ref().unwrap_or(&root);
-        let mut input = match openat(directory, name, input_flags(), Mode::empty()) {
-            Ok(file) => File::from(file),
-            Err(rustix::io::Errno::LOOP) => {
-                let link = rustix::fs::readlinkat(directory, name, Vec::new()).map_err(|error| io_error(&source, error.into()))?;
-                let link = Path::new(OsStr::from_bytes(link.as_bytes()));
+        let mut input = match fsops::package_member(directory, name).map_err(|error| io_error(&source, error))? {
+            fsops::PackageMember::File(file) => file,
+            fsops::PackageMember::Link(link) => {
                 let mut depth = relative.components().count() - 1;
                 let inside = link.components().all(|component| match component {
                     Component::Normal(_) => { depth += 1; true }
@@ -1051,45 +1049,36 @@ fn copy_input(entry: &Input<'_>, output: &Path) -> Result<(), Error> {
                 if !inside || source.canonicalize().is_ok_and(|path| !path.starts_with(&canonical)) {
                     return Err(rejected(format!("package link {} points outside its package", relative.display())));
                 }
-                symlink(link, &target).map_err(|error| io_error(&target, error))?;
+                fsops::package_link(&source, &link, &target).map_err(|error| io_error(&target, error))?;
                 continue;
             }
-            Err(error) => return Err(io_error(&source, error.into())),
         };
         let meta = input.metadata().map_err(|error| io_error(&source, error))?;
         if !meta.is_file() {
             return Err(unsupported("nonregular package file"));
         }
-        let mode = 0o644 | meta.permissions().mode() & 0o111;
-        let mut file = OpenOptions::new().create_new(true).write(true).mode(mode).open(&target)
-            .map_err(|error| io_error(&target, error))?;
+        let mode = fsops::stage_file_mode(&source, &meta).map_err(|error| io_error(&source, error))?;
+        let mut file = fsops::create_file(&target, mode, true).map_err(|error| io_error(&target, error))?;
         io::copy(&mut input, &mut file).map_err(|error| io_error(&target, error))?;
-        file.set_permissions(fs::Permissions::from_mode(mode)).map_err(|error| io_error(&target, error))?;
+        fsops::set_mode(&target, mode).map_err(|error| io_error(&target, error))?;
     }
     Ok(())
 }
 
-fn package_parent<'a>(root: &OwnedFd, path: &'a Path) -> io::Result<(Option<OwnedFd>, &'a std::ffi::OsStr)> {
+fn package_parent<'a>(root: &File, path: &'a Path) -> io::Result<(Option<File>, &'a std::ffi::OsStr)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid package relative path");
     let name = path.file_name().ok_or_else(invalid)?;
     let mut directory = None;
     for part in path.parent().ok_or_else(invalid)?.components() {
         let Component::Normal(part) = part else { return Err(invalid()) };
-        directory = Some(openat(directory.as_ref().unwrap_or(root), part, directory_flags(), Mode::empty())?);
+        directory = Some(fsops::child(directory.as_ref().unwrap_or(root), part, true)?);
     }
     Ok((directory, name))
 }
 
-fn open_package_file(root: &OwnedFd, path: &Path) -> io::Result<File> {
+fn open_package_file(root: &File, path: &Path) -> io::Result<File> {
     let (parent, name) = package_parent(root, path)?;
-    Ok(File::from(openat(parent.as_ref().unwrap_or(root), name, input_flags(), Mode::empty())?))
-}
-
-fn input_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC
-}
-fn directory_flags() -> OFlags {
-    input_flags() | OFlags::DIRECTORY
+    fsops::child(parent.as_ref().unwrap_or(root), name, false)
 }
 
 fn prepare_local(pm: &mut Handle, root: &Path, package: &Package) -> Result<(), Error> {
@@ -1140,14 +1129,14 @@ fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, sel
         .then(|| snapshot.canonicalize().map_err(|error| io_error(snapshot, error)))
         .transpose()?;
     for path in paths {
-        let relative = path.to_str().unwrap();
+        let relative = fsops::slash(&path);
         let link = links.contains(&path);
         let output = snapshot.join(&path);
-        let keep_for_projection = preserve_manifest && (plugin::MANIFESTS.contains(&relative) || link);
+        let keep_for_projection = preserve_manifest && (plugin::MANIFESTS.contains(&relative.as_ref()) || link);
         let safe_link = !link || publish_links.as_ref().is_some_and(|root| {
             output.canonicalize().is_ok_and(|target| target.starts_with(root))
         });
-        if !(keep_for_projection || safe_link && selection.package(&package.module, relative)) {
+        if !(keep_for_projection || safe_link && selection.package(&package.module, &relative)) {
             fs::remove_file(&output).map_err(|error| io_error(&output, error))?;
         }
     }
@@ -1160,7 +1149,8 @@ fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&s
         let skill = snapshot.join("SKILL.md");
         render_markdown_file(target, &skill, &skill, &folder)?;
     }
-    fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))
+    #[cfg(unix)]
+    fsops::set_mode(snapshot, 0o755)
         .map_err(|error| io_error(snapshot, error))?;
     stage_member(snapshot, &stage.join("skills").join(folder))
 }
@@ -1173,16 +1163,16 @@ fn render_markdown_file(target: &str, source: &Path, destination: &Path, folder:
 
 fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
     fs::write(target, rendered).map_err(|error| io_error(target, error))?;
-    fs::set_permissions(target, fs::Permissions::from_mode(0o644))
+    fsops::set_mode(target, 0o644)
         .map_err(|error| io_error(target, error))
 }
 
 fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
     let parent = target.parent().unwrap();
     fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-    match renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
+    match fsops::rename_noreplace(source, target) {
         Ok(()) => Ok(()),
-        Err(rustix::io::Errno::EXIST) => Err(unsupported(format!(
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(unsupported(format!(
             "multiple packages own output {}",
             target.display()
         ))),

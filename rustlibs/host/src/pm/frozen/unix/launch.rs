@@ -1,13 +1,12 @@
 use crate::launch::mcp::take_native_config;
 use super::{
-    Error, check_pins, decode_manifest, document, generation::Builder, io_error, launch_state,
+    Error, check_pins, decode_manifest, document, fsops, generation::Builder, io_error, launch_state,
     libraries, provenance, publication, rejected,
 };
 use ap_abi::{ERR_OK, OP_PM_STAGED_MANIFEST};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -483,11 +482,7 @@ pub(super) fn write_inventory<'a>(
 ) -> Result<(), Error> {
     let data = inventory(pm, project_agents, roots)?;
     let path = generation.join(".staged.json");
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o644)
-        .open(&path)
+    fsops::create_file(&path, 0o644, true)
         .and_then(|mut file| file.write_all(&data))
         .map_err(|error| io_error(&path, error))
 }

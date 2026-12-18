@@ -473,14 +473,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
         )
     })?;
     #[cfg(windows)]
-    if let Some(value) = resolved.to_str() {
-        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            return Ok(PathBuf::from(format!("\\\\{unc}")));
-        }
-        if let Some(disk) = value.strip_prefix(r"\\?\") {
-            return Ok(PathBuf::from(disk));
-        }
-    }
+    let resolved = crate::platform::staging::without_verbatim(resolved);
     Ok(resolved)
 }
 

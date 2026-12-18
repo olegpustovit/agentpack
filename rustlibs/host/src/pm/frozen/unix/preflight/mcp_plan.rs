@@ -2,9 +2,9 @@ use super::{Error, Handle, digest, io_error};
 use crate::{cli::definition::mcp::Entry, launch::claude, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::PermissionsExt, path::Path};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
-use super::super::{Lock, Selection, generation, mcp, mcp_stage, open_package_file};
+use super::super::{Lock, Selection, fsops, generation, mcp, mcp_stage, open_package_file};
 
 pub(super) fn claude_artifacts(
     pm: &mut Handle,
@@ -127,17 +127,12 @@ fn plugin_artifacts(
             "name": module, "module": module, "winner": "package", "evidence": "generated",
             "properties": {"source_digest": source_digest},
         }));
-        let dir = rustix::fs::openat(
-            rustix::fs::CWD,
-            &source,
-            super::super::directory_flags(),
-            rustix::fs::Mode::empty(),
-        )
+        let dir = fsops::directory(&source)
         .map_err(|error| io_error(&source, error.into()))?;
         let root = destination.file_name().unwrap().to_string_lossy();
         for path in super::super::list_files(pm, &source)? {
-            let relative = path.to_str().unwrap();
-            if !selected.package(module, relative) {
+            let relative = fsops::slash(&path);
+            if !selected.package(module, &relative) {
                 continue;
             }
             let file = source.join(&path);
@@ -145,7 +140,7 @@ fn plugin_artifacts(
                 .symlink_metadata()
                 .map_err(|error| io_error(&file, error))?;
             let mut properties =
-                json!({"target": "mcp_plugin_root", "mode": info.permissions().mode() & 0o777});
+                json!({"target": "mcp_plugin_root", "mode": fsops::permissions(&info) & 0o777});
             if info.is_symlink() {
                 if !file
                     .canonicalize()
