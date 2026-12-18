@@ -19,6 +19,9 @@ mod http;
 mod logs;
 #[path = "parity_replay/pm.rs"]
 mod pm;
+#[cfg(unix)]
+#[path = "parity_replay/session_start.rs"]
+mod session_start;
 #[path = "parity_replay/state.rs"]
 mod state;
 #[path = "parity_replay/usage.rs"]
