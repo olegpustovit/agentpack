@@ -156,7 +156,8 @@ a package source in that view. Preflight reports inherited configuration paths a
 names without exposing values. For supported projections, the fixture compares readiness and exit
 codes for local and CI policy, stale staging, and receipt-backed requirements. A verified empty
 plan resolves generated absence and presence checks, while observed-only checks still require
-evidence. Strict launches
+evidence. The receipt fixture compares observation findings, including the remedy command,
+evidence property, and related contract requirements. Strict launches
 accept fresh receipts and refuse changed evidence before spawning the harness. Claude preflight
 uses the pinned MCP renderer to report configuration and package asset digests before staging.
 Broader effective artifact planning and contract evaluation remain open.

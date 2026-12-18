@@ -623,7 +623,6 @@ strict={}
     if let Some(contract) = contract {
         contract.apply(&mut report, complete);
     }
-    normalize_artifact_findings(&mut report);
     #[cfg(not(unix))]
     let empty_definition = lock.packages.is_empty() && lock.mcp_servers.is_empty() && !workspace.join(".agents/mcp.json").exists()
         && project.as_ref().is_some_and(|p| {
@@ -645,6 +644,7 @@ strict={}
     };
     report["overall_status"] = status.into();
     report["ok"] = matches!(status, "ready" | "ready_with_warnings").into();
+    normalize_findings(&mut report, options.probe);
     Ok((report, complete))
 }
 
@@ -690,10 +690,43 @@ fn append_artifact_findings(report: &mut Value, options: Options<'_>) {
     report["findings"].as_array_mut().unwrap().extend(added);
 }
 
-fn normalize_artifact_findings(report: &mut Value) {
+fn normalize_findings(report: &mut Value, probe: bool) {
     let report = report.as_object_mut().unwrap();
     let Some(Value::Array(mut findings)) = report.remove("findings") else { return };
+    let target = report["expected_target"]["adapter"].as_str().unwrap_or_default();
+    let observation_argv = (!probe && matches!(target, "claude" | "codex" | "opencode"))
+        .then(|| json!(["agentpack", "--definition-root", report["definition_root"],
+            "--workspace", report["workspace_root"], "--mode", report["mode"],
+            "probe", "--agent", target]));
     for item in &mut findings {
+        if !probe {
+            let code = item["code"].as_str().unwrap_or_default();
+            let (consequence, property) = match code {
+                "OBSERVATION_UNAVAILABLE" => ("The required native evidence is unavailable or changed.", "evidence"),
+                "RECEIPT_STALE" => ("The saved observation does not establish the current environment state.", "freshness"),
+                "WORKSPACE_WRITE_REQUIRED" => ("The selected target cannot run under strict external policy.", ""),
+                _ => ("", ""),
+            };
+            let observation = matches!(code, "OBSERVATION_UNAVAILABLE" | "RECEIPT_STALE" | "RECEIPT_MISSING");
+            let references: Vec<_> = report.get("contract_results").and_then(Value::as_array)
+                .into_iter().flatten().filter(|result| result["finding_code"] == code)
+                .filter_map(|result| result["requirement_id"].as_str())
+                .map(|id| format!("contract:{id}")).collect();
+            if !consequence.is_empty() {
+                item["consequence"] = consequence.into();
+            }
+            if !property.is_empty() {
+                item["property"] = property.into();
+            }
+            if !references.is_empty() {
+                item["related_refs"] = references.into();
+            }
+            if observation && item["remediation"].is_object() {
+                if let Some(argv) = &observation_argv {
+                    item["remediation"]["argv"] = argv.clone();
+                }
+            }
+        }
         let code = item["code"].as_str().unwrap_or_default();
         let shadowed = code == "CONFIG_SHADOWED";
         if !matches!(code, "CONFIG_SHADOWED" | "AMBIENT_ARTIFACT" | "AMBIENT_SCAN_FAILED" | "RULE_SCOPE_DEGRADED" | "ARTIFACT_FIELDS_DROPPED" | "MCP_RENDER_WARNING") {

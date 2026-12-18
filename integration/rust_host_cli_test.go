@@ -1312,6 +1312,16 @@ FIXTURE_TRACE = ''
 				command := append(append(slices.Clone(args), "--receipt", "latest"), extra...)
 				var goReport environment.Report
 				var goCode int
+				observationFindings := func(report environment.Report) string {
+					selected := slices.DeleteFunc(slices.Clone(report.Findings), func(f environment.Finding) bool {
+						return f.Code != "RECEIPT_STALE" && f.Code != "OBSERVATION_UNAVAILABLE"
+					})
+					data, err := json.Marshal(selected)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(data)
+				}
 				for _, host := range []string{goHost, rust} {
 					var report environment.Report
 					result := run(t, host, command)
@@ -1322,6 +1332,9 @@ FIXTURE_TRACE = ''
 						goReport, goCode = report, result.code
 					} else if report.OverallStatus != goReport.OverallStatus || result.code != goCode || report.OK != goReport.OK {
 						t.Fatalf("%s receipt preflight status %s, ok=%t, exit %d; Go %s, ok=%t, exit %d", want, report.OverallStatus, report.OK, result.code, goReport.OverallStatus, goReport.OK, goCode)
+					}
+					if got, want := observationFindings(report), observationFindings(goReport); got != want {
+						t.Fatalf("observation findings differ: Rust %s; Go %s", got, want)
 					}
 					if !slices.ContainsFunc(report.Findings, func(f environment.Finding) bool {
 						return f.Code == want && (want != "OBSERVATION_UNAVAILABLE" || f.Severity == environment.SeverityError)
