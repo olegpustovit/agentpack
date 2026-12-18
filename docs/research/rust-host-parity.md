@@ -62,7 +62,7 @@ row; WP15 decides which of them ship.
 | tasks | 63 | 59 | 4 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
 | harness | 83 | 38 | 40 | 5 | 0 |
-| packages | 45 | 13 | 26 | 2 | 4 |
+| packages | 45 | 14 | 25 | 2 | 4 |
 <!-- /inventory:summary -->
 
 ## Work packages
@@ -1233,7 +1233,7 @@ recorded and has a replay.
 | `internal/gateway/crew` | done | `rustlibs/host/src/gateway/crew_threads.rs` | `integration/rust_host_crew_threads_test.go#TestRustCrewThreadsGoParity`; `integration/rust_host_crew_writes_test.go#TestRustCrewThreadWritesGoParity`; `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity`; `integration/rust_host_crew_wakes_test.go#TestRustCrewWakeScheduleGoParity`; `internal/gateway/rust_crew_build_test.go#TestRustCrewBuildMeshGoParity`; `rustlibs/host/tests/parity_replay/crew_tools.rs#fn recorded_crew_tools_handoff` | — |
 | `internal/gateway/mcp` | done | `rustlibs/host/src/gateway/mcp/mod.rs` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `internal/gateway/mesh` | done | `rustlibs/host/src/gateway/mesh/` | `internal/gateway/rust_mesh_test.go#TestRustMeshGoParity`; `rustlibs/host/tests/parity_replay/gateway_mesh_cases.rs#fn recorded_gateway_mesh` | — |
-| `internal/gateway/projectartifacts` | partial | `rustlibs/host/src/gateway/projects/artifacts/moves.rs`; `rustlibs/host/src/gateway/projects/library/merge.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
+| `internal/gateway/projectartifacts` | done | `rustlibs/host/src/gateway/projects/artifacts/moves.rs`; `rustlibs/host/src/gateway/projects/library/merge.rs` | `integration/rust_host_projects_test.go#TestRustProjectsGoParity`; `integration/rust_host_projects_test.go#TestRustLibraryGoParity`; `internal/gateway/rust_library_parity_test.go#TestRustLibrarySavedPackageGoParity` | WP12 |
 | `internal/github` | partial | `rustlibs/host/src/cli/definition/github.rs` | — | WP03 |
 | `internal/harness` | missing | — | — | WP04 |
 | `internal/harness/agy` | partial | `rustlibs/harness_agy/src/lib.rs` | `rustlibs/harness_agy/src/lib.rs#[test]` | WP04 |
