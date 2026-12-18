@@ -130,7 +130,9 @@ Accept: `TestRustCLIGoParity` (new; help text, exit codes and outputs over a fix
 
 The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byte for byte,
 with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
-outcomes and stale targeted and full-mode materialization. The sync dry run validates the
+outcomes and stale targeted and full-mode materialization. On Linux, default-mode preflight
+reads under the shared publication lock and leaves an interrupted publication for sync to recover.
+The sync dry run validates the
 effective mode, including workspace-authored selectors, before reporting counts. Its fixture
 checks that an invalid selector leaves staging untouched. Plain sync reports replaced
 staged files from the metadata check, and verify-only checks their content. The fixture edits a
@@ -1404,7 +1406,7 @@ recorded and has a replay.
 | `internal/harness/omp` | done | `rustlibs/harness_omp/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_omp`; `rustlibs/harness_omp/src/lib.rs#[test]` | — |
 | `internal/harness/opencode` | done | `rustlibs/harness_opencode/src/lib.rs` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `rustlibs/host/tests/parity_replay/integration_launch.rs#recorded_integration_launch_opencode`; `rustlibs/harness_opencode/src/lib.rs#[test]` | — |
 | `internal/harness/registry` | done | `rustlibs/host/src/launch/registry.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#impl HarnessKind` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `integration/rust_host_conversation_test.go#TestRustWorkerSelectedEnvironmentGoParity` | WP04 |
-| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks` | WP04 |
+| `internal/hooks` | partial | `rustlibs/host/src/launch/hook.rs`; `rustlibs/host/src/pm/frozen/unix/hooks.rs#fn add_origin` | `integration/rust_host_hook_test.go#TestRustHookExecGoParity`; `integration/rust_host_cli_test.go#projected_hooks`; `integration/rust_host_mcp_test.go#TestRustMCPWorkerExecGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_worker.rs#recorded_integration_mcp_worker_exec` | WP04 |
 | `internal/lockfile` | done | `rustlibs/host/src/cli/definition/lock.rs` | `integration/rust_host_cli_test.go#lockfile_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/manifest` | done | `rustlibs/host/src/cli/definition/document.rs` | `integration/rust_host_cli_test.go#manifest_compatibility`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |
 | `internal/mcp` | done | `rustlibs/host/src/cli/definition/mcp.rs` | `integration/rust_host_cli_test.go#mcp_file_warnings`; `integration/rust_host_cli_test.go#_mcp_mode_gate`; `integration/rust_host_cli_test.go#TestRustCLIGoParity`; `rustlibs/host/tests/parity_replay/integration_cli.rs` | WP03 |

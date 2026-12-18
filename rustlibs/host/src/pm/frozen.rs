@@ -9,7 +9,7 @@ pub(crate) use unix::{lease_published, sync_with_pm};
 #[cfg(unix)]
 pub(crate) use unix::plugin::{named, stage_named};
 #[cfg(target_os = "linux")]
-pub(crate) use unix::lock_publication_reader;
+pub(crate) use unix::{lock_preflight_publication, lock_publication_reader};
 #[cfg(unix)]
 pub(crate) use unix::provenance;
 #[cfg(unix)]

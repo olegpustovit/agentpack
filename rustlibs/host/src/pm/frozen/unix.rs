@@ -6,7 +6,7 @@ mod generation;
 mod hooks;
 pub(crate) use generation::lease_published;
 #[cfg(target_os = "linux")]
-pub(crate) use generation::lock_publication_reader;
+pub(crate) use generation::{lock_preflight_publication, lock_publication_reader};
 pub(super) mod launch;
 mod launch_state;
 mod lsp;

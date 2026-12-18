@@ -944,6 +944,38 @@ func TestRustCLIGoParity(t *testing.T) {
 		if result := run(t, goHost, append(slices.Clone(roots), "lock")); result.code != 0 {
 			t.Fatalf("fixture lock: %+v", result)
 		}
+		t.Run("publication_pending", func(t *testing.T) {
+			if runtime.GOOS != "linux" {
+				t.Skip("Go serializes Linux default-mode publication")
+			}
+			state, err := paths.ProjectStateDir(definition)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(state, "mutation.lock")
+			if file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600); err != nil {
+				t.Fatal(err)
+			} else if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			journal := filepath.Join(state, "staging-default.publish")
+			const pending = "unfinished fixture"
+			if err := os.WriteFile(journal, []byte(pending), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(journal) })
+			args := append(slices.Clone(roots), "preflight", "--json")
+			for _, host := range []string{goHost, rust} {
+				result := run(t, host, args)
+				const message = "staging publication was interrupted; run agentpack sync to recover it"
+				if result.code != 5 || !strings.Contains(result.stdout, message) {
+					t.Fatalf("%s did not report pending publication: %+v", filepath.Base(host), result)
+				}
+				if data, err := os.ReadFile(journal); err != nil || string(data) != pending {
+					t.Fatalf("%s changed the pending publication: %q, %v", filepath.Base(host), data, err)
+				}
+			}
+		})
 		for _, action := range []string{"preflight", "probe"} {
 			args := append(slices.Clone(roots), action, "--agent", "claude", "--mode", "unknown")
 			compare(t, args, run(t, rust, args), run(t, goHost, args))

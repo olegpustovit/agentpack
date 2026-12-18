@@ -234,6 +234,12 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
             root.join(MANIFEST).display()
         )));
     }
+    #[cfg(target_os = "linux")]
+    let _publication = if mode == "default" {
+        crate::pm::frozen::lock_preflight_publication(&state).map_err(operational)?
+    } else {
+        None
+    };
     let contract_flag = options.contract;
     let path = if contract_flag.is_empty() {
         root.join("contract.json")
