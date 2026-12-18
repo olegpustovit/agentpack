@@ -1,6 +1,57 @@
 use super::super::{Error, io_error, required_document, stage_member, unsupported, write_rendered};
 use crate::launch::staging::rule::{Rule, markdown_stem};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(in crate::pm::frozen::unix) struct Projection {
+    pub path: PathBuf,
+    pub rendered: String,
+    pub loses_scope: bool,
+}
+
+pub(in crate::pm::frozen::unix) fn project_rule(
+    source: &Path,
+    text: &str,
+    target: &str,
+    names: &mut BTreeSet<String>,
+) -> Option<Projection> {
+    let stem = markdown_stem(source.file_name()?.to_str()?)?;
+    let rule = Rule::parse(text, stem);
+    if matches!(target, "agy" | "cursor" | "omp") {
+        let path = if source.starts_with("rules") {
+            source.to_owned()
+        } else {
+            source.iter().skip(1).collect()
+        };
+        let path = if target == "agy" {
+            path.with_extension("md")
+        } else {
+            path
+        };
+        return Some(Projection {
+            path,
+            rendered: rule.native(target),
+            loses_scope: false,
+        });
+    }
+    let mut folder = stem.to_owned();
+    if !names.insert(folder.clone()) {
+        folder = format!("{stem}-rule");
+        let mut suffix = 2;
+        while !names.insert(folder.clone()) {
+            folder = format!("{stem}-rule-{suffix}");
+            suffix += 1;
+        }
+    }
+    Some(Projection {
+        path: Path::new("skills").join(&folder).join("SKILL.md"),
+        rendered: rule.skill((folder != stem).then_some(&folder)),
+        loses_scope: !rule.globs.is_empty(),
+    })
+}
 
 pub(super) fn project(
     snapshot: &Path,
@@ -21,51 +72,18 @@ pub(super) fn project(
     let raw = !matches!(target, "codex" | "opencode");
     for &source in files {
         let direct = source.starts_with("rules");
-        let virtual_path = if direct {
-            source.to_owned()
-        } else {
-            source.iter().skip(1).collect()
-        };
         let filename = source.file_name().unwrap().to_str().unwrap();
-        let parsed = if let Some(stem) = markdown_stem(filename) {
+        let parsed = if markdown_stem(filename).is_some() {
             let data = required_document(&snapshot.join(source))?;
             let text = std::str::from_utf8(&data)
                 .map_err(|_| unsupported(format!("rule encoding in {filename} for {module}")))?;
-            let rule = Rule::parse(text, stem);
-            let relative = if native {
-                if target == "agy" {
-                    virtual_path.with_extension("md")
-                } else {
-                    virtual_path.to_owned()
-                }
+            let result = project_rule(source, text, target, &mut names).unwrap();
+            members.insert(if native {
+                result.path.clone()
             } else {
-                let mut folder = stem.to_owned();
-                if !names.insert(folder.clone()) {
-                    folder = format!("{stem}-rule");
-                    let mut suffix = 2;
-                    while !names.insert(folder.clone()) {
-                        folder = format!("{stem}-rule-{suffix}");
-                        suffix += 1;
-                    }
-                }
-                let directory = Path::new("skills").join(&folder);
-                members.insert(directory.clone());
-                directory.join("SKILL.md")
-            };
-            let rendered = if native {
-                members.insert(relative.clone());
-                rule.native(target)
-            } else {
-                let name = relative
-                    .parent()
-                    .unwrap()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap();
-                rule.skill((name != stem).then_some(name))
-            };
-            Some((relative, rendered))
+                result.path.parent().unwrap().to_owned()
+            });
+            Some((result.path, result.rendered))
         } else {
             None
         };

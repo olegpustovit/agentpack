@@ -133,8 +133,9 @@ with and without descriptions. The preflight fixture checks portable source iden
 outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
 substitutions. Preflight checks Go-written receipt identities and retained native evidence before
 evaluating observed requirements against the receipt's scope and coverage. For the supported
-Claude skill layout, preflight also plans generated package and authored skill records from
-verified source files. Probe refuses
+Claude layout, preflight plans generated package and authored skill records, native commands
+and agents, and rules converted to skills from verified source files. The artifact contract fixture
+checks the flattened agent path and reports when rule scope is lost. Probe refuses
 unmaterialized or stale inputs before executing the native CLI. Eject
 applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Claude
 eject writes always-on and path-scoped rules and retains optional rules as skills. Each host can

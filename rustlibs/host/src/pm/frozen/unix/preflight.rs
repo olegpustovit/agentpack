@@ -1,12 +1,13 @@
+use super::plugin::rules::project_rule;
 use super::{
-    authored, io_error, list_files, overlay, render_markdown, skill_folder, staging_profile,
-    validate_cache_key, verify, Error, Handle, MarkdownKind,
+    Error, Handle, MarkdownKind, authored, io_error, list_files, overlay, render_markdown,
+    skill_folder, staging_profile, validate_cache_key, verify,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
-pub(crate) fn skill_artifacts(
+pub(crate) fn planned_artifacts(
     pm: &mut Handle,
     definition: &Path,
     workspace: &Path,
@@ -16,7 +17,9 @@ pub(crate) fn skill_artifacts(
     lock: &[u8],
     home: &Path,
 ) -> Result<Option<Vec<Value>>, String> {
-    match plan(pm, definition, workspace, mode, target, manifest, lock, home) {
+    match plan(
+        pm, definition, workspace, mode, target, manifest, lock, home,
+    ) {
         Ok(plan) => Ok(Some(plan)),
         Err(Error::Unsupported(_)) => Ok(None),
         Err(error) => Err(super::super::launch_error(error)),
@@ -53,7 +56,7 @@ fn plan(
                     }
                 }
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(io_error(root, error))
+                    return Err(io_error(root, error));
                 }
                 _ => {}
             }
@@ -123,19 +126,111 @@ fn plan(
             plan.push(plugin);
             let files = list_files(pm, &source)?;
             if files.iter().any(|path| {
-                path.starts_with("commands")
-                    || path.starts_with("agents")
-                    || path.starts_with("rules")
-                    || path.components().next().is_some_and(|part| {
-                        matches!(
-                            part.as_os_str().to_str(),
-                            Some(
-                                ".agents" | ".claude" | ".cursor" | ".grok" | ".omp" | ".opencode"
+                target != "claude" && (path.starts_with("commands") || path.starts_with("agents"))
+                    || !rule_source(path)
+                        && path.components().next().is_some_and(|part| {
+                            matches!(
+                                part.as_os_str().to_str(),
+                                Some(
+                                    ".agents"
+                                        | ".claude"
+                                        | ".cursor"
+                                        | ".grok"
+                                        | ".omp"
+                                        | ".opencode"
+                                )
                             )
-                        )
-                    })
+                        })
             }) {
-                return Err(super::unsupported("non-skill plugin artifacts"));
+                return Err(super::unsupported("plugin artifact projection"));
+            }
+            let mut skill_names: BTreeSet<_> = files
+                .iter()
+                .filter_map(|path| {
+                    let path = path.strip_prefix("skills").ok()?;
+                    (path.components().count() == 2 && path.ends_with("SKILL.md"))
+                        .then(|| path.parent().unwrap().to_str().unwrap().to_owned())
+                })
+                .collect();
+            for path in files.iter().filter(|path| rule_source(path)) {
+                let filename = path.file_name().unwrap().to_str().unwrap();
+                let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
+                    continue;
+                };
+                let mut input = super::open_package_file(&root, path)
+                    .map_err(|error| io_error(&source.join(path), error))?;
+                let contents = bytes(&mut input, &source.join(path))?;
+                let text = std::str::from_utf8(&contents)
+                    .map_err(|_| super::unsupported("invalid rule encoding"))?;
+                let rule = project_rule(path, text, target, &mut skill_names).unwrap();
+                let converted = rule.path.starts_with("skills") && omission.is_none();
+                let name = if converted {
+                    rule.path
+                        .parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                } else {
+                    stem
+                };
+                let mut record = json!({
+                    "id":format!("{}:{}", package.module, path.display()),"kind":if converted { "skill" } else { "rule" },
+                    "name":name,"module":package.module,"winner":"package","evidence":"generated",
+                    "properties":{"source_digest":digest(&contents),"source_kind":"rule"},
+                });
+                if rule.loses_scope && converted {
+                    record["properties"]["scope_preserved"] = false.into();
+                }
+                add_artifact(
+                    &mut plan,
+                    record,
+                    rule.path.to_str().unwrap(),
+                    rule.rendered.as_bytes(),
+                    omission,
+                );
+            }
+            let mut flattened = BTreeSet::new();
+            for path in files
+                .iter()
+                .filter(|path| path.starts_with("commands") || path.starts_with("agents"))
+            {
+                let filename = path.file_name().unwrap().to_str().unwrap();
+                let Some(stem) = crate::launch::staging::rule::markdown_stem(filename) else {
+                    continue;
+                };
+                let command = path.starts_with("commands");
+                let kind = if command {
+                    MarkdownKind::Command
+                } else {
+                    MarkdownKind::Agent
+                };
+                let category = if command { "command" } else { "agent" };
+                let flat = Path::new("agents").join(filename);
+                let output = if !command && path != &flat && flattened.insert(filename) {
+                    &flat
+                } else {
+                    path
+                };
+                let mut input = super::open_package_file(&root, path)
+                    .map_err(|error| io_error(&source.join(path), error))?;
+                let contents = bytes(&mut input, &source.join(path))?;
+                let rendered = render_markdown(&contents, kind, filename).ok_or_else(|| {
+                    super::unsupported(format!("{category} frontmatter in {}", package.module))
+                })?;
+                let record = json!({
+                    "id":format!("{}:{}", package.module, path.display()), "kind":category, "name":stem,
+                    "module":package.module, "winner":"package", "evidence":"generated",
+                    "properties":{"source_digest":digest(&contents),"source_kind":category},
+                });
+                add_artifact(
+                    &mut plan,
+                    record,
+                    output.to_str().unwrap(),
+                    rendered.as_bytes(),
+                    omission,
+                );
             }
             for path in files.iter().filter(|path| {
                 path.starts_with("skills")
@@ -219,6 +314,17 @@ fn bytes(file: &mut fs::File, path: &Path) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+fn rule_source(path: &Path) -> bool {
+    let mut parts = path.iter();
+    match parts.next().and_then(|part| part.to_str()) {
+        Some("rules") => parts.next().is_some(),
+        Some(".agents" | ".claude" | ".cursor" | ".grok" | ".omp" | ".opencode") => {
+            parts.next().is_some_and(|part| part == "rules") && parts.next().is_some()
+        }
+        _ => false,
+    }
+}
+
 fn add_skill(
     plan: &mut Vec<Value>,
     module: &str,
@@ -228,7 +334,6 @@ fn add_skill(
     omission: Option<&str>,
     authored: bool,
 ) -> Result<(), Error> {
-    let digest = |data: &[u8]| format!("sha256:{}", super::provenance::hex(&Sha256::digest(data)));
     let id = if authored {
         format!("{module}:{relative}:claude")
     } else {
@@ -257,27 +362,41 @@ fn add_skill(
     }
     let rendered = render_markdown(contents, MarkdownKind::Skill, "SKILL.md")
         .ok_or_else(|| super::unsupported(format!("skill frontmatter in {module}")))?;
+    let projected = if authored {
+        contents
+    } else {
+        rendered.as_bytes()
+    };
+    add_artifact(plan, record, &output, projected, omission);
+    Ok(())
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("sha256:{}", super::provenance::hex(&Sha256::digest(data)))
+}
+
+fn add_artifact(
+    plan: &mut Vec<Value>,
+    mut record: Value,
+    output: &str,
+    rendered: &[u8],
+    omission: Option<&str>,
+) {
     if let Some(reason) = omission {
         record["omitted"] = true.into();
         record["reason"] = reason.into();
     } else {
-        let rendered = if authored {
-            digest(contents)
-        } else {
-            digest(rendered.as_bytes())
-        };
         for prior in plan
             .iter_mut()
             .filter(|prior| prior["output_path"] == output && prior["omitted"] != true)
         {
             prior["omitted"] = true.into();
-            prior["reason"] = format!("overridden by {id}").into();
-            prior["winner"] = winner.into();
+            prior["reason"] = format!("overridden by {}", record["id"].as_str().unwrap()).into();
+            prior["winner"] = record["winner"].clone();
         }
-        record["output_path"] = output.clone().into();
+        record["output_path"] = output.into();
         record["properties"]["output_path"] = output.into();
-        record["properties"]["rendered_digest"] = rendered.into();
+        record["properties"]["rendered_digest"] = digest(rendered).into();
     }
     plan.push(record);
-    Ok(())
 }

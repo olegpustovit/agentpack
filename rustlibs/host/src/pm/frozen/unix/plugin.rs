@@ -1,4 +1,4 @@
-mod rules;
+pub(super) mod rules;
 
 use super::{
     io_error, list_files, render_markdown_file, required_document, stage_member, unsupported,
