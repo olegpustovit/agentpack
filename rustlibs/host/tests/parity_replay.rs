@@ -25,6 +25,9 @@ mod pm;
 #[cfg(unix)]
 #[path = "parity_replay/session_start.rs"]
 mod session_start;
+#[cfg(unix)]
+#[path = "parity_replay/session_lifecycle.rs"]
+mod session_lifecycle;
 #[path = "parity_replay/state.rs"]
 mod state;
 #[path = "parity_replay/usage.rs"]
