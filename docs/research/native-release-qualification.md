@@ -358,6 +358,13 @@ All eleven Rust build budgets passed. PM's clean and warm medians were 5.906 s
 and 0.173 s. The Linux ARM64 startup recheck passed using the exact published
 asset. See [the recorded samples](startup-performance.md#with-pm-018-staging).
 
+After the Go cutover and the merge from `origin/dev2`, the clean build at
+`2b3b13fd` passed the Go build, `go vet ./...`, affected package suites,
+fresh PM ABI test, installed-product sync regression, and packaged archive
+probe on macOS arm64. Windows amd64 cross-vet passed for the affected Go
+packages. The packaged archive probe discovered the verified bundled pin and
+materialized the original pinned fixture digest.
+
 ### macOS arm64 installed-product evidence
 
 The product executable from `77d440c60dbd5d13c9fe6da9d8d150ac0089c4f1`
@@ -471,4 +478,4 @@ bootstrap and transaction checks passed. The ACP deferred-row regression passed
 ## Remaining cutover gates
 
 - Phase 5 supports host-only product tags through a committed UI and source-map pin. Tagged staging and publication use the same verified UI, and both Darwin archives supply the resources before the universal app is signed. Complete the hosted snapshot matrix and qualify the signed external-only snapshot and native installers before adding the first production pin.
-- PM 0.1.8 covers the named staging and archive cuts above. Go remains in the package-link inventory and marketplace paths, additional TOML and normalization cases, Git and resolver decisions that PM defers, and the independent warm-launch pin check. The forced Go qualification lanes for those operations remain.
+- PM 0.1.8 covers the named staging and archive cuts above. Go remains in the package-link inventory and marketplace paths, additional TOML and normalization cases, Git and resolver decisions that PM defers, and the independent warm-launch pin check. Examples include Library lock snapshots that retain v1 hashes, manifest directory names with non-UTF-8 bytes, and tied semver candidates. The forced Go qualification lanes for the remaining fallbacks remain.
