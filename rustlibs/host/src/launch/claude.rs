@@ -168,6 +168,12 @@ pub(crate) fn project_mcp(mcp: &Value) -> Result<Option<McpProjection<'_>>, Stri
         }
         if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
             let mut projection = serde_json::json!({"url": remote.url, "type": remote.kind.as_deref().unwrap_or("http")});
+            if let Some(args) = server["args"].as_array().filter(|args| !args.is_empty()) {
+                projection["args"] = serde_json::json!(args);
+            }
+            if let Some(env) = server["env"].as_object().filter(|env| !env.is_empty()) {
+                projection["env"] = serde_json::json!(env);
+            }
             if !remote.headers.is_empty() {
                 projection["headers"] = serde_json::json!(remote.headers);
             }
@@ -204,8 +210,10 @@ pub(crate) fn project_mcp(mcp: &Value) -> Result<Option<McpProjection<'_>>, Stri
         if object.remove("cwd").is_some() {
             omissions.insert(name.as_str(), "a working directory (cwd)");
         }
-        if server.get("type").is_some() {
-            object.insert("type".into(), "stdio".into());
+        for key in ["type", "url"] {
+            if let Some(value) = server[key].as_str() {
+                object.insert(key.into(), value.into());
+            }
         }
         code.insert(name, config.into());
         servers.insert(name.clone(), projection);

@@ -61,7 +61,7 @@ row; WP15 decides which of them ship.
 | side-routes | 47 | 47 | 0 | 0 | 0 |
 | tasks | 63 | 55 | 8 | 0 | 0 |
 | tools | 53 | 53 | 0 | 0 | 0 |
-| harness | 83 | 44 | 38 | 1 | 0 |
+| harness | 83 | 45 | 37 | 1 | 0 |
 | packages | 45 | 11 | 28 | 2 | 4 |
 <!-- /inventory:summary -->
 
@@ -1146,7 +1146,7 @@ recorded and has a replay.
 | `claude/limits.go` | done | `rustlibs/harness_claude/src/limits.rs#fn project` | `integration/rust_host_usage_push_test.go#TestRustLimitsGoParity`; `rustlibs/harness_claude/src/limits.rs#limit_window_matches_fixture` | — |
 | `claude/login.go` | done | `rustlibs/harness_claude/src/lib.rs`; `rustlibs/host/src/gateway/credentials/harnesses.rs#claude_shell_env` | `integration/rust_host_credentials_test.go#TestRustCredentialsGoParity`; `rustlibs/host/src/gateway/credentials/tests.rs` | WP11 |
 | `claude/lsp.go` | done | `rustlibs/host/src/pm/frozen/unix/lsp.rs#struct LanguageServers` | `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksGoParity` | WP04 |
-| `claude/mcp.go` | partial | `rustlibs/harness_claude/src/staging.rs#mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity` | WP04 |
+| `claude/mcp.go` | done | `rustlibs/host/src/launch/claude.rs#fn project_mcp`; `rustlibs/harness_claude/src/staging.rs#mcp_companions` | `integration/rust_host_launch_unix_test.go#claude_direct_mcp`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity` | WP04 |
 | `claude/native.go` | partial | `rustlibs/harness_claude/src/lib.rs` | `rustlibs/harness_claude/src/lib.rs#[test]`; `internal/harness/claude/native_test.go` | WP04 |
 | `claude/probe.go` | partial | `rustlibs/host/src/cli/definition/preflight/probe/claude.rs` | `integration/rust_host_cli_test.go#TestRustCLIGoParity` | WP03 |
 | `claude/settings.go` | done | `rustlibs/harness_claude/src/staging.rs#fn empty_companions`; `rustlibs/harness_claude/src/staging.rs#fn mcp_companions` | `integration/rust_host_launch_unix_test.go#TestRustLaunchGoParity`; `integration/rust_host_mode_hooks_unix_test.go#testRustFullModeHooksProfile` | WP04 |

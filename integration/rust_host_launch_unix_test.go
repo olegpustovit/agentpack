@@ -128,6 +128,7 @@ func testRustClaudeLaunchGoParity(t *testing.T, mode string, directMCP, external
 		write(path, strings.Replace(string(data), "[dependencies]", `
 [mcp.servers.fixture]
 command = "fixture-server"
+type = "stdio"
 args = ["fixture", "<argument>"]
 env = { EXAMPLE = "<fixture>" }
 cwd = "/fixture"
@@ -146,6 +147,8 @@ args = ["--yes", "@fixture/server@latest"]
 [mcp.servers.remote]
 url = "http://127.0.0.1:1/sse"
 type = "sse"
+args = ["<transport-argument>"]
+env = { EXAMPLE = "<transport-environment>" }
 headers = { X-Fixture = "<fixture>" }
 
 [mcp.servers.oauth]
