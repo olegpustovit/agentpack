@@ -12,6 +12,8 @@ mod crew;
 mod db;
 #[path = "parity_replay/http.rs"]
 mod http;
+#[path = "parity_replay/logs.rs"]
+mod logs;
 #[path = "parity_replay/pm.rs"]
 mod pm;
 #[path = "parity_replay/state.rs"]
