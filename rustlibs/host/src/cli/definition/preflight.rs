@@ -534,6 +534,21 @@ strict={}
         }
     }
     #[cfg(unix)]
+    if options.target == "claude"
+        && !report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CACHE_INTEGRITY")
+    {
+        if let Some(artifacts) = crate::pm::frozen::claude_artifacts(
+            &mut pm, root, workspace, mode, manifest.as_deref().unwrap().as_bytes(), lock_text.as_bytes(), &home,
+        ).map_err(operational)? {
+            let count = |kind| artifacts.iter().filter(|item| item["kind"] == kind && item["omitted"] != true).count();
+            report["skills"] = count("skill").into();
+            report["plugins"] = count("plugin").into();
+            if !artifacts.is_empty() {
+                report["artifacts"] = artifacts.into();
+            }
+        }
+    }
+    #[cfg(unix)]
     if let Ok(stage) = &stage {
         let (workspace, generation) = freshness::identities(
             stage, roots, &state, mode, options.target, &source_id, manifest.as_deref().unwrap(),

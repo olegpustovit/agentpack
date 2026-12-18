@@ -132,7 +132,9 @@ The front-end parity fixture compares bash, zsh, fish and PowerShell scripts byt
 with and without descriptions. The preflight fixture checks portable source identities, contract parsing, generated-write
 outcomes and stale targeted and full-mode materialization, including OpenCode file and environment
 substitutions. Preflight checks Go-written receipt identities and retained native evidence before
-evaluating observed requirements against the receipt's scope and coverage. Probe refuses
+evaluating observed requirements against the receipt's scope and coverage. For the supported
+Claude skill layout, preflight also plans generated package and authored skill records from
+verified source files. Probe refuses
 unmaterialized or stale inputs before executing the native CLI. Eject
 applies staged skills and direct command MCP for Claude, Cursor, Codex and Antigravity. Each host
 can remove the other host’s eject. Claude rule ejection, effective artifact planning, broader

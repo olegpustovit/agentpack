@@ -9,6 +9,7 @@ pub(super) mod launch;
 mod launch_state;
 mod mcp;
 mod plugin;
+pub(super) mod preflight;
 pub(crate) mod provenance;
 mod publication;
 pub(crate) mod transaction;

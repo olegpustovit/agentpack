@@ -1208,6 +1208,27 @@ func TestRustCLIGoParity(t *testing.T) {
 				}
 			}
 			stageSnapshots[candidate.name] = inventory
+			if candidate.name == "go" {
+				inspect := append(slices.Clone(args), "preflight", "--target", "claude", "--json")
+				inspectSkills := func(host string) map[string]environment.ArtifactRecord {
+					t.Helper()
+					result := run(t, host, inspect)
+					var report environment.Report
+					if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+						t.Fatalf("%s preflight: %+v (%v)", filepath.Base(host), result, err)
+					}
+					out := map[string]environment.ArtifactRecord{}
+					for _, item := range report.Artifacts {
+						if item.Kind == "skill" || item.Kind == "plugin" {
+							out[item.ID] = item
+						}
+					}
+					return out
+				}
+				if want, got := inspectSkills(goHost), inspectSkills(rust); len(want) < 4 || !reflect.DeepEqual(got, want) {
+					t.Fatalf("Claude artifact plan differs: Rust %+v, Go %+v", got, want)
+				}
+			}
 			config := filepath.Join(fixture, "opencode.json")
 			inspect := append(slices.Clone(args), "preflight", "--json")
 			for _, stale := range []bool{false, true} {
