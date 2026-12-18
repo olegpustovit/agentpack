@@ -50,6 +50,37 @@ shared lease on the staged Codex home.
 | `BenchmarkCodexSetup/cold` | 5395193, 5115679, 5253631, 4908097, 5571032 | 5.254 | <20 |
 | `BenchmarkCodexSetup/warm` | 127224, 109642, 102542, 139259, 104921 | 0.110 | <1 |
 
+The command MCP staging build at `7591d028` repeated the same Linux ARM64
+Colima release benchmarks with five batches of 40 iterations and 32 MiB of
+history. All three medians met the setup budgets.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 627371, 195685, 149240, 101928, 136709 | 0.149 | <1 |
+| `BenchmarkCodexSetup/cold` | 5568110, 5440583, 5007243, 4972778, 5609288 | 5.441 | <20 |
+| `BenchmarkCodexSetup/warm` | 173948, 112801, 117507, 110842, 104133 | 0.113 | <1 |
+
+The authored-selector build at `d3e8b770` repeated the same Linux ARM64 Colima
+benchmarks. The prepared worker fixture also passed on this release build.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 2728355, 526843, 122444, 293987, 157966 | 0.294 | <1 |
+| `BenchmarkCodexSetup/cold` | 7501401, 6658284, 6963502, 7163998, 5809261 | 6.964 | <20 |
+| `BenchmarkCodexSetup/warm` | 226695, 108256, 181588, 113845, 109926 | 0.114 | <1 |
+
+The merged host, top-level npm pinning, and locked npx tree changes ran on the
+same Linux ARM64 Colima setup with five batches of 40 iterations and 32 MiB
+of history. Medians are in milliseconds.
+
+| Host commit | Materialization home | Codex cold | Codex warm |
+| --- | ---: | ---: | ---: |
+| `dd020b94` | 0.163 | 4.247 | 0.099 |
+| `83258b1e` | 0.186 | 4.866 | 0.107 |
+| `2d534038` | 0.161 | 4.546 | 0.103 |
+| `c749f843` (packaged rules and Claude eject) | 0.232 | 5.207 | 0.109 |
+| `44707319` (remote MCP across all harnesses) | 0.293 | 5.829 | 0.107 |
+
 From `rustlibs/`, cross-build the pinned libraries and the host test binary.
 Use the executable for the `ap-host` test target from Cargo's JSON output.
 

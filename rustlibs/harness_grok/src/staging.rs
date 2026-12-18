@@ -1,6 +1,6 @@
 use super::{input_bytes, ApBuf, FRAME_LIMIT};
 
-pub(super) fn local_mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
+pub(super) fn mcp(input: &[ApBuf], remote: bool, output: &mut Vec<u8>) -> Option<()> {
     let [name, command, args, disabled, env @ ..] = input else {
         return None;
     };
@@ -27,16 +27,23 @@ pub(super) fn local_mcp(input: &[ApBuf], output: &mut Vec<u8>) -> Option<()> {
         output.extend_from_slice(args);
         output.push(b'\n');
     }
-    output.extend_from_slice(b"command = ");
-    output.extend_from_slice(command);
-    output.push(b'\n');
+    if !remote {
+        output.extend_from_slice(b"command = ");
+        output.extend_from_slice(command);
+        output.push(b'\n');
+    }
     if disabled == b"true" {
         output.extend_from_slice(b"enabled = false\n");
+    }
+    if remote {
+        output.extend_from_slice(b"url = ");
+        output.extend_from_slice(command);
+        output.push(b'\n');
     }
     if !env.is_empty() {
         output.extend_from_slice(b"\n[mcp_servers.");
         output.extend_from_slice(name);
-        output.extend_from_slice(b".env]\n");
+        output.extend_from_slice(if remote { b".headers]\n" } else { b".env]\n" });
         for pair in env.chunks_exact(2) {
             output.extend_from_slice(unsafe { input_bytes(&pair[0]) });
             output.extend_from_slice(b" = ");

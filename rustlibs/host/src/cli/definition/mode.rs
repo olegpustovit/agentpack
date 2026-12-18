@@ -239,7 +239,7 @@ impl Selector {
                     let (module, path) = target.split_once(':').ok_or_else(|| format!(
                         "mode: invalid selector {raw:?}: expected package-path:<module>:<path>"
                     ))?;
-                    (module.trim(), Some(relative(path)?))
+                    (module.trim(), Some(normalize_relative_selector(path)?))
                 } else {
                     (target, None)
                 };
@@ -250,7 +250,7 @@ impl Selector {
             }
             "mcp" if !target.is_empty() => Ok(Self::Mcp(target.into())),
             "mcp" => Err(format!("mode: invalid selector {raw:?}: MCP name cannot be empty")),
-            ".agents" => Ok(Self::Authored(relative(target)?)),
+            ".agents" => Ok(Self::Authored(normalize_relative_selector(target)?)),
             _ => Err(format!(
                 "mode: invalid selector {raw:?}: expected package:, package-path:, mcp:, or .agents:"
             )),
@@ -321,11 +321,6 @@ impl Selection {
         self.allows(|selector| matches!(selector, Selector::Mcp(selected) if selected == name).then_some(1))
     }
 
-    pub(crate) fn filter_mcp(&self, mut mcp: Value) -> Option<Value> {
-        let servers = mcp.get_mut("servers")?.as_object_mut()?;
-        servers.retain(|name, _| self.mcp(name));
-        (!servers.is_empty()).then_some(mcp)
-    }
 }
 
 fn specificity(prefix: &str, path: &str) -> Option<usize> {
@@ -364,7 +359,7 @@ fn selector(raw: &str, project: &Value, lock: Option<&Lock>, workspace: &Path, h
     Ok(selector.canonical())
 }
 
-fn relative(value: &str) -> Result<String, String> {
+pub(crate) fn normalize_relative_selector(value: &str) -> Result<String, String> {
     let slash = value.trim().replace('\\', "/");
     let mut parts = Vec::new();
     for part in slash.split('/').filter(|part| !matches!(*part, "" | ".")) {

@@ -7,8 +7,10 @@ pub(crate) use generation::lease_published;
 pub(crate) use generation::lock_publication_reader;
 pub(super) mod launch;
 mod launch_state;
+mod mcp;
 mod mcp_stage;
 pub(crate) mod plugin;
+pub(super) mod preflight;
 pub(crate) mod provenance;
 mod publication;
 pub(crate) mod transaction;
@@ -87,6 +89,26 @@ struct Manifest {
     mcp: Option<serde_json::Value>,
     #[serde(default)]
     modes: std::collections::BTreeMap<String, ModeDefinition>,
+}
+
+fn direct_mcp(
+    manifest: Option<&Manifest>,
+    workspace: &Path,
+    mode: &str,
+    records: &[serde_json::Value],
+    mut trees: Option<&mut mcp::Trees>,
+) -> Result<Option<serde_json::Value>, Error> {
+    let selected = Selection::new(manifest.and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+    let authored = authored::mcp(workspace)?;
+    let entries = mcp_stage::finish(std::collections::BTreeMap::new(), authored.as_ref(), manifest, &selected);
+    let mut servers = serde_json::Map::new();
+    for (name, entry) in entries {
+        if mcp_stage::native_server(&entry) {
+            let server = mcp::pin(&name, &entry.server, records, trees.as_deref_mut())?.unwrap_or(entry.server);
+            servers.insert(name, server);
+        }
+    }
+    Ok((!servers.is_empty()).then(|| serde_json::json!({"servers":servers})))
 }
 
 struct Input<'a> {
@@ -246,7 +268,10 @@ fn render_packages(
         let mut staged = 0;
         let mut staged_plugins = 0;
         let mut restored = 0;
+        let mut hooks = claude::hooks::Hooks::default();
         let mut servers = std::collections::BTreeMap::new();
+        let mut inputs = inputs;
+        inputs.sort_by_key(|entry| &entry.package.cache_key);
         for entry in inputs {
             if !entry.stage && !entry.restore {
                 continue;
@@ -268,6 +293,8 @@ fn render_packages(
                 verify(pm, snapshot.path(), observed.as_deref().unwrap_or(&entry.package.content_hash))?;
             }
             if entry.stage {
+                let default_hooks = matches!(output, Output::ClaudeLaunch(_, _))
+                    && hooks.collect(pm, snapshot.path(), &stage, &destination, entry.package, &effective)?;
                 if entry.package.kind == "plugin" {
                     let layout = match output {
                         Output::ModeOverlay(_) => {
@@ -280,10 +307,9 @@ fn render_packages(
                         _ => plugin::Layout::Target("claude"),
                     };
                     if target.is_some() && effective.package(&entry.package.module, "mcp.json") {
-                        let entries = servers.entry(&entry.package.cache_key).or_default();
-                        crate::cli::definition::mcp::plugin_entries(entries, snapshot.path(), &entry.package.module);
+                        crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
                     }
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, &effective, supports_mcp)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, &effective, supports_mcp, default_hooks)?;
                     staged_plugins += 1;
                 } else {
                     for path in list_files(pm, snapshot.path())? {
@@ -307,12 +333,13 @@ fn render_packages(
             }
         }
         if let Some(target) = target {
-            let entries = servers.into_values().flatten().collect();
             let authored = authored::mcp(workspace)?;
-            let servers = mcp_stage::finish(entries, authored.as_ref(), manifest.as_ref(), &effective);
+            let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
+            servers.retain(|_, entry| !mcp_stage::native_server(entry));
             mcp_stage::stage(&stage, target, servers)?;
         }
         validate()?;
+        hooks.write(&stage)?;
         let stage_digest = digest(pm, stage.as_os_str().as_encoded_bytes())?;
         let bundle_digest = if matches!(output, Output::Overlay(_) | Output::LaunchOverlay(_, _) | Output::ModeOverlay(_)) {
             None
@@ -490,12 +517,9 @@ fn decode_manifest(pm: &mut Handle, data: &[u8], root: &Path) -> Result<Manifest
         .unwrap_or(root.as_os_str())
         .to_str()
         .ok_or_else(|| unsupported("project directory name requires UTF-8"))?;
-    decode(
-        pm,
-        OP_PM_DECODE_PROJECT_MANIFEST,
-        &[data, basename.as_bytes()],
-        "agentpack.toml",
-    )
+    let text = std::str::from_utf8(data).map_err(|_| rejected("agentpack.toml requires UTF-8"))?;
+    let manifest = crate::cli::definition::decode_manifest(pm, text, basename).map_err(rejected)?;
+    serde_json::from_value(manifest).map_err(|error| rejected(format!("agentpack.toml: {error}")))
 }
 
 fn nul_field(wire: &mut Vec<u8>, field: &str) -> Result<(), Error> {
@@ -574,10 +598,11 @@ fn staging_profile(
 ) -> Result<Selection, Error> {
     check_dot_agents(project)?;
     if lock.mcp_servers.iter().any(|server| {
-        !direct_mcp || !matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
-    }) || !direct_mcp
-        && (manifest.is_some_and(|manifest| manifest.mcp.is_some())
-            || project.join(".agents/mcp.json").exists())
+        !direct_mcp
+            || !(matches!(server["status"].as_str(), Some("unpinnable" | "unpinned"))
+                || server["status"] == "pinned"
+                    && server["launcher"] == "npm")
+    }) || !direct_mcp && (manifest.is_some_and(|manifest| manifest.mcp.is_some()) || project.join(".agents/mcp.json").exists())
     {
         return Err(unsupported("MCP staging"));
     }
@@ -659,7 +684,8 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
         }
         for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
             let entry = entry.map_err(|error| io_error(directory, error))?;
-            if directory == &agents && authored::component(&entry.file_name())
+            let name = entry.file_name();
+            if directory == &agents && (authored::component(&name) || name.as_encoded_bytes().starts_with(b".agentpack-bundle-"))
                 && entry.file_type().map_err(|error| io_error(&entry.path(), error))?.is_dir()
             {
                 continue;
@@ -669,7 +695,7 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
             {
                 continue;
             }
-            if entry.file_name() != allowed {
+            if name != allowed {
                 return Err(unsupported("workspace .agents inputs"));
             }
         }
@@ -1033,21 +1059,6 @@ fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
         ))),
         Err(error) => Err(io_error(target, error.into())),
     }
-}
-
-fn plain_scalar(value: &str) -> bool {
-    value
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphabetic)
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-'))
-        && !value.ends_with(' ')
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n"
-        )
 }
 
 fn exists(path: &Path) -> Result<bool, Error> {

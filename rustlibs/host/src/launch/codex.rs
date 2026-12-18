@@ -1,5 +1,5 @@
 mod credentials;
-mod generation;
+pub(crate) mod generation;
 #[cfg(all(test, target_os = "linux"))]
 mod startup;
 
@@ -23,6 +23,7 @@ use generation::Home;
 const OP_TERMINAL_PLAN: u32 = 4;
 const OP_STAGE_CONFIG: u32 = 14;
 const OP_STAGE_MCP: u32 = 15;
+const OP_STAGE_REMOTE_MCP: u32 = 16;
 const DURABLE_DIRECTORIES: [&str; 3] = ["sessions", "archived_sessions", "thread-writer-locks"];
 const HISTORY: &str = "history.jsonl";
 const CONFIG: &str = "config.toml";
@@ -342,36 +343,63 @@ fn merge_mcp(
         if servers.contains_key(name) {
             continue;
         }
-        let projection = super::mcp::local_server(name, server)?;
         let disabled = super::mcp::disabled(mcp, name, server) == Some(true);
+        let disabled = if disabled { b"true".as_slice() } else { b"false".as_slice() };
         let key = Key::new(name);
         let key = key.display_repr();
-        let argc = projection.args.len().to_string();
-        let environment = projection
-            .env
-            .keys()
-            .map(|key| Key::new(key).display_repr().into_owned())
-            .collect::<Vec<_>>();
-        let mut input = vec![
-            key.as_bytes(),
-            projection.command.as_bytes(),
-            projection.cwd.as_deref().unwrap_or_default().as_bytes(),
-            if projection.cwd.is_some() {
-                b"true"
-            } else {
-                b"false"
-            },
-            if disabled { b"true" } else { b"false" },
-            argc.as_bytes(),
-        ];
-        input.extend(projection.args.iter().map(|arg| arg.as_bytes()));
-        input.extend(
-            environment
-                .iter()
-                .zip(projection.env.values())
-                .flat_map(|(key, value)| [key.as_bytes(), value.as_bytes()]),
-        );
-        let (status, [data]) = library.invoke(OP_STAGE_MCP, &input, 1 << 20)?;
+        let ((status, [data]), projection) = if let Some(remote) = super::mcp::RemoteServer::parse(name, server)? {
+            let mut client = "";
+            let mut port = String::new();
+            let mut scopes = &[][..];
+            if let Some(oauth) = &remote.oauth {
+                super::mcp::warn_unsupported("Codex", name, &[
+                    (!oauth.client_secret.is_empty(), "an OAuth client secret"),
+                    (!oauth.metadata_url.is_empty(), "an OAuth metadata URL"),
+                ]);
+                client = &oauth.client_id;
+                if oauth.callback_port != 0 {
+                    port = oauth.callback_port.to_string();
+                }
+                scopes = oauth.scopes.as_deref().unwrap_or_default();
+            }
+            let count = scopes.len().to_string();
+            let header_names = remote.headers.keys()
+                .map(|name| Key::new(name).display_repr().into_owned()).collect::<Vec<_>>();
+            let mut input = vec![key.as_bytes(), remote.url.as_bytes(), disabled,
+                client.as_bytes(), port.as_bytes(), count.as_bytes()];
+            input.extend(scopes.iter().map(|value| value.as_bytes()));
+            input.extend(header_names.iter().zip(remote.headers.values())
+                .flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]));
+            (library.invoke(OP_STAGE_REMOTE_MCP, &input, 1 << 20)?, remote.code())
+        } else {
+            let local = super::mcp::local_server(name, server)?;
+            let argc = local.args.len().to_string();
+            let environment = local
+                .env
+                .keys()
+                .map(|key| Key::new(key).display_repr().into_owned())
+                .collect::<Vec<_>>();
+            let mut input = vec![
+                key.as_bytes(),
+                local.command.as_bytes(),
+                local.cwd.as_deref().unwrap_or_default().as_bytes(),
+                if local.cwd.is_some() {
+                    b"true"
+                } else {
+                    b"false"
+                },
+                disabled,
+                argc.as_bytes(),
+            ];
+            input.extend(local.args.iter().map(|arg| arg.as_bytes()));
+            input.extend(
+                environment
+                    .iter()
+                    .zip(local.env.values())
+                    .flat_map(|(key, value)| [key.as_bytes(), value.as_bytes()]),
+            );
+            (library.invoke(OP_STAGE_MCP, &input, 1 << 20)?, Some(local.into()))
+        };
         let data = data
             .strip_prefix(b"config\0")
             .filter(|_| status == ap_abi::ERR_OK)
@@ -382,8 +410,8 @@ fn merge_mcp(
             .and_then(|servers| servers.get(name))
             .ok_or("missing Codex MCP server projection")?;
         servers.insert(name, value.clone());
-        if !disabled {
-            code.insert(name, projection);
+        if disabled != b"true" {
+            code.extend(projection.map(|server| (name, server)));
         }
     }
     order_mcp_tables(&mut servers, true);

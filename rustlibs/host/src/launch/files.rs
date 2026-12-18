@@ -76,7 +76,7 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let open = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

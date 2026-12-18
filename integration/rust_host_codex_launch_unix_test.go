@@ -81,7 +81,10 @@ func testRustCodexLaunchGoParity(t *testing.T, mode string, withMCP bool) {
 			t.Fatal(err)
 		}
 		const mcp = "\n[mcp.servers.fixture]\ncommand = 'tool'\nargs = ['<value>']\nenv = { EXAMPLE = '<fixture>' }\ncwd = '/fixture'\n" +
-			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\n[mcp.enabled]\ndisabled = false\n"
+			"[mcp.servers.disabled]\ncommand = 'disabled-tool'\n[mcp.servers.shadowed]\ncommand = 'ignored'\n" +
+			"[mcp.servers.remote]\nurl = 'http://127.0.0.1:1/sse'\ntype = 'sse'\nheaders = { 'X-Fixture' = '<fixture>' }\n" +
+			"[mcp.servers.oauth]\nurl = 'http://127.0.0.1:1/mcp'\noauth = { client_id = 'fixture-client', client_secret = 'fixture-private', scopes = ['read', 'write'], callback_port = 1222 }\n" +
+			"[mcp.servers.offline]\nurl = 'http://127.0.0.1:1/disabled'\ndisabled = true\n[mcp.enabled]\ndisabled = false\n"
 		write(path, string(data)+mcp, 0644)
 	}
 	lock := lockfile.EmptyForProject(project)

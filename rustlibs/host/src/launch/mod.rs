@@ -7,7 +7,7 @@ mod agy;
 #[cfg(unix)]
 mod claude;
 #[cfg(unix)]
-mod codex;
+pub(crate) mod codex;
 #[cfg(unix)]
 pub(crate) mod cursor;
 #[cfg(unix)]
@@ -17,7 +17,7 @@ mod grok;
 #[cfg(unix)]
 mod omp;
 #[cfg(unix)]
-mod opencode;
+pub(crate) mod opencode;
 #[cfg(unix)]
 mod presence;
 #[cfg(unix)]
@@ -139,7 +139,7 @@ pub(crate) fn prepare_for_worker(
                 let command =
                     process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
                 let version = opencode::major(command.get_program(), &workspace)?;
-                let profile = opencode::Profile::read(&workspace, version)?;
+                let profile = opencode::Profile::read(version)?;
                 let prepared =
                     profile.prepare(&mut library, &definition, &workspace, mode, strict)?;
                 let path = prepared.root.join("opencode");
@@ -213,7 +213,6 @@ pub(crate) fn config_inputs(workspace: &Path, target: &str) -> Result<Vec<PathBu
         "cursor" => Ok(cursor::config_inputs(&user_home()?)),
         "grok" => Ok(grok::config_inputs(&user_home()?)),
         "omp" => omp::config_inputs(workspace),
-        "opencode" => opencode::config_inputs(workspace),
         _ => Ok(Vec::new()),
     }
 }
@@ -282,6 +281,42 @@ pub(crate) struct Invocation {
     pub(crate) debug: bool,
     pub(crate) proxy: bool,
     pub(crate) strict_external: bool,
+}
+
+pub(crate) fn resolve_binary(override_var: &str, program: &str) -> Result<PathBuf, String> {
+    let specified = std::env::var(override_var).unwrap_or_default();
+    let program = match specified.trim() {
+        "" => program,
+        value => value,
+    };
+    if Path::new(program).is_absolute() || program.contains(['/', '\\']) {
+        return Path::new(program)
+            .is_file()
+            .then(|| PathBuf::from(program))
+            .ok_or_else(|| format!("could not find {program:?}"));
+    }
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    for directory in std::env::split_paths(&search).filter(|path| path.is_absolute()) {
+        let path = directory.join(program);
+        #[cfg(unix)]
+        if std::fs::metadata(&path).is_ok_and(|info| {
+            use std::os::unix::fs::PermissionsExt;
+            info.is_file() && info.permissions().mode() & 0o111 != 0
+        }) {
+            return Ok(path);
+        }
+        #[cfg(windows)]
+        if path.is_file() || path.with_extension("exe").is_file() {
+            return Ok(if path.is_file() {
+                path
+            } else {
+                path.with_extension("exe")
+            });
+        }
+    }
+    Err(format!(
+        "could not find {program:?}: exec: {program:?}: executable file not found in $PATH"
+    ))
 }
 
 #[cfg(unix)]
@@ -376,13 +411,13 @@ fn keep_attribution() -> bool {
 }
 
 #[cfg(unix)]
-fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
+pub(crate) fn copy_seed(source: &Path, destination: &Path, entries: &[OsString]) -> Result<(), String> {
     let mut pm = crate::libraries::load_pinned("pm")?.allocate()?;
     copy_seed_using(&mut pm, source, destination, entries)
 }
 
 #[cfg(unix)]
-fn copy_seed_using(
+pub(crate) fn copy_seed_using(
     pm: &mut crate::libraries::Handle,
     source: &Path,
     destination: &Path,

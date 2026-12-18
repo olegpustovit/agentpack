@@ -11,7 +11,7 @@ use crate::{
 };
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
 pub(in crate::pm::frozen) fn synchronize(
     pm: &mut Handle,
@@ -89,6 +89,7 @@ pub(in crate::pm::frozen) fn synchronize(
             workspace,
             manifest_bytes.as_deref(),
             lock_bytes.as_deref().unwrap(),
+            &options.ejected_files,
         )?;
         if document(&manifest_path)? != manifest_bytes
             || document(&lock_path)? != lock_bytes
@@ -98,13 +99,23 @@ pub(in crate::pm::frozen) fn synchronize(
                 "project definition or cache changed during staging",
             ));
         }
-        if !options.strict_external {
-            crate::launch::cursor::clear_overlay(&builder.state, workspace)?;
-        }
-        let published =
-            publication::publish_generation(&builder, root, &[], || harnesses.publish_codex(root));
+        let cursor = (!options.strict_external)
+            .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
+            .transpose()?;
+        let digest = super::provenance::full_materialization(
+            &builder.home, &builder.state, definition, workspace, root, mode,
+        ).map_err(rejected)?;
+        let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
+            .map_err(|error| rejected(error.to_string()))?;
+        let name = format!("materialized-{}.json", builder.component);
+        let published = publication::publish_generation(&builder, root, &[(&name, &materialized)], || {
+            harnesses.publish_codex(root)
+        });
         if published.is_ok() || referenced() {
             harnesses.retain_grok();
+            if let Some(cursor) = cursor {
+                cursor.commit()?;
+            }
         }
         published
     })();
@@ -123,6 +134,7 @@ pub(super) fn stage_mode(
     authored_workspace: &Path,
     manifest: Option<&[u8]>,
     lock: &[u8],
+    ejected_files: &BTreeSet<PathBuf>,
 ) -> Result<StagedHarnesses, Error> {
     let authored = super::authored::Authored::read(pm, authored_workspace)?;
     let scratch =
@@ -148,15 +160,16 @@ pub(super) fn stage_mode(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
     ).map_err(rejected)?;
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    if let Some(mcp) = project_mcp {
-        crate::cli::definition::mcp::manifest_entries(&mut servers, mcp);
-    }
-    if selected.authored("mcp.json") {
-        if let Some(mcp) = authored.mcp() {
-            crate::cli::definition::mcp::authored_entries(&mut servers, &mcp);
+    let mut servers = super::mcp_stage::finish(servers, authored.mcp().as_ref(), project.as_ref(), &selected);
+    let mut trees = super::mcp::Trees::new(stage.root);
+    if !servers.is_empty() {
+        let lock = read_lock(pm, Some(lock))?;
+        for (name, entry) in &mut servers {
+            if let Some(server) = super::mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
+                entry.server = server;
+            }
         }
     }
-    servers.retain(|name, _| selected.mcp(name));
     let mcp = crate::launch::mcp::bindings::apply(stage.agentpack, stage.state, servers, project_mcp)?;
     let named = super::list_files(pm, &overlay)?.into_iter()
         .filter(|path| path.starts_with("commands") || path.starts_with("agents")
@@ -165,9 +178,10 @@ pub(super) fn stage_mode(
     let harnesses = stage.write(pm, &overlay, mcp.as_ref(), &named, |root, companions| {
         super::claude::write_companions(root, Some(companions)).map_err(super::super::launch_error)
     })?;
+    trees.write()?;
     drop(scratch);
     for (target, root) in &harnesses.roots {
-        authored.write(authored_workspace, target, root, authored_workspace != stage.workspace, &selected)?;
+        authored.write(authored_workspace, target, root, authored_workspace != stage.workspace, &selected, ejected_files)?;
     }
     let project_agents = if stage.definition == stage.workspace {
         authored_workspace

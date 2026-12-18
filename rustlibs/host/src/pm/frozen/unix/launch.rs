@@ -37,7 +37,7 @@ pub(in crate::pm::frozen) fn prepare(
         &[],
         &[".claude-plugin/plugin.json", "agentpack-settings.json"],
         |_, _| Ok(true),
-        |bundle, _, pm, manifest| {
+        |bundle, _, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -45,7 +45,7 @@ pub(in crate::pm::frozen) fn prepare(
                 super::super::Output::ClaudeLaunch(bundle, companions),
                 pm,
             )?;
-            if let Some(mcp) = direct_mcp(manifest, workspace, mode)?.as_ref() {
+            if let Some(mcp) = mcp {
                 render_mcp(bundle, mcp)?;
             }
             Ok((bundle.to_owned(), ()))
@@ -72,7 +72,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
         inherited,
         &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
         |_, _| Ok(true),
-        |root, _, pm, manifest| {
+        |root, _, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -80,7 +80,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
                 super::super::Output::LaunchOverlay(root, "omp"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, workspace, mode)?.as_ref())?;
+            render(root, mcp)?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -107,7 +107,7 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, manifest| {
+        |root, state, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -115,35 +115,10 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
                 super::super::Output::LaunchOverlay(root, "agy"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, workspace, mode)?.as_ref())?))
+            Ok((root.to_owned(), render(root, state, mcp)?))
         },
         finish,
     )
-}
-
-fn direct_mcp(manifest: Option<&super::Manifest>, workspace: &Path, mode: &str) -> Result<Option<serde_json::Value>, Error> {
-    let selected = super::Selection::new(manifest.and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
-    let project = manifest.and_then(|manifest| manifest.mcp.as_ref());
-    let mut mcp = project.cloned().unwrap_or_else(|| serde_json::json!({}));
-    if selected.authored("mcp.json") {
-        if let Some(authored) = super::authored::mcp(workspace)? {
-            let mut entries = std::collections::BTreeMap::new();
-            crate::cli::definition::mcp::authored_entries(&mut entries, &authored);
-            if !entries.is_empty() && !mcp["servers"].is_object() {
-                mcp["servers"] = serde_json::json!({});
-            }
-            for (name, entry) in entries {
-                mcp["servers"][name] = entry.server;
-            }
-        }
-    }
-    if let Some(servers) = mcp["servers"].as_object_mut() {
-        servers.retain(|_, server| {
-            server["command"].as_str().is_some() && server["url"].is_null()
-                && server["oauth"].is_null() && server["credential"].as_str().is_none_or(str::is_empty)
-        });
-    }
-    Ok(selected.filter_mcp(mcp))
 }
 
 pub(in crate::pm::frozen) fn prepare_codex<T>(
@@ -171,7 +146,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
         inherited,
         &[],
         verify,
-        |root, state, pm, manifest| {
+        |root, state, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -179,7 +154,7 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
                 super::super::Output::LaunchOverlay(root, "codex"),
                 pm,
             )?;
-            Ok(render(root, state, pm, direct_mcp(manifest, workspace, mode)?.as_ref())?)
+            Ok(render(root, state, pm, mcp)?)
         },
         finish,
     )
@@ -205,7 +180,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
         inherited,
         &["plugin.json"],
         verify,
-        |root, state, pm, manifest| {
+        |root, state, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -213,7 +188,7 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
                 super::super::Output::LaunchOverlay(root, "grok"),
                 pm,
             )?;
-            Ok((root.to_owned(), render(root, state, direct_mcp(manifest, workspace, mode)?.as_ref())?))
+            Ok((root.to_owned(), render(root, state, mcp)?))
         },
         finish,
     )
@@ -237,7 +212,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
         inherited,
         &[".cursor-plugin/plugin.json"],
         verify,
-        |root, _, pm, manifest| {
+        |root, _, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -245,7 +220,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
                 super::super::Output::LaunchOverlay(root, "cursor"),
                 pm,
             )?;
-            render(root, pm, direct_mcp(manifest, workspace, mode)?.as_ref())?;
+            render(root, pm, mcp)?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -271,7 +246,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
         inherited,
         &[],
         |root, _| Ok(verify(root)),
-        |root, _, pm, manifest| {
+        |root, _, pm, mcp| {
             super::sync_with_pm(
                 project,
                 workspace,
@@ -279,7 +254,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
                 super::super::Output::LaunchOverlay(root, "opencode"),
                 pm,
             )?;
-            render(root, direct_mcp(manifest, workspace, mode)?.as_ref())?;
+            render(root, mcp)?;
             Ok((root.to_owned(), ()))
         },
         |()| Ok(()),
@@ -300,7 +275,7 @@ fn prepare_target<T>(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
-        Option<&super::Manifest>,
+        Option<&serde_json::Value>,
     ) -> Result<(PathBuf, T), Error>,
     finish: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
@@ -437,15 +412,14 @@ fn prepare_target<T>(
         let bundle = root.join(bundle);
         let parent = bundle.parent().unwrap();
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        let mut trees = super::mcp::Trees::new(root);
+        let mcp = super::direct_mcp(manifest.as_ref(), workspace, mode, &lock.mcp_servers, Some(&mut trees))?;
         let connected = bundle.join(super::mcp_stage::PENDING);
-        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, manifest.as_ref())?;
-        let code_servers = root.join(BUNDLE).join(super::mcp_stage::FILE);
-        if connected.is_file() {
-            fs::create_dir_all(code_servers.parent().unwrap()).map_err(|e| io_error(&code_servers, e))?;
-            fs::rename(&connected, &code_servers).map_err(|e| io_error(&code_servers, e))?;
-        }
+        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm, mcp.as_ref())?;
+        trees.write()?;
+        super::mcp_stage::publish(&connected, &root.join(BUNDLE), target)?;
         let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
-        authored.write(workspace, target, &bundle, false, &selected)?;
+        authored.write(workspace, target, &bundle, false, &selected, &std::collections::BTreeSet::new())?;
         write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
         authored.validate(&mut pm, workspace)?;
         if document(&project.join("pack.lock"))? != raw_lock

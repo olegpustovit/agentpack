@@ -5,7 +5,7 @@ use super::{
 use crate::libraries::Handle;
 use rustix::fs::{CWD, Mode, openat};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::{
@@ -92,6 +92,7 @@ impl Authored {
         bundle: &Path,
         require_links: bool,
         selection: &Selection,
+        ejected_files: &BTreeSet<PathBuf>,
     ) -> Result<(), Error> {
         if std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() == Some("0".as_ref()) {
             return Ok(());
@@ -102,7 +103,8 @@ impl Authored {
             .find(|(component, _)| *component == target)
         {
             tree.link(bundle, require_links, |relative| {
-                selection.authored(Path::new(target).join(relative).to_str().unwrap())
+                !ejected_files.contains(&tree.root.join(relative))
+                    && selection.authored(Path::new(target).join(relative).to_str().unwrap())
             })?;
         }
         for (component, tree) in &self.trees {
@@ -111,7 +113,8 @@ impl Authored {
             }
             if target == "claude" {
                 tree.link(&bundle.join(component), require_links, |relative| {
-                    selection.authored(Path::new(component).join(relative).to_str().unwrap())
+                    !ejected_files.contains(&tree.root.join(relative))
+                        && selection.authored(Path::new(component).join(relative).to_str().unwrap())
                 })?;
             } else if target == "codex" && *component != "skills" {
                 for relative in &tree.files {
@@ -121,7 +124,7 @@ impl Authored {
                         continue;
                     }
                     let path = Path::new(component).join(relative);
-                    if !selection.authored(path.to_str().unwrap()) {
+                    if ejected_files.contains(&tree.root.join(relative)) || !selection.authored(path.to_str().unwrap()) {
                         continue;
                     }
                     let source = tree.root.join(relative);
@@ -154,6 +157,9 @@ impl Authored {
         };
         if self.documents.contains_key(name) && selection.authored(name) {
             let source = workspace.join(".agents").join(name);
+            if ejected_files.contains(&source) {
+                return Ok(());
+            }
             let input = openat(CWD, &source, input_flags(), Mode::empty())
                 .map(File::from)
                 .map_err(|error| io_error(&source, error.into()))?;

@@ -74,6 +74,34 @@ type Manifest struct {
 	Created     []string    `json:"created,omitempty"`
 }
 
+// PreviousFiles identifies checkout paths supplied by the existing eject.
+func PreviousFiles(workspace string) (map[string]struct{}, error) {
+	manifest, err := readManifest(workspace)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]struct{}, len(manifest.Files))
+	for _, file := range manifest.Files {
+		files[filepath.ToSlash(file)] = struct{}{}
+	}
+	return files, nil
+}
+
+func readManifest(workspace string) (Manifest, error) {
+	var manifest Manifest
+	data, err := os.ReadFile(filepath.Join(workspace, Dir, manifestName))
+	if err != nil {
+		return manifest, err
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return manifest, fmt.Errorf("parse %s: %w", filepath.Join(Dir, manifestName), err)
+	}
+	return manifest, nil
+}
+
 type jsonKey struct {
 	File string   `json:"file"`
 	Path []string `json:"path"`
@@ -231,16 +259,12 @@ func Eject(opts Options) (Result, error) {
 func Remove(workspace string) (Result, error) {
 	root := filepath.Join(workspace, Dir)
 	result := Result{Dir: Dir}
-	data, err := os.ReadFile(filepath.Join(root, manifestName))
+	manifest, err := readManifest(workspace)
 	if os.IsNotExist(err) {
 		return result, fmt.Errorf("nothing to remove: %s has no manifest", filepath.Join(Dir, manifestName))
 	}
 	if err != nil {
 		return result, err
-	}
-	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return result, fmt.Errorf("parse %s: %w", filepath.Join(Dir, manifestName), err)
 	}
 	var errs []error
 	for _, file := range manifest.Files {
