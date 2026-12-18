@@ -1,5 +1,5 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, cursor, grok, mcp::omission_warning, omp}, libraries};
+use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, codex, cursor, grok, mcp::omission_warning, omp}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, path::Path};
@@ -19,6 +19,7 @@ pub(super) fn artifacts(
 ) -> Result<(), Error> {
     let seed = match target {
         "cursor" => record_seed(plan, target, ".cursor/cli-config.json")?,
+        "codex" => record_seed(plan, target, ".codex/config.toml")?,
         "grok" => record_seed(plan, target, ".grok/config.toml")?,
         _ => None,
     };
@@ -81,6 +82,9 @@ pub(super) fn artifacts(
     let mut omissions = BTreeMap::new();
     let mut shadowed = BTreeSet::new();
     let mut merge_order = vec!["plugin definitions", "agentpack.toml", ".agents/mcp.json"];
+    if matches!(target, "codex" | "grok") {
+        merge_order.insert(0, "user config (existing names win)");
+    }
     let (name, scope, rendered) = if target == "claude" {
         let projection = claude::project_mcp(&config)?
             .ok_or_else(|| super::super::rejected("missing Claude MCP projection"))?;
@@ -107,11 +111,17 @@ pub(super) fn artifacts(
         ("mcp.json", "mcpServers", pack.config)
     } else if let Some(mut native) = grok_config {
         let entries = config["servers"].as_object().unwrap();
-        let (_, winners) = grok::project_mcp(&mut library, &mut native, entries, &config, |name, fields| {
+        let projection = grok::project_mcp(&mut library, &mut native, entries, &config, |name, fields| {
             omissions.insert(name, (fields.to_vec(), omission_warning("Grok", name, fields)));
         })?;
-        shadowed = winners;
-        merge_order.insert(0, "user config (existing names win)");
+        shadowed = projection.shadowed;
+        ("config.toml", "mcp_servers", native.to_string().into_bytes())
+    } else if target == "codex" {
+        let mut native = codex::parse_config(seed.as_deref().unwrap_or_default())?;
+        let projection = codex::project_mcp(&mut library, &mut native, &config, |name, fields| {
+            omissions.insert(name, (fields.to_vec(), omission_warning("Codex", name, fields)));
+        })?;
+        shadowed = projection.shadowed;
         ("config.toml", "mcp_servers", native.to_string().into_bytes())
     } else {
         let (agent, file) = if target == "agy" {
