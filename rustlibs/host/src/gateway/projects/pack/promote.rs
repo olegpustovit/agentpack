@@ -5,7 +5,7 @@ use super::{
 use crate::gateway::projects::library::capture;
 use std::collections::BTreeMap;
 
-pub(super) fn origin(
+pub(in crate::gateway::projects) fn origin(
     db: &mut Handle,
     home: &Path,
     workspace: &Path,

@@ -4,7 +4,7 @@ use super::{apps_config, checkout, snapshot::Snapshot, *};
 mod eject;
 pub(super) mod journal;
 pub(super) mod moves;
-mod promote;
+pub(super) mod promote;
 pub(in crate::gateway) use moves::serve as move_pack;
 use std::{collections::BTreeSet, path::PathBuf};
 

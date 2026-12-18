@@ -423,63 +423,8 @@ direct = true
 			testSealedAppEnvironment(t, client, project, goURL, goHome, rustURL, rustHome)
 		})
 	}
-	if runtime.GOOS != "windows" {
-		t.Run("app worker logs", func(t *testing.T) {
-			request := func(method, path, body string) projectParityResponse {
-				return projectParityRequest(t, client, rustURL, method, apps+path, body, "owner", "")
-			}
-			defined := request("PUT", "/run", appBody(map[string]any{"app": map[string]any{"run": "printf 'worker starting\\n'; sleep 60"}}))
-			if defined.code != 200 {
-				t.Fatalf("define worker fixture: %+v", defined)
-			}
-			defer func() {
-				removed := request("PUT", "/run", appBody(map[string]any{"app": nil}))
-				if removed.code != 200 {
-					t.Fatalf("remove Rust-only worker fixture: %+v", removed)
-				}
-			}()
-			started := request("POST", "/run/start", appBody(map[string]any{"request_id": "same-request"}))
-			if started.code != 202 {
-				t.Fatalf("start worker fixture: %+v", started)
-			}
-			active := true
-			defer func() {
-				if active {
-					request("POST", "/run/stop", appBody(map[string]any{}))
-				}
-			}()
-			replayed := request("POST", "/run/start", appBody(map[string]any{"request_id": "same-request"}))
-			if replayed.code != 202 || replayed.body.(map[string]any)["run_id"] != started.body.(map[string]any)["run_id"] {
-				t.Fatalf("app start replay changed the run: %+v, %+v", started, replayed)
-			}
-			stream, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rustURL+apps+"/run/logs"+query+"&follow=1", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stream.AddCookie(&http.Cookie{Name: "agentpack_session", Value: "owner"})
-			response, err := client.Do(stream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" {
-				t.Fatalf("app follow response: %s %q", response.Status, response.Header.Get("Content-Type"))
-			}
-			reader := bufio.NewReader(response.Body)
-			if event, err := reader.ReadString('\n'); err != nil || event != "event: line\n" {
-				t.Fatalf("app follow stream first event: %q, %v", event, err)
-			}
-			stopped := request("POST", "/run/stop", appBody(map[string]any{}))
-			if stopped.code != 200 || stopped.body.(map[string]any)["state"] != "stopped" {
-				t.Fatalf("stop worker fixture: %+v", stopped)
-			}
-			active = false
-			logs := request("GET", "/run/logs"+query, "")
-			if logs.code != 200 || !strings.Contains(logs.body.(map[string]any)["text"].(string), "Starting on port") {
-				t.Fatalf("completed worker logs: %+v", logs)
-			}
-		})
-	}
+
+
 	t.Run("checkout groups", func(t *testing.T) {
 		clone := filepath.Join(root, "clone")
 		if err := os.Mkdir(clone, 0700); err != nil {

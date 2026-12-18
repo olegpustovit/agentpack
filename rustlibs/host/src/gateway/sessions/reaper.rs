@@ -133,7 +133,7 @@ fn reap(
     auto_resume: &AutoResume,
 ) {
     let caught_up = (auto_resume.caught_up)(db);
-    // shortcut: project app workers (WP12) and code-mode MCP clients (WP08) have their own runtimes.
+    projects::reap_apps(db, home, logs);
     let mut failures = Vec::new();
     reap_endpoints(db, home, &mut failures);
     let now = now_nanos();
