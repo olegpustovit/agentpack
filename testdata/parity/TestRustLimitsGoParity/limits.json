@@ -1,0 +1,229 @@
+[
+  {
+    "cursor_path": "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+    "cursor_response": "{\"enabled\":true,\"billingCycleEnd\":1800000000000,\"planUsage\":{\"limit\":100,\"remaining\":75,\"apiPercentUsed\":12.5}}",
+    "limits": [
+      {
+        "harness": "claude",
+        "source": "claude -p /usage",
+        "state": "available",
+        "windows": [
+          {
+            "id": "current-session",
+            "label": "Current session",
+            "remaining_percent": 75,
+            "reset_text": "in 2h",
+            "used_percent": 25
+          }
+        ]
+      },
+      {
+        "harness": "cursor",
+        "source": "Cursor DashboardService/GetCurrentPeriodUsage",
+        "state": "available",
+        "windows": [
+          {
+            "id": "cursor/included",
+            "label": "Included usage",
+            "remaining_percent": 75,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 25
+          },
+          {
+            "id": "cursor/api",
+            "label": "API models",
+            "remaining_percent": 87.5,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 12.5
+          }
+        ]
+      },
+      {
+        "harness": "codex",
+        "plan": "pro",
+        "source": "codex app-server account/rateLimits/read",
+        "state": "available",
+        "windows": [
+          {
+            "duration_seconds": 18000,
+            "id": "codex/primary",
+            "label": "codex 5h",
+            "remaining_percent": 50,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 50
+          }
+        ]
+      },
+      {
+        "harness": "opencode",
+        "source": "opencode api experimental.usage.limits",
+        "state": "available",
+        "windows": [
+          {
+            "id": "go/rolling",
+            "label": "Go rolling",
+            "remaining_percent": 85,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 15
+          },
+          {
+            "id": "go/weekly",
+            "label": "Go weekly",
+            "remaining_percent": 78,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 22
+          },
+          {
+            "id": "go/monthly",
+            "label": "Go monthly",
+            "remaining_percent": 63,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 37
+          }
+        ]
+      },
+      {
+        "harness": "grok",
+        "plan": "supergrok",
+        "source": "grok agent stdio x.ai/billing",
+        "state": "available",
+        "windows": [
+          {
+            "id": "included-credits",
+            "label": "Included credits",
+            "remaining_percent": 58,
+            "reset_at": "2027-01-15T00:00:00Z",
+            "used_percent": 42
+          }
+        ]
+      },
+      {
+        "harness": "agy",
+        "source": "agy -p /usage --output-format json",
+        "state": "available",
+        "windows": [
+          {
+            "id": "Gemini/pro",
+            "label": "Gemini · Pro",
+            "remaining_percent": 100,
+            "reset_text": "starts on first use",
+            "used_percent": 0
+          },
+          {
+            "id": "Gemini/flash",
+            "label": "Gemini · Flash",
+            "remaining_percent": 75,
+            "reset_at": "2027-01-15T00:00:00Z",
+            "used_percent": 25
+          }
+        ]
+      },
+      {
+        "harness": "omp",
+        "source": "omp usage --json --no-extensions",
+        "state": "available",
+        "windows": [
+          {
+            "duration_seconds": 18000,
+            "id": "codex:1:first",
+            "label": "codex account 1: First",
+            "remaining_percent": 37.5,
+            "reset_at": "2027-01-15T08:00:00Z",
+            "used_percent": 62.5
+          }
+        ]
+      }
+    ],
+    "probe": "#!/bin/sh\ncase \"$0\" in\n*/claude) printf '%s\\n' 'Current session: 25% used · resets in 2h' ;;\n*/codex) while IFS= read -r line; do\n  case \"$line\" in\n  *account/rateLimits/read*) printf '%s\\n' '{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"pro\",\"primary\":{\"usedPercent\":50,\"windowDurationMins\":300,\"resetsAt\":1800000000}}}}'; exit;;\n  esac\n  done ;;\n*/opencode) printf '%s\\n' '{\"data\":{\"go\":{\"rolling\":{\"percent\":15,\"resetsAt\":1800000000000},\"weekly\":{\"percent\":22,\"resetsAt\":1800000000000},\"monthly\":{\"percent\":37,\"resetsAt\":1800000000000}}}}' ;;\n*/grok) while IFS= read -r line; do\n  case \"$line\" in\n  *initialize*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}';;\n  *x.ai/billing*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"config\":{\"creditUsagePercent\":42,\"currentPeriod\":{\"end\":\"2027-01-15T00:00:00Z\"}},\"subscription_tier\":\"supergrok\"}}'; exit;;\n  esac\n  done ;;\n*/agy) printf '%s\\n' '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini\",\"buckets\":[{\"id\":\"pro\",\"name\":\"Pro\",\"remaining_fraction\":1},{\"id\":\"flash\",\"name\":\"Flash\",\"remaining_fraction\":0.75,\"reset_time\":\"2027-01-15T00:00:00Z\"}]}]}}}' ;;\n*/omp) printf '%s\\n' '{\"reports\":[{\"provider\":\"codex\",\"limits\":[{\"id\":\"first\",\"label\":\"First\",\"amount\":{\"usedFraction\":0.625},\"window\":{\"durationMs\":18000000,\"resetsAt\":1800000000000}}]}]}' ;;\n*) exit 7;;\nesac\n",
+    "samples": [
+      {
+        "harness": "agy",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1799971200,
+        "used_percent": 25,
+        "window_id": "Gemini/flash"
+      },
+      {
+        "harness": "agy",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 0,
+        "used_percent": 0,
+        "window_id": "Gemini/pro"
+      },
+      {
+        "harness": "claude",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 0,
+        "used_percent": 25,
+        "window_id": "current-session"
+      },
+      {
+        "harness": "codex",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 50,
+        "window_id": "codex/primary"
+      },
+      {
+        "harness": "cursor",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 12.5,
+        "window_id": "cursor/api"
+      },
+      {
+        "harness": "cursor",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 25,
+        "window_id": "cursor/included"
+      },
+      {
+        "harness": "grok",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1799971200,
+        "used_percent": 42,
+        "window_id": "included-credits"
+      },
+      {
+        "harness": "omp",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 62.5,
+        "window_id": "codex:1:first"
+      },
+      {
+        "harness": "opencode",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 37,
+        "window_id": "go/monthly"
+      },
+      {
+        "harness": "opencode",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 15,
+        "window_id": "go/rolling"
+      },
+      {
+        "harness": "opencode",
+        "hour": 1797588000,
+        "node_id": "wp14-node",
+        "reset_at": 1800000000,
+        "used_percent": 22,
+        "window_id": "go/weekly"
+      }
+    ]
+  }
+]

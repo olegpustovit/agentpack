@@ -1,0 +1,54 @@
+[
+  {
+    "index": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "positions": [
+        {
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "seq": 3
+        }
+      ],
+      "next": 0
+    },
+    "origin": "42424242424242424242424242424242",
+    "page": {
+      "schema": 1355446320,
+      "site_id": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+      "next": 3,
+      "changes": [
+        {
+          "table": "mesh_settings",
+          "pk": "WyJmaXh0dXJlLWF1dG8tcmVzdW1lLXB1bGwiXQ==",
+          "column": "-row",
+          "value": {
+            "type": "null",
+            "data": null
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        },
+        {
+          "table": "mesh_settings",
+          "pk": "WyJmaXh0dXJlLWF1dG8tcmVzdW1lLXB1bGwiXQ==",
+          "column": "value",
+          "value": {
+            "type": "text",
+            "data": "ready"
+          },
+          "hlc": 114688000000000000,
+          "batch": 3,
+          "origin": "QkJCQkJCQkJCQkJCQkJCQg==",
+          "origin_seq": 3,
+          "node": "go-node",
+          "op": "insert"
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,23 @@
+[
+  {
+    "direct": {
+      "url": "http://127.0.0.1:8080/direct",
+      "sse": true,
+      "headers": {
+        "x-test": "fixture"
+      }
+    },
+    "inline": {
+      "url": "http://127.0.0.1:8080/inline"
+    },
+    "local": {
+      "command": "fixture-program"
+    },
+    "override": {
+      "url": "http://127.0.0.1:8080/authored"
+    },
+    "plugin": {
+      "url": "http://127.0.0.1:8080/plugin"
+    }
+  }
+]

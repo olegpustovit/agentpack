@@ -1,0 +1,29 @@
+[
+  {
+    "manifest": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"presence\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n",
+    "row": {
+      "definition_root": "$WORKSPACE",
+      "directory": "$WORKSPACE",
+      "harness": "claude",
+      "mode": "",
+      "node_id": "presence-node",
+      "reachable": true,
+      "started_by": {
+        "account": true,
+        "incarnation": "owner-fixture",
+        "kind": "local",
+        "node": "$HOSTNAME",
+        "user": "owner@example.com"
+      },
+      "state": {
+        "columns": 0,
+        "exit_code": -1,
+        "interactive": false,
+        "restarting": false,
+        "rows": 0,
+        "running": false
+      }
+    },
+    "script": "#!/bin/sh\nexec /bin/sleep 30\n"
+  }
+]

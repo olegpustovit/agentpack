@@ -1,0 +1,7 @@
+[
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/skills/disabled/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody tampered"
+  }
+]

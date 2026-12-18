@@ -1,0 +1,38 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/sessions/saved/conversation?stream=1",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "",
+    "status": 503,
+    "body": "offline\n"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents/defaults",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "",
+    "status": 200,
+    "body": "{\"agentpack_tools\":true,\"replace_subagents\":true,\"bypass_permissions\":false,\"auto_approve_helpers\":false,\"code_mode\":true,\"remote_commands\":true}\n"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sessions/session-go/conversation/cancel",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{}",
+    "status": 200,
+    "body": "{\"worker\":\"go\"}"
+  }
+]

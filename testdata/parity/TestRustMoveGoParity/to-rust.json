@@ -1,0 +1,12 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/mesh/moves",
+    "request": {
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"id\":\"session-move1\",\"name\":\"001\",\"branch\":\"main\",\"head\":\"61a307fa6fc8bb5a6ce839eccd2c47039e777e73\",\"folder\":\".\"}",
+    "status": 202,
+    "body": ""
+  }
+]

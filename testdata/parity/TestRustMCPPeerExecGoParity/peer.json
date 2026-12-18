@@ -1,0 +1,14 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/exec",
+    "request": {
+      "X-Agentpack-Browser": "1",
+      "X-Agentpack-Incarnation": "mesh-owner",
+      "X-Agentpack-User": "owner@example.com"
+    },
+    "input": "{\"cmd\":\"printf mesh-exec \\u003e proof; /bin/cat proof\",\"cwd\":\"$CHECKOUT\",\"timeout_ms\":1000}",
+    "status": 200,
+    "body": "{\"exit_code\":0,\"output\":\"mesh-exec\",\"stdout\":\"mesh-exec\",\"stderr\":\"\",\"truncated\":false}\n"
+  }
+]

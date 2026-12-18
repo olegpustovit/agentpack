@@ -1,0 +1,442 @@
+[
+  {
+    "path": "project/agentpack.toml",
+    "mode": 420,
+    "body": "# Agentpack project manifest — direct dependencies only. Run `agentpack lock` to refresh pack.lock.\n\nname = \"fixture\"\nversion = \"1.0.0\"\n\n[dependencies]\n# \"github.com/owner/repo/path\" = {}\n"
+  },
+  {
+    "path": "project/pack.lock",
+    "mode": 420,
+    "body": "lockfile_version = 3\n\n[meta]\nname = '004'\nversion = '0.0.1'\n\n[config]\ndisabled_plugins = ['75db8942fec3deec']\n\n[[packages]]\nmodule = 'local/disabled'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca'\nowner = 'path'\nrepo = 'disabled'\ncommit = '99c71c9890cdd955905ab54c4bf5be6a350c3c8f'\ncache_key = '75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca'\ncontent_hash = 'sha256-tree-v2:822f7409dfec65b9a959c3aad61fe0c7f947c1d50bd0a8859c1b1be6fe8a4286'\n\n[[packages]]\nmodule = 'local/restore'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324'\nowner = 'path'\nrepo = 'restore'\ncommit = 'c15bd3f01a34c6a0ab43b8bf816b4253353fa6a8'\ncache_key = 'ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324'\ncontent_hash = 'sha256-tree-v2:fb19baf9d1438552598e84b60d334a9fdd07310f63d30f53ef18018136fa26c2'\n\n[[packages]]\nmodule = 'local/shadowed'\nkind = 'skill'\nurl = 'file://$ROOT/sources/94387ed5f3f8bf2f586cdf41dfdac3044856f273ed78d3c2cfb0913732a71b8a'\nowner = 'path'\nrepo = 'warm'\npath = 'skills/warm'\ncommit = '75e90ffbdb1c60414e243fd81286ba024eaaf2c5'\ncache_key = '94387ed5f3f8bf2f586cdf41dfdac3044856f273ed78d3c2cfb0913732a71b8a'\ncontent_hash = 'sha256-tree-v2:bb47f56f43997322eb3f8dbed3139cd5eeb73c956a93009544151ba60daa41f4'\n\n[[packages]]\nmodule = 'local/warm'\nkind = 'plugin'\nurl = 'file://$ROOT/sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770'\nowner = 'path'\nrepo = 'warm'\ncommit = '75e90ffbdb1c60414e243fd81286ba024eaaf2c5'\ncache_key = '9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770'\ncontent_hash = 'sha256-tree-v2:58cecd03cbcd648f2fe9a8fc87f6e6ec57445ba2c95923d8dcf4632b73314adf'\n"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"disabled\",\"version\":\"1.0.0\"}"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-a/README.md",
+    "mode": 384,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-a/review-disabled.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-z/review-disabled.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody second nested"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/review-disabled.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top level"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled/assets/template.txt",
+    "mode": 384,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled/review.MDC",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/rules/disabled-a/disabled.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/rules/disabled-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/rules/disabled-z/disabled.mdc",
+    "mode": 384,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/skills/disabled/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/skills/disabled/refs/SKILL.md",
+    "mode": 384,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "sources/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/utils/disabled",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"disabled\",\"version\":\"1.0.0\"}"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"disabled\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"disabled\",\n  \"name\": \"disabled\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-a/README.md",
+    "mode": 420,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-a/review-disabled.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/disabled-z/review-disabled.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody second nested"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/agents/review-disabled.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top level"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled/assets/template.txt",
+    "mode": 420,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled/review.MDC",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/commands/disabled-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/rules/disabled-a/disabled.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/rules/disabled-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/rules/disabled-z/disabled.mdc",
+    "mode": 420,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/skills/disabled/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/skills/disabled/refs/SKILL.md",
+    "mode": 420,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "home/cache/75db8942fec3deeca8fd4f33450df66a62c4ea41fcc167d4b1cc3d2fb0addbca/utils/disabled",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"restore\",\"version\":\"1.0.0\"}"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/agents/restore-a/README.md",
+    "mode": 384,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/agents/restore-a/review-restore.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/agents/restore-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/agents/restore-z/review-restore.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody second nested"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/agents/review-restore.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top level"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/commands/restore/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/commands/restore/assets/template.txt",
+    "mode": 384,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/commands/restore/review.MDC",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/commands/restore-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/rules/restore-a/restore.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/rules/restore-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/rules/restore-z/restore.mdc",
+    "mode": 384,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/skills/restore/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/skills/restore/refs/SKILL.md",
+    "mode": 384,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "sources/ea1101b453a14756770e133bb3fe0d1f624a884c41aa2b01b008499e4371f324/utils/restore",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "sources/94387ed5f3f8bf2f586cdf41dfdac3044856f273ed78d3c2cfb0913732a71b8a/SKILL.md",
+    "mode": 384,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody from a shadowed package"
+  },
+  {
+    "path": "home/cache/94387ed5f3f8bf2f586cdf41dfdac3044856f273ed78d3c2cfb0913732a71b8a/SKILL.md",
+    "mode": 420,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody from a shadowed package"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/.claude-plugin/plugin.json",
+    "mode": 384,
+    "body": "{\"name\":\"warm\",\"version\":\"1.0.0\"}"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top level"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-a/README.md",
+    "mode": 384,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-a/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-z/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody second nested"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm/assets/template.txt",
+    "mode": 384,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm/review.MDC",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/rules/warm-a/warm.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/rules/warm-check.md",
+    "mode": 384,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/rules/warm-z/warm.mdc",
+    "mode": 384,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/skills/warm/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/skills/warm/refs/SKILL.md",
+    "mode": 384,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "sources/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/utils/warm",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/.claude-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\"name\":\"warm\",\"version\":\"1.0.0\"}"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/.codex-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"name\": \"warm\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/.cursor-plugin/plugin.json",
+    "mode": 420,
+    "body": "{\n  \"description\": \"\",\n  \"displayName\": \"warm\",\n  \"name\": \"warm\",\n  \"version\": \"1.0.0\"\n}"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody top level"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-a/README.md",
+    "mode": 420,
+    "body": "verbatim agent documentation"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-a/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody first nested"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/agents/warm-z/review-warm.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody second nested"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm/README.md",
+    "mode": 493,
+    "body": "verbatim command documentation"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm/assets/template.txt",
+    "mode": 420,
+    "body": "verbatim command support"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm/review.MDC",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/commands/warm-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the package\n---\n"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/rules/warm-a/warm.mdc",
+    "mode": 493,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/rules/warm-check.md",
+    "mode": 420,
+    "body": "---\ndescription: Check the rule\n---\n"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/rules/warm-z/warm.mdc",
+    "mode": 420,
+    "body": "---\nname: Fixture rule\ndescription: Apply the package rule\nalwaysApply: true\nglobs: src/**/*.rs\ndisable-model-invocation: true\n---\nRule body later"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/skills/warm/SKILL.md",
+    "mode": 493,
+    "body": "---\nname: Fixture\ndescription: Tests the plugin path\n---\nBody"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/skills/warm/refs/SKILL.md",
+    "mode": 420,
+    "body": "verbatim nested documentation"
+  },
+  {
+    "path": "home/cache/9971e58114b5499a8ed101468ef494542835220223d2208270ad131b429ce770/utils/warm",
+    "mode": 493,
+    "body": "#!/bin/sh\nexit 0\n"
+  }
+]

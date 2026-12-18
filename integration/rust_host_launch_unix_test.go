@@ -595,6 +595,14 @@ hidden = false
 		}
 		if lane == "go" {
 			want = catalogue
+			if goParityFixtureDir(t) != "" {
+				paths := strings.NewReplacer(root, "$ROOT")
+				files := captureStagingReplayTree(t, project, "workspace", paths)
+				files = append(files, captureStagingReplayTree(t, plugin, "plugin", paths)...)
+				files = append(files, captureStagingReplayTree(t, filepath.Join(os.Getenv("AGENTPACK_HOME"), "cache", key), filepath.Join("home", "cache", key), paths)...)
+				recordGoParity(t, "files.json", files)
+				recordGoParity(t, "catalogue.json", []any{catalogue})
+			}
 		} else if !reflect.DeepEqual(want, catalogue) {
 			t.Fatalf("Rust catalogue %+v, Go %+v", catalogue, want)
 		}
