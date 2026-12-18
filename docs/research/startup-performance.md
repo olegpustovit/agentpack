@@ -1834,3 +1834,16 @@ From `rustlibs/`, build the release tests and PM and Codex libraries for
 variables checked by the test under a fresh `AGENTPACK_BENCH_SANDBOX`. Run the
 host test binary with `--ignored --exact launch::codex::startup::benchmark_startup
 --nocapture --test-threads=1`.
+
+### Windows Codex warm-generation fix
+
+The Colima Linux ARM64 benchmark passed for the Windows credential-path fix at `b167520a`
+on December 18, 2026. A rerun of the pre-merge launch and staging baseline at `1ed1816e`
+used the same 32 MiB ignored history fixture and five samples of 40 iterations each.
+Warm setup asserts that every iteration reuses the initial generation.
+
+| Benchmark | Baseline samples (ns/op) | Candidate samples (ns/op) | Median baseline → candidate | Budget |
+| --- | --- | --- | ---: | ---: |
+| BenchmarkMaterializationHome | 845276, 112711, 92372, 109469, 83418 | 325027, 107741, 130240, 121109, 111466 | 0.109 → 0.121 ms | <1 ms |
+| BenchmarkCodexSetup/cold | 7878963, 6773646, 6373286, 6239682, 5953908 | 7728569, 7315456, 7376917, 7099607, 6904577 | 6.373 → 7.315 ms | <20 ms |
+| BenchmarkCodexSetup/warm | 124169, 108597, 112625, 118912, 105337 | 141765, 118482, 115647, 107781, 108729 | 0.113 → 0.116 ms | <1 ms |

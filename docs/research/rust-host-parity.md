@@ -206,9 +206,17 @@ two-second budget on both machines.
 | ACP worker job teardown | Done | Releasing a terminal kills both processes in its tree and preserves the other terminal. Stopping the worker kills both remaining processes. Rust replay 0.91 s hosted, 0.80 s native. |
 
 Both runs passed the live seven-launch and frozen-sync comparisons and the frozen-sync replay.
-The seven-launch replay also passed on the hosted MSVC build in 1.59 s. The native GNU build missed
-Codex warm generation reuse in that replay. The hosted PM warm-allocation, confined staging, and
-Cursor overlay gates passed.
+The seven-launch replay also passed on the hosted MSVC build in 1.59 s. The hosted PM
+warm-allocation, confined staging, and Cursor overlay gates passed.
+
+The native Windows GNU build at `b167520a` passed all eleven live comparisons and all five
+Rust replays in isolated homes on `kyiv-win-1`. The seven-launch replay passed in 1.64 s and
+1.46 s on a separate run. The Codex launch stamp already matched on the failing build.
+The staged auth symlink returned a DOS path with the filesystem's directory casing, while
+the expected paths used either the environment spelling or the extended-length prefix.
+Codex now compares the canonical parent and credential filename on both sides. The replay
+forces different casing for the native home. A focused test also verifies dangling targets
+and rejects relative links, unapproved parents, and other filenames.
 
 All seven Unix launchers use harness-library writers for direct local command MCP. They apply
 matching npm pins and stage locked npx tree specs without contacting the registry. Full-mode sync and
