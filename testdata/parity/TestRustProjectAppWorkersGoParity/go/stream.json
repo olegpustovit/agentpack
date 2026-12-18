@@ -1,0 +1,7 @@
+[
+  {
+    "cache_control": "no-store",
+    "content_type": "text/event-stream",
+    "line_contains": "app-ready"
+  }
+]

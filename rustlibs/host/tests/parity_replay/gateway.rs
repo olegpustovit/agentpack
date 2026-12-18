@@ -77,6 +77,9 @@ mod integration_library;
 #[path = "integration_projects.rs"]
 mod integration_projects;
 #[cfg(unix)]
+#[path = "integration_project_cutover.rs"]
+mod integration_project_cutover;
+#[cfg(unix)]
 #[path = "integration_library_upgrade.rs"]
 mod integration_library_upgrade;
 #[cfg(unix)]

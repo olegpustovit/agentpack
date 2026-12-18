@@ -1001,17 +1001,18 @@ fn recorded_integration_project_staged_mcp_login_bridge() {
 }
 use super::super::http::HttpReply;
 
-struct AppStop {
-    address: SocketAddr,
-    stop: String,
-    input: String,
-    armed: bool,
+pub(super) struct AppStop {
+    pub(super) address: SocketAddr,
+    pub(super) stop: String,
+    pub(super) input: String,
+    pub(super) armed: bool,
 }
 
 impl Drop for AppStop {
     fn drop(&mut self) {
-        let _ =
-            std::panic::catch_unwind(|| app_call(self.address, "POST", &self.stop, &self.input));
+        if self.armed {
+            let _ = std::panic::catch_unwind(|| app_call(self.address, "POST", &self.stop, &self.input));
+        }
     }
 }
 
