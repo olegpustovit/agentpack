@@ -1090,6 +1090,11 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	recording := goParityFixtureDir(t) != ""
+	var observations []map[string]any
+	replacements := []string{packageRoot, "$PACKAGE_SOURCE", filepath.Join(goHome, "install"), "$INSTALL"}
+	cell := regexp.MustCompile("Script running for [^\\n]+? with cell ID ([0-9a-f]{16})")
+	cellCount := 0
 	type toolResult struct {
 		Content    []struct{ Text string }              `json:"content"`
 		IsError    bool                                 `json:"isError"`
@@ -1131,6 +1136,38 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 				canonical, _ := json.Marshal(value)
 				out.Result.Content[i].Text = string(canonical)
 			}
+		}
+		if recording && base == goURL {
+			projection := out.Result
+			projection.Content = slices.Clone(projection.Content)
+			if spec, _ := out.Result.Structured["spec"].(string); strings.HasPrefix(spec, "library/") {
+				replacements = append(replacements, spec, "$LIBRARY_SPEC")
+				projection.Structured = map[string]any{
+					"name": out.Result.Structured["name"], "changed": out.Result.Structured["changed"],
+					"content_hash": out.Result.Structured["content_hash"],
+				}
+				text, err := json.Marshal(projection.Structured)
+				if err != nil {
+					t.Fatal(err)
+				}
+				projection.Content[0].Text = string(text)
+			}
+			for i, item := range projection.Content {
+				if id := cell.FindStringSubmatch(item.Text); len(id) == 2 {
+					cellCount++
+					replacements = append(replacements, id[1], fmt.Sprintf("$CELL_%d", cellCount))
+					projection.Content[i].Text = strings.Replace(item.Text, id[0], "Script running for 0s with cell ID "+id[1], 1)
+				}
+			}
+			normalize := strings.NewReplacer(replacements...)
+			freeze := func(value any) json.RawMessage {
+				data, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return json.RawMessage(normalize.Replace(string(data)))
+			}
+			observations = append(observations, map[string]any{"case": t.Name(), "chat": chat, "method": method, "params": freeze(params), "result": freeze(projection)})
 		}
 		return out.Result
 	}
@@ -1281,6 +1318,9 @@ func TestRustMCPCodeGoParity(t *testing.T) {
 			}
 		}
 	})
+	if recording {
+		recordGoParity(t, "code.json", observations)
+	}
 }
 
 func codeModeMCPFixture(t *testing.T) (string, string) {

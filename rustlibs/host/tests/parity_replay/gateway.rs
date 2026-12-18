@@ -32,6 +32,9 @@ mod mesh_cases;
 #[path = "integration_mcp_exec.rs"]
 mod integration_mcp_exec;
 #[cfg(unix)]
+#[path = "integration_mcp_code.rs"]
+mod integration_mcp_code;
+#[cfg(unix)]
 #[path = "integration_mcp_start.rs"]
 mod integration_mcp_start;
 #[cfg(unix)]

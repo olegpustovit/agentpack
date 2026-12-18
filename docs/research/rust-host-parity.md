@@ -1030,22 +1030,22 @@ recorded and has a replay.
 | `ask_owner` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"ask_owner"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `cancel` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"cancel" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `define_app` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"define_app"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `execute` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_mcp_staging`; `internal/gateway/rust_mcp_exec_test.go#TestRustMCPPeerOAuthGoParity`; `rustlibs/host/tests/parity_replay/gateway_oauth.rs#fn recorded_gateway_mcp_peer_oauth` | — |
+| `execute` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn call` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs`; `integration/rust_host_launch_unix_test.go#TestRustMCPStagingGoParity`; `rustlibs/host/tests/parity_replay/integration_staging.rs#fn recorded_integration_mcp_staging`; `internal/gateway/rust_mcp_exec_test.go#TestRustMCPPeerOAuthGoParity`; `rustlibs/host/tests/parity_replay/gateway_oauth.rs#fn recorded_gateway_mcp_peer_oauth` | — |
 | `forget` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"forget"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `fork_session` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn fork` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_start.rs#fn replay` | WP08 |
 | `get_attention` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_attention" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `get_issue` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_issue" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `get_limits` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_limits" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `get_limits` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_limits" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `get_trace` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_trace" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `get_usage` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_usage" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `get_usage` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"get_usage" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `handoff` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"handoff"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
-| `install_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"install_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `install_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"install_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `list_apps` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"list_apps"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_chat_options` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_chat_options" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_issues` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_issues" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_nodes` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_nodes" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_packages` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_packages" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `list_project_artifacts` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_project_artifacts" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `list_project_artifacts` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_project_artifacts" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `list_recent_folders` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_recent_folders" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_secrets` | done | `rustlibs/host/src/gateway/mcp/tools.rs#fn list_secrets` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `list_sessions` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"list_sessions" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -1061,7 +1061,7 @@ recorded and has a replay.
 | `respond_permission` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"respond_permission" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `restart_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"restart_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_start.rs#fn replay` | WP08 |
 | `run_helper` | done | `rustlibs/host/src/gateway/mcp/chats.rs#fn helper` | `integration/rust_host_mcp_test.go#TestRustMCPSessionStartGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_start.rs#fn replay` | WP08 |
-| `save_project_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"save_project_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `save_project_package` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"save_project_package" =>` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `save_skill` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"save_skill"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `send_message` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"send_message" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `set_project_env` | done | `rustlibs/host/src/gateway/mcp/apps.rs#"set_project_env"` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
@@ -1073,10 +1073,10 @@ recorded and has a replay.
 | `stop_session` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"stop_session" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tasks` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"tasks" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 | `tell_agent` | done | `rustlibs/host/src/gateway/crew_threads/tell.rs#fn mcp_tell` | `integration/rust_host_crew_relay_test.go#TestRustCrewTellGoParity` | — |
-| `tool_search` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn search` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `tool_search` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn search` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `update_charter` | done | `rustlibs/host/src/gateway/crew_threads/tools.rs#"update_charter"` | `integration/rust_host_crew_tools_test.go#TestRustCrewToolsGoParity` | — |
 | `wait` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"wait" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
-| `wait_cell` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn wait` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity` | — |
+| `wait_cell` | done | `rustlibs/host/src/gateway/mcp/code.rs#fn wait` | `integration/rust_host_mcp_test.go#TestRustMCPCodeGoParity`; `rustlibs/host/tests/parity_replay/integration_mcp_code.rs` | — |
 | `write_terminal` | done | `rustlibs/host/src/gateway/mcp/tools.rs#"write_terminal" =>` | `integration/rust_host_mcp_test.go#TestRustMCPGoParity` | — |
 <!-- /inventory:tools -->
 
