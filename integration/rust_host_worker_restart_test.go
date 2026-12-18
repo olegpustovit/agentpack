@@ -39,6 +39,20 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	goHome, rustHome := filepath.Join(root, "go"), filepath.Join(root, "rust")
 	seedWorkerCancellation(t, goHome)
+	type replayStep struct {
+		goParityHTTP
+		Worker  bool   `json:"worker,omitempty"`
+		Fixture string `json:"fixture,omitempty"`
+		Replies int    `json:"replies,omitempty"`
+	}
+	recording := goParityFixtureDir(t) != ""
+	var observations []replayStep
+	var nextFixture string
+	var seed []string
+	if recording {
+		store := openCrewThreadStore(t, goHome)
+		seed = goParitySeedRows(t, store.DB, "sessions", "id,node_id,transport,started_by,account_private,archived_at")
+	}
 	goRecord, rustRecord := startCrewThreadParity(t, root, goHome, rustHome, host, library)
 	const id = "session-restart-fixture"
 	const base = "/api/sessions/" + id
@@ -82,6 +96,23 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if recording && record.Address == goRecord.Address {
+			headers := make(map[string]string)
+			for _, key := range []string{"Origin", "Cookie", "Authorization", "Idempotency-Key"} {
+				if value := r.Header.Get(key); value != "" {
+					header := strings.ReplaceAll(value, origin, "$ORIGIN")
+					headers[key] = strings.ReplaceAll(header, record.Secret, "$NODE_TOKEN")
+				}
+			}
+			step := replayStep{goParityHTTP: goParityHTTP{Method: "POST", Path: path, Input: body, Request: headers, Status: response.StatusCode,
+				Headers: []string{response.Header.Get("Content-Type")}, Body: []string{string(data)}}, Fixture: nextFixture}
+			if strings.HasSuffix(path, "/conversation/prompt") {
+				// Prompt queue IDs are generated afresh. Capture the durable delivery below.
+				step.Body = nil
+			}
+			observations = append(observations, step)
+			nextFixture = ""
+		}
 		return reply{response.StatusCode, string(data), response.Header.Get("Content-Type")}
 	}
 	compare := func(path, body, who string, status int, wantBody string) {
@@ -106,6 +137,7 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	compare("/api/sessions/session-cancel-archived/restart", first, "owner", 409, "archived\n")
 	compare("/api/sessions/session-cancel-missing/restart", first, "owner", 502, "restart outcome unavailable; retry with the same operation_id\n")
 	compare("/api/sessions/session-cancel-remote/restart", first, "owner", 502, "The machine is unavailable. Try again when it reconnects.\n")
+	denials := len(observations)
 	if got := call(rustRecord, base+"/restart", "{\"operation_id\":\"fixture-restart-001\",\"git_identity\":\"other\"}", "owner"); got.status != 409 {
 		t.Fatalf("unsupported identity change was accepted: %+v", got)
 	}
@@ -135,6 +167,9 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+			if recording && lane.gateway.Address == goRecord.Address {
+				observations[len(observations)-1].Replies = count
+			}
 			info, err := session.StoredSession(t.Context(), lane.db, id)
 			if err != nil || info.AgentSessionID != "test-session" || !info.EndedAt.IsZero() {
 				t.Fatalf("session identity or lifecycle changed: %+v, %v", info, err)
@@ -143,23 +178,32 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	}
 	prompt("before restart", 1)
 	attempt := network.CrewAttemptID("synthetic-turn", 1)
-	workerCall := func(home, method, path, key string, want int, body ...io.Reader) {
+	workerCall := func(home, method, path, key string, want int, body string) {
 		t.Helper()
 		worker, err := network.ReadWorkerRecord(home, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := network.WorkerRequest(t.Context(), worker, method, path, key, body...)
+		response, err := network.WorkerRequest(t.Context(), worker, method, path, key, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
+		data, readErr := io.ReadAll(response.Body)
 		response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if recording && home == goHome {
+			observations = append(observations, replayStep{Worker: true, goParityHTTP: goParityHTTP{Method: method, Path: path, Input: body,
+				Request: map[string]string{"Idempotency-Key": key, "Authorization": "Bearer $WORKER_TOKEN"}, Status: response.StatusCode,
+				Headers: []string{response.Header.Get("Content-Type")}, Body: []string{string(data)}}})
+		}
 		if response.StatusCode != want {
 			t.Fatalf("worker %s %s returned %d, want %d", method, path, response.StatusCode, want)
 		}
 	}
 	for _, home := range []string{goHome, rustHome} {
-		workerCall(home, http.MethodDelete, "/conversation/crew-attempts/"+attempt, "", 204)
+		workerCall(home, http.MethodDelete, "/conversation/crew-attempts/"+attempt, "", 204, "")
 	}
 	// The replay adapter can only be recreated while its fixture exists. A cached
 	// operation must continue succeeding after that file disappears.
@@ -168,17 +212,19 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 	if err := os.Remove(fixture); err != nil {
 		t.Fatal(err)
 	}
+	nextFixture = "remove"
 	compare(base+"/restart", second, "owner", 200, exists)
 	compare(base+"/restart", third, "owner", 409, "session restart was rejected\n")
 	if err := os.WriteFile(fixture, []byte(line), 0600); err != nil {
 		t.Fatal(err)
 	}
+	nextFixture = "restore"
 	compare(base+"/restart", recovery, "owner", 200, exists)
 	for _, lane := range []struct {
 		home string
 		db   *sql.DB
 	}{{goHome, goStore.Reader}, {rustHome, rustStore.Reader}} {
-		workerCall(lane.home, http.MethodPost, "/conversation/prompt", attempt, 200, strings.NewReader("{\"text\":\"stale attempt\"}"))
+		workerCall(lane.home, http.MethodPost, "/conversation/prompt", attempt, 200, "{\"text\":\"stale attempt\"}")
 		var count int
 		err := lane.db.QueryRowContext(t.Context(), "SELECT count(*) FROM conversation_events WHERE session_id=? AND json_extract(body, '$.payload.queueId')=? AND kind IN ('queued_prompt','prompt')", id, attempt).Scan(&count)
 		if err != nil || count != 0 {
@@ -186,6 +232,7 @@ func TestRustWorkerRestartGoParity(t *testing.T) {
 		}
 	}
 	prompt("after recovery", 2)
+	recordGoParity(t, "restart.json", map[string]any{"sql": seed, "events": line, "denials": denials, "steps": observations, "attempt": attempt})
 }
 
 func startReplayWorkers(t *testing.T, id string, homes ...string) []func() {

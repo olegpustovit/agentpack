@@ -5,6 +5,10 @@ use super::{recording, Observation, Replay};
 mod cancel;
 
 #[cfg(unix)]
+#[path = "worker_restart.rs"]
+mod restart;
+
+#[cfg(unix)]
 #[path = "worker_answer.rs"]
 mod answer;
 #[cfg(unix)]
